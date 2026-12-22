@@ -17,6 +17,9 @@
 #include <string.h>
 
 #ifdef OSM_MCU_BUILD
+#ifdef OSM_DEBUG_UI
+#include "debug_ui.h"
+#endif
 #include "widgets/buttonmatrix/lv_buttonmatrix_private.h"
 #else
 #include "../../lvgl/src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
@@ -1039,6 +1042,10 @@ static void busy_present(const char *message)
     ui_keyboard_hide();
     keyboard_popup_hide();
     lv_label_set_text(g_busy_label, message ? message : "Working...");
+#if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
+    debug_ui_busy_show(message ? message : "Working...",
+                       !lv_obj_has_flag(g_busy_bar, LV_OBJ_FLAG_HIDDEN));
+#endif
     lv_obj_clear_flag(g_busy_overlay, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(g_busy_overlay);
     busy_refresh_now();
@@ -1083,6 +1090,9 @@ void ui_busy_progress(uint32_t done, uint32_t total, void *ctx)
     }
     lv_bar_set_value(g_busy_bar, (int32_t)pct, LV_ANIM_OFF);
     lv_label_set_text_fmt(g_busy_pct, "%u%%", (unsigned)pct);
+#if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
+    debug_ui_busy_progress(pct);
+#endif
     lv_obj_move_foreground(g_busy_overlay);
     busy_refresh_now();
 }
@@ -1090,6 +1100,9 @@ void ui_busy_progress(uint32_t done, uint32_t total, void *ctx)
 void ui_busy_hide(void)
 {
     if (!g_busy_overlay) return;
+#if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
+    debug_ui_busy_hide();
+#endif
     lv_obj_add_flag(g_busy_overlay, LV_OBJ_FLAG_HIDDEN);
     keyboard_popup_hide();
 }

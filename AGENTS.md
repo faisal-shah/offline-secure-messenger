@@ -418,6 +418,11 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 **After the first flash over other firmware, physically unplug/replug USB-C.**
 LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
+**Dev debug touch console:** `CONFIG_OSM_DEBUG_UI=y` in dev builds accepts
+`CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY` on the USB-Serial/JTAG console
+for hardware UI automation (`tools/osm_dev/hw_ui.py`,
+`tests/firmware_ui_test.py`); disabled in production and QEMU defaults. See
+`docs/DEVELOPMENT.md`.
 **JTAG caveat:** USB-C is the native USB-Serial/JTAG controller (`303a:1001`);
 OpenOCD uses `board/esp32s3-builtin.cfg` no external probe. Dev builds allow
 JTAG; production fuses disable it. Wiring `plugdev` + udev rule is required for

@@ -37,6 +37,9 @@ if(CONFIG_OSM_QEMU_TEST)
 else()
     list(APPEND OSM_APP_SOURCES "${OSM_SRC}/transport/transport_ble_nimble.c")
 endif()
+if(CONFIG_OSM_DEBUG_UI)
+    list(APPEND OSM_QEMU_SRCS "debug_ui.c")
+endif()
 
 idf_component_register(
     SRCS "main.c"
@@ -83,6 +86,9 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OSM_VERSION_STR="0.2.0"
     OSM_BUILD_ID="${OSM_GIT_HASH}"
 )
+if(CONFIG_OSM_DEBUG_UI)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_DEBUG_UI=1)
+endif()
 # The shared app code targets LP64 desktop types; xtensa newlib has 32-bit long
 # and 64-bit time_t, so silence format warnings on the shared sources.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format -Wno-error=stringop-truncation -Wno-error=stringop-overflow -Wno-error=array-bounds -Wno-format -Wno-stringop-truncation)

@@ -1,0 +1,591 @@
+/*
+ * Debug-only USB-Serial/JTAG touch-injection console.
+ *
+ * The ESP32-S3 USB port exposes the USB-Serial/JTAG console (UART-like stdin
+ * and stdout) on /dev/ttyACM0. With CONFIG_OSM_DEBUG_UI enabled, this file
+ * reads line-oriented CMD:... commands from stdin, queues them to the LVGL
+ * task (same thread/stack that processes real touches), and injects pointer
+ * events through a synthetic LVGL pointer indev. Query commands return the
+ * same CMD:RECT / CMD:TEXT / CMD:UI formats as the desktop simulator harness.
+ *
+ * Production builds compile this out (CONFIG_OSM_DEBUG_UI=n).
+ */
+#include "debug_ui.h"
+#include "sdkconfig.h"
+
+#if CONFIG_OSM_DEBUG_UI
+
+#include "app.h"
+#include "screens/ui_common.h"
+#include "security/lock.h"
+#include "hal/hal_time.h"
+#include "version.h"
+
+#include "esp_lvgl_port.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "lvgl.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef OSM_MCU_BUILD
+#include "widgets/buttonmatrix/lv_buttonmatrix_private.h"
+#else
+#include "../../osm/lvgl/src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
+#endif
+
+typedef struct {
+    char line[384];
+} debug_cmd_t;
+
+static QueueHandle_t s_cmd_queue;
+static SemaphoreHandle_t s_resp_sem;
+static char s_resp_buf[1536];
+static size_t s_resp_len;
+
+static lv_indev_t *s_synth_indev;
+static lv_point_t s_synth_point;
+static bool s_synth_pressed;
+
+/* Busy-overlay telemetry exposed via CMD:BUSY (updated on the LVGL task). */
+static bool s_busy_visible;
+static bool s_busy_has_progress;
+static uint32_t s_busy_last_pct;
+static uint32_t s_busy_max_pct;
+static uint32_t s_busy_shows;
+static uint32_t s_busy_show_ms;
+static uint32_t s_busy_last_ms;
+static char s_busy_label[64];
+
+void debug_ui_busy_show(const char *label, bool has_progress)
+{
+    s_busy_shows++;
+    s_busy_visible = true;
+    s_busy_has_progress = has_progress;
+    s_busy_last_pct = 0;
+    s_busy_max_pct = 0;
+    s_busy_show_ms = hal_get_ms();
+    s_busy_last_ms = 0;
+    snprintf(s_busy_label, sizeof(s_busy_label), "%s", label ? label : "");
+}
+
+void debug_ui_busy_progress(uint32_t pct)
+{
+    s_busy_visible = true;
+    s_busy_last_pct = pct;
+    if (pct > s_busy_max_pct) s_busy_max_pct = pct;
+}
+
+void debug_ui_busy_hide(void)
+{
+    if (s_busy_visible)
+        s_busy_last_ms = hal_get_ms() - s_busy_show_ms;
+    s_busy_visible = false;
+}
+
+static void reply(const char *fmt, ...)
+{
+    if (s_resp_len >= sizeof(s_resp_buf) - 1) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s_resp_buf + s_resp_len,
+                      sizeof(s_resp_buf) - s_resp_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t avail = sizeof(s_resp_buf) - 1 - s_resp_len;
+        s_resp_len += ((size_t)n < avail) ? (size_t)n : avail;
+        s_resp_buf[s_resp_len] = '\0';
+    }
+}
+
+/* ---- Widget lookup (mirrors the desktop simulator test harness) ---- */
+
+static lv_obj_t *find_widget_rec(lv_obj_t *obj, const char *query,
+                                 bool substring, bool names_only)
+{
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return NULL;
+
+    const char *name = lv_obj_get_name(obj);
+    if (name && name[0] &&
+        (substring ? strstr(name, query) != NULL : strcmp(name, query) == 0)) {
+        return obj;
+    }
+    if (!names_only && lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if (t && (substring ? strstr(t, query) != NULL : strcmp(t, query) == 0))
+            return obj;
+    }
+    uint32_t cnt = lv_obj_get_child_count(obj);
+    for (int32_t i = (int32_t)cnt - 1; i >= 0; i--) {
+        lv_obj_t *r = find_widget_rec(lv_obj_get_child(obj, (uint32_t)i),
+                                      query, substring, names_only);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *find_widget(const char *query, bool substring, bool names_only)
+{
+    lv_obj_t *top = lv_layer_top();
+    if (top) {
+        lv_obj_update_layout(top);
+        lv_obj_t *r = find_widget_rec(top, query, substring, names_only);
+        if (r) return r;
+    }
+    lv_obj_t *scr = lv_screen_active();
+    if (scr) {
+        lv_obj_update_layout(scr);
+        return find_widget_rec(scr, query, substring, names_only);
+    }
+    return NULL;
+}
+
+static int count_visible_modals_rec(lv_obj_t *obj)
+{
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
+    int count = 0;
+    const char *name = lv_obj_get_name(obj);
+    if (name && strcmp(name, "modal") == 0) count++;
+    uint32_t cnt = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < cnt; i++)
+        count += count_visible_modals_rec(lv_obj_get_child(obj, i));
+    return count;
+}
+
+static bool key_label_matches(const char *key_text, const char *query)
+{
+    if (strcmp(query, "BKSP") == 0)
+        return strcmp(key_text, LV_SYMBOL_BACKSPACE) == 0;
+    if (strcmp(query, "OK") == 0)
+        return strcmp(key_text, LV_SYMBOL_OK) == 0;
+    if (strcmp(query, "ENTER") == 0)
+        return strcmp(key_text, LV_SYMBOL_NEW_LINE) == 0;
+    if (strcmp(query, "CLOSE") == 0)
+        return strcmp(key_text, LV_SYMBOL_KEYBOARD) == 0 ||
+               strcmp(key_text, LV_SYMBOL_CLOSE) == 0;
+    if (strcmp(query, "LEFT") == 0)
+        return strcmp(key_text, LV_SYMBOL_LEFT) == 0;
+    if (strcmp(query, "RIGHT") == 0)
+        return strcmp(key_text, LV_SYMBOL_RIGHT) == 0;
+    if (strcmp(query, "SPACE") == 0 || strcmp(query, " ") == 0)
+        return strcmp(key_text, "Space") == 0;
+    return strcmp(key_text, query) == 0;
+}
+
+static bool keyboard_key_rect(const char *query, lv_area_t *out)
+{
+    lv_obj_t *kb = ui_keyboard_get();
+    if (!kb || !ui_keyboard_is_visible()) return false;
+    lv_obj_update_layout(kb);
+    lv_buttonmatrix_t *btnm = (lv_buttonmatrix_t *)kb;
+
+    lv_area_t area_obj;
+    lv_obj_get_coords(kb, &area_obj);
+
+    uint32_t btn_i = 0, txt_i = 0;
+    for (; btn_i < btnm->btn_cnt; btn_i++, txt_i++) {
+        while (btnm->map_p[txt_i] && strcmp(btnm->map_p[txt_i], "\n") == 0)
+            txt_i++;
+        if (!btnm->map_p[txt_i]) break;
+        if (!key_label_matches(btnm->map_p[txt_i], query)) continue;
+
+        lv_area_t a;
+        lv_area_copy(&a, &btnm->button_areas[btn_i]);
+        a.x1 += area_obj.x1; a.x2 += area_obj.x1;
+        a.y1 += area_obj.y1; a.y2 += area_obj.y1;
+        *out = a;
+        return true;
+    }
+    return false;
+}
+
+static void reply_rect(const lv_area_t *a)
+{
+    int32_t cx = (a->x1 + a->x2) / 2;
+    int32_t cy = (a->y1 + a->y2) / 2;
+    reply("CMD:RECT:%d:%d:%d:%d:%d:%d", (int)cx, (int)cy,
+          (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2);
+}
+
+/* ---- Synthetic touch injection ---- */
+
+static void synth_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = s_synth_point;
+    data->state = s_synth_pressed ? LV_INDEV_STATE_PRESSED
+                                  : LV_INDEV_STATE_RELEASED;
+}
+
+static bool valid_point(int x, int y)
+{
+    return x >= 0 && x < DEVICE_HOR_RES && y >= 0 && y < DEVICE_VER_RES;
+}
+
+static void synth_touch_down(int x, int y)
+{
+    app_note_activity();
+    s_synth_point.x = (int16_t)x;
+    s_synth_point.y = (int16_t)y;
+    s_synth_pressed = true;
+    lv_indev_read(s_synth_indev);
+}
+
+static void synth_touch_move(int x, int y)
+{
+    s_synth_point.x = (int16_t)x;
+    s_synth_point.y = (int16_t)y;
+    lv_indev_read(s_synth_indev);
+}
+
+static void synth_touch_up(void)
+{
+    s_synth_pressed = false;
+    lv_indev_read(s_synth_indev);
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_tap(int x, int y)
+{
+    app_note_activity();
+    s_synth_point.x = (int16_t)x;
+    s_synth_point.y = (int16_t)y;
+    s_synth_pressed = true;
+    lv_indev_read(s_synth_indev);
+    hal_delay_ms(15);
+    s_synth_pressed = false;
+    lv_indev_read(s_synth_indev);
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_swipe(int x1, int y1, int x2, int y2, int steps,
+                        int step_ms)
+{
+    if (steps < 2) steps = 2;
+    if (steps > 64) steps = 64;
+    if (step_ms < 1) step_ms = 1;
+    if (step_ms > 100) step_ms = 100;
+    app_note_activity();
+    s_synth_point.x = (int16_t)x1;
+    s_synth_point.y = (int16_t)y1;
+    s_synth_pressed = true;
+    lv_indev_read(s_synth_indev);
+    for (int i = 1; i <= steps; i++) {
+        s_synth_point.x = (int16_t)(x1 + (x2 - x1) * i / steps);
+        s_synth_point.y = (int16_t)(y1 + (y2 - y1) * i / steps);
+        lv_indev_read(s_synth_indev);
+        hal_delay_ms((uint32_t)step_ms);
+    }
+    s_synth_pressed = false;
+    lv_indev_read(s_synth_indev);
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_longpress(int x, int y, int hold_ms)
+{
+    if (hold_ms < 100) hold_ms = 100;
+    if (hold_ms > 5000) hold_ms = 5000;
+    app_note_activity();
+    s_synth_point.x = (int16_t)x;
+    s_synth_point.y = (int16_t)y;
+    s_synth_pressed = true;
+    lv_indev_read(s_synth_indev);
+    uint32_t start = hal_get_ms();
+    while (hal_get_ms() - start < (uint32_t)hold_ms) {
+        hal_delay_ms(20);
+        lv_indev_read(s_synth_indev);
+    }
+    s_synth_pressed = false;
+    lv_indev_read(s_synth_indev);
+    lv_refr_now(g_app.dev_disp);
+}
+
+/* ---- Command processing (runs on the LVGL task) ---- */
+
+static void handle_command(char *cmd)
+{
+    if (strncmp(cmd, "CMD:", 4) == 0) cmd += 4;
+    size_t len = strlen(cmd);
+    while (len > 0 && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r'))
+        cmd[--len] = '\0';
+    if (len == 0) return;
+
+    uint32_t started = hal_get_ms();
+
+    if (strcmp(cmd, "PING") == 0) {
+        reply("CMD:PONG:debug_ui:%s", osm_get_build_id());
+    } else if (strcmp(cmd, "HELP") == 0) {
+        reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
+              "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
+              "LOCK_STATE,BUSY,RESET_BUSY,PING");
+    } else if (strncmp(cmd, "TAP:", 4) == 0) {
+        int x = 0, y = 0;
+        if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
+            reply("CMD:ERR:tap_syntax");
+        } else if (!valid_point(x, y)) {
+            reply("CMD:ERR:coords");
+        } else {
+            synth_tap(x, y);
+            reply("CMD:OK:tap:%d:%d:ms=%u", x, y,
+                  (unsigned)(hal_get_ms() - started));
+        }
+    } else if (strncmp(cmd, "TOUCH_DOWN:", 11) == 0) {
+        int x = 0, y = 0;
+        if (sscanf(cmd + 11, "%d:%d", &x, &y) != 2) {
+            reply("CMD:ERR:touch_down_syntax");
+        } else if (!valid_point(x, y)) {
+            reply("CMD:ERR:coords");
+        } else {
+            synth_touch_down(x, y);
+            reply("CMD:OK:touch_down:%d:%d", x, y);
+        }
+    } else if (strncmp(cmd, "TOUCH_MOVE:", 11) == 0) {
+        int x = 0, y = 0;
+        if (sscanf(cmd + 11, "%d:%d", &x, &y) != 2) {
+            reply("CMD:ERR:touch_move_syntax");
+        } else if (!valid_point(x, y)) {
+            reply("CMD:ERR:coords");
+        } else {
+            synth_touch_move(x, y);
+            reply("CMD:OK:touch_move:%d:%d", x, y);
+        }
+    } else if (strcmp(cmd, "TOUCH_UP") == 0) {
+        synth_touch_up();
+        reply("CMD:OK:touch_up");
+    } else if (strncmp(cmd, "LONGPRESS:", 10) == 0) {
+        int x = 0, y = 0, ms = 650;
+        int n = sscanf(cmd + 10, "%d:%d:%d", &x, &y, &ms);
+        if (n < 2) {
+            reply("CMD:ERR:longpress_syntax");
+        } else if (!valid_point(x, y)) {
+            reply("CMD:ERR:coords");
+        } else {
+            synth_longpress(x, y, ms);
+            reply("CMD:OK:longpress:%d:%d:%d:ms=%u", x, y, ms,
+                  (unsigned)(hal_get_ms() - started));
+        }
+    } else if (strncmp(cmd, "SWIPE:", 6) == 0) {
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0, steps = 8, step_ms = 8;
+        int n = sscanf(cmd + 6, "%d:%d:%d:%d:%d:%d",
+                       &x1, &y1, &x2, &y2, &steps, &step_ms);
+        if (n < 4) {
+            reply("CMD:ERR:swipe_syntax");
+        } else if (!valid_point(x1, y1) || !valid_point(x2, y2)) {
+            reply("CMD:ERR:coords");
+        } else {
+            synth_swipe(x1, y1, x2, y2, steps, step_ms);
+            reply("CMD:OK:swipe:ms=%u", (unsigned)(hal_get_ms() - started));
+        }
+    } else if (strncmp(cmd, "TAP_OBJ:", 8) == 0) {
+        lv_obj_t *o = find_widget(cmd + 8, false, true);
+        if (!o) {
+            reply("CMD:ERR:not_found");
+        } else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            synth_tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+            reply("CMD:OK:tap_obj:%s:ms=%u", cmd + 8,
+                  (unsigned)(hal_get_ms() - started));
+        }
+    } else if (strncmp(cmd, "TAP_KEY:", 8) == 0) {
+        lv_area_t a;
+        if (!keyboard_key_rect(cmd + 8, &a)) {
+            reply("CMD:ERR:key_not_found");
+        } else {
+            synth_tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+            reply("CMD:OK:tap_key:%s:ms=%u", cmd + 8,
+                  (unsigned)(hal_get_ms() - started));
+        }
+    } else if (strncmp(cmd, "FIND_NAME:", 10) == 0) {
+        lv_obj_t *o = find_widget(cmd + 10, false, true);
+        if (!o) reply("CMD:ERR:not_found");
+        else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            reply_rect(&a);
+        }
+    } else if (strncmp(cmd, "FIND_SUB:", 9) == 0) {
+        lv_obj_t *o = find_widget(cmd + 9, true, false);
+        if (!o) reply("CMD:ERR:not_found");
+        else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            reply_rect(&a);
+        }
+    } else if (strncmp(cmd, "FIND:", 5) == 0) {
+        lv_obj_t *o = find_widget(cmd + 5, false, false);
+        if (!o) reply("CMD:ERR:not_found");
+        else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            reply_rect(&a);
+        }
+    } else if (strncmp(cmd, "KEYPOS:", 7) == 0) {
+        lv_area_t a;
+        if (!keyboard_key_rect(cmd + 7, &a)) reply("CMD:ERR:key_not_found");
+        else reply_rect(&a);
+    } else if (strncmp(cmd, "TEXT:", 5) == 0) {
+        lv_obj_t *o = find_widget(cmd + 5, false, true);
+        const char *text = "";
+        if (o) {
+            if (lv_obj_check_type(o, &lv_textarea_class))
+                text = lv_textarea_get_text(o);
+            else if (lv_obj_check_type(o, &lv_label_class))
+                text = lv_label_get_text(o);
+            else if (lv_obj_check_type(o, &lv_button_class)) {
+                lv_obj_t *lbl = lv_obj_get_child(o, 0);
+                if (lbl && lv_obj_check_type(lbl, &lv_label_class))
+                    text = lv_label_get_text(lbl);
+            }
+        }
+        reply("CMD:TEXT:%s", o ? text : "");
+    } else if (strcmp(cmd, "UI_STATE") == 0) {
+        static const char *const scr_names[] = {
+            "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
+            "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "LOCK"
+        };
+        const char *scr_name = ((unsigned)g_app.current_screen < SCR_COUNT)
+                                   ? scr_names[g_app.current_screen]
+                                   : "UNKNOWN";
+        lv_obj_t *ta = ui_keyboard_get_textarea();
+        const char *ta_name =
+            (ta && lv_obj_get_name(ta)) ? lv_obj_get_name(ta) : "-";
+        const char *ta_text =
+            (ta && lv_obj_check_type(ta, &lv_textarea_class))
+                ? lv_textarea_get_text(ta)
+                : "";
+        lv_obj_t *screen = lv_screen_active();
+        int modals = screen ? count_visible_modals_rec(screen) : 0;
+        bool busy = ui_busy_is_visible();
+        int busy_pct = 0;
+        if (busy) {
+            lv_obj_t *bar = find_widget("busy_progress", false, true);
+            if (bar && lv_obj_check_type(bar, &lv_bar_class))
+                busy_pct = (int)lv_bar_get_value(bar);
+        }
+        reply("CMD:UI:screen=%s,keyboard=%d,ta=%s,text=%s,modals=%d,locked=%d,"
+              "busy=%d,busy_pct=%d",
+              scr_name, ui_keyboard_is_visible() ? 1 : 0, ta_name, ta_text,
+              modals, g_app.locked ? 1 : 0, busy ? 1 : 0, busy_pct);
+    } else if (strcmp(cmd, "LOCK_STATE") == 0) {
+        reply("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,failed=%u,"
+              "contacts=%u,messages=%u,identity=%d",
+              g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
+              lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
+              (unsigned)lock_failed_attempts(), (unsigned)g_app.contact_count,
+              (unsigned)g_app.message_count,
+              g_app.identity.valid ? 1 : 0);
+    } else if (strcmp(cmd, "BUSY") == 0) {
+        uint32_t elapsed = s_busy_visible
+                               ? (hal_get_ms() - s_busy_show_ms)
+                               : s_busy_last_ms;
+        reply("CMD:BUSY:visible=%d,has_progress=%d,last_pct=%u,max_pct=%u,"
+              "shows=%u,last_ms=%u,label=%s",
+              s_busy_visible ? 1 : 0, s_busy_has_progress ? 1 : 0,
+              (unsigned)s_busy_last_pct, (unsigned)s_busy_max_pct,
+              (unsigned)s_busy_shows, (unsigned)elapsed, s_busy_label);
+    } else if (strcmp(cmd, "RESET_BUSY") == 0) {
+        s_busy_shows = 0;
+        s_busy_last_pct = 0;
+        s_busy_max_pct = 0;
+        s_busy_last_ms = 0;
+        s_busy_label[0] = '\0';
+        reply("CMD:OK:reset_busy");
+    } else {
+        reply("CMD:ERR:unknown_command");
+    }
+}
+
+static void debug_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    debug_cmd_t msg;
+    if (!s_cmd_queue || xQueueReceive(s_cmd_queue, &msg, 0) != pdTRUE) return;
+    s_resp_len = 0;
+    s_resp_buf[0] = '\0';
+    handle_command(msg.line);
+    if (s_resp_len == 0) reply("CMD:ERR:empty");
+    if (s_resp_buf[s_resp_len - 1] != '\n') {
+        if (s_resp_len + 1 < sizeof(s_resp_buf)) {
+            s_resp_buf[s_resp_len++] = '\n';
+            s_resp_buf[s_resp_len] = '\0';
+        }
+    }
+    xSemaphoreGive(s_resp_sem);
+}
+
+static void debug_serial_task(void *arg)
+{
+    (void)arg;
+    char line[sizeof(((debug_cmd_t *)0)->line)];
+    size_t line_len = 0;
+    bool overflow = false;
+    char buf[64];
+
+    for (;;) {
+        int n = read(STDIN_FILENO, buf, sizeof(buf));
+        if (n > 0) {
+            for (int i = 0; i < n; i++) {
+                char c = buf[i];
+                if (c == '\r') continue;
+                if (c == '\n') {
+                    if (overflow) {
+                        const char *err = "CMD:ERR:command_too_long\n";
+                        (void)write(STDOUT_FILENO, err, strlen(err));
+                    } else if (line_len > 0) {
+                        line[line_len] = '\0';
+                        debug_cmd_t cmd;
+                        memset(&cmd, 0, sizeof(cmd));
+                        memcpy(cmd.line, line, line_len + 1);
+                        if (xQueueSend(s_cmd_queue, &cmd,
+                                       portMAX_DELAY) == pdTRUE &&
+                            xSemaphoreTake(s_resp_sem, portMAX_DELAY) == pdTRUE) {
+                            (void)write(STDOUT_FILENO, s_resp_buf, s_resp_len);
+                        }
+                    }
+                    line_len = 0;
+                    overflow = false;
+                } else if (c >= 0x20 || c == '\t') {
+                    if (line_len + 1 < sizeof(line)) line[line_len++] = c;
+                    else overflow = true;
+                }
+            }
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+}
+
+void debug_ui_lvgl_init(void)
+{
+    s_cmd_queue = xQueueCreate(1, sizeof(debug_cmd_t));
+    s_resp_sem = xSemaphoreCreateBinary();
+    s_synth_indev = lv_indev_create();
+    if (s_synth_indev) {
+        lv_indev_set_type(s_synth_indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(s_synth_indev, synth_read_cb);
+    }
+    s_synth_point.x = 0;
+    s_synth_point.y = 0;
+    s_synth_pressed = false;
+    lv_timer_create(debug_timer_cb, 10, NULL);
+}
+
+void debug_ui_start(void)
+{
+    if (!s_cmd_queue || !s_resp_sem) return;
+    xTaskCreate(debug_serial_task, "debug_ui", 4096, NULL, 2, NULL);
+}
+
+#else
+
+/* Keep the translation unit non-empty if compiled without CONFIG_OSM_DEBUG_UI. */
+typedef int debug_ui_disabled_t;
+
+#endif /* CONFIG_OSM_DEBUG_UI */

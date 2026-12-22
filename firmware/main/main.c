@@ -23,6 +23,9 @@
 #include "hal/hal_log.h"
 #include "version.h"
 #include "app.h"
+#if CONFIG_OSM_DEBUG_UI
+#include "debug_ui.h"
+#endif
 
 static const char *TAG = "osm_main";
 
@@ -150,11 +153,20 @@ void app_main(void)
      * derives the default from the unique device ID (eFuse base MAC). */
     app_init(disp, touch, NULL, group, false, 0, "");
     lv_timer_create(app_tick_cb, 20, NULL);
+#if CONFIG_OSM_DEBUG_UI
+    debug_ui_lvgl_init();
+#endif
     osm_board_set_brightness(80);
     lvgl_port_unlock();
+#if CONFIG_OSM_DEBUG_UI
+    debug_ui_start();
+#endif
 
     ESP_LOGI(TAG, "OSM firmware ready: %s (%s, build %s)",
              g_app.device_id, g_app.device_name, osm_get_build_id());
+#if CONFIG_OSM_DEBUG_UI
+    ESP_LOGI(TAG, "Debug UI serial console enabled (USB-Serial/JTAG; send CMD:PING)");
+#endif
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(30000));
