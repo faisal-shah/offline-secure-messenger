@@ -13,8 +13,14 @@ import time
 import uuid
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-BINARY = os.path.join(REPO_ROOT, "osm", "build", "secure_communicator")
-SHOT_DIR = os.path.join(REPO_ROOT, "tests", "screenshots")
+BINARY = os.path.abspath(
+    os.environ.get("OSM_SIM_BINARY")
+    or os.path.join(REPO_ROOT, "osm", "build", "secure_communicator")
+)
+SHOT_DIR = os.path.abspath(
+    os.environ.get("OSM_SCREENSHOT_DIR")
+    or os.path.join(REPO_ROOT, "tests", "screenshots")
+)
 
 SCREEN_W = 320
 SCREEN_H = 480

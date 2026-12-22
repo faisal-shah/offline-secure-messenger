@@ -1,4 +1,9 @@
-build/
+build*/
 managed_components/
 sdkconfig
 sdkconfig.old
+sdkconfig.qemu
+sdkconfig.qemu.old
+sdkconfig.prod
+sdkconfig.prod.old
+sdkconfig.prod.signing

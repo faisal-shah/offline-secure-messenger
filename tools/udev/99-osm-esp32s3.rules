@@ -1,0 +1,10 @@
+# ESP32-S3 native USB-Serial/JTAG (also used by OpenOCD built-in USB-JTAG).
+# VID 303A is Espressif; PID 1001 is USB-Serial/JTAG, 1002 the alternate PID.
+# Install to /etc/udev/rules.d/99-osm-esp32s3.rules with `./dev setup udev`.
+ACTION!="add|change", GOTO="osm_esp32s3_rules_end"
+SUBSYSTEM!="usb|tty", GOTO="osm_esp32s3_rules_end"
+
+ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1002", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+LABEL="osm_esp32s3_rules_end"

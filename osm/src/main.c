@@ -7,15 +7,91 @@
 #include "lvgl.h"
 #include "app.h"
 #include "hal/hal_time.h"
+#include "version.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define SDL_DEFAULT_ZOOM 1
 
 static uint32_t tick_get_cb(void)
 {
     return hal_get_ms();
+}
+
+static void print_usage(FILE *out)
+{
+    fprintf(out,
+        "Offline Secure Messenger - 320x480 touch simulator\n"
+        "\n"
+        "Usage: secure_communicator [OPTIONS]\n"
+        "\n"
+        "Options:\n"
+        "  --port PORT       TCP transport port, 1-65535 (default 19200)\n"
+        "  --name NAME       Device name hint / window title\n"
+        "  --zoom N          SDL window zoom 1-3 (default 1)\n"
+        "  --data-dir DIR    Directory for osm_data.img, device_root.bin,\n"
+        "                    sdcard/ and screenshots/ (created if needed)\n"
+        "  --test            Run the built-in headless test suite\n"
+        "  -h, --help        Show this help and exit\n"
+        "  -V, --version     Show version and build ID and exit\n"
+        "\n"
+        "Test/runtime environment variables:\n"
+        "  SDL_VIDEODRIVER=dummy   Run without a display (automation/tests)\n"
+        "  OSM_AUTO_PAIR=1         Auto-approve pairing (test only)\n"
+        "  OSM_AUTO_UNLOCK_PIN=N   Create/unlock vault PIN at boot (test only)\n"
+        "  OSM_SD_DISABLE=1        Disable ./sdcard mirror emulation\n"
+        "  OSM_SD_ROOT=DIR         Alternate microSD emulation directory\n"
+        "\n"
+        "The interactive stdin command protocol (CMD:...) is documented in\n"
+        "osm/README.md. For a complete two-device + web session run:\n"
+        "  ./dev up\n");
+}
+
+static bool mkdir_p(const char *path, char *err, size_t err_len)
+{
+    char tmp[1024];
+    if (!path || !path[0]) {
+        snprintf(err, err_len, "data directory path is empty");
+        return false;
+    }
+    size_t len = strlen(path);
+    if (len >= sizeof(tmp)) {
+        snprintf(err, err_len, "data directory path is too long");
+        return false;
+    }
+    memcpy(tmp, path, len + 1);
+    while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
+
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+            snprintf(err, err_len, "cannot create '%s': %s", tmp, strerror(errno));
+            return false;
+        }
+        *p = '/';
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+        snprintf(err, err_len, "cannot create '%s': %s", tmp, strerror(errno));
+        return false;
+    }
+    struct stat st;
+    if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        snprintf(err, err_len, "'%s' is not a directory", tmp);
+        return false;
+    }
+    return true;
+}
+
+static int usage_error(const char *fmt, const char *arg)
+{
+    fprintf(stderr, fmt, arg);
+    fprintf(stderr, "\nTry '--help' for usage.\n");
+    return 2;
 }
 
 int main(int argc, char *argv[])
@@ -26,44 +102,57 @@ int main(int argc, char *argv[])
     bool test_mode = false;
     uint16_t port = TRANSPORT_DEFAULT_PORT;
     const char *name = "";
+    const char *data_dir = NULL;
     int zoom = SDL_DEFAULT_ZOOM;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--test") == 0) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(stdout);
+            return 0;
+        } else if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-V") == 0) {
+            printf("Offline Secure Messenger %s (build %s)\n",
+                   osm_get_version(), osm_get_build_id());
+            return 0;
+        } else if (strcmp(argv[i], "--test") == 0) {
             test_mode = true;
         } else if (strcmp(argv[i], "--port") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "--port requires a value\n");
-                return 2;
-            }
+            if (i + 1 >= argc)
+                return usage_error("%s requires a value", "--port");
+            const char *val = argv[++i];
             char *end = NULL;
-            long v = strtol(argv[++i], &end, 10);
-            if (!end || end == argv[i] || *end || v < 1 || v > 65535) {
-                fprintf(stderr, "Invalid --port (expected 1-65535): %s\n", argv[i]);
-                return 2;
-            }
+            errno = 0;
+            long v = strtol(val, &end, 10);
+            if (errno || !end || end == val || *end || v < 1 || v > 65535)
+                return usage_error("Invalid --port (expected 1-65535): %s", val);
             port = (uint16_t)v;
         } else if (strcmp(argv[i], "--name") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "--name requires a value\n");
-                return 2;
-            }
+            if (i + 1 >= argc)
+                return usage_error("%s requires a value", "--name");
             name = argv[++i];
+        } else if (strcmp(argv[i], "--data-dir") == 0) {
+            if (i + 1 >= argc)
+                return usage_error("%s requires a value", "--data-dir");
+            data_dir = argv[++i];
         } else if (strcmp(argv[i], "--zoom") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "--zoom requires a value\n");
-                return 2;
-            }
+            if (i + 1 >= argc)
+                return usage_error("%s requires a value", "--zoom");
+            const char *val = argv[++i];
             char *end = NULL;
-            long v = strtol(argv[++i], &end, 10);
-            if (!end || end == argv[i] || *end || v < 1 || v > 3) {
-                fprintf(stderr, "Invalid --zoom (expected 1-3): %s\n", argv[i]);
-                return 2;
-            }
+            errno = 0;
+            long v = strtol(val, &end, 10);
+            if (errno || !end || end == val || *end || v < 1 || v > 3)
+                return usage_error("Invalid --zoom (expected 1-3): %s", val);
             zoom = (int)v;
         } else {
-            fprintf(stderr, "Unknown option: %s\n", argv[i]);
-            return 2;
+            return usage_error("Unknown option: %s", argv[i]);
         }
+    }
+
+    if (data_dir) {
+        char err[160];
+        if (!mkdir_p(data_dir, err, sizeof(err)))
+            return usage_error("--data-dir failed: %s", err);
+        if (chdir(data_dir) != 0)
+            return usage_error("--data-dir failed: %s", strerror(errno));
     }
 
 #ifdef TRANSPORT_BLE

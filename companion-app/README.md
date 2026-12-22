@@ -75,18 +75,21 @@ localhost-only bridge that exposes running OSM simulators (TCP ports
 Bluetooth.
 
 ```bash
-# Terminal 1: start one or more simulators (default port 19200, or --port 19201)
-cd osm/build && ./secure_communicator --name Alice
+# Recommended: two simulators + bridge + browser, live logs, Ctrl+C stops all
+./dev up
 
-# Terminal 2: serve the web app and simulator bridge (opens browser)
-./companion-app/run_local.py
-# or: python3 companion-app/run_local.py --port 8787 --no-open
+# Or run components separately (simulator state under /tmp/osm-dev-$UID/run):
+./dev run --name Alice
+./companion-app/run_local.py     # opens http://127.0.0.1:8787/
 ```
 
 Open <http://127.0.0.1:8787/>, click **Pair** next to the simulator in the
 sidebar, and approve **Pair new host?** on the simulator's touch UI. The app
 and simulator then pair, sync the clock, and load diagnostics exactly as with
-hardware.
+hardware. `./dev up --headless --no-open` runs the same bridge/simulator
+session without a display; `./dev down` stops a background session
+(`./dev up -d`). See [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for the
+full UI walkthrough and debugging tools.
 
 The bridge binds only `127.0.0.1`; it serves the five static app files plus
 `/api/devices`, `/api/connect`, `/api/session/<id>/send|poll|disconnect`.
@@ -94,13 +97,14 @@ The bridge binds only `127.0.0.1`; it serves the five static app files plus
 ## Tests
 
 ```bash
-# Protocol helpers (Node built-ins, no dependencies)
+# Runs node protocol tests + bridge API tests + Playwright browser flows
+./dev test webui
+
+# Or directly:
 node --test companion-app/tests/protocol.test.mjs
 
-# Local bridge HTTP API boundary tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
 
-# Browser UI E2E against real simulators through run_local.py
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 ```

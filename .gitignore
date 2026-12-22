@@ -1,5 +1,6 @@
 osm/build/
 osm/build_ble/
+osm/build-*/
 *.bmp
 osm/data_contacts.json
 osm/data_messages.json

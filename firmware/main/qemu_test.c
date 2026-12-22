@@ -1,0 +1,460 @@
+/*
+ * Headless ESP32-S3 QEMU firmware test suite.
+ *
+ * Runs on real ESP-IDF with the production LittleFS partition backend, NVS
+ * root key fallback, shared app/UI/crypto/lock code and an in-memory transport
+ * harness. Phase 1 tests setup/crypto/pairing/messaging and reboots via
+ * esp_restart(); phase 2 verifies lock-at-boot, locked inbox, PIN unlock,
+ * persistence across reboot and encrypted-at-rest storage.
+ *
+ * Keep large test buffers static: the ESP-IDF main task stack is only 8 KB.
+ */
+#include "qemu_test.h"
+
+#include "app.h"
+#include "crypto.h"
+#include "data/contacts.h"
+#include "data/identity.h"
+#include "data/locked_inbox.h"
+#include "data/messages.h"
+#include "hal/hal_diag.h"
+#include "hal/hal_rng.h"
+#include "hal/hal_storage.h"
+#include "hal/hal_time.h"
+#include "security/lock.h"
+#include "security/secure_storage.h"
+#include "transport_qemu.h"
+
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "nvs.h"
+#include "sdkconfig.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int s_pass;
+static int s_fail;
+
+/* Large test scratch buffers live in BSS, not on the 8 KB main task stack. */
+static char s_env[512];
+static char s_tx[TRANSPORT_MAX_MSG_SIZE + 1];
+static char s_name_b64[64];
+static char s_token[HOST_TOKEN_LEN];
+static char s_host_id[HOST_ID_LEN];
+static char s_recipient_b64[96];
+static char s_peer_b64[MAX_KEY_LEN];
+static char s_ct[MAX_CIPHER_LEN];
+static char s_tampered[MAX_CIPHER_LEN];
+static char s_pt[MAX_TEXT_LEN];
+static char s_locked_ct[MAX_CIPHER_LEN];
+static char s_locked_env[MAX_LOCKED_ENVELOPE_LEN];
+
+static const char *const TEST_HOST_ID =
+    "11111111-2222-3333-4444-555555555555";
+
+static void qemu_pass(const char *msg)
+{
+    s_pass++;
+    printf("OSM_QEMU_TEST:PASS:%s\n", msg);
+    fflush(stdout);
+}
+
+static void qemu_fail(const char *msg)
+{
+    s_fail++;
+    printf("OSM_QEMU_TEST:FAIL:%s\n", msg);
+    fflush(stdout);
+}
+
+static bool qemu_check(bool cond, const char *msg)
+{
+    if (cond) qemu_pass(msg);
+    else qemu_fail(msg);
+    return cond;
+}
+
+static bool b64url_text(const char *text, char *out, size_t out_len)
+{
+    if (!text || !out || out_len < 2) return false;
+    size_t n = crypto_b64url_encode((const uint8_t *)text, strlen(text),
+                                    out, out_len);
+    if (n == 0 || n >= out_len) return false;
+    out[n] = '\0';
+    return true;
+}
+
+static bool storage_partition_contains(const char *needle)
+{
+    static uint8_t scan[4096];
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    if (!part || !needle || !needle[0]) return false;
+    size_t nlen = strlen(needle);
+    if (nlen > sizeof(scan)) return false;
+    size_t step = sizeof(scan) - nlen + 1;
+    for (size_t off = 0; off < part->size;) {
+        size_t chunk = part->size - off;
+        if (chunk > sizeof(scan)) chunk = sizeof(scan);
+        if (esp_partition_read(part, off, scan, chunk) != ESP_OK)
+            return true; /* fail closed in tests if raw read fails */
+        for (size_t i = 0; i + nlen <= chunk; i++) {
+            if (memcmp(scan + i, needle, nlen) == 0)
+                return true;
+        }
+        if (chunk < sizeof(scan)) break;
+        off += step;
+    }
+    return false;
+}
+
+static void print_result(void)
+{
+    printf("OSM_QEMU_TEST:RESULT:%s pass=%d fail=%d\n",
+           s_fail == 0 ? "PASS" : "FAIL", s_pass, s_fail);
+    fflush(stdout);
+}
+
+static bool phase1(void)
+{
+    printf("OSM_QEMU_TEST:PHASE1_BEGIN\n");
+    fflush(stdout);
+    /* Exercise LVGL timer/rendering with the headless display. */
+    for (int i = 0; i < 4; i++) lv_timer_handler();
+
+    qemu_check(!lock_has_pin(), "fresh boot has no PIN configured");
+    qemu_check(g_app.current_screen == SCR_SETUP,
+               "fresh boot lands on Setup screen");
+    qemu_check(strlen(g_app.device_id) == 16 &&
+               strncmp(g_app.device_id, "OSM-", 4) == 0,
+               "device ID derived from ESP32-S3 identity");
+
+    hal_diag_stats_t diag;
+    memset(&diag, 0, sizeof(diag));
+    hal_diag_get(&diag);
+    qemu_check(diag.psram_total >= 4u * 1024u * 1024u,
+               "ESP-IDF PSRAM allocator available (>=4MB)");
+    qemu_check(diag.storage_total == 2u * 1024u * 1024u,
+               "LittleFS mounted on 2MB flash storage partition");
+    qemu_check(diag.task_count > 0, "task stack diagnostics available");
+
+    uint8_t rnd1[32], rnd2[32];
+    memset(rnd1, 0, sizeof(rnd1));
+    memset(rnd2, 0, sizeof(rnd2));
+    hal_random_bytes(rnd1, sizeof(rnd1));
+    hal_random_bytes(rnd2, sizeof(rnd2));
+    bool nonzero = false;
+    for (size_t i = 0; i < sizeof(rnd1); i++)
+        if (rnd1[i] || rnd2[i]) nonzero = true;
+    qemu_check(nonzero && memcmp(rnd1, rnd2, sizeof(rnd1)) != 0,
+               "hardware RNG returns distinct random bytes");
+
+    crypto_identity_t self, peer;
+    crypto_generate_keypair(&self);
+    crypto_generate_keypair(&peer);
+    qemu_check(self.valid && peer.valid, "X25519 keypairs generated");
+    const char *secret = "QEMU_SECRET_MSG42";
+    memset(s_ct, 0, sizeof(s_ct));
+    bool encrypted = crypto_encrypt(secret, peer.pubkey, self.privkey,
+                                    s_ct, sizeof(s_ct));
+    qemu_check(encrypted && s_ct[0] && strstr(s_ct, secret) == NULL,
+               "crypto_encrypt produces ciphertext");
+    memset(s_pt, 0, sizeof(s_pt));
+    qemu_check(encrypted &&
+               crypto_decrypt(s_ct, self.pubkey, peer.privkey,
+                              s_pt, sizeof(s_pt)) &&
+               strcmp(s_pt, secret) == 0,
+               "crypto_decrypt recovers plaintext");
+    if (s_ct[0]) {
+        snprintf(s_tampered, sizeof(s_tampered), "%s", s_ct);
+        s_tampered[0] = (s_tampered[0] == 'A') ? 'B' : 'A';
+        memset(s_pt, 0, sizeof(s_pt));
+        qemu_check(!crypto_decrypt(s_tampered, self.pubkey, peer.privkey,
+                                   s_pt, sizeof(s_pt)),
+                   "crypto_decrypt rejects tampered ciphertext");
+    }
+
+    g_app.identity = self;
+    qemu_check(app_setup_device_pin("123456"), "PIN vault created");
+    qemu_check(lock_has_pin() && !g_app.locked && secure_storage_vault_ready(),
+               "vault key active after PIN setup");
+    qemu_check(secure_storage_exists(SEC_TIER_VAULT, "data_identity.json"),
+               "identity persisted in encrypted vault tier");
+
+    qemu_check(!contacts_add("   "), "whitespace contact name rejected");
+    qemu_check(!contacts_add("bad\"name"), "unsafe contact name rejected");
+    contact_t *c = contacts_add("QEMU_Peer_Name");
+    qemu_check(c != NULL, "contact created");
+    if (!c) {
+        print_result();
+        return false;
+    }
+    crypto_pubkey_to_b64(peer.pubkey, c->public_key, MAX_KEY_LEN);
+    c->status = CONTACT_ESTABLISHED;
+    contacts_save();
+    qemu_check(g_app.contact_count == 1 && c->public_key[0],
+               "contact with peer key saved");
+
+    message_t *m1 = messages_add(c->id, MSG_SENT, "QEMU_MESSAGE_ONE");
+    qemu_check(m1 != NULL, "sent message stored");
+    if (m1) {
+        qemu_check(m1->ciphertext[0] &&
+                   strstr(m1->ciphertext, "QEMU_MESSAGE_ONE") == NULL,
+                   "message ciphertext contains no plaintext");
+    }
+    uint32_t rev_before = g_app.message_revision;
+    messages_save();
+    qemu_check(g_app.message_revision == rev_before + 1,
+               "message save increments authenticated revision");
+
+    crypto_pubkey_to_b64(peer.pubkey, s_peer_b64, sizeof(s_peer_b64));
+    qemu_check(app_pending_key_add(s_peer_b64), "pending peer key queued");
+    app_pending_keys_save();
+
+    b64url_text("QEMU Browser", s_name_b64, sizeof(s_name_b64));
+    snprintf(s_env, sizeof(s_env), "OSM:PAIR:%s:%s",
+             TEST_HOST_ID, s_name_b64);
+    qemu_transport_test_connect(&g_app.transport, 0);
+    qemu_transport_test_inject(&g_app.transport, 0, s_env);
+    qemu_check(app_pairing_has_prompt(),
+               "pair request opens device approval prompt");
+    app_pairing_approve();
+    qemu_check(g_app.host_count == 1 &&
+               g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
+               "pairing approved and host session authenticated");
+    bool got = qemu_transport_test_pop_tx(&g_app.transport, 0,
+                                          s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:PAIR_OK:", 12) == 0,
+               "PAIR_OK envelope transmitted to host");
+
+    if (g_app.host_count > 0)
+        snprintf(s_token, sizeof(s_token), "%s", g_app.hosts[0].token);
+    else
+        s_token[0] = '\0';
+    qemu_transport_test_disconnect(&g_app.transport, 0);
+    qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_NONE,
+               "disconnect clears client session");
+    qemu_transport_test_connect(&g_app.transport, 0);
+    snprintf(s_env, sizeof(s_env), "OSM:HELLO:%s:%s:%s",
+             TEST_HOST_ID, s_token, s_name_b64);
+    qemu_transport_test_inject(&g_app.transport, 0, s_env);
+    qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
+               "HELLO re-authenticates with persisted token");
+    got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK:", 13) == 0,
+               "HELLO_OK transmitted");
+
+    qemu_transport_test_inject(&g_app.transport, 0, "OSM:DIAG_REQ");
+    got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:DIAG:", 9) == 0 &&
+               strstr(s_tx, "\"psram_total\":") &&
+               strstr(s_tx, "\"storage_total\":2097152") &&
+               strstr(s_tx, "\"locked\":0") &&
+               strstr(s_tx, "\"fw\":\"0.2.0\""),
+               "DIAG JSON reports firmware, PSRAM, storage and lock state");
+
+    qemu_check(app_set_device_name("QEMU Device"), "device rename accepted");
+    got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:DEV_NAME:", 13) == 0,
+               "device rename broadcast to authenticated host");
+
+    const long long epoch1 = 1790000000LL;
+    snprintf(s_env, sizeof(s_env), "OSM:TIME:%lld:-360", epoch1);
+    qemu_transport_test_inject(&g_app.transport, 0, s_env);
+    long long now = (long long)hal_time_now();
+    qemu_check(now >= epoch1 && now <= epoch1 + 5 &&
+               hal_time_tz_offset_minutes() == -360,
+               "TIME envelope sets clock and timezone");
+
+    message_t *m2 = messages_add(c->id, MSG_SENT, "QEMU_OUTBOX_TEXT");
+    qemu_check(m2 != NULL && m2->ciphertext[0], "second message encrypted");
+    if (m2) {
+        app_send_encrypted_msg(c->name, m2->ciphertext);
+        messages_save();
+    }
+    qemu_check(g_app.outbox_count == 1,
+               "outbound envelope queued to active host");
+    got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:MSG:", 8) == 0,
+               "fragmented OSM:MSG reassembled by host harness");
+    if (got) {
+        /* Keep a copy of the ciphertext for re-encryption pre-stage below;
+         * ACK consumes only the outbox entry. */
+        qemu_transport_test_ack(&g_app.transport, 0, s_tx);
+        qemu_check(g_app.outbox_count == 0, "host ACK clears outbox entry");
+    }
+
+    /* Stage a ciphertext for delivery after reboot while the vault is locked. */
+    bool preenc = crypto_encrypt("QEMU_LOCKED_SECRET", g_app.identity.pubkey,
+                                 peer.privkey, s_locked_ct, sizeof(s_locked_ct));
+    qemu_check(preenc, "pre-encrypt message for locked inbox");
+    b64url_text(c->name, s_recipient_b64, sizeof(s_recipient_b64));
+    snprintf(s_locked_env, sizeof(s_locked_env), "OSM:MSG:%s:%s",
+             s_recipient_b64, s_locked_ct);
+    nvs_handle_t h;
+    bool nvs_ok = nvs_open("qemu_test", NVS_READWRITE, &h) == ESP_OK;
+    if (nvs_ok) {
+        qemu_check(nvs_set_str(h, "locked_env", s_locked_env) == ESP_OK &&
+                   nvs_commit(h) == ESP_OK,
+                   "locked-inbox envelope staged in NVS for reboot");
+        nvs_close(h);
+    } else {
+        qemu_fail("could not open NVS staging namespace");
+    }
+
+    contacts_save();
+    messages_save();
+    app_pending_keys_save();
+    app_outbox_save();
+    device_save();
+    hosts_save();
+    qemu_check(!g_app.storage_error, "no storage errors during phase 1");
+
+    if (s_fail != 0) {
+        print_result();
+        return false;
+    }
+    printf("OSM_QEMU_TEST:PHASE1_PASS pass=%d fail=%d\n", s_pass, s_fail);
+    fflush(stdout);
+    hal_storage_deinit();
+    esp_restart();
+    return true;
+}
+
+static bool phase2(void)
+{
+    printf("OSM_QEMU_TEST:PHASE2_BEGIN\n");
+    fflush(stdout);
+    for (int i = 0; i < 4; i++) lv_timer_handler();
+
+    qemu_check(lock_has_pin(), "PIN config persisted across reboot");
+    qemu_check(g_app.locked, "device boots locked");
+    qemu_check(g_app.current_screen == SCR_LOCK, "lock screen active on reboot");
+    qemu_check(!secure_storage_vault_ready(), "vault key absent while locked");
+    qemu_check(g_app.message_count == 0 && g_app.contact_count == 0 &&
+               !g_app.identity.valid,
+               "vault data not loaded into RAM while locked");
+    qemu_check(strcmp(g_app.device_name, "QEMU Device") == 0,
+               "device name persisted in device tier");
+    qemu_check(g_app.host_count == 1 &&
+               strcmp(g_app.hosts[0].host_id, TEST_HOST_ID) == 0,
+               "paired host persisted in device tier");
+
+    long long restored = (long long)hal_time_now();
+    qemu_check(restored >= 1790000000LL && restored <= 1790000500LL,
+               "clock restored from NVS after reboot");
+    qemu_check(hal_time_tz_offset_minutes() == -360,
+               "timezone offset restored from NVS after reboot");
+
+    snprintf(s_host_id, sizeof(s_host_id), "%s", g_app.hosts[0].host_id);
+    snprintf(s_token, sizeof(s_token), "%s", g_app.hosts[0].token);
+    b64url_text("QEMU Browser", s_name_b64, sizeof(s_name_b64));
+    qemu_transport_test_connect(&g_app.transport, 0);
+    snprintf(s_env, sizeof(s_env), "OSM:HELLO:%s:%s:%s",
+             s_host_id, s_token, s_name_b64);
+    qemu_transport_test_inject(&g_app.transport, 0, s_env);
+    qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
+               "paired host re-authenticates while locked");
+    bool got = qemu_transport_test_pop_tx(&g_app.transport, 0,
+                                          s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK:", 13) == 0,
+               "HELLO_OK transmitted while locked");
+
+    qemu_transport_test_connect(&g_app.transport, 1);
+    const char *host2 = "22222222-3333-4444-5555-666666666666";
+    snprintf(s_env, sizeof(s_env), "OSM:PAIR:%s:%s", host2, s_name_b64);
+    qemu_transport_test_inject(&g_app.transport, 1, s_env);
+    got = qemu_transport_test_pop_tx(&g_app.transport, 1, s_tx, sizeof(s_tx));
+    qemu_check(got && strcmp(s_tx, "OSM:PAIR_DENIED:locked") == 0,
+               "new pairing denied while locked");
+    qemu_transport_test_disconnect(&g_app.transport, 1);
+
+    qemu_transport_test_inject(&g_app.transport, 0, "OSM:DIAG_REQ");
+    got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
+    qemu_check(got && strncmp(s_tx, "OSM:DIAG:", 9) == 0 &&
+               strstr(s_tx, "\"locked\":1") && strstr(s_tx, "\"psram_total\":"),
+               "diagnostics available to authenticated host while locked");
+
+    const long long epoch2 = 1790003600LL;
+    snprintf(s_env, sizeof(s_env), "OSM:TIME:%lld:120", epoch2);
+    qemu_transport_test_inject(&g_app.transport, 0, s_env);
+    long long now2 = (long long)hal_time_now();
+    qemu_check(now2 >= epoch2 && now2 <= epoch2 + 5 &&
+               hal_time_tz_offset_minutes() == 120,
+               "clock sync accepted from authenticated host while locked");
+
+    memset(s_locked_env, 0, sizeof(s_locked_env));
+    size_t locked_len = sizeof(s_locked_env);
+    nvs_handle_t h;
+    bool have_env = false;
+    if (nvs_open("qemu_test", NVS_READONLY, &h) == ESP_OK) {
+        have_env = nvs_get_str(h, "locked_env", s_locked_env, &locked_len) == ESP_OK;
+        nvs_close(h);
+    }
+    qemu_check(have_env, "staged locked-envelope ciphertext loaded from NVS");
+    if (have_env) {
+        qemu_transport_test_inject(&g_app.transport, 0, s_locked_env);
+    }
+    qemu_check(g_app.locked_inbox_count == 1,
+               "ciphertext buffered in encrypted locked inbox");
+    qemu_check(g_app.message_count == 0,
+               "vault remains wiped while locked");
+
+    lock_result_t bad = app_unlock_device("000000");
+    qemu_check(bad == LOCK_WRONG_PIN && g_app.locked,
+               "wrong PIN rejected without unlocking");
+    lock_result_t res = app_unlock_device("123456");
+    qemu_check(res == LOCK_OK && !g_app.locked,
+               "correct PIN unlocks device after reboot");
+
+    qemu_check(g_app.identity.valid, "identity restored from encrypted vault");
+    qemu_check(g_app.contact_count == 1 &&
+               strcmp(g_app.contacts[0].name, "QEMU_Peer_Name") == 0 &&
+               g_app.contacts[0].status == CONTACT_ESTABLISHED,
+               "contacts restored from encrypted vault");
+    qemu_check(g_app.pending_key_count == 1,
+               "pending key persisted across reboot");
+    bool found_secret = false, found_msg1 = false, found_msg2 = false;
+    for (uint32_t i = 0; i < g_app.message_count; i++) {
+        const char *t = g_app.messages[i].plaintext;
+        if (strcmp(t, "QEMU_LOCKED_SECRET") == 0) found_secret = true;
+        if (strcmp(t, "QEMU_MESSAGE_ONE") == 0) found_msg1 = true;
+        if (strcmp(t, "QEMU_OUTBOX_TEXT") == 0) found_msg2 = true;
+    }
+    qemu_check(found_secret, "locked inbox decrypted and processed after unlock");
+    qemu_check(found_msg1 && found_msg2, "earlier messages restored after reboot");
+    qemu_check(g_app.locked_inbox_count == 0, "locked inbox cleared after processing");
+    qemu_check(g_app.host_count == 1 &&
+               strcmp(g_app.hosts[0].host_id, s_host_id) == 0,
+               "host pairing intact after unlock");
+
+    qemu_check(!storage_partition_contains("QEMU_LOCKED_SECRET"),
+               "no locked-message plaintext on flash storage");
+    qemu_check(!storage_partition_contains("QEMU_MESSAGE_ONE"),
+               "no message plaintext on flash storage");
+    qemu_check(!storage_partition_contains("QEMU_Peer_Name"),
+               "no contact name plaintext on flash storage");
+    qemu_check(!storage_partition_contains("QEMU Device"),
+               "no device name plaintext on flash storage");
+    qemu_check(!g_app.storage_error, "no storage errors during phase 2");
+
+    if (s_fail == 0)
+        printf("OSM_QEMU_TEST:PHASE2_PASS pass=%d fail=%d\n", s_pass, s_fail);
+    fflush(stdout);
+    return s_fail == 0;
+}
+
+void qemu_test_run(lv_display_t *disp, lv_group_t *group)
+{
+    (void)disp;
+    (void)group;
+    s_pass = 0;
+    s_fail = 0;
+    if (!lock_has_pin()) {
+        phase1(); /* restarts on success; prints RESULT on failure */
+        return;
+    }
+    phase2();
+    print_result();
+}

@@ -167,6 +167,11 @@ Key exchange flow:
 
 ## Building & Running
 
+Recommended: `./dev run` (builds incrementally and launches in
+`/tmp/osm-dev-$UID/run`; add `--zoom`, `--port`, `--name`, `--data-dir`,
+`--reset`), `./dev up` for a two-device + web session, and `./dev debug` for
+GDB. Direct simulator invocation works too:
+
 ```bash
 cd osm
 mkdir -p build && cd build
@@ -174,17 +179,25 @@ cmake ..
 make -j$(nproc)
 
 ./secure_communicator                              # port 19200, 320x480
+./secure_communicator --help                       # all CLI options
+./secure_communicator --version
+./secure_communicator --data-dir /tmp/osm-device   # state directory
 ./secure_communicator --zoom 2                     # 640x960
 ./secure_communicator --port 19201 --name Bob
 ```
 
 Use mouse as finger; click text fields for on-screen keyboard. For the web
-Companion app, see [`../companion-app/README.md`](../companion-app/README.md)
-(`../companion-app/run_local.py` or `../tests/launch_test_session.sh`).
+Companion app, use `./dev up` / `./dev run` (or the direct equivalents
+`../companion-app/run_local.py` and `../tests/launch_test_session.sh`, which is
+now a compatibility wrapper for `./dev up -d` / `./dev down`). Full developer
+tooling, JTAG and QEMU instructions are in
+[`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md).
 
 ### Built-in self-test
 
 ```bash
+./dev test builtin                 # 95 checks + smoke + screenshots, isolated
+# or directly:
 cd osm/build
 rm -f osm_data.img
 SDL_VIDEODRIVER=dummy ./secure_communicator --test
@@ -195,10 +208,12 @@ exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests
 - `tests/ui_touch_test.py` — 16 touch-driven UI suites (screenshots in
-  `tests/screenshots/`)
+  `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR` overrides)
+- `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
 - `companion-app/tests/protocol.test.mjs` — web protocol unit tests (`node --test`)
 - `companion-app/tests/ui_test.py` — browser UI E2E against simulators
 - `tests/ble_integration_test.py` — BLE GATT client tests
+- `./dev test asan` / `./dev test qemu` — sanitizer and ESP32-S3 QEMU firmware suites
 
 ### Smoke test
 

@@ -276,17 +276,100 @@ outbox routing. NimBLE specifics:
 - Advertising includes 128-bit service UUID + up to 8-char name; full name in
   scan response; INFO read returns current device name.
 
+## Developer Tooling (`./dev`)
+
+One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
+
+```bash
+./dev doctor                 # deps, SDL2, Node/uv, ESP-IDF, OpenOCD/GDB/QEMU, udev/board
+./dev setup submodules       # git submodule update --init --recursive
+./dev setup udev             # one-time sudo install of tools/udev/99-osm-esp32s3.rules
+./dev build [sim|debug|asan|ble|firmware|all] [--clean]
+./dev run [--variant ...] [--port 19200] [--name Alice] [--data-dir DIR] [--reset] [--headless]
+./dev up [--count N] [--reset] [--detach] [--headless] [--no-open] [--no-web] [--web-port P] [--port-base P]
+./dev status | logs [service] [-f] [-n N] | down
+./dev debug [--break SYMBOL] [--port P] [--name NAME] [--reset] [--headless]
+./dev test [quick|ui|standard|all|tooling|node|bridge|builtin|touch|e2e|webui|asan|qemu|ble] [--list] [--keep-going] [--no-build]
+./dev firmware doctor|build|flash|flash-monitor|monitor|erase|size|menuconfig|openocd|gdb|qemu|qemu-test
+./dev clean [--sim|--firmware|--state|--all]
+```
+
+- Runtime state is isolated under `/tmp/osm-dev-$UID/` (`OSM_DEV_STATE_DIR`
+  overrides): `session.json`, `devices/<slug>/` persistent simulator data,
+  `logs/`, and `test-runs/latest/` logs/screenshots. `./dev up` runs foreground
+  with live prefixed logs and Ctrl+C cleanup; `-d` detaches. Auto-selects free
+  ports in 19200–19209 and 8787+; simulator state persists until `--reset`.
+- Simulator build variants: `sim` -> `osm/build/` (RelWithDebInfo),
+  `debug` -> `osm/build-debug/`, `asan` -> `osm/build-asan/`
+  (`-DOSM_ENABLE_SANITIZERS=ON`, ASan+UBSan), `ble` -> `osm/build-ble/`.
+  `./dev build` injects `PKG_CONFIG_PATH=$HOME/opt/sdl2/lib/pkgconfig` if
+  present. CMake defaults `CMAKE_BUILD_TYPE` to RelWithDebInfo; simulator CLI
+  supports `--help`, `--version`, `--data-dir DIR` (creates + chdirs).
+- `./dev test` runs suites sequentially, streams logs into artifacts, parses
+  built-in summaries, and redirects touch/web screenshots via
+  `OSM_SCREENSHOT_DIR` so tracked `tests/screenshots/` is not dirtied. Groups:
+  `quick` = tooling,node,bridge,builtin; `ui` = builtin,touch,webui;
+  `standard` (default) = tooling,node,bridge,builtin,touch,e2e,webui;
+  `all` = standard,asan,qemu,ble. `OSM_SIM_BINARY` points Python test helpers
+  at `osm/build-asan/secure_communicator` for the sanitizer suite (built-in,
+  touch, 4 critical E2E tests). `tests/dev_tool_test.py` covers CLI/help,
+  simulator CLI/data-dir, udev rule syntax, firmware helper defaults and a live
+  two-simulator + web bridge session start/status/logs/stop.
+- Firmware commands auto-detect `~/opt/esp-idf-v5.5.5` and
+  `~/opt/esp-idf-tools` and source `export.sh` internally (manual shells must
+  set `IDF_TOOLS_PATH=$HOME/opt/esp-idf-tools` before sourcing). Dev build
+  uses `firmware/build/` + `firmware/sdkconfig`; production build uses
+  `firmware/build-prod/` + `firmware/sdkconfig.prod` + generated
+  `firmware/sdkconfig.prod.signing` holding `CONFIG_SECURE_BOOT_SIGNING_KEY`
+  (pass `--prod --signing-key PATH` or `OSM_PRODUCTION_SIGNING_KEY`).
+- Hardware dev/JTAG: ES3C35P USB-C is native USB-Serial/JTAG (`303a:1001`,
+  console config `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`). `./dev firmware flash`
+  auto-detects `/dev/ttyACM*` (sysfs VID/PID), checks rw access, builds dev
+  incrementally, flashes and reminds about the post-first-flash physical
+  replug. `./dev firmware openocd` runs OpenOCD with
+  `board/esp32s3-builtin.cfg` (`OPENOCD_SCRIPTS` from export.sh);
+  `./dev firmware gdb` starts OpenOCD if :3333 is closed, runs
+  `monitor reset halt`, sets `thbreak app_main`, continues, and stops its own
+  OpenOCD on exit (`--tui/--no-reset/--no-break/--elf/--no-build`). `--check`
+  validates tools/rules/board. udev rule grants `plugdev` + `uaccess` to
+  `303a:1001/1002` on `usb|tty`.
+- QEMU firmware simulator: `CONFIG_OSM_QEMU_TEST` +
+  `firmware/sdkconfig.qemu.defaults` build `firmware/build-qemu/` with UART0
+  console, `CONFIG_FREERTOS_UNICORE=y`, `CONFIG_ESPTOOLPY_FLASHMODE_DIO=y`
+  (QEMU SPI-flash reads fail under QIO; QEMU only emulates CPU0 reliably),
+  headless LVGL display in `main.c`, SDMMC stubbed in `hal_sd_esp.c`,
+  `transport_qemu.c` in-memory loopback harness, and `qemu_test.c`.
+  `./dev firmware qemu-test` builds then runs `idf.py qemu --qemu-extra-args
+  "-m 8M"` (matches 8 MB PSRAM; idf's default 32 MB exhausts flash MMU
+  mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
+  `PHASE1_PASS`, `PHASE2_PASS` and `RESULT:PASS`. Phase 1 (39 checks) covers
+  fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault, contacts/messages/
+  revision/pending key, pairing approval, HELLO reauth, DIAG JSON, rename,
+  `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox, NVS staging;
+  phase 2 (31 checks after `esp_restart`) covers boot locked, vault not loaded,
+  device-tier name/host, NVS clock/tz restore, locked HELLO/DIAG/TIME, locked
+  pairing denial, locked-inbox buffered then processed after unlock, wrong PIN,
+  restored vault data/host, and raw storage-partition scans for plaintext
+  sentinels. Large buffers in `qemu_test.c` are static because the main task
+  stack is 8 KB. `qemu` profile is supplemental; it does not emulate ST77922/
+  ST7123, SD, BLE or fuses. `idf_tools.py install qemu-xtensa` installs QEMU.
+
 ## Building & Running
 
 ### OSM — Desktop simulator (TCP default)
 
 Needs SDL2 (`libsdl2-dev`, or local prefix `PKG_CONFIG_PATH=$HOME/opt/sdl2/lib/pkgconfig`,
-runtime `LD_LIBRARY_PATH=$HOME/opt/sdl2/lib`).
+runtime `LD_LIBRARY_PATH=$HOME/opt/sdl2/lib`). Prefer `./dev`; direct:
 
 ```bash
+./dev run                                   # incremental build + persistent data dir
+./dev up                                    # Alice + Bob + web companion
 cd osm && mkdir -p build && cd build
 cmake .. && make -j$(nproc)
 ./secure_communicator                       # 320x480, port 19200
+./secure_communicator --help                # options/env
+./secure_communicator --version
+./secure_communicator --data-dir DIR        # state directory
 ./secure_communicator --zoom 2              # 640x960
 ./secure_communicator --name Bob --port 19201
 ./secure_communicator --test                # 95 built-in checks + 33 screenshots
@@ -303,9 +386,10 @@ GitHub Actions). `run_local.py` serves static files + sim bridge on
 `127.0.0.1:8787`:
 
 ```bash
-./companion-app/run_local.py                # browse http://127.0.0.1:8787/
-./tests/launch_test_session.sh              # Alice/Bob sims + bridge
-./tests/launch_test_session.sh stop
+./dev up                                    # simulators + bridge + browser (Ctrl+C stops)
+./dev up -d / ./dev down                    # background session
+./companion-app/run_local.py                # direct: browse http://127.0.0.1:8787/
+# tests/launch_test_session.sh is a compatibility wrapper for ./dev up -d / ./dev down
 ```
 
 ### OSM — ESP32-S3 firmware
@@ -314,21 +398,47 @@ Requires ESP-IDF v5.5.5 (`~/opt/esp-idf-v5.5.5`) and managed components pinned
 in `firmware/components/osm_board/idf_component.yml` (LVGL 9.4.0,
 esp_lvgl_port 2.9.0, esp_lcd_st77922 2.0.2, esp_lcd_touch_st7123 1.0.2,
 led_strip 3.0.3). `firmware/main/CMakeLists.txt` compiles shared `osm/src`
-with `OSM_MCU_BUILD`. Delete `firmware/sdkconfig` when changing
-`sdkconfig.defaults` (e.g. FreeRTOS trace facility).
+with `OSM_MCU_BUILD`. Delete `firmware/sdkconfig` (or pass
+`./dev firmware build --fresh-config`) when changing `sdkconfig.defaults`
+(e.g. FreeRTOS trace facility).
 
 ```bash
+./dev firmware doctor
+./dev setup udev                            # one-time Linux USB permissions
+./dev firmware build                        # firmware/build/
+./dev firmware flash --monitor              # auto-port, incremental build, flash+monitor
+./dev firmware gdb                          # OpenOCD + GDB via built-in USB-JTAG
+./dev firmware qemu-test                    # ESP32-S3 QEMU boot/storage/lock/protocol tests
+# direct alternative (must set IDF_TOOLS_PATH first):
+export IDF_TOOLS_PATH=$HOME/opt/esp-idf-tools
 . ~/opt/esp-idf-v5.5.5/export.sh
-cd firmware
-idf.py set-target esp32s3
-idf.py build
+cd firmware && idf.py set-target esp32s3 && idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 **After the first flash over other firmware, physically unplug/replug USB-C.**
 LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
+**JTAG caveat:** USB-C is the native USB-Serial/JTAG controller (`303a:1001`);
+OpenOCD uses `board/esp32s3-builtin.cfg` no external probe. Dev builds allow
+JTAG; production fuses disable it. Wiring `plugdev` + udev rule is required for
+non-root access; diagnose with `./dev firmware doctor` / `openocd --check`.
+Docs: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Running Tests
+
+Preferred unified runner (isolated artifacts, no repo churn):
+
+```bash
+./dev test                  # standard: tooling,node,bridge,builtin,touch,e2e,webui
+./dev test quick            # tooling,node,bridge,builtin
+./dev test asan             # sanitizer build + builtin/touch/critical E2E subset
+./dev test qemu             # ESP-IDF firmware in ESP32-S3 QEMU
+./dev test all              # standard + asan + qemu + ble
+```
+
+Test env overrides: `OSM_SIM_BINARY` selects simulator binary for
+`osm_touch_helpers.py`/`e2e_test.py`, `OSM_SCREENSHOT_DIR` redirects touch/web
+screenshots. Artifacts/logs under `/tmp/osm-dev-$UID/test-runs/latest/`.
 
 ### Built-in simulator tests + smoke
 
@@ -399,6 +509,17 @@ Saves `tests/screenshots/web_*.png`. Requires `/usr/bin/google-chrome` or
 Playwright Chromium; `uv` provides Playwright/PyNaCl/Pillow. Covers locked
 device pairing denial message as well as the pairing/queue/diag flow.
 
+### Tooling tests (`tests/dev_tool_test.py`)
+
+```bash
+./dev test tooling       # 5 tests: CLI/session lifecycle/udev/firmware helpers
+```
+
+Starts a real isolated two-simulator + web bridge session via
+`./dev up -d --headless --no-open --no-build`, checks HTTP `/api/devices`,
+`status`, `logs`, `down`, plus simulator `--help/--version/--data-dir`, udev
+rule syntax and firmware helper defaults (skips IDF checks if IDF absent).
+
 ### BLE integration tests
 
 Requires BLE adapter + OSM BlueZ/firmware; skips gracefully otherwise.
@@ -410,8 +531,10 @@ uv run pytest tests/ble_integration_test.py -v -s
 ### Clearing persistent data
 
 ```bash
-rm -rf osm_data.img device_root.bin sdcard screenshots   # simulator working dir
-rm -rf /tmp/osm_*/osm_data.img /tmp/osm_*/device_root.bin /tmp/osm_*/sdcard
+./dev down && ./dev clean --state      # session, device data, test artifacts
+./dev clean                            # sim build dirs + state
+./dev clean --firmware                 # firmware builds + sdkconfig variants
+rm -rf osm_data.img device_root.bin sdcard screenshots   # direct simulator cwd
 ```
 
 Protocol E2E tests set `OSM_AUTO_UNLOCK_PIN=123456` (and `OSM_SD_DISABLE=1`
@@ -612,17 +735,24 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - `firmware/main/CMakeLists.txt` REQUIRES `osm_board lvgl bt nvs_flash
   esp_partition esp_timer esp_system heap esp_app_format bootloader_support
   sdmmc fatfs esp_driver_sdmmc`, PRIV_REQUIRES `esp_hw_support esp_common
-  app_update efuse`; includes shared `data/device.c`, `data/locked_inbox.c`,
-  `security/lock.c`, `security/secure_storage.c`, `hal_time_util.c`,
-  `version.c`, screens `scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, firmware
-  `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`, `hal_diag_esp.c`.
-  `Kconfig.projbuild` defines `OSM_REQUIRE_EFUSE_ROOT`;
+  app_update efuse spi_flash`; includes shared `data/device.c`,
+  `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
+  `hal_time_util.c`, `version.c`, screens `scr_hosts.c`, `scr_lock.c`,
+  `scr_diag.c`, firmware `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`,
+  `hal_diag_esp.c`. `Kconfig.projbuild` defines `OSM_REQUIRE_EFUSE_ROOT` and
+  `OSM_QEMU_TEST`. When `CONFIG_OSM_QEMU_TEST` is set, CMake swaps
+  `transport_ble_nimble.c` for `transport_qemu.c` and adds `qemu_test.c`;
+  `main.c` uses a headless LVGL display and `hal_sd_esp.c` stubs SDMMC.
   `sdkconfig.production.defaults` layers production security flags,
   `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
   `partitions_production.csv` (Secure Boot v2 + flash encryption bootloader is
-  0x9f40 unsigned / 0xb000 signed, exceeding dev offset 0x8000). Desktop
-  `hal_secret_posix.c`/`hal_sd_posix.c` are excluded by ESP-IDF component
-  discovery.
+  0x9f40 unsigned / 0xb000 signed, exceeding dev offset 0x8000);
+  `sdkconfig.qemu.defaults` layers `OSM_QEMU_TEST`, UART0 console, unicore
+  FreeRTOS and DIO flash for QEMU. Desktop `hal_secret_posix.c`/
+  `hal_sd_posix.c` are excluded by ESP-IDF component discovery. QEMU tests are
+  built/run by `./dev firmware qemu-test` (see Developer Tooling); QEMU build
+  is not included in the memory numbers below (which are for the ES3C35P dev
+  image).
 - `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` needed for task diagnostics;
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`; NimBLE host stack 6144; LVGL fonts
   10/12/14/16/20/24/40.

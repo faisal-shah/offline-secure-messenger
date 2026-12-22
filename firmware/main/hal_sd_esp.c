@@ -4,6 +4,32 @@
 #include "hal/hal_log.h"
 #include "osm_board_pins.h"
 
+#include "sdkconfig.h"
+
+#if CONFIG_OSM_QEMU_TEST
+
+/* ESP32-S3 QEMU does not emulate the SDMMC slot/card. */
+bool hal_sd_mount(void)
+{
+    static bool logged;
+    if (!logged) {
+        hal_log("SD", "QEMU: microSD slot not emulated (disabled)");
+        logged = true;
+    }
+    return false;
+}
+void hal_sd_unmount(void) {}
+bool hal_sd_is_mounted(void) { return false; }
+const char *hal_sd_root(void) { return "/sdcard"; }
+bool hal_sd_get_usage(uint64_t *total_bytes, uint64_t *free_bytes)
+{
+    (void)total_bytes;
+    (void)free_bytes;
+    return false;
+}
+
+#else
+
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
 #include "esp_vfs_fat.h"
@@ -75,3 +101,5 @@ bool hal_sd_get_usage(uint64_t *total_bytes, uint64_t *free_bytes)
     if (free_bytes) *free_bytes = free_b;
     return true;
 }
+
+#endif /* CONFIG_OSM_QEMU_TEST */

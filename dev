@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Canonical developer entry point for Offline Secure Messenger.
+
+Run `./dev --help` or read docs/DEVELOPMENT.md.
+"""
+import sys
+from pathlib import Path
+
+TOOLS_DIR = Path(__file__).resolve().parent / "tools"
+sys.path.insert(0, str(TOOLS_DIR))
+
+from osm_dev.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

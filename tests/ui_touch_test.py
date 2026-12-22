@@ -666,14 +666,15 @@ def test_conversation_paging_scroll_and_contacts_scroll():
         assert o.find("msg 25", name_only=False) is not None
         o.screenshot("scr_01_conversation_paged")
 
-        # Scroll up through the thread until the Load earlier button is visible
+        # Scroll up through the thread until the Load earlier button is clear
+        # of the fixed header (status 32 + header 48) and tappable.
         for _ in range(12):
             r = o.find("load_earlier_btn", name_only=True)
-            if r and 72 <= r["cy"] <= 424:
+            if r and 88 <= r["cy"] <= 424:
                 break
             o.swipe(160, 120, 160, 400, steps=10)
         r = o.find("load_earlier_btn", name_only=True)
-        assert r and 72 <= r["cy"] <= 424, r
+        assert r and 88 <= r["cy"] <= 424, r
         o.tap_obj("load_earlier_btn")
         r01 = o.find("msg 01", name_only=False)
         assert r01 is not None

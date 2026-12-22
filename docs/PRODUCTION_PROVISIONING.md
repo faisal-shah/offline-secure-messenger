@@ -145,7 +145,8 @@ Rules:
 
 ## 4. Factory Provisioning Procedure
 
-Commands use ESP-IDF v5.5.5 (`. ~/opt/esp-idf-v5.5.5/export.sh`) and the
+Commands use ESP-IDF v5.5.5 (`export IDF_TOOLS_PATH=$HOME/opt/esp-idf-tools;
+. ~/opt/esp-idf-v5.5.5/export.sh`; `./dev` performs this automatically) and the
 ESP32-S3 USB-Serial/JTAG port (adjust `/dev/ttyACM0`).
 
 ### Step 1 — Offline signing key (once per product line)
