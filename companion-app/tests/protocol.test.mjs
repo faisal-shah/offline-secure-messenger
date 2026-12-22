@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import {
   Reassembler, b64urlDecode, b64urlEncode, buildAckFragment, buildHelloEnvelope,
   buildPairEnvelope, buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex,
-  formatBytes, formatUptime, fragmentMessage, normalizeOutboundPaste,
-  parseEnvelope, sha512Short, utf8Encode,
+  formatBytes, formatUptime, fragmentMessage, isValidHostName,
+  normalizeOutboundPaste, parseEnvelope, sha512Short, utf8Encode,
 } from "../protocol.js";
+import { OsmConnection } from "../transports.js";
 
 test("base64url round-trip for unicode names", () => {
   for (const s of ["Laptop", "Work Chrome", "Büro", "Phone 2"]) {
@@ -64,6 +65,8 @@ test("outbound paste normalization", () => {
   assert.deepEqual(normalizeOutboundPaste("abc=="), { ok: true, envelope: "OSM:MSG:abc==" });
   assert.equal(normalizeOutboundPaste("   ").ok, false);
   assert.equal(normalizeOutboundPaste("has spaces").ok, false);
+  assert.equal(normalizeOutboundPaste("OSM:MSG:abc def").ok, false);
+  assert.equal(normalizeOutboundPaste("OSM:MSG:abc\ndef").ok, false);
   assert.equal(normalizeOutboundPaste("OSM:TIME:1:2").ok, false);
 });
 
@@ -95,4 +98,167 @@ test("formatters", () => {
   assert.equal(formatBytes(2048), "2.0 KB");
   assert.equal(formatBytes(2 * 1024 * 1024), "2.00 MB");
   assert.equal(formatUptime(90061), "1d 01:01:01");
+});
+
+
+test("host name validation matches device byte limits", () => {
+  assert.equal(isValidHostName("Living Room"), true);
+  assert.equal(isValidHostName("A".repeat(63)), true);
+  assert.equal(isValidHostName("A".repeat(64)), false);
+  assert.equal(isValidHostName("é".repeat(31)), true);  // 62 UTF-8 bytes
+  assert.equal(isValidHostName("é".repeat(32)), false); // 64 UTF-8 bytes
+  assert.equal(isValidHostName(""), false);
+  assert.equal(isValidHostName("bad\"name"), false);
+  assert.equal(isValidHostName("bad\\name"), false);
+  assert.equal(isValidHostName("bad\u007f"), false);
+  assert.equal(isValidHostName("bad\nname"), false);
+});
+
+test("malformed metadata envelopes do not throw", () => {
+  for (const raw of [
+    null, undefined, 42, "",
+    "OSM:PAIR_OK:dev:!!!bad:tok:host",
+    "OSM:PAIR_OK:dev:%%%%:tok:host",
+    "OSM:HELLO_OK:dev:!!!bad",
+    "OSM:DEV_NAME:%%%",
+    "OSM:PAIR_DENIED:locked",
+    "OSM:PAIR_FULL:extra",
+  ]) {
+    const parsed = parseEnvelope(raw);
+    assert.ok(parsed && typeof parsed.type === "string");
+  }
+  assert.deepEqual(parseEnvelope("OSM:PAIR_DENIED:locked"),
+    { type: "pair_denied", reason: "locked" });
+  assert.deepEqual(parseEnvelope("OSM:PAIR_FULL:extra"), { type: "pair_full" });
+});
+
+test("outbound paste validates empty payloads and UTF-8 byte lengths", () => {
+  assert.equal(normalizeOutboundPaste("OSM:MSG:").ok, false);
+  assert.equal(normalizeOutboundPaste("OSM:KEY:").ok, false);
+  assert.equal(normalizeOutboundPaste("OSM:MSG:" + "A".repeat(4088)).ok, true);
+  assert.equal(normalizeOutboundPaste("OSM:MSG:" + "A".repeat(4089)).ok, false);
+  // Multi-byte characters count as UTF-8 bytes, not UTF-16 code units.
+  assert.equal(normalizeOutboundPaste("é".repeat(2045)).ok, false);
+});
+
+test("reassembler enforces declared total length and malformed START", () => {
+  const r = new Reassembler();
+  const start = (total, payload) => {
+    const b = new Uint8Array(5 + payload.length);
+    b[0] = 0x01;
+    b[3] = total & 0xff;
+    b[4] = (total >> 8) & 0xff;
+    b.set(payload, 5);
+    return b;
+  };
+  const cont = (seq, flags, payload) => {
+    const b = new Uint8Array(3 + payload.length);
+    b[0] = flags;
+    b[1] = seq & 0xff;
+    b[2] = (seq >> 8) & 0xff;
+    b.set(payload, 3);
+    return b;
+  };
+  // Truncated declared message is rejected, not delivered.
+  assert.equal(r.push(start(5, utf8Encode("ab"))), null);
+  assert.equal(r.push(cont(1, 0x02, utf8Encode("c"))), null);
+  // Malformed START without length must not leave reassembly active.
+  assert.equal(r.push(new Uint8Array([0x01, 0, 0])), null);
+  assert.equal(r.push(cont(0, 0x02, utf8Encode("x"))), null);
+  // Valid message still works after malformed/truncated attempts.
+  assert.equal(r.push(start(3, utf8Encode("ab"))), null);
+  const msg = r.push(cont(1, 0x02, utf8Encode("c")));
+  assert.equal(msg.kind, "message");
+  assert.equal(utf8Encode("abc").length, msg.data.length);
+  assert.equal(Array.from(msg.data).join(","), Array.from(utf8Encode("abc")).join(","));
+  // START+END with total 0 is accepted as empty message.
+  assert.equal(r.push(new Uint8Array([0x03, 0, 0, 0, 0])).kind, "message");
+  // Payload exceeding declared total is rejected.
+  assert.equal(r.push(start(1, utf8Encode("too long"))), null);
+});
+
+test("OsmConnection recovers its write queue after a failed write", async () => {
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    writes: [],
+    failNext: true,
+    async writeFragment(frag) {
+      if (this.failNext) { this.failNext = false; throw new Error("simulated"); }
+      this.writes.push(Array.from(frag));
+    },
+    disconnect() {},
+  };
+  const conn = new OsmConnection(link, { onEnvelope() {} });
+  await assert.rejects(() => conn.sendEnvelope("OSM:DIAG_REQ"), /simulated/);
+  await conn.sendEnvelope("OSM:DIAG_REQ");
+  assert.equal(link.writes.length, 1);
+  conn.close();
+  await assert.rejects(() => conn.sendEnvelope("OSM:DIAG_REQ"), /closed/);
+});
+
+
+test("OsmConnection serializes concurrent multi-fragment sends", async () => {
+  const writes = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) {
+      await new Promise((r) => setTimeout(r, 2));
+      writes.push(Array.from(frag));
+    },
+    disconnect() {},
+  };
+  const conn = new OsmConnection(link, { onEnvelope() {} });
+  const msgA = "A".repeat(300);
+  const msgB = "B".repeat(300);
+  await Promise.all([conn.sendEnvelope(msgA), conn.sendEnvelope(msgB)]);
+  assert.equal(writes.length, 4);
+  const groups = [];
+  let current = null;
+  for (const frag of writes) {
+    if (frag[0] & 0x01) {
+      current = { total: frag[3] | (frag[4] << 8), seqs: [], bytes: [] };
+      groups.push(current);
+      current.seqs.push(frag[1] | (frag[2] << 8));
+      current.bytes.push(...frag.slice(5));
+    } else {
+      assert.ok(current, "continuation without START");
+      current.seqs.push(frag[1] | (frag[2] << 8));
+      current.bytes.push(...frag.slice(3));
+    }
+  }
+  assert.equal(groups.length, 2);
+  for (const g of groups) {
+    assert.equal(g.total, 300);
+    assert.deepEqual(g.seqs, [0, 1]);
+    assert.equal(g.bytes.length, 300);
+    assert.ok(g.bytes.every((b) => b === g.bytes[0]), "fragments from two sends interleaved");
+  }
+  assert.ok(groups[0].bytes[0] !== groups[1].bytes[0]);
+  conn.close();
+});
+
+
+test("OsmConnection tears down the link and refuses sends after disconnect", async () => {
+  let disconnects = 0;
+  let disconnectCallbacks = 0;
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment() { throw new Error("should not be called"); },
+    disconnect() { disconnects++; },
+  };
+  const conn = new OsmConnection(link, {
+    onEnvelope() {},
+    onDisconnect() { disconnectCallbacks++; },
+  });
+  link.onDisconnect();
+  assert.equal(disconnects, 1);
+  assert.equal(disconnectCallbacks, 1);
+  await assert.rejects(() => conn.sendEnvelope("OSM:DIAG_REQ"), /closed/);
+  link.onDisconnect();
+  assert.equal(disconnectCallbacks, 1);
+  conn.close();
+  assert.equal(disconnects, 1);
 });

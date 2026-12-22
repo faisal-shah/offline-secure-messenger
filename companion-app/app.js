@@ -2,7 +2,8 @@
 import {
   DIAG_REQUEST, b64urlEncode, buildHelloEnvelope, buildPairEnvelope,
   buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex, formatBytes,
-  formatUptime, normalizeOutboundPaste, parseEnvelope, sha512Short, utf8Encode,
+  formatUptime, isValidHostName, normalizeOutboundPaste, parseEnvelope,
+  sha512Short, utf8Encode,
 } from "./protocol.js";
 import {
   LocalBridgeLink, OsmConnection, WebBluetoothLink,
@@ -90,25 +91,57 @@ function createDeviceRecord(id) {
 
 function normalizeState(raw) {
   const host = raw.host && typeof raw.host === "object" ? raw.host : {};
+  const storedHostId = typeof host.id === "string" ? host.id : "";
+  const storedHostName = typeof host.name === "string" ? host.name.trim() : "";
   const out = {
     version: 1,
     host: {
-      id: typeof host.id === "string" && host.id ? host.id : randomId(),
-      name: typeof host.name === "string" && host.name ? host.name : "Web App",
+      id: /^[A-Za-z0-9_-]{8,39}$/.test(storedHostId) ? storedHostId : randomId(),
+      name: isValidHostName(storedHostName) ? storedHostName : "Web App",
     },
     devices: [],
-    selectedDeviceId: raw.selectedDeviceId || null,
+    selectedDeviceId: typeof raw.selectedDeviceId === "string" ? raw.selectedDeviceId : null,
   };
   for (const d of Array.isArray(raw.devices) ? raw.devices : []) {
-    if (!d || typeof d.id !== "string") continue;
+    if (!d || typeof d.id !== "string" || !/^OSM-[0-9A-Fa-f]{12}$/.test(d.id)) continue;
     const rec = { ...createDeviceRecord(d.id), ...d };
-    rec.fromDevice = Array.isArray(d.fromDevice) ? d.fromDevice : [];
-    rec.toDevice = Array.isArray(d.toDevice) ? d.toDevice : [];
-    rec.paired = d.paired !== false;
+    rec.id = d.id;
+    rec.name = typeof d.name === "string" && d.name ? d.name : d.id;
     rec.token = typeof d.token === "string" ? d.token : "";
     rec.btId = typeof d.btId === "string" ? d.btId : "";
-    rec.bridgePort = typeof d.bridgePort === "number" ? d.bridgePort : null;
+    rec.bridgePort = Number.isInteger(d.bridgePort) &&
+      d.bridgePort >= 19200 && d.bridgePort <= 19209 ? d.bridgePort : null;
+    rec.paired = d.paired !== false && /^[0-9a-f]{32}$/.test(rec.token);
+    rec.fw = typeof d.fw === "string" ? d.fw : "";
+    rec.build = typeof d.build === "string" ? d.build : "";
+    rec.lastSeen = typeof d.lastSeen === "number" ? d.lastSeen : null;
+    rec.diag = d.diag && typeof d.diag === "object" && !Array.isArray(d.diag) ? d.diag : null;
+    rec.diagUpdated = typeof d.diagUpdated === "number" ? d.diagUpdated : null;
+    rec.fromDevice = Array.isArray(d.fromDevice)
+      ? d.fromDevice.filter((item) => item && typeof item === "object" &&
+          typeof item.id === "string" && typeof item.copyText === "string")
+          .map((item) => ({
+            ...item,
+            kind: item.kind === "key" ? "key" : "msg",
+            recipient: typeof item.recipient === "string" ? item.recipient : "",
+            msgId: typeof item.msgId === "string" ? item.msgId : "",
+            preview: typeof item.preview === "string" ? item.preview : "",
+            ts: typeof item.ts === "number" ? item.ts : Date.now(),
+          }))
+      : [];
+    rec.toDevice = Array.isArray(d.toDevice)
+      ? d.toDevice.filter((item) => item && typeof item === "object" &&
+          typeof item.id === "string" && typeof item.envelope === "string")
+          .map((item) => ({
+            ...item,
+            msgId: typeof item.msgId === "string" ? item.msgId : "",
+            ts: typeof item.ts === "number" ? item.ts : Date.now(),
+          }))
+      : [];
     out.devices.push(rec);
+  }
+  if (!out.selectedDeviceId || !out.devices.some((d) => d.id === out.selectedDeviceId)) {
+    out.selectedDeviceId = out.devices[0]?.id || null;
   }
   return out;
 }
@@ -666,7 +699,7 @@ function disconnectDevice(dev) {
     const conn = r.conn;
     try { conn.close(); } catch {}
     handleConnectionClosed(dev.id, conn);
-  } else {
+  } else if (r) {
     r.status = "disconnected";
     renderAll();
   }
@@ -899,7 +932,7 @@ function openHostSettings() {
       input.autocomplete = "off";
       const hint = document.createElement("span");
       hint.className = "field-hint";
-      hint.textContent = "Up to 63 characters. Synced to connected devices when saved.";
+      hint.textContent = "Up to 63 UTF-8 bytes. Synced to connected devices when saved.";
       field.append(label, input, hint);
       body.appendChild(field);
 
@@ -922,8 +955,8 @@ function openHostSettings() {
         kind: "primary",
         onClick: () => {
           const name = input.value.trim();
-          if (!name || name.length > MAX_NAME_LEN || /["\\\u0000-\u001f]/.test(name)) {
-            error.textContent = "Enter 1-63 characters without quotes or backslashes.";
+          if (!isValidHostName(name)) {
+            error.textContent = "Enter 1-63 UTF-8 bytes without control characters, quotes or backslashes.";
             input.focus();
             return;
           }
@@ -1479,6 +1512,14 @@ el.diagRefreshBtn.addEventListener("click", () => {
   if (dev) requestDiagnostics(dev.id, false);
 });
 el.queueList.addEventListener("click", () => { /* handled per-button */ });
+
+function closeAllConnectionsOnUnload() {
+  for (const r of runtime.values()) {
+    try { r.conn?.close(true); } catch { /* ignore */ }
+  }
+}
+window.addEventListener("pagehide", closeAllConnectionsOnUnload);
+window.addEventListener("beforeunload", closeAllConnectionsOnUnload);
 
 /* ---- Boot ---- */
 renderAll();

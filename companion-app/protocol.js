@@ -32,12 +32,27 @@ export function b64urlEncode(text) {
 }
 
 export function b64urlDecode(value) {
+  if (typeof value !== "string") throw new TypeError("base64url value must be a string");
+  if (!/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) {
+    throw new Error("invalid base64url");
+  }
   const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
   const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return utf8Decode(bytes);
+}
+
+export function isValidHostName(name) {
+  if (typeof name !== "string") return false;
+  const bytes = utf8Encode(name).length;
+  if (bytes < 1 || bytes > 63) return false;
+  for (const ch of name) {
+    const cp = ch.codePointAt(0);
+    if (cp < 0x20 || cp === 0x7f || ch === '"' || ch === "\\") return false;
+  }
+  return true;
 }
 
 export function bytesToHex(bytes) {
@@ -88,15 +103,28 @@ export const DIAG_REQUEST = "OSM:DIAG_REQ";
  * Returns a typed object; unknown envelopes are { type: "unknown" }.
  */
 export function parseEnvelope(payload) {
-  if (typeof payload !== "string") payload = utf8Decode(payload);
+  if (payload == null) return { type: "invalid", raw: payload };
+  if (typeof payload !== "string") {
+    try {
+      payload = utf8Decode(payload);
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
+  }
 
   if (payload.startsWith("OSM:PAIR_OK:")) {
     const parts = payload.slice("OSM:PAIR_OK:".length).split(":");
     if (parts.length < 4) return { type: "invalid", raw: payload };
+    let deviceName;
+    try {
+      deviceName = b64urlDecode(parts[1]);
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
     return {
       type: "pair_ok",
       deviceId: parts[0],
-      deviceName: b64urlDecode(parts[1]),
+      deviceName,
       token: parts[2],
       hostId: parts[3],
       version: parts[4] || "",
@@ -106,10 +134,16 @@ export function parseEnvelope(payload) {
   if (payload.startsWith("OSM:HELLO_OK:")) {
     const parts = payload.slice("OSM:HELLO_OK:".length).split(":");
     if (parts.length < 2) return { type: "invalid", raw: payload };
+    let deviceName;
+    try {
+      deviceName = b64urlDecode(parts[1]);
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
     return {
       type: "hello_ok",
       deviceId: parts[0],
-      deviceName: b64urlDecode(parts[1]),
+      deviceName,
       version: parts[2] || "",
       buildId: parts[3] || "",
     };
@@ -121,7 +155,7 @@ export function parseEnvelope(payload) {
   if (payload.startsWith("OSM:PAIR_DENIED:")) {
     return { type: "pair_denied", reason: payload.slice("OSM:PAIR_DENIED:".length) };
   }
-  if (payload === "OSM:PAIR_FULL" || payload.startsWith("OSM:PAIR_FULL")) {
+  if (payload === "OSM:PAIR_FULL" || payload.startsWith("OSM:PAIR_FULL:")) {
     return { type: "pair_full" };
   }
   if (payload.startsWith("OSM:DEV_NAME:")) {
@@ -179,18 +213,25 @@ function parseDataEnvelope(payload, prefix, kind) {
 export function normalizeOutboundPaste(text) {
   const trimmed = (text || "").trim();
   if (!trimmed) return { ok: false, error: "Paste a ciphertext or key envelope first." };
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+    return { ok: false, error: "Envelope must not contain whitespace or control characters." };
+  }
   if (trimmed.startsWith("OSM:MSG:") || trimmed.startsWith("OSM:KEY:")) {
-    if (trimmed.length > MAX_MSG_SIZE) return { ok: false, error: "Envelope is too long." };
+    if (trimmed === "OSM:MSG:" || trimmed === "OSM:KEY:") {
+      return { ok: false, error: "Envelope has no payload." };
+    }
+    if (utf8Encode(trimmed).length > MAX_MSG_SIZE) {
+      return { ok: false, error: "Envelope is too long." };
+    }
     return { ok: true, envelope: trimmed };
   }
   if (/^OSM:[A-Z_]+:/.test(trimmed)) {
     return { ok: false, error: "Only OSM:MSG: or OSM:KEY: envelopes can be sent to the device." };
   }
-  if (/\s/.test(trimmed)) {
-    return { ok: false, error: "Ciphertext must not contain whitespace." };
-  }
   const envelope = `OSM:MSG:${trimmed}`;
-  if (envelope.length > MAX_MSG_SIZE) return { ok: false, error: "Envelope is too long." };
+  if (utf8Encode(envelope).length > MAX_MSG_SIZE) {
+    return { ok: false, error: "Envelope is too long." };
+  }
   return { ok: true, envelope };
 }
 
@@ -234,6 +275,7 @@ export class Reassembler {
   constructor() {
     this.buf = new Uint8Array(0);
     this.expectedSeq = 0;
+    this.expectedLen = 0;
     this.active = false;
   }
 
@@ -252,15 +294,14 @@ export class Reassembler {
     if (flags & FRAG_FLAG_START) {
       this.buf = new Uint8Array(0);
       this.expectedSeq = 0;
+      this.expectedLen = 0;
+      this.active = false;
+      if (payload.length < 2) return null;
+      const total = payload[0] | (payload[1] << 8);
+      if (total > MAX_MSG_SIZE) return null;
+      this.expectedLen = total;
       this.active = true;
-      if (payload.length >= 2) {
-        const total = payload[0] | (payload[1] << 8);
-        if (total > MAX_MSG_SIZE) {
-          this.active = false;
-          return null;
-        }
-        payload = payload.subarray(2);
-      }
+      payload = payload.subarray(2);
     }
 
     if (!this.active || seq !== this.expectedSeq) {
@@ -268,8 +309,10 @@ export class Reassembler {
       return null;
     }
 
-    if (this.buf.length + payload.length > MAX_MSG_SIZE) {
+    if (this.buf.length + payload.length > this.expectedLen ||
+        this.buf.length + payload.length > MAX_MSG_SIZE) {
       this.active = false;
+      this.buf = new Uint8Array(0);
       return null;
     }
 
@@ -280,6 +323,11 @@ export class Reassembler {
     this.expectedSeq++;
 
     if (flags & FRAG_FLAG_END) {
+      if (this.buf.length !== this.expectedLen) {
+        this.buf = new Uint8Array(0);
+        this.active = false;
+        return null;
+      }
       const data = this.buf;
       this.buf = new Uint8Array(0);
       this.active = false;
