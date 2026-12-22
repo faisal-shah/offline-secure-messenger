@@ -42,6 +42,23 @@ transport to the browser.
 | **Device & Hosts** | Opened from Contacts gear icon or status-bar active-host pill. Shows unique device ID, editable device name, firmware version/build, Diagnostics button, paired host list (tap = active host for sending; trash = unpair) and top-layer "Pair new host?" approval modal |
 | **Diagnostics** | Opened from Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
 
+### Blocking-operation feedback
+
+- PIN setup and unlock derive the wrapping key with PBKDF2-HMAC-SHA512
+  (12,000 iterations, roughly a second or more on hardware). They show a
+  top-layer dimmed busy overlay with a progress bar/percentage driven by
+  chunked PBKDF2 callbacks (`crypto_pbkdf2_sha512_ex` + `lock_set_progress_callback`)
+  so the screen visibly moves during derivation and taps are swallowed.
+- Setup PIN mismatch shows entered digit counts when the fields differ in
+  length (e.g. `PINs do not match (6 vs 5 digits)`); validation errors clear
+  as soon as either field is edited. The active text field has a bright focus
+  outline. Lock-screen errors clear as soon as a new PIN is typed.
+- All user-initiated flash commits show a compact busy card while encrypted
+  storage updates run: sending a message, deleting a message/conversation, adding,
+  renaming or deleting a contact, completing a key exchange/assigning a key,
+  pairing/unpairing a host, and saving the device name. Opening a conversation
+  with no unread messages no longer performs an unnecessary contacts rewrite.
+
 All screens share the **status bar** (32 px): device name (left), tappable
 `HH:MM` device clock (`status_clock_btn`, shows `--:--` until set), pending-key
 numeric badge (when >0; tap opens Assign Key), and tappable active-host pill
@@ -196,14 +213,14 @@ tooling, JTAG and QEMU instructions are in
 ### Built-in self-test
 
 ```bash
-./dev test builtin                 # 95 checks + smoke + screenshots, isolated
+./dev test builtin                 # 99 checks + smoke + screenshots, isolated
 # or directly:
 cd osm/build
 rm -f osm_data.img
 SDL_VIDEODRIVER=dummy ./secure_communicator --test
 ```
 
-Runs 95 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
+Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests

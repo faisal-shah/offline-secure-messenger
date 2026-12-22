@@ -82,6 +82,16 @@ void ui_modal_open(lv_obj_t *overlay);
 void ui_modal_close(lv_obj_t *overlay);
 lv_obj_t *ui_modal_card(lv_obj_t *overlay, int32_t w, int32_t h, int32_t y);
 
+/* Blocking-operation feedback on lv_layer_top(). Shows a dimmed backdrop
+ * that swallows touches so slow crypto/flash work cannot receive stray taps.
+ * ui_busy_show_progress() adds a progress bar driven by
+ * ui_busy_progress() (signature matches lock_progress_cb_t). */
+void ui_busy_show(const char *message);
+void ui_busy_show_progress(const char *message);
+void ui_busy_progress(uint32_t done, uint32_t total, void *ctx);
+void ui_busy_hide(void);
+bool ui_busy_is_visible(void);
+
 /* On-screen keyboard (shared, lives on lv_layer_top(), hidden by default).
  * The device is touch-only, so every textarea must be attached with
  * ui_textarea_attach() to open the keyboard when tapped. */

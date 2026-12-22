@@ -23,6 +23,7 @@
 #include "hal/hal_time.h"
 #include "security/lock.h"
 #include "security/secure_storage.h"
+#include "screens/ui_common.h"
 #include "transport_qemu.h"
 
 #include "esp_partition.h"
@@ -176,7 +177,15 @@ static bool phase1(void)
     }
 
     g_app.identity = self;
-    qemu_check(app_setup_device_pin("123456"), "PIN vault created");
+    /* Drive the same cooperative busy overlay path the Setup modal uses. */
+    ui_busy_show_progress("Creating encrypted vault...");
+    lock_set_progress_callback(ui_busy_progress, NULL);
+    bool busy_visible = ui_busy_is_visible();
+    bool pin_created = app_setup_device_pin("123456");
+    lock_set_progress_callback(NULL, NULL);
+    ui_busy_hide();
+    qemu_check(busy_visible && pin_created && !ui_busy_is_visible(),
+               "PIN vault created with busy progress overlay");
     qemu_check(lock_has_pin() && !g_app.locked && secure_storage_vault_ready(),
                "vault key active after PIN setup");
     qemu_check(secure_storage_exists(SEC_TIER_VAULT, "data_identity.json"),

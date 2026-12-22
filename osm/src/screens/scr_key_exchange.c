@@ -42,14 +42,16 @@ static void action_cb(lv_event_t *e)
             char our_b64[CRYPTO_PUBKEY_B64_SIZE];
             crypto_pubkey_to_b64(g_app.identity.pubkey,
                                  our_b64, sizeof(our_b64));
+            ui_busy_show("Sending public key...");
             app_send_key_exchange(c->name, our_b64);
             char ctx[128];
             snprintf(ctx, sizeof(ctx), "DH Key -> %s", c->name);
             app_log(ctx, our_b64);
+            c->status = CONTACT_ESTABLISHED;
+            contacts_save();
+            ui_busy_hide();
+            scr_key_exchange_refresh();
         }
-        c->status = CONTACT_ESTABLISHED;
-        contacts_save();
-        scr_key_exchange_refresh();
         break;
     case CONTACT_ESTABLISHED:
         app_navigate_to(SCR_CONTACTS);

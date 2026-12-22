@@ -30,6 +30,12 @@ static void generate_cb(lv_event_t *e)
     scr_setup_refresh();
 }
 
+static void pin_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    if (pin_error_lbl) lv_label_set_text(pin_error_lbl, "");
+}
+
 static void pin_modal_close(void)
 {
     ui_keyboard_hide();
@@ -61,10 +67,24 @@ static void pin_save_cb(lv_event_t *e)
         return;
     }
     if (strcmp(pin, confirm) != 0) {
-        lv_label_set_text(pin_error_lbl, "PINs do not match");
+        size_t pin_len = strlen(pin);
+        size_t confirm_len = strlen(confirm);
+        if (pin_len != confirm_len) {
+            lv_label_set_text_fmt(pin_error_lbl,
+                                  "PINs do not match (%u vs %u digits)",
+                                  (unsigned)pin_len, (unsigned)confirm_len);
+        } else {
+            lv_label_set_text(pin_error_lbl, "PINs do not match");
+        }
         return;
     }
-    if (!app_setup_device_pin(pin)) {
+    ui_keyboard_hide();
+    ui_busy_show_progress("Creating encrypted vault...");
+    lock_set_progress_callback(ui_busy_progress, NULL);
+    bool created = app_setup_device_pin(pin);
+    lock_set_progress_callback(NULL, NULL);
+    ui_busy_hide();
+    if (!created) {
         lv_label_set_text(pin_error_lbl, "Could not create vault");
         return;
     }
@@ -195,8 +215,16 @@ void scr_setup_create(void)
     lv_label_set_text(pin_error_lbl, "");
     lv_obj_set_style_text_color(pin_error_lbl, lv_color_hex(UI_COL_RED), 0);
     lv_obj_set_style_text_font(pin_error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(pin_error_lbl, 272);
+    lv_label_set_long_mode(pin_error_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(pin_error_lbl, 14, 152);
     ui_set_name(pin_error_lbl, "setup_pin_error");
+    lv_obj_add_event_cb(pin_ta, pin_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(pin_ta, pin_changed_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pin_ta, pin_changed_cb, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(pin_confirm_ta, pin_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(pin_confirm_ta, pin_changed_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pin_confirm_ta, pin_changed_cb, LV_EVENT_FOCUSED, NULL);
 
     lv_obj_t *cancel = ui_icon_button_create(card, LV_SYMBOL_CLOSE, 64, 42,
                                              0x424242, pin_cancel_cb, NULL,

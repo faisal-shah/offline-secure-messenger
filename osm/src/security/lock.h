@@ -27,6 +27,11 @@ bool lock_create_vault(const char *pin);
 /* Unlock: derives the PIN key, unwraps the vault key and activates it. */
 lock_result_t lock_unlock(const char *pin);
 
+/* Optional cooperative progress callback used while PBKDF2 derives the
+ * wrapping key (called from the same thread, including chunk boundaries). */
+typedef void (*lock_progress_cb_t)(uint32_t done, uint32_t total, void *ctx);
+void lock_set_progress_callback(lock_progress_cb_t cb, void *ctx);
+
 /* Zeroize the in-RAM vault key. */
 void lock_lock(void);
 

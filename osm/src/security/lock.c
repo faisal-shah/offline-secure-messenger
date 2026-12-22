@@ -25,6 +25,21 @@ static uint8_t s_nonce[24];
 static uint8_t s_wrapped[64]; /* 48 bytes used */
 static uint32_t s_cooldown_until_ms;
 static bool s_cooldown_active;
+static lock_progress_cb_t s_progress_cb;
+static void *s_progress_ctx;
+
+static void pbkdf2_progress_trampoline(uint32_t done, uint32_t total,
+                                       void *ctx)
+{
+    (void)ctx;
+    if (s_progress_cb) s_progress_cb(done, total, s_progress_ctx);
+}
+
+void lock_set_progress_callback(lock_progress_cb_t cb, void *ctx)
+{
+    s_progress_cb = cb;
+    s_progress_ctx = ctx;
+}
 
 static void hex_encode(const uint8_t *in, size_t len, char *out)
 {
@@ -118,7 +133,10 @@ static bool derive_wrap_key(const char *pin, const uint8_t salt[16],
 {
     if (!pin || !salt || !out) return false;
     uint8_t pin_key[32];
-    if (!crypto_pbkdf2_sha512(pin, salt, 16, iterations, pin_key)) {
+    if (!crypto_pbkdf2_sha512_ex(pin, salt, 16, iterations, pin_key,
+                                 s_progress_cb ? pbkdf2_progress_trampoline
+                                               : NULL,
+                                 NULL)) {
         memset(pin_key, 0, sizeof(pin_key));
         return false;
     }

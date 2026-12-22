@@ -372,7 +372,7 @@ cmake .. && make -j$(nproc)
 ./secure_communicator --data-dir DIR        # state directory
 ./secure_communicator --zoom 2              # 640x960
 ./secure_communicator --name Bob --port 19201
-./secure_communicator --test                # 95 built-in checks + 33 screenshots
+./secure_communicator --test                # 99 built-in checks + 33 screenshots
 ```
 
 ### Web Companion
@@ -444,7 +444,7 @@ screenshots. Artifacts/logs under `/tmp/osm-dev-$UID/test-runs/latest/`.
 
 ```bash
 cd osm/build && rm -f osm_data.img
-SDL_VIDEODRIVER=dummy ./secure_communicator --test   # exit 0, 95 passed
+SDL_VIDEODRIVER=dummy ./secure_communicator --test   # exit 0, 99 passed
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 ```
 

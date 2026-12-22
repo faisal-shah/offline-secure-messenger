@@ -379,9 +379,10 @@ static void hmac_sha512(const uint8_t *key, size_t key_len,
     memset(inner_hash, 0, sizeof(inner_hash));
 }
 
-bool crypto_pbkdf2_sha512(const char *password,
-                          const uint8_t *salt, size_t salt_len,
-                          uint32_t iterations, uint8_t out[32])
+bool crypto_pbkdf2_sha512_ex(const char *password,
+                             const uint8_t *salt, size_t salt_len,
+                             uint32_t iterations, uint8_t out[32],
+                             crypto_pbkdf2_progress_t progress, void *ctx)
 {
     if (!password || !salt || !out || iterations == 0) return false;
     uint8_t msg[64 + 4];
@@ -395,13 +396,28 @@ bool crypto_pbkdf2_sha512(const char *password,
     hmac_sha512((const uint8_t *)password, strlen(password),
                 msg, salt_len + 4, u);
     memcpy(t, u, 64);
-    for (uint32_t i = 1; i < iterations; i++) {
-        hmac_sha512((const uint8_t *)password, strlen(password), u, 64, u);
-        for (int j = 0; j < 64; j++) t[j] ^= u[j];
+    uint32_t i = 1;
+    const uint32_t step = 128;
+    while (i < iterations) {
+        uint32_t end = i + step;
+        if (end > iterations) end = iterations;
+        for (; i < end; i++) {
+            hmac_sha512((const uint8_t *)password, strlen(password), u, 64, u);
+            for (int j = 0; j < 64; j++) t[j] ^= u[j];
+        }
+        if (progress) progress(i, iterations, ctx);
     }
     memcpy(out, t, 32);
     memset(u, 0, sizeof(u));
     memset(t, 0, sizeof(t));
     memset(msg, 0, sizeof(msg));
     return true;
+}
+
+bool crypto_pbkdf2_sha512(const char *password,
+                          const uint8_t *salt, size_t salt_len,
+                          uint32_t iterations, uint8_t out[32])
+{
+    return crypto_pbkdf2_sha512_ex(password, salt, salt_len, iterations, out,
+                                   NULL, NULL);
 }
