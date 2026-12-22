@@ -5060,6 +5060,7 @@ def main():
         test_reconnect,
         test_key_exchange_envelope,
         test_unknown_envelope,
+        test_time_sync_envelope,
         test_kex_queues_pending_key,
         test_kex_dedup_pending,
         test_bidirectional_kex_anonymous,
@@ -5106,6 +5107,13 @@ def main():
         test_contact_rename,
         test_empty_conversation,
         test_screen_navigation,
+        # Security / lock / SD / validation regression tests
+        test_diag_and_host_protocol,
+        test_manual_pair_approval_and_deny,
+        test_lock_vault_at_rest_locked_inbox_and_boot_lock,
+        test_sd_encrypted_mirror_and_fallback,
+        test_input_validation_and_partial_tcp_frames,
+        test_config_corruption_guards,
     ]
 
     passed = 0
@@ -5125,10 +5133,6 @@ def main():
     print(f"E2E Results: {passed} passed, {failed} failed")
     print("=" * 60)
     sys.exit(0 if failed == 0 else 1)
-
-
-if __name__ == "__main__":
-    main()
 
 
 def test_diag_and_host_protocol():
@@ -5534,3 +5538,197 @@ def test_sd_encrypted_mirror_and_fallback():
         if osm2: osm2.stop()
         if osm3: osm3.stop()
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def test_input_validation_and_partial_tcp_frames():
+    """Reject malformed CLI/contact/crypto inputs and handle partial or
+    oversized TCP frames without corrupting the transport."""
+    print("\n[Test] Input validation + malformed/partial TCP frames")
+    import tempfile, shutil, json as json_mod
+    work_dir = tempfile.mkdtemp(prefix="osm_validate_")
+    osm = None
+    ca = None
+    raw = None
+    try:
+        osm = OsmProcess(PORT_A, "OSM-Valid", work_dir=work_dir)
+        assert osm.start(), "OSM failed to start"
+        assert "CMD:OK:keygen" in osm.send_cmd("CMD:KEYGEN")
+        ident = osm.send_cmd("CMD:IDENTITY")
+        pub = ident.split("CMD:IDENTITY:", 1)[1]
+
+        # Invalid imported identity must not replace the working keypair.
+        assert "CMD:ERR:set_identity_invalid" in osm.send_cmd(
+            "CMD:SET_IDENTITY:not-base64!!:also-bad!!")
+        assert osm.send_cmd("CMD:IDENTITY") == ident
+
+        # Contact names/status/keys are validated at every entry point.
+        assert "CMD:ERR:invalid_contact_name" in osm.send_cmd(
+            'CMD:ADD_CONTACT:Bad"Name:2:' + pub)
+        assert "CMD:ERR:invalid_contact_name" in osm.send_cmd(
+            "CMD:ADD_CONTACT:Bad\\Name:2:" + pub)
+        assert "CMD:ERR:invalid_contact_status" in osm.send_cmd(
+            "CMD:ADD_CONTACT:Alice:9:" + pub)
+        assert "CMD:ERR:invalid_contact_pubkey" in osm.send_cmd(
+            "CMD:ADD_CONTACT:Alice:2:notbase64")
+        assert "CMD:OK:add_contact:Alice" in osm.send_cmd(
+            "CMD:ADD_CONTACT:Alice:2:" + pub)
+        assert "CMD:ERR:add_failed" in osm.send_cmd('CMD:ADD:Bad"Name')
+        assert "CMD:ERR:invalid_contact_name" in osm.send_cmd(
+            'CMD:RENAME:Alice:Bad"Name')
+        assert "CMD:ERR:invalid_contact_name" in osm.send_cmd(
+            "CMD:RENAME:Alice:" + "A" * 64)
+
+        # Message text over MAX_TEXT_LEN-1 is rejected, not truncated.
+        assert "CMD:ERR:send_msg_add_failed" in osm.send_cmd(
+            "CMD:SEND:Alice:" + "X" * 1024)
+        state = osm.send_cmd("CMD:STATE")
+        assert state.count("CMD:MSG:") == 0, state
+        assert "CMD:OK:send:Alice:" in osm.send_cmd(
+            "CMD:SEND:Alice:" + "Y" * 1023)
+        state = osm.send_cmd("CMD:STATE")
+        assert state.count("CMD:MSG:") == 1, state
+        assert "Y" * 1023 in state
+
+        # Pair a host, then split a TCP frame across single-byte writes.
+        ca = TcpClient(PORT_A, "Laptop")
+        assert ca.connect(), "CA failed to pair/connect"
+        ca.poll(timeout=0.2)
+
+        epoch = 1966632100
+        payload = f"OSM:TIME:{epoch}:0".encode()
+        frag = (struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0) +
+                struct.pack("<H", len(payload)) + payload)
+        frame = struct.pack("!IH", len(frag), CHAR_UUID_RX) + frag
+        ca.sock.setblocking(True)
+        for b in frame:
+            ca.sock.sendall(bytes([b]))
+            time.sleep(0.0005)
+        ca.sock.setblocking(False)
+        deadline = time.time() + 3
+        time_line = ""
+        while time.time() < deadline:
+            time_line = osm.send_cmd("CMD:TIME")
+            if epoch <= int(time_line.split("CMD:TIME:", 1)[1].split(":", 1)[0]) <= epoch + 5:
+                break
+            time.sleep(0.05)
+        got_epoch = int(time_line.split("CMD:TIME:", 1)[1].split(":", 1)[0])
+        assert epoch <= got_epoch <= epoch + 5, time_line
+
+        # Malformed START (no total-length field) must be ignored and must not
+        # wedge reassembly for the next valid message.
+        bad_frag = struct.pack("<BH", FRAG_FLAG_START, 0) + b"\x00"
+        bad_frame = struct.pack("!IH", len(bad_frag), CHAR_UUID_RX) + bad_frag
+        ca.sock.setblocking(True)
+        ca.sock.sendall(bad_frame)
+        ca.sock.setblocking(False)
+        time.sleep(0.2)
+        epoch2 = epoch + 10
+        ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch2}:0".encode())
+        deadline = time.time() + 3
+        got_epoch = 0
+        while time.time() < deadline:
+            time_line = osm.send_cmd("CMD:TIME")
+            got_epoch = int(time_line.split("CMD:TIME:", 1)[1].split(":", 1)[0])
+            if got_epoch == epoch2:
+                break
+            time.sleep(0.05)
+        assert got_epoch == epoch2, time_line
+
+        # Oversized TCP frame disconnects only that bad client.
+        raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raw.settimeout(2)
+        raw.connect(("127.0.0.1", PORT_A))
+        raw.sendall(struct.pack("!IH", 5000, CHAR_UUID_RX) + b"x" * 16)
+        raw.settimeout(1)
+        closed = False
+        for _ in range(10):
+            try:
+                data = raw.recv(256)
+                if data == b"":
+                    closed = True
+                    break
+            except ConnectionResetError:
+                closed = True
+                break
+            except socket.timeout:
+                continue
+        assert closed, "OSM did not close connection after oversized frame"
+
+        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+        msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=3)
+        diag = [d for _, d in msgs if d.startswith(b"OSM:DIAG:")][0]
+        assert json_mod.loads(diag.decode()[len("OSM:DIAG:"):])["fw"] == "0.2.0"
+    finally:
+        if raw:
+            raw.close()
+        if ca:
+            ca.disconnect()
+        if osm:
+            osm.stop()
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def test_config_corruption_guards():
+    """Pre-PIN config writes, corrupt storage images and corrupt root files must
+    not create bogus lock files, auto-format user data, or rotate secrets."""
+    import tempfile, shutil
+    base = tempfile.mkdtemp(prefix="osm_guards_")
+    try:
+        # 1) Setting auto-lock before a PIN exists must not persist a bad lock file.
+        d1 = os.path.join(base, "prepin")
+        os.makedirs(d1)
+        osm = OsmProcess(PORT_A, "OSM-PrePin", work_dir=d1,
+                         env_overrides={"OSM_AUTO_UNLOCK_PIN": ""})
+        assert osm.start(), "OSM failed to start"
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=0" in ls and "pin=0" in ls, ls
+        assert "CMD:ERR:invalid_minutes" in osm.send_cmd("CMD:SET_AUTO_LOCK:15")
+        osm.stop()
+        osm = OsmProcess(PORT_A, "OSM-PrePin", work_dir=d1,
+                         env_overrides={"OSM_AUTO_UNLOCK_PIN": "123456"})
+        assert osm.start(clean=False), "OSM restart failed"
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=0" in ls and "pin=1" in ls and "corrupt=0" in ls, ls
+        osm.stop()
+
+        # 2) Corrupt LittleFS image: refuse to format over user data.
+        d2 = os.path.join(base, "badimg")
+        os.makedirs(d2)
+        img_path = os.path.join(d2, "osm_data.img")
+        corrupt = b"CORRUPT-LITTLEFS-IMAGE" + b"\x00" * 8192
+        with open(img_path, "wb") as f:
+            f.write(corrupt)
+        osm = OsmProcess(PORT_B, "OSM-BadImg", work_dir=d2,
+                         env_overrides={"OSM_AUTO_UNLOCK_PIN": "123456"})
+        assert osm.start(clean=False), "OSM should still boot with storage error"
+        osm.proc.terminate()
+        osm.proc.wait(timeout=3)
+        err = osm.proc.stderr.read().decode()
+        osm.proc = None
+        assert "refusing to format" in err, err
+        assert open(img_path, "rb").read() == corrupt, "corrupt image was overwritten"
+        osm.stop()
+
+        # 3) Corrupt root key file: fail closed, do not rotate/overwrite it.
+        d3 = os.path.join(base, "badroot")
+        os.makedirs(d3)
+        root_path = os.path.join(d3, "device_root.bin")
+        with open(root_path, "wb") as f:
+            f.write(b"short-root")
+        osm = OsmProcess(PORT_B, "OSM-BadRoot", work_dir=d3,
+                         env_overrides={"OSM_AUTO_UNLOCK_PIN": "123456"})
+        assert osm.start(clean=False), "OSM should start in fail-closed mode"
+        osm.proc.terminate()
+        osm.proc.wait(timeout=3)
+        err = osm.proc.stderr.read().decode()
+        osm.proc = None
+        assert "Could not initialize device root key" in err, err
+        assert open(root_path, "rb").read() == b"short-root", "root key was rotated"
+        osm.stop()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

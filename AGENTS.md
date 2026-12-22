@@ -139,7 +139,10 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `salt || chunk idx LE`; every chunk authenticates total length so
   truncation/reorder/tamper fails closed. Header exposes no plaintext length;
   writes use temp file + rename; plaintext/cipher buffers are zeroed before
-  free. Max file 2 MB.
+  free. Max file 2 MB. LittleFS auto-formats only an erased/blank partition;
+  a corrupt non-blank image fails closed. Device root read failures never fall
+  back to a freshly generated key (production eFuse HMAC failure, corrupt NVS
+  dev root, or malformed `device_root.bin` all fail closed).
 - **Tiers:** DEVICE (`K_device`): `data_device.json`, `data_hosts.json`,
   `data_lock.json`, `data_locked_inbox.json` — readable while locked for host
   auth/routing and queued messages. VAULT (`K_vault`, only while unlocked):
@@ -284,7 +287,7 @@ cmake .. && make -j$(nproc)
 ./secure_communicator                       # 320x480, port 19200
 ./secure_communicator --zoom 2              # 640x960
 ./secure_communicator --name Bob --port 19201
-./secure_communicator --test                # 69 built-in checks + 33 screenshots
+./secure_communicator --test                # 93 built-in checks + 33 screenshots
 ```
 
 ### Web Companion
@@ -329,7 +332,7 @@ LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
 
 ```bash
 cd osm/build && rm -f osm_data.img
-SDL_VIDEODRIVER=dummy ./secure_communicator --test   # exit 0, 69 passed
+SDL_VIDEODRIVER=dummy ./secure_communicator --test   # exit 0, 93 passed
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 ```
 
@@ -340,7 +343,7 @@ exit code, results, 320x480 BMP sizes and `osm_data.img`.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
-    pytest tests/e2e_test.py -v          # 56 tests (~5.5 min)
+    pytest tests/e2e_test.py -v          # 58 tests (~5.5 min)
 ```
 
 Covers KEX, encryption, fragmentation, offline queue/ACK/reconnect, adversarial
@@ -379,7 +382,8 @@ reconnect + host rename + device-name broadcast. Saves PNGs to
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs   # 6 protocol unit tests
+node --test companion-app/tests/protocol.test.mjs   # 13 protocol unit tests
+uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 3 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 ```
