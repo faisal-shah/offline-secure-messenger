@@ -280,7 +280,6 @@ def main():
                 timeout=4000)
             page2.wait_for_selector(".queue-card:has-text('For Bob')", timeout=2000)
             page2.screenshot(path=str(SHOTS / "web_08_second_host_mobile.png"), full_page=True)
-            shutil.copy(SHOTS / "web_08_second_host_mobile.png", "/tmp/web_mobile.png")
 
             # Device unpairs the second host -> web app marks unpaired, keeps queue
             sim_a.cmd(f"CMD:UNPAIR_HOST:{host2['id']}")
