@@ -3,6 +3,7 @@
 #include "bd/lfs_filebd.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define BLOCK_SIZE  4096
 #define BLOCK_COUNT 256   /* 1 MB virtual flash */
@@ -41,11 +42,21 @@ bool hal_storage_init(const char *data_dir)
     cfg.lookahead_size = 16;
     cfg.block_cycles   = 500;
 
+    struct stat st;
+    bool preexisting = (stat(backing_path, &st) == 0 && st.st_size > 0);
+
     int err = lfs_filebd_create(&cfg, backing_path, &bd_cfg);
     if (err) return false;
 
     err = lfs_mount(&lfs, &cfg);
     if (err) {
+        if (preexisting) {
+            fprintf(stderr,
+                    "FATAL: corrupt LittleFS image (mount err %d); refusing to format\n",
+                    err);
+            lfs_filebd_destroy(&cfg);
+            return false;
+        }
         /* First use — format then mount */
         lfs_format(&lfs, &cfg);
         err = lfs_mount(&lfs, &cfg);

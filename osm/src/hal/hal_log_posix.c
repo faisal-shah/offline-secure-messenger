@@ -6,10 +6,13 @@
 
 void hal_log(const char *context, const char *msg)
 {
+    if (!context) context = "";
+    if (!msg) msg = "";
     time_t now = time(NULL);
-    struct tm *tm = localtime(&now);
-    char ts[16];
-    strftime(ts, sizeof(ts), "%H:%M:%S", tm);
+    struct tm tm_buf;
+    struct tm *tm = localtime_r(&now, &tm_buf);
+    char ts[16] = "--:--:--";
+    if (tm) strftime(ts, sizeof(ts), "%H:%M:%S", tm);
     fprintf(stderr, "[%s] %s: %.60s%s\n",
             ts, context, msg, strlen(msg) > 60 ? "..." : "");
 }

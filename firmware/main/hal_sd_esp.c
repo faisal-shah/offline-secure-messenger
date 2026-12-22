@@ -68,5 +68,10 @@ const char *hal_sd_root(void)
 bool hal_sd_get_usage(uint64_t *total_bytes, uint64_t *free_bytes)
 {
     if (!s_mounted) return false;
-    return esp_vfs_fat_info("/sdcard", total_bytes, free_bytes) == ESP_OK;
+    uint64_t total = 0, free_b = 0;
+    if (esp_vfs_fat_info("/sdcard", &total, &free_b) != ESP_OK)
+        return false;
+    if (total_bytes) *total_bytes = total;
+    if (free_bytes) *free_bytes = free_b;
+    return true;
 }

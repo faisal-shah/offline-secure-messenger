@@ -596,3 +596,11 @@ bool transport_send_raw(transport_t *t, int client_idx,
     dbus_message_unref(sig);
     return true;
 }
+
+bool transport_can_send(transport_t *t, int client_idx, size_t wire_bytes)
+{
+    (void)wire_bytes;
+    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS)
+        return false;
+    return t->clients[client_idx].state == CLIENT_CONNECTED;
+}

@@ -518,3 +518,11 @@ bool transport_send_raw(transport_t *t, int client_idx,
 
 /* transport_common.c supplies send_message, broadcast, connected_count,
  * set_callbacks, compute_msg_id, send_ack and process_fragment. */
+
+bool transport_can_send(transport_t *t, int client_idx, size_t wire_bytes)
+{
+    (void)wire_bytes;
+    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS)
+        return false;
+    return t->clients[client_idx].state == CLIENT_CONNECTED;
+}

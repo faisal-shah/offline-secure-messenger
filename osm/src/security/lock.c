@@ -59,6 +59,7 @@ static bool hex_decode(const char *hex, uint8_t *out, size_t len)
 static bool json_get_str(const char *json, const char *key,
                          char *out, size_t out_len)
 {
+    if (!json || !key || !out || out_len == 0) return false;
     char pat[48];
     snprintf(pat, sizeof(pat), "\"%s\":\"", key);
     const char *p = strstr(json, pat);
@@ -75,20 +76,27 @@ static bool json_get_str(const char *json, const char *key,
 
 static bool json_get_u32(const char *json, const char *key, uint32_t *out)
 {
+    if (!json || !key || !out) return false;
     char pat[48];
     snprintf(pat, sizeof(pat), "\"%s\":", key);
     const char *p = strstr(json, pat);
     if (!p) return false;
     p += strlen(pat);
-    char *end = NULL;
-    unsigned long v = strtoul(p, &end, 10);
-    if (end == p) return false;
+    if (*p < '0' || *p > '9') return false;
+    uint64_t v = 0;
+    while (*p >= '0' && *p <= '9') {
+        uint32_t digit = (uint32_t)(*p - '0');
+        if (v > (uint64_t)((UINT32_MAX - digit) / 10)) return false;
+        v = v * 10 + digit;
+        p++;
+    }
     *out = (uint32_t)v;
     return true;
 }
 
 static bool save_config(void)
 {
+    if (!s_has_pin) return false;
     char salt_hex[33], nonce_hex[49], wrap_hex[97];
     hex_encode(s_salt, sizeof(s_salt), salt_hex);
     hex_encode(s_nonce, sizeof(s_nonce), nonce_hex);
@@ -105,24 +113,34 @@ static bool save_config(void)
     return ok;
 }
 
-static void derive_wrap_key(const char *pin, const uint8_t salt[16],
+static bool derive_wrap_key(const char *pin, const uint8_t salt[16],
                             uint32_t iterations, uint8_t out[32])
 {
+    if (!pin || !salt || !out) return false;
     uint8_t pin_key[32];
-    crypto_pbkdf2_sha512(pin, salt, 16, iterations, pin_key);
+    if (!crypto_pbkdf2_sha512(pin, salt, 16, iterations, pin_key)) {
+        memset(pin_key, 0, sizeof(pin_key));
+        return false;
+    }
     uint8_t base[32];
-    secure_storage_derive_device_key("osm-pin-wrap-v1", base);
-    uint8_t buf[16 + 32 + 32];
+    bool ok = secure_storage_derive_device_key("osm-pin-wrap-v1", base);
+    if (!ok) {
+        memset(pin_key, 0, sizeof(pin_key));
+        memset(base, 0, sizeof(base));
+        return false;
+    }
+    uint8_t buf[15 + 32 + 32];
     memcpy(buf, "osm-pin-wrap-v1", 15);
     memcpy(buf + 15, base, 32);
     memcpy(buf + 47, pin_key, 32);
     uint8_t hash[64];
-    crypto_hash_sha512(hash, buf, 15 + 32 + 32);
+    crypto_hash_sha512(hash, buf, sizeof(buf));
     memcpy(out, hash, 32);
     memset(pin_key, 0, sizeof(pin_key));
     memset(base, 0, sizeof(base));
     memset(buf, 0, sizeof(buf));
     memset(hash, 0, sizeof(hash));
+    return true;
 }
 
 bool lock_pin_valid_format(const char *pin)
@@ -191,9 +209,14 @@ int lock_auto_lock_minutes(void) { return s_auto_lock_min; }
 
 bool lock_set_auto_lock_minutes(int minutes)
 {
-    if (minutes < 0 || minutes > 60) return false;
+    if (!s_has_pin || minutes < 0 || minutes > 60) return false;
+    int prev = s_auto_lock_min;
     s_auto_lock_min = minutes;
-    return save_config();
+    if (!save_config()) {
+        s_auto_lock_min = prev;
+        return false;
+    }
+    return true;
 }
 
 uint32_t lock_cooldown_remaining_s(void)
@@ -224,6 +247,9 @@ static void register_failure(void)
 bool lock_create_vault(const char *pin)
 {
     if (!lock_pin_valid_format(pin)) return false;
+    /* Never overwrite an existing lock config or corrupt one; a new vault
+     * key would orphan all previously encrypted data. */
+    if (s_has_pin || s_corrupt || secure_storage_vault_ready()) return false;
     uint8_t vault_key[32];
     hal_random_bytes(vault_key, sizeof(vault_key));
     hal_random_bytes(s_salt, sizeof(s_salt));
@@ -232,15 +258,21 @@ bool lock_create_vault(const char *pin)
     s_failed = 0;
     s_auto_lock_min = 5;
     uint8_t wrap[32];
-    derive_wrap_key(pin, s_salt, s_iterations, wrap);
-    bool ok = crypto_sealedbox_seal(vault_key, 32, wrap, s_nonce, s_wrapped);
+    bool ok = derive_wrap_key(pin, s_salt, s_iterations, wrap);
+    if (ok) ok = crypto_sealedbox_seal(vault_key, 32, wrap, s_nonce, s_wrapped);
     memset(wrap, 0, sizeof(wrap));
     if (ok) ok = secure_storage_set_vault_key(vault_key);
     memset(vault_key, 0, sizeof(vault_key));
     if (!ok) return false;
     s_has_pin = true;
     s_corrupt = false;
-    return save_config();
+    if (!save_config()) {
+        s_has_pin = false;
+        memset(s_wrapped, 0, sizeof(s_wrapped));
+        secure_storage_lock();
+        return false;
+    }
+    return true;
 }
 
 lock_result_t lock_unlock(const char *pin)
@@ -249,12 +281,15 @@ lock_result_t lock_unlock(const char *pin)
     if (s_corrupt) return LOCK_ERROR;
     uint32_t wait = lock_cooldown_remaining_s();
     if (wait > 0) return LOCK_COOLDOWN;
-    if (!pin || !*pin) {
+    if (!lock_pin_valid_format(pin)) {
         register_failure();
         return LOCK_WRONG_PIN;
     }
     uint8_t wrap[32];
-    derive_wrap_key(pin, s_salt, s_iterations, wrap);
+    if (!derive_wrap_key(pin, s_salt, s_iterations, wrap)) {
+        register_failure();
+        return LOCK_ERROR;
+    }
     uint8_t vault_key[32];
     bool ok = crypto_sealedbox_open(s_wrapped, 48, wrap, s_nonce, vault_key);
     memset(wrap, 0, sizeof(wrap));
@@ -281,15 +316,21 @@ void lock_lock(void)
 
 lock_result_t lock_change_pin(const char *old_pin, const char *new_pin)
 {
-    if (!lock_pin_valid_format(new_pin)) return LOCK_ERROR;
+    if (!lock_pin_valid_format(new_pin) || !lock_pin_valid_format(old_pin))
+        return LOCK_ERROR;
     if (!secure_storage_vault_ready()) return LOCK_ERROR;
     /* Verify old PIN by unwrapping, then rewrap the existing vault key. */
     if (!s_has_pin || s_corrupt) return LOCK_ERROR;
+    if (lock_cooldown_remaining_s() > 0) return LOCK_COOLDOWN;
     uint8_t wrap[32];
-    derive_wrap_key(old_pin, s_salt, s_iterations, wrap);
+    if (!derive_wrap_key(old_pin, s_salt, s_iterations, wrap)) {
+        register_failure();
+        return LOCK_ERROR;
+    }
     uint8_t vault_key[32];
     if (!crypto_sealedbox_open(s_wrapped, 48, wrap, s_nonce, vault_key)) {
         memset(wrap, 0, sizeof(wrap));
+        memset(vault_key, 0, sizeof(vault_key));
         register_failure();
         return LOCK_WRONG_PIN;
     }
@@ -297,17 +338,44 @@ lock_result_t lock_change_pin(const char *old_pin, const char *new_pin)
     uint8_t salt[16], nonce[24], wrapped[64];
     hal_random_bytes(salt, sizeof(salt));
     hal_random_bytes(nonce, sizeof(nonce));
-    derive_wrap_key(new_pin, salt, LOCK_KDF_ITERATIONS, wrap);
-    bool ok = crypto_sealedbox_seal(vault_key, 32, wrap, nonce, wrapped);
+    bool ok = derive_wrap_key(new_pin, salt, LOCK_KDF_ITERATIONS, wrap);
+    if (ok) ok = crypto_sealedbox_seal(vault_key, 32, wrap, nonce, wrapped);
     memset(wrap, 0, sizeof(wrap));
     memset(vault_key, 0, sizeof(vault_key));
-    if (!ok) return LOCK_ERROR;
+    if (!ok) {
+        memset(salt, 0, sizeof(salt));
+        memset(nonce, 0, sizeof(nonce));
+        memset(wrapped, 0, sizeof(wrapped));
+        return LOCK_ERROR;
+    }
+    /* Persist before mutating live state so a failed write leaves the old PIN
+     * and old wrapped key intact on disk and in RAM. */
+    uint8_t old_salt[16], old_nonce[24], old_wrapped[64];
+    uint32_t old_iterations = s_iterations;
+    uint32_t old_failed = s_failed;
+    memcpy(old_salt, s_salt, sizeof(old_salt));
+    memcpy(old_nonce, s_nonce, sizeof(old_nonce));
+    memcpy(old_wrapped, s_wrapped, sizeof(old_wrapped));
     memcpy(s_salt, salt, 16);
     memcpy(s_nonce, nonce, 24);
     memcpy(s_wrapped, wrapped, 48);
     s_iterations = LOCK_KDF_ITERATIONS;
     s_failed = 0;
+    bool saved = save_config();
+    if (!saved) {
+        memcpy(s_salt, old_salt, sizeof(s_salt));
+        memcpy(s_nonce, old_nonce, sizeof(s_nonce));
+        memcpy(s_wrapped, old_wrapped, sizeof(s_wrapped));
+        s_iterations = old_iterations;
+        s_failed = old_failed;
+    }
+    memset(old_salt, 0, sizeof(old_salt));
+    memset(old_nonce, 0, sizeof(old_nonce));
+    memset(old_wrapped, 0, sizeof(old_wrapped));
+    memset(salt, 0, sizeof(salt));
+    memset(nonce, 0, sizeof(nonce));
+    memset(wrapped, 0, sizeof(wrapped));
+    if (!saved) return LOCK_ERROR;
     s_cooldown_active = false;
-    if (!save_config()) return LOCK_ERROR;
     return LOCK_OK;
 }

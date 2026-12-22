@@ -11,6 +11,7 @@
 static bool extract_json_string(const char *json, const char *key,
                                 char *out, size_t out_len)
 {
+    if (!json || !key || !out || out_len == 0) return false;
     char pattern[64];
     snprintf(pattern, sizeof(pattern), "\"%s\"", key);
     const char *p = strstr(json, pattern);
@@ -71,6 +72,7 @@ bool identity_load(crypto_identity_t *id)
 
 void identity_save(const crypto_identity_t *id)
 {
+    if (!id) return;
     char pubkey_b64[CRYPTO_PUBKEY_B64_SIZE];
     char privkey_b64[CRYPTO_PUBKEY_B64_SIZE];
     crypto_pubkey_to_b64(id->pubkey, pubkey_b64, sizeof(pubkey_b64));

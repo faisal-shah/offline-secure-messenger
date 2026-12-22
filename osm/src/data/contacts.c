@@ -9,15 +9,27 @@
 
 #define CONTACTS_FILE "data_contacts.json"
 
+bool contact_valid_name(const char *name)
+{
+    if (!name) return false;
+    size_t len = strlen(name);
+    if (len == 0 || len >= MAX_NAME_LEN) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F || c == '"' || c == '\\') return false;
+    }
+    return true;
+}
+
 void contacts_load(void)
 {
+    g_app.contact_count = 0;
+    g_app.next_contact_id = 1;
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, CONTACTS_FILE, &len);
     if (!buf) return;
 
     /* Simple JSON-ish parser — one contact per line block */
-    g_app.contact_count = 0;
-    g_app.next_contact_id = 1;
 
     const char *p = buf;
     while (g_app.contact_count < MAX_CONTACTS) {
@@ -41,7 +53,12 @@ void contacts_load(void)
         }
 
         const char *status_str = strstr(id_str, "\"status\":");
-        if (status_str) sscanf(status_str, "\"status\":%d", (int *)&c->status);
+        if (status_str) {
+            int st = 0;
+            if (sscanf(status_str, "\"status\":%d", &st) == 1 &&
+                st >= CONTACT_PENDING_SENT && st <= CONTACT_ESTABLISHED)
+                c->status = (contact_status_t)st;
+        }
 
         const char *unread_str = strstr(id_str, "\"unread\":");
         if (unread_str) sscanf(unread_str, "\"unread\":%u", &c->unread_count);
@@ -55,6 +72,11 @@ void contacts_load(void)
                 if (klen >= MAX_KEY_LEN) klen = MAX_KEY_LEN - 1;
                 memcpy(c->public_key, pk_str, klen);
             }
+        }
+
+        if (!contact_valid_name(c->name)) {
+            p = id_str + 5;
+            continue;
         }
 
         if (c->id >= g_app.next_contact_id)
@@ -73,38 +95,73 @@ void contacts_load(void)
 
 void contacts_save(void)
 {
-    char buf[8192];
-    int pos = 0;
-
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "[\n");
+    /* Worst case per entry: id/status/unread fields (~64) + escaped name
+     * (<=2*(MAX_NAME_LEN-1)) + public_key (MAX_KEY_LEN-1) + syntax. */
+    size_t per_entry = (size_t)MAX_NAME_LEN * 2 + MAX_KEY_LEN + 64;
+    size_t buf_size = 64 + (size_t)g_app.contact_count * per_entry;
+    char *buf = malloc(buf_size);
+    if (!buf) {
+        g_app.storage_error = true;
+        return;
+    }
+    size_t cap = buf_size;
+    size_t pos = 0;
+#define APPEND(...) do { \
+        if (pos < cap) { \
+            int _n = snprintf(buf + pos, cap - pos, __VA_ARGS__); \
+            if (_n < 0) { pos = cap; break; } \
+            if ((size_t)_n >= cap - pos) pos = cap; \
+            else pos += (size_t)_n; \
+        } \
+    } while (0)
+    APPEND("[\n");
     for (uint32_t i = 0; i < g_app.contact_count; i++) {
         contact_t *c = &g_app.contacts[i];
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
+        if (pos >= cap) break;
+        APPEND(
                 "  {\"id\":%u, \"name\":\"%s\", \"status\":%d, \"unread\":%u, "
                 "\"pubkey\":\"%s\"}%s\n",
                 c->id, c->name, c->status, c->unread_count,
                 c->public_key,
                 (i < g_app.contact_count - 1) ? "," : "");
     }
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    if (!secure_storage_write(SEC_TIER_VAULT, CONTACTS_FILE, buf, (size_t)pos)) {
+    APPEND("]\n");
+#undef APPEND
+    if (pos >= cap) {
+        g_app.storage_error = true;
+        g_app.storage_full = true;
+        secure_storage_free(buf, buf_size);
+        return;
+    }
+    if (!secure_storage_write(SEC_TIER_VAULT, CONTACTS_FILE, buf, pos)) {
         g_app.storage_error = true;
         if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
+    secure_storage_free(buf, buf_size);
 }
 
 contact_t *contacts_add(const char *name)
 {
+    if (!contact_valid_name(name)) return NULL;
     if (g_app.contact_count >= MAX_CONTACTS) return NULL;
 
     contact_t *c = &g_app.contacts[g_app.contact_count];
     memset(c, 0, sizeof(*c));
     c->id = g_app.next_contact_id++;
-    strncpy(c->name, name, MAX_NAME_LEN - 1);
+    snprintf(c->name, sizeof(c->name), "%s", name);
     c->status = CONTACT_PENDING_SENT;
     c->created_at = hal_time_now();
     g_app.contact_count++;
     return c;
+}
+
+bool contacts_rename(uint32_t id, const char *name)
+{
+    if (!contact_valid_name(name)) return false;
+    contact_t *c = contacts_find_by_id(id);
+    if (!c) return false;
+    snprintf(c->name, sizeof(c->name), "%s", name);
+    return true;
 }
 
 bool contacts_delete(uint32_t id)

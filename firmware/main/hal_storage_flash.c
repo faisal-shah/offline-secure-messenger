@@ -47,6 +47,23 @@ static int bd_sync(const struct lfs_config *c)
     return 0;
 }
 
+static bool partition_is_erased(void)
+{
+    uint8_t buf[256];
+    size_t off = 0;
+    while (off < s_part->size) {
+        size_t n = s_part->size - off;
+        if (n > sizeof(buf)) n = sizeof(buf);
+        if (esp_partition_read(s_part, off, buf, n) != ESP_OK)
+            return false;
+        for (size_t i = 0; i < n; i++) {
+            if (buf[i] != 0xFF) return false;
+        }
+        off += n;
+    }
+    return true;
+}
+
 bool hal_storage_init(const char *data_dir)
 {
     (void)data_dir;
@@ -78,6 +95,13 @@ bool hal_storage_init(const char *data_dir)
 
     int err = lfs_mount(&s_lfs, &s_cfg);
     if (err != 0) {
+        if (!partition_is_erased()) {
+            char msg[64];
+            snprintf(msg, sizeof(msg),
+                     "FATAL: corrupt LittleFS (mount err %d); refusing to format", err);
+            hal_log("Storage", msg);
+            return false;
+        }
         err = lfs_format(&s_lfs, &s_cfg);
         if (err != 0) {
             char msg[48];

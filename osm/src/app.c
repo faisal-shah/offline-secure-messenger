@@ -282,14 +282,14 @@ static void normalize_active_host(void)
         device_set_active_host("");
 }
 
-void app_unpair_host(const char *host_id)
+static void app_unpair_host_impl(const char *host_id, bool notify_host)
 {
     paired_host_t *h = hosts_find_by_id(host_id);
     if (!h) return;
 
     char removed_id[HOST_ID_LEN];
     snprintf(removed_id, sizeof(removed_id), "%s", h->host_id);
-    int active_client = client_for_host_id(removed_id);
+    int active_client = notify_host ? client_for_host_id(removed_id) : -1;
     if (active_client >= 0) {
         char env[128];
         snprintf(env, sizeof(env), "%s%s:removed", MSG_PREFIX_UNPAIRED, removed_id);
@@ -313,12 +313,18 @@ void app_unpair_host(const char *host_id)
     if (strcmp(g_app.active_host_id, removed_id) == 0)
         device_set_active_host(g_app.host_count ? g_app.hosts[0].host_id : "");
     outbox_reassign_removed_host(removed_id);
+    app_pairing_show_next();
 
     char logbuf[96];
     snprintf(logbuf, sizeof(logbuf), "Unpaired host %.48s", removed_id);
     app_log("Hosts", logbuf);
     scr_hosts_refresh_if_active();
     ui_status_bar_refresh_all();
+}
+
+void app_unpair_host(const char *host_id)
+{
+    app_unpair_host_impl(host_id, true);
 }
 
 static bool pair_approve_session(int client_idx)
@@ -498,6 +504,7 @@ static void handle_pair_request(int client_idx, const char *arg)
     if (g_app.auto_pair) {
         sess->state = CLIENT_SESS_PAIR_PROMPT;
         pair_approve_session(client_idx);
+        app_pairing_show_next();
     } else {
         app_pairing_show_next();
     }
@@ -564,6 +571,7 @@ static void handle_hello(int client_idx, const char *arg)
     sess->host_idx = (int8_t)(h - g_app.hosts);
     snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
     snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
+    app_pairing_show_next();
 
     if (!g_app.active_host_id[0])
         device_set_active_host(h->host_id);
@@ -604,12 +612,13 @@ static void handle_unpair_request(int client_idx, const char *arg)
     char env[HOST_ID_LEN + 32];
     snprintf(env, sizeof(env), "%s%s:ok", MSG_PREFIX_UNPAIRED, host_id);
     send_envelope_to_client(client_idx, env);
-    app_unpair_host(host_id);
+    app_unpair_host_impl(host_id, false);
 }
 
 /*---------- Lock / vault lifecycle ----------*/
 static void handle_key_exchange_msg(const char *pubkey_b64);
 static void handle_encrypted_msg(const char *ciphertext);
+static void app_unpair_host_impl(const char *host_id, bool notify_host);
 static void wipe_mem(void *p, size_t n)
 {
     volatile unsigned char *v = (volatile unsigned char *)p;
@@ -714,6 +723,15 @@ void app_lock_device(void)
     app_clear_vault();
     lock_lock();
     g_app.locked = true;
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        client_session_t *sess = &g_app.client_sessions[i];
+        if (sess->state == CLIENT_SESS_PAIR_PROMPT ||
+            sess->state == CLIENT_SESS_PAIR_QUEUED) {
+            send_envelope_to_client(i, MSG_PREFIX_PAIR_DENIED "locked");
+            sess->state = CLIENT_SESS_DENIED;
+        }
+    }
+    app_pairing_show_next();
     app_clear_ui_sensitive();
     scr_lock_clear_input();
     scr_lock_refresh();
@@ -1031,8 +1049,11 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
     (void)client_idx;
     if (char_uuid != CHAR_UUID_RX || len == 0) return;
 
+    if (len >= MAX_CIPHER_LEN) {
+        app_log("CA->OSM", "Dropped oversized envelope");
+        return;
+    }
     char buf[MAX_CIPHER_LEN];
-    if (len >= MAX_CIPHER_LEN) len = MAX_CIPHER_LEN - 1;
     memcpy(buf, data, len);
     buf[len] = '\0';
 
@@ -1085,7 +1106,7 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
                 app_log("Lock", logbuf);
                 if (g_app.current_screen == SCR_LOCK) scr_lock_refresh();
             } else {
-                app_log("Lock", "Locked inbox full — dropping encrypted item");
+                app_log("Lock", "Locked inbox full or invalid envelope — dropping");
             }
             return;
         }
@@ -1143,6 +1164,7 @@ void app_init(lv_display_t *disp,
     /* Initialize storage (LittleFS) + encrypted storage tiers */
     if (!hal_storage_init(".")) {
         fprintf(stderr, "FATAL: Could not init storage\n");
+        g_app.storage_error = true;
     }
     hal_sd_mount();
     if (!secure_storage_init()) {
@@ -1159,7 +1181,9 @@ void app_init(lv_display_t *disp,
 
 #ifndef OSM_MCU_BUILD
     const char *auto_pin = getenv("OSM_AUTO_UNLOCK_PIN");
-    bool auto_unlock = (auto_pin && auto_pin[0]);
+    bool auto_unlock = (auto_pin && auto_pin[0] && lock_pin_valid_format(auto_pin));
+    if (auto_pin && auto_pin[0] && !auto_unlock)
+        fprintf(stderr, "Ignoring invalid OSM_AUTO_UNLOCK_PIN (need 6-12 digits)\n");
     if (test_mode) {
         if (!lock_has_pin()) lock_create_vault("000000");
         g_app.locked = !secure_storage_vault_ready();
@@ -1330,6 +1354,12 @@ void app_navigate_to(screen_id_t scr)
 void app_outbox_enqueue(uint16_t char_uuid, const char *data)
 {
     if (g_app.locked || !secure_storage_vault_ready()) return;
+    if (!data) return;
+    size_t dlen = strlen(data);
+    if (dlen == 0 || dlen >= MAX_CIPHER_LEN) {
+        app_log("Outbox", "Refusing empty or oversized envelope");
+        return;
+    }
     if (g_app.outbox_count >= MAX_OUTBOX) {
         app_log("Outbox", "FULL — dropping oldest");
         /* FIFO eviction: drop oldest */
@@ -1340,14 +1370,13 @@ void app_outbox_enqueue(uint16_t char_uuid, const char *data)
     outbox_entry_t *e = &g_app.outbox[g_app.outbox_count++];
     memset(e, 0, sizeof(*e));
     e->char_uuid = char_uuid;
-    strncpy(e->data, data, MAX_CIPHER_LEN - 1);
-    e->data[MAX_CIPHER_LEN - 1] = '\0';
+    snprintf(e->data, sizeof(e->data), "%s", data);
     e->acked = false;
     if (g_app.active_host_id[0])
         snprintf(e->host_id, sizeof(e->host_id), "%s", g_app.active_host_id);
 
-    /* Compute message ID for ACK tracking */
-    transport_compute_msg_id((const uint8_t *)data, strlen(data), e->msg_id);
+    /* Compute message ID for ACK tracking over the stored envelope. */
+    transport_compute_msg_id((const uint8_t *)e->data, dlen, e->msg_id);
 
     app_log("Outbox", "Queued message");
     app_outbox_save();
@@ -1462,68 +1491,80 @@ void app_outbox_save(void)
 
 void app_outbox_load(void)
 {
+    g_app.outbox_count = 0;
     if (!secure_storage_vault_ready()) return;
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, OUTBOX_FILE, &len);
     if (!buf) return;
 
-    g_app.outbox_count = 0;
+    const char *buf_end = buf + len;
     const char *p = buf;
     while (g_app.outbox_count < MAX_OUTBOX) {
-        const char *uuid_str = strstr(p, "\"uuid\":");
-        if (!uuid_str) break;
+        const char *entry = strstr(p, "\"uuid\":");
+        if (!entry || entry >= buf_end) break;
+        const char *line_end = memchr(entry, '\n', (size_t)(buf_end - entry));
+        if (!line_end) line_end = buf_end;
+
+        unsigned int uuid_val = 0;
+        if (sscanf(entry, "\"uuid\":%u", &uuid_val) != 1 ||
+            uuid_val > 0xFFFF) {
+            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            continue;
+        }
+
+        const char *data_tag = strstr(entry, "\"data\":\"");
+        const char *host_tag = strstr(entry, "\"host\":\"");
+        if (!data_tag || data_tag >= line_end ||
+            !host_tag || host_tag >= line_end) {
+            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            continue;
+        }
+        const char *data_start = data_tag + 8;
+        const char *data_end = memchr(data_start, '"', (size_t)(line_end - data_start));
+        const char *host_start = host_tag + 8;
+        const char *host_end = memchr(host_start, '"', (size_t)(line_end - host_start));
+        if (!data_end || !host_end) {
+            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            continue;
+        }
+        size_t dlen = (size_t)(data_end - data_start);
+        size_t hlen = (size_t)(host_end - host_start);
+        if (dlen == 0 || dlen >= MAX_CIPHER_LEN ||
+            hlen >= sizeof(g_app.outbox[0].host_id)) {
+            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            continue;
+        }
+        bool host_ok = true;
+        for (size_t i = 0; i < hlen; i++) {
+            unsigned char ch = (unsigned char)host_start[i];
+            if (!(isalnum(ch) || ch == '-' || ch == '_')) {
+                host_ok = false;
+                break;
+            }
+        }
+        if (!host_ok) {
+            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            continue;
+        }
 
         outbox_entry_t *e = &g_app.outbox[g_app.outbox_count];
         memset(e, 0, sizeof(*e));
-
-        unsigned int uuid_val = 0;
-        sscanf(uuid_str, "\"uuid\":%u", &uuid_val);
         e->char_uuid = (uint16_t)uuid_val;
-
-        /* Parse msg_id hex */
-        const char *id_str = strstr(uuid_str, "\"id\":\"");
-        if (id_str) {
-            id_str += 6;
-            for (int k = 0; k < TRANSPORT_ACK_ID_LEN && id_str[k*2] && id_str[k*2+1]; k++) {
-                unsigned int byte_val;
-                sscanf(id_str + k * 2, "%2x", &byte_val);
-                e->msg_id[k] = (uint8_t)byte_val;
-            }
-        }
-
-        /* Parse data */
-        const char *data_str = strstr(uuid_str, "\"data\":\"");
-        if (data_str) {
-            data_str += 8;
-            const char *end = strchr(data_str, '"');
-            if (end) {
-                size_t dlen = (size_t)(end - data_str);
-                if (dlen >= MAX_CIPHER_LEN) dlen = MAX_CIPHER_LEN - 1;
-                memcpy(e->data, data_str, dlen);
-                e->data[dlen] = '\0';
-            }
-        }
-
-        const char *line_end = strchr(uuid_str, '\n');
-        const char *host_str = strstr(uuid_str, "\"host\":\"");
-        if (host_str && (!line_end || host_str < line_end)) {
-            host_str += 8;
-            const char *hend = strchr(host_str, '"');
-            if (hend) {
-                size_t hlen = (size_t)(hend - host_str);
-                if (hlen >= sizeof(e->host_id)) hlen = sizeof(e->host_id) - 1;
-                memcpy(e->host_id, host_str, hlen);
-                e->host_id[hlen] = '\0';
-            }
-        }
-
+        memcpy(e->data, data_start, dlen);
+        e->data[dlen] = '\0';
+        if (hlen) memcpy(e->host_id, host_start, hlen);
+        e->host_id[hlen] = '\0';
+        e->acked = false;
+        e->sent = false;
+        if (!hosts_find_by_id(e->host_id)) e->host_id[0] = '\0';
+        transport_compute_msg_id((const uint8_t *)e->data, dlen, e->msg_id);
         g_app.outbox_count++;
-        p = uuid_str + 7;
+        p = (line_end < buf_end) ? line_end + 1 : buf_end;
     }
 
-    secure_storage_free(buf, len);
     if (g_app.outbox_count == 0 && len > 2)
         app_log("Outbox", "WARNING: file has data but 0 entries parsed");
+    secure_storage_free(buf, len);
     char logbuf[48];
     snprintf(logbuf, sizeof(logbuf), "Loaded %u queued messages", g_app.outbox_count);
     app_log("Outbox", logbuf);
@@ -1532,33 +1573,45 @@ void app_outbox_load(void)
 /*---------- Message envelope helpers ----------*/
 void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
 {
+    if (!pubkey_b64 || !pubkey_b64[0]) return;
     char recipient_b64[128];
     if (!b64url_encode_text(recipient_name ? recipient_name : "",
                             recipient_b64, sizeof(recipient_b64)))
         recipient_b64[0] = '\0';
     char envelope[MAX_CIPHER_LEN];
+    int n;
     if (recipient_b64[0])
-        snprintf(envelope, sizeof(envelope), "%s%s:%s",
-                 MSG_PREFIX_KEY, recipient_b64, pubkey_b64);
+        n = snprintf(envelope, sizeof(envelope), "%s%s:%s",
+                     MSG_PREFIX_KEY, recipient_b64, pubkey_b64);
     else
-        snprintf(envelope, sizeof(envelope), "%s%s",
-                 MSG_PREFIX_KEY, pubkey_b64);
+        n = snprintf(envelope, sizeof(envelope), "%s%s",
+                     MSG_PREFIX_KEY, pubkey_b64);
+    if (n < 0 || (size_t)n >= sizeof(envelope)) {
+        app_log("Outbox", "Refusing oversized key envelope");
+        return;
+    }
     app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
 void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
 {
+    if (!ciphertext_b64 || !ciphertext_b64[0]) return;
     char recipient_b64[128];
     if (!b64url_encode_text(recipient_name ? recipient_name : "",
                             recipient_b64, sizeof(recipient_b64)))
         recipient_b64[0] = '\0';
     char envelope[MAX_CIPHER_LEN];
+    int n;
     if (recipient_b64[0])
-        snprintf(envelope, sizeof(envelope), "%s%s:%s",
-                 MSG_PREFIX_MSG, recipient_b64, ciphertext_b64);
+        n = snprintf(envelope, sizeof(envelope), "%s%s:%s",
+                     MSG_PREFIX_MSG, recipient_b64, ciphertext_b64);
     else
-        snprintf(envelope, sizeof(envelope), "%s%s",
-                 MSG_PREFIX_MSG, ciphertext_b64);
+        n = snprintf(envelope, sizeof(envelope), "%s%s",
+                     MSG_PREFIX_MSG, ciphertext_b64);
+    if (n < 0 || (size_t)n >= sizeof(envelope)) {
+        app_log("Outbox", "Refusing oversized message envelope");
+        return;
+    }
     app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
@@ -1567,10 +1620,13 @@ void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b
 
 bool app_pending_key_add(const char *pubkey_b64)
 {
+    uint8_t raw_pub[CRYPTO_PUBKEY_BYTES];
+    if (!pubkey_b64 || !crypto_b64_to_pubkey(pubkey_b64, raw_pub))
+        return false;
     if (g_app.pending_key_count >= MAX_PENDING_KEYS) return false;
     pending_key_t *pk = &g_app.pending_keys[g_app.pending_key_count];
     memset(pk, 0, sizeof(*pk));
-    strncpy(pk->pubkey_b64, pubkey_b64, MAX_KEY_LEN - 1);
+    snprintf(pk->pubkey_b64, sizeof(pk->pubkey_b64), "%s", pubkey_b64);
     pk->received_at = hal_time_now();
     g_app.pending_key_count++;
     return true;
@@ -1594,8 +1650,8 @@ void app_pending_keys_save(void)
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
         pending_key_t *pk = &g_app.pending_keys[i];
         pos += snprintf(buf + pos, sizeof(buf) - pos,
-                "  {\"pubkey\":\"%s\", \"received\":%ld}%s\n",
-                pk->pubkey_b64, (long)pk->received_at,
+                "  {\"pubkey\":\"%s\", \"received\":%lld}%s\n",
+                pk->pubkey_b64, (long long)pk->received_at,
                 (i < g_app.pending_key_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
@@ -1607,12 +1663,12 @@ void app_pending_keys_save(void)
 
 void app_pending_keys_load(void)
 {
+    g_app.pending_key_count = 0;
     if (!secure_storage_vault_ready()) return;
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, PENDING_KEYS_FILE, &len);
     if (!buf) return;
 
-    g_app.pending_key_count = 0;
     const char *p = buf;
     while (g_app.pending_key_count < MAX_PENDING_KEYS) {
         const char *pk_str = strstr(p, "\"pubkey\":\"");
@@ -1621,14 +1677,30 @@ void app_pending_keys_load(void)
         const char *end = strchr(pk_str, '"');
         if (!end) break;
 
+        size_t klen = (size_t)(end - pk_str);
+        char pk_tmp[MAX_KEY_LEN];
+        uint8_t raw_pub[CRYPTO_PUBKEY_BYTES];
+        if (klen >= sizeof(pk_tmp)) {
+            p = end + 1;
+            continue;
+        }
+        memcpy(pk_tmp, pk_str, klen);
+        pk_tmp[klen] = '\0';
+        if (!crypto_b64_to_pubkey(pk_tmp, raw_pub)) {
+            p = end + 1;
+            continue;
+        }
         pending_key_t *pk = &g_app.pending_keys[g_app.pending_key_count];
         memset(pk, 0, sizeof(*pk));
-        size_t klen = end - pk_str;
-        if (klen >= MAX_KEY_LEN) klen = MAX_KEY_LEN - 1;
-        memcpy(pk->pubkey_b64, pk_str, klen);
+        memcpy(pk->pubkey_b64, pk_tmp, klen + 1);
 
+        const char *line_end = strchr(end, '\n');
         const char *ts_str = strstr(pk_str, "\"received\":");
-        if (ts_str) sscanf(ts_str, "\"received\":%ld", (long *)&pk->received_at);
+        if (ts_str && (!line_end || ts_str < line_end)) {
+            long long ts_ll = 0;
+            if (sscanf(ts_str, "\"received\":%lld", &ts_ll) == 1)
+                pk->received_at = (time_t)ts_ll;
+        }
 
         g_app.pending_key_count++;
         p = end + 1;
@@ -1894,7 +1966,7 @@ static void process_stdin_command(char *cmd)
         printf("CMD:OK:assign:%s:ESTABLISHED\n", name);
         fflush(stdout);
         char ctx[128];
-        snprintf(ctx, sizeof(ctx), "KEX assigned to %s → ESTABLISHED", name);
+        snprintf(ctx, sizeof(ctx), "KEX assigned to %s → ESTABLISHED", c->name);
         app_log(ctx, pubkey);
     }
     /* CMD:CREATE:<name> — create new contact from pending key[0] (PENDING_RECEIVED) */
@@ -1914,7 +1986,7 @@ static void process_stdin_command(char *cmd)
         printf("CMD:OK:create:%s:PENDING_RECEIVED:%u\n", name, c->id);
         fflush(stdout);
         char ctx[128];
-        snprintf(ctx, sizeof(ctx), "KEX → new contact '%s' (PENDING_RECEIVED)", name);
+        snprintf(ctx, sizeof(ctx), "KEX → new contact '%s' (PENDING_RECEIVED)", c->name);
         app_log(ctx, pubkey);
     }
     /* CMD:COMPLETE:<name> — complete exchange for PENDING_RECEIVED contact */
@@ -1939,7 +2011,7 @@ static void process_stdin_command(char *cmd)
         printf("CMD:OK:complete:%s:ESTABLISHED\n", name);
         fflush(stdout);
         char ctx[128];
-        snprintf(ctx, sizeof(ctx), "DH Key -> %s (completed)", name);
+        snprintf(ctx, sizeof(ctx), "DH Key -> %s (completed)", c->name);
         app_log(ctx, our_b64);
     }
     /* ---- Device identity / paired hosts / diagnostics commands ---- */
@@ -2097,7 +2169,7 @@ static void process_stdin_command(char *cmd)
             message_t *m = &g_app.messages[i];
             fprintf(stdout, "CMD:MSG:%u:%u:%d:%s\n",
                    m->id, m->contact_id, m->direction, m->plaintext);
-            fprintf(stdout, "CMD:MSGTS:%u:%ld\n", m->id, (long)m->timestamp);
+            fprintf(stdout, "CMD:MSGTS:%u:%lld\n", m->id, (long long)m->timestamp);
             fflush(stdout);
         }
         fprintf(stdout, "CMD:STATE:END\n");
@@ -2146,9 +2218,22 @@ static void process_stdin_command(char *cmd)
         memcpy(pub_b64, rest, plen); pub_b64[plen] = '\0';
         strncpy(priv_b64, sep + 1, sizeof(priv_b64) - 1);
         priv_b64[sizeof(priv_b64) - 1] = '\0';
-        size_t dec_len;
-        crypto_b64_decode(pub_b64, g_app.identity.pubkey, CRYPTO_PUBKEY_BYTES, &dec_len);
-        crypto_b64_decode(priv_b64, g_app.identity.privkey, 32, &dec_len);
+        uint8_t pub_tmp[CRYPTO_PUBKEY_BYTES], priv_tmp[CRYPTO_PRIVKEY_BYTES];
+        size_t pub_len = 0, priv_len = 0;
+        if (!crypto_b64_decode(pub_b64, pub_tmp, sizeof(pub_tmp), &pub_len) ||
+            pub_len != CRYPTO_PUBKEY_BYTES ||
+            !crypto_b64_decode(priv_b64, priv_tmp, sizeof(priv_tmp), &priv_len) ||
+            priv_len != CRYPTO_PRIVKEY_BYTES) {
+            memset(pub_tmp, 0, sizeof(pub_tmp));
+            memset(priv_tmp, 0, sizeof(priv_tmp));
+            printf("CMD:ERR:set_identity_invalid\n");
+            fflush(stdout);
+            return;
+        }
+        memcpy(g_app.identity.pubkey, pub_tmp, CRYPTO_PUBKEY_BYTES);
+        memcpy(g_app.identity.privkey, priv_tmp, CRYPTO_PRIVKEY_BYTES);
+        memset(pub_tmp, 0, sizeof(pub_tmp));
+        memset(priv_tmp, 0, sizeof(priv_tmp));
         g_app.identity.valid = true;
         identity_save(&g_app.identity);
         app_navigate_to(SCR_CONTACTS);
@@ -2163,22 +2248,33 @@ static void process_stdin_command(char *cmd)
         if (!c1) { printf("CMD:ERR:add_contact_syntax\n"); fflush(stdout); return; }
         const char *c2 = strchr(c1 + 1, ':');
         if (!c2) { printf("CMD:ERR:add_contact_syntax\n"); fflush(stdout); return; }
-        char cname[64];
-        size_t nlen = c1 - rest;
+        char cname[MAX_NAME_LEN];
+        size_t nlen = (size_t)(c1 - rest);
         if (nlen >= sizeof(cname)) nlen = sizeof(cname) - 1;
         memcpy(cname, rest, nlen); cname[nlen] = '\0';
         int status = atoi(c1 + 1);
         const char *pk_b64 = c2 + 1;
-        if (g_app.contact_count >= MAX_CONTACTS) {
+        if (!contact_valid_name(cname)) {
+            printf("CMD:ERR:invalid_contact_name\n"); fflush(stdout); return;
+        }
+        if (status < CONTACT_PENDING_SENT || status > CONTACT_ESTABLISHED) {
+            printf("CMD:ERR:invalid_contact_status\n"); fflush(stdout); return;
+        }
+        if (strlen(pk_b64) >= MAX_KEY_LEN) {
+            printf("CMD:ERR:contact_pubkey_too_long\n"); fflush(stdout); return;
+        }
+        if (pk_b64[0]) {
+            uint8_t pk_check[CRYPTO_PUBKEY_BYTES];
+            if (!crypto_b64_to_pubkey(pk_b64, pk_check)) {
+                printf("CMD:ERR:invalid_contact_pubkey\n"); fflush(stdout); return;
+            }
+        }
+        contact_t *ct = contacts_add(cname);
+        if (!ct) {
             printf("CMD:ERR:contacts_full\n"); fflush(stdout); return;
         }
-        contact_t *ct = &g_app.contacts[g_app.contact_count];
-        memset(ct, 0, sizeof(*ct));
-        ct->id = g_app.next_contact_id++;
-        strncpy(ct->name, cname, sizeof(ct->name) - 1);
-        ct->status = status;
-        strncpy(ct->public_key, pk_b64, sizeof(ct->public_key) - 1);
-        g_app.contact_count++;
+        ct->status = (contact_status_t)status;
+        snprintf(ct->public_key, sizeof(ct->public_key), "%s", pk_b64);
         contacts_save();
         scr_contacts_refresh();
         printf("CMD:OK:add_contact:%s\n", cname);
@@ -2282,13 +2378,16 @@ static void process_stdin_command(char *cmd)
             old_name[olen] = '\0';
             const char *new_name = sep + 1;
             contact_t *c = contacts_find_by_name(old_name);
-            if (c) {
-                strncpy(c->name, new_name, MAX_NAME_LEN - 1);
-                c->name[MAX_NAME_LEN - 1] = '\0';
-                contacts_save();
-                printf("CMD:OK:renamed\n");
-            } else {
+            if (!c) {
                 printf("CMD:ERR:contact_not_found\n");
+            } else if (!contact_valid_name(new_name)) {
+                printf("CMD:ERR:invalid_contact_name\n");
+            } else if (!contacts_rename(c->id, new_name)) {
+                printf("CMD:ERR:rename_failed\n");
+            } else {
+                contacts_save();
+                scr_contacts_refresh();
+                printf("CMD:OK:renamed\n");
             }
         }
         fflush(stdout);
@@ -2409,7 +2508,9 @@ static void process_stdin_command(char *cmd)
             if (lv_obj_get_child_count(child) >= 2) {
                 lv_obj_t *lbl = lv_obj_get_child(child, 1);
                 const char *ltxt = lv_label_get_text(lbl);
-                if (ltxt && strstr(ltxt, name)) {
+                size_t nlen = strlen(name);
+                if (ltxt && strncmp(ltxt, name, nlen) == 0 &&
+                    strcmp(ltxt + nlen, " (awaiting reply)") == 0) {
                     lv_obj_send_event(child, LV_EVENT_CLICKED, NULL);
                     lv_timer_handler();
                     clicked = true;
@@ -2585,8 +2686,8 @@ static void process_stdin_command(char *cmd)
         time_t now = hal_time_now();
         struct tm lt;
         hal_time_localtime(now, &lt);
-        printf("CMD:TIME:%ld:%04d-%02d-%02dT%02d:%02d:%02d:%d\n",
-               (long)now, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+        printf("CMD:TIME:%lld:%04d-%02d-%02dT%02d:%02d:%02d:%d\n",
+               (long long)now, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
                lt.tm_hour, lt.tm_min, lt.tm_sec,
                hal_time_tz_offset_minutes());
         fflush(stdout);
@@ -2623,17 +2724,33 @@ static void process_stdin_command(char *cmd)
 void app_poll_stdin(void)
 {
     stdin_set_nonblocking();
-    char line[1024];
-    ssize_t n = read(STDIN_FILENO, line, sizeof(line) - 1);
-    if (n <= 0) return;
-    line[n] = '\0';
-
-    /* Handle multiple lines in one read */
-    char *saveptr;
-    char *tok = strtok_r(line, "\n", &saveptr);
-    while (tok) {
-        process_stdin_command(tok);
-        tok = strtok_r(NULL, "\n", &saveptr);
+    static char line[4096];
+    static size_t line_len = 0;
+    static bool overflow = false;
+    char chunk[512];
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) {
+            char c = chunk[i];
+            if (c == '\n') {
+                line[line_len] = '\0';
+                if (overflow) {
+                    printf("CMD:ERR:command_too_long\n");
+                    fflush(stdout);
+                } else if (line_len > 0) {
+                    process_stdin_command(line);
+                }
+                line_len = 0;
+                overflow = false;
+            } else if (c != '\r') {
+                if (line_len + 1 < sizeof(line)) {
+                    line[line_len++] = c;
+                } else {
+                    overflow = true;
+                }
+            }
+        }
     }
 }
 
@@ -2653,6 +2770,23 @@ static struct {
     int pass_count;
     int fail_count;
 } test_ctx;
+
+static int s_tt_rx_count;
+static size_t s_tt_rx_len;
+static char s_tt_rx_buf[64];
+
+static void test_transport_msg_cb(int client_idx, uint16_t char_uuid,
+                                  const uint8_t *data, size_t len)
+{
+    (void)client_idx;
+    (void)char_uuid;
+    s_tt_rx_count++;
+    s_tt_rx_len = len;
+    if (len < sizeof(s_tt_rx_buf)) {
+        memcpy(s_tt_rx_buf, data, len);
+        s_tt_rx_buf[len] = '\0';
+    }
+}
 
 static void test_pass(const char *msg)
 {
@@ -3487,9 +3621,9 @@ static void test_execute_step(void)
             .sin_port = htons(19291),
         };
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        if (connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        if (cfd < 0 || connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
             test_fail("Client connect failed");
-            close(cfd);
+            if (cfd >= 0) close(cfd);
             transport_stop(&srv);
             break;
         }
@@ -3563,7 +3697,12 @@ static void test_execute_step(void)
             .sin_port = htons(19292),
         };
         inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        connect(cfd, (struct sockaddr *)&addr, sizeof(addr));
+        if (cfd < 0 || connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+            test_fail("Client connect failed");
+            if (cfd >= 0) close(cfd);
+            transport_stop(&srv);
+            break;
+        }
         transport_poll(&srv);
 
         /* Build a 2KB test message (bigger than MTU) */
@@ -3590,6 +3729,333 @@ static void test_execute_step(void)
         if (total > 2000) test_pass("Client received large message data");
         else test_fail("Client received insufficient data");
 
+        close(cfd);
+        transport_stop(&srv);
+        break;
+    }
+
+    case 50: { /* Crypto: strict base64 validation and bounds */
+        printf("[Step 50] Crypto: strict base64 decode\n");
+        uint8_t b[16];
+        size_t n = 0;
+        bool ok = crypto_b64_decode("SGVsbG8=", b, sizeof(b), &n) &&
+                  n == 5 && memcmp(b, "Hello", 5) == 0;
+        if (ok) test_pass("Valid padded base64 decodes");
+        else test_fail("Valid base64 decode failed");
+
+        if (!crypto_b64_decode("SGVs!bG8=", b, sizeof(b), &n))
+            test_pass("Invalid base64 character rejected");
+        else test_fail("Invalid base64 character accepted");
+
+        if (!crypto_b64_decode("QUJDR", b, sizeof(b), &n))
+            test_pass("Invalid base64 length rejected");
+        else test_fail("Invalid base64 length accepted");
+
+        if (!crypto_b64_decode("SGVsbG8==", b, sizeof(b), &n))
+            test_pass("Excess padding rejected");
+        else test_fail("Excess padding accepted");
+
+        uint8_t tight[3];
+        ok = crypto_b64_decode("QUJD", tight, sizeof(tight), &n) &&
+             n == 3 && memcmp(tight, "ABC", 3) == 0;
+        if (ok) test_pass("Exact-size base64 output accepted");
+        else test_fail("Exact-size base64 output failed");
+        if (!crypto_b64_decode("QUJD", tight, 2, &n))
+            test_pass("Undersized base64 output rejected");
+        else test_fail("Undersized base64 output accepted");
+        break;
+    }
+
+    case 51: { /* Crypto: plaintext length/buffer contracts */
+        printf("[Step 51] Crypto: plaintext bounds and empty payload\n");
+        crypto_identity_t alice, bob;
+        crypto_generate_keypair(&alice);
+        crypto_generate_keypair(&bob);
+
+        char cipher[MAX_CIPHER_LEN];
+        char tiny[1];
+        bool ok = crypto_encrypt("", bob.pubkey, alice.privkey,
+                                 cipher, sizeof(cipher));
+        if (ok && crypto_decrypt(cipher, alice.pubkey, bob.privkey,
+                                 tiny, sizeof(tiny)) && tiny[0] == '\0')
+            test_pass("Empty plaintext round-trip");
+        else test_fail("Empty plaintext round-trip failed");
+
+        char long_pt[MAX_TEXT_LEN + 1];
+        memset(long_pt, 'A', MAX_TEXT_LEN);
+        long_pt[MAX_TEXT_LEN] = '\0';
+        ok = crypto_encrypt(long_pt, bob.pubkey, alice.privkey,
+                            cipher, sizeof(cipher));
+        char short_out[MAX_TEXT_LEN];
+        if (ok && !crypto_decrypt(cipher, alice.pubkey, bob.privkey,
+                                  short_out, sizeof(short_out)))
+            test_pass("Oversized plaintext rejected instead of truncated");
+        else test_fail("Oversized plaintext was truncated or decrypt failed early");
+
+        char big_out[MAX_TEXT_LEN + 1];
+        if (ok && crypto_decrypt(cipher, alice.pubkey, bob.privkey,
+                                 big_out, sizeof(big_out)) &&
+            strlen(big_out) == MAX_TEXT_LEN)
+            test_pass("Exact-size decrypt buffer accepted");
+        else test_fail("Exact-size decrypt buffer failed");
+
+        if (!crypto_decrypt(cipher, alice.pubkey, bob.privkey, short_out, 0))
+            test_pass("Zero-length output buffer rejected");
+        else test_fail("Zero-length output buffer accepted");
+
+        if (!crypto_decrypt("not base64!!", alice.pubkey, bob.privkey,
+                            short_out, sizeof(short_out)))
+            test_pass("Malformed ciphertext rejected");
+        else test_fail("Malformed ciphertext accepted");
+        break;
+    }
+
+    case 52: { /* Contacts: name validation protects JSON persistence */
+        printf("[Step 52] Contacts: name validation\n");
+        if (contact_valid_name("Alice") &&
+            !contact_valid_name("") &&
+            !contact_valid_name("Bad\"Name") &&
+            !contact_valid_name("Bad\\Name") &&
+            !contact_valid_name("Bad\nName"))
+            test_pass("Contact name validation rules");
+        else
+            test_fail("Contact name validation rules incorrect");
+
+        char too_long[80];
+        memset(too_long, 'x', sizeof(too_long) - 1);
+        too_long[sizeof(too_long) - 1] = '\0';
+        if (!contact_valid_name(too_long))
+            test_pass("Overlong contact name rejected");
+        else
+            test_fail("Overlong contact name accepted");
+
+        uint32_t before = g_app.contact_count;
+        contact_t *bad = contacts_add("Bad\"Name");
+        if (!bad && g_app.contact_count == before)
+            test_pass("Invalid contact is not added");
+        else
+            test_fail("Invalid contact was added");
+
+        if (g_app.contact_count > 0) {
+            contact_t *c = &g_app.contacts[0];
+            uint32_t id = c->id;
+            char saved[MAX_NAME_LEN];
+            snprintf(saved, sizeof(saved), "%s", c->name);
+            bool rejected = !contacts_rename(id, "Bad\"Name") &&
+                            strcmp(c->name, saved) == 0;
+            if (rejected) test_pass("Invalid rename rejected without mutation");
+            else test_fail("Invalid rename mutated contact");
+            if (contacts_rename(id, saved))
+                test_pass("Valid rename accepted");
+            else
+                test_fail("Valid rename failed");
+        }
+        break;
+    }
+
+    case 53: { /* Transport: declared fragment length enforcement */
+        printf("[Step 53] Transport: reassembly length enforcement\n");
+        transport_t tt;
+        transport_init(&tt, 0);
+        tt.callbacks.on_message = test_transport_msg_cb;
+        s_tt_rx_count = 0;
+        s_tt_rx_len = 0;
+
+        uint8_t f[32];
+        /* START total=5 with 2 bytes ("ab"), then END with 1 byte ("c"). */
+        f[0] = FRAG_FLAG_START; f[1] = 0; f[2] = 0;
+        f[3] = 5; f[4] = 0; f[5] = 'a'; f[6] = 'b';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 7);
+        f[0] = FRAG_FLAG_END; f[1] = 1; f[2] = 0; f[3] = 'c';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 4);
+        if (s_tt_rx_count == 0)
+            test_pass("Truncated reassembly rejected");
+        else
+            test_fail("Truncated fragment delivered");
+
+        /* Malformed START without length must not leave reassembly active. */
+        f[0] = FRAG_FLAG_START; f[1] = 0; f[2] = 0;
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 3);
+        f[0] = FRAG_FLAG_END; f[1] = 0; f[2] = 0; f[3] = 'x';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 4);
+        if (s_tt_rx_count == 0)
+            test_pass("Malformed START did not start reassembly");
+        else
+            test_fail("Malformed START delivered data");
+
+        /* Valid message total=3 "abc". */
+        f[0] = FRAG_FLAG_START; f[1] = 0; f[2] = 0;
+        f[3] = 3; f[4] = 0; f[5] = 'a'; f[6] = 'b';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 7);
+        f[0] = FRAG_FLAG_END; f[1] = 1; f[2] = 0; f[3] = 'c';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 4);
+        if (s_tt_rx_count == 1 && s_tt_rx_len == 3 &&
+            memcmp(s_tt_rx_buf, "abc", 3) == 0)
+            test_pass("Valid reassembly delivered");
+        else
+            test_fail("Valid reassembly failed");
+
+        /* Payload exceeding declared total is rejected. */
+        s_tt_rx_count = 0;
+        f[0] = FRAG_FLAG_START; f[1] = 0; f[2] = 0;
+        f[3] = 1; f[4] = 0; f[5] = 'a'; f[6] = 'b';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 7);
+        f[0] = FRAG_FLAG_END; f[1] = 1; f[2] = 0; f[3] = 'c';
+        transport_process_fragment(&tt, 0, CHAR_UUID_RX, f, 4);
+        if (s_tt_rx_count == 0)
+            test_pass("Payload exceeding declared length rejected");
+        else
+            test_fail("Payload exceeding declared length delivered");
+        break;
+    }
+
+    case 54: { /* Transport: TCP partial-write buffering under backpressure */
+        printf("[Step 54] Transport: TCP partial write buffering\n");
+        transport_t srv;
+        transport_init(&srv, 19293);
+        if (!transport_start(&srv)) { test_fail("Server start failed"); break; }
+        int cfd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in addr = {
+            .sin_family = AF_INET,
+            .sin_port = htons(19293),
+        };
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (cfd < 0 || connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+            test_fail("Client connect failed");
+            if (cfd >= 0) close(cfd);
+            transport_stop(&srv);
+            break;
+        }
+        transport_poll(&srv);
+        if (transport_connected_count(&srv) != 1) {
+            test_fail("Client not accepted");
+            close(cfd);
+            transport_stop(&srv);
+            break;
+        }
+#ifdef TRANSPORT_TCP
+        int sndbuf = 2048, rcvbuf = 2048;
+        setsockopt(srv.clients[0].fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+        setsockopt(cfd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+#endif
+
+        uint8_t payload[TRANSPORT_MAX_MSG_SIZE];
+        size_t accepted = 0;
+        bool backpressure = false;
+        for (size_t i = 0; i < 2048; i++) {
+            memset(payload, (int)(i & 0xFF), sizeof(payload));
+            if (!transport_send_raw(&srv, 0, CHAR_UUID_TX,
+                                    payload, sizeof(payload))) {
+                backpressure = true;
+                break;
+            }
+            accepted++;
+        }
+        if (backpressure) test_pass("TX backpressure surfaced cleanly");
+        else test_fail("TX buffer never applied backpressure");
+
+        /* Drain slowly; queued bytes must arrive as complete intact frames. */
+        uint8_t acc[2 * (TRANSPORT_MAX_MSG_SIZE + 6)];
+        size_t acc_len = 0, parsed = 0;
+        bool stream_ok = true;
+        int idle = 0;
+        for (int iter = 0; iter < 20000 && (parsed < accepted || idle < 10); iter++) {
+            transport_poll(&srv);
+            bool got = false;
+            for (;;) {
+                size_t space = sizeof(acc) - acc_len;
+                if (space == 0) break;
+                ssize_t n = recv(cfd, acc + acc_len, space, MSG_DONTWAIT);
+                if (n > 0) { acc_len += (size_t)n; got = true; }
+                else break;
+            }
+            size_t pos = 0;
+            while (acc_len - pos >= 6) {
+                uint32_t msg_len;
+                uint16_t uuid_be;
+                memcpy(&msg_len, acc + pos, 4);
+                memcpy(&uuid_be, acc + pos + 4, 2);
+                msg_len = ntohl(msg_len);
+                uint16_t uuid = ntohs(uuid_be);
+                if (msg_len != sizeof(payload)) { stream_ok = false; break; }
+                if (acc_len - pos < 6 + (size_t)msg_len) break;
+                if (parsed >= accepted || uuid != CHAR_UUID_TX) stream_ok = false;
+                for (size_t k = 0; k < msg_len && stream_ok; k++) {
+                    if (acc[pos + 6 + k] != (uint8_t)(parsed & 0xFF))
+                        stream_ok = false;
+                }
+                pos += 6 + (size_t)msg_len;
+                parsed++;
+                if (parsed > accepted) stream_ok = false;
+            }
+            if (pos > 0) {
+                if (pos < acc_len) memmove(acc, acc + pos, acc_len - pos);
+                acc_len -= pos;
+            }
+            if (!stream_ok || parsed >= accepted) { if (parsed >= accepted) idle++; }
+            else if (got) idle = 0;
+            else idle++;
+            if (!stream_ok) break;
+            usleep(500);
+        }
+        if (stream_ok && parsed == accepted && accepted > 0)
+            test_pass("All buffered frames intact after backpressure");
+        else
+            test_fail("Stream corrupted or incomplete after backpressure");
+        close(cfd);
+        transport_stop(&srv);
+        break;
+    }
+
+    case 55: { /* Transport: invalid TCP frame + send size guard */
+        printf("[Step 55] Transport: invalid frame rejection\n");
+        transport_t srv;
+        transport_init(&srv, 19294);
+        if (!transport_start(&srv)) { test_fail("Server start failed"); break; }
+        int cfd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in addr = {
+            .sin_family = AF_INET,
+            .sin_port = htons(19294),
+        };
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (cfd < 0 || connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+            test_fail("Client connect failed");
+            if (cfd >= 0) close(cfd);
+            transport_stop(&srv);
+            break;
+        }
+        transport_poll(&srv);
+        if (transport_connected_count(&srv) != 1) {
+            test_fail("Client not accepted");
+            close(cfd);
+            transport_stop(&srv);
+            break;
+        }
+        uint32_t bad_len = htonl(TRANSPORT_MAX_MSG_SIZE + 1);
+        uint16_t uuid_be = htons(CHAR_UUID_RX);
+        uint8_t hdr[6];
+        memcpy(hdr, &bad_len, 4);
+        memcpy(hdr + 4, &uuid_be, 2);
+        ssize_t wr = send(cfd, hdr, sizeof(hdr), 0);
+        for (int i = 0; i < 50 && transport_connected_count(&srv) != 0; i++) {
+            transport_poll(&srv);
+            usleep(2000);
+        }
+        if (wr == (ssize_t)sizeof(hdr) && transport_connected_count(&srv) == 0)
+            test_pass("Oversized TCP frame disconnected cleanly");
+        else
+            test_fail("Oversized TCP frame not rejected");
+
+        uint8_t *big = malloc(TRANSPORT_MAX_MSG_SIZE + 1);
+        if (big) {
+            memset(big, 'B', TRANSPORT_MAX_MSG_SIZE + 1);
+            if (!transport_send_message(&srv, 0, CHAR_UUID_TX,
+                                        big, TRANSPORT_MAX_MSG_SIZE + 1))
+                test_pass("Oversized send rejected");
+            else
+                test_fail("Oversized send accepted");
+            free(big);
+        }
         close(cfd);
         transport_stop(&srv);
         break;

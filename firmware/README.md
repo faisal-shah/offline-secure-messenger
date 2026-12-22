@@ -120,7 +120,9 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
 ### Storage, PIN lock and encrypted microSD
 
 LittleFS on the 2 MB `storage` partition (`0x420000`, 4 KB blocks) via
-`esp_partition_read/write/erase_range`; auto-formatted first boot. Every file
+`esp_partition_read/write/erase_range`; auto-formatted only when the partition
+is blank/erased, while a corrupt non-blank partition fails closed without
+formatting. Every file
 is an authenticated chunked XSalsa20-Poly1305 `OSM2` blob (32-byte header,
 4096-byte plaintext chunks sealed with `salt || chunk index` nonces, total
 length authenticated in every chunk, temp+rename writes, zeroed buffers):
@@ -143,8 +145,9 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   Development/default builds burn **no fuses** and store a random root key in
   NVS namespace `osmdev` key `root`. `CONFIG_OSM_REQUIRE_EFUSE_ROOT` makes the
   production build reject the NVS fallback and fail closed when no HMAC_UP
-  block exists (see `main/Kconfig.projbuild`,
-  `sdkconfig.production.defaults`).
+  block exists; a provisioned HMAC_UP block whose HMAC call fails, or a
+  corrupt/wrong-sized NVS dev root, also fails closed without generating a new
+  root (see `main/Kconfig.projbuild`, `sdkconfig.production.defaults`).
 - **microSD (`hal_sd_esp.c`):** mounts an existing FAT32 card on SDMMC slot 1
   (4-bit, pins in `osm_board_pins.h`) at `/sdcard` with
   `format_if_mount_failed=false`. `messages_save()` maintains the encrypted

@@ -3,6 +3,7 @@
 #include "hal/hal_secret.h"
 #include "hal/hal_rng.h"
 #include <fcntl.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -16,13 +17,22 @@ bool hal_device_root_key(uint8_t out[32])
     if (fd >= 0) {
         uint8_t buf[32];
         ssize_t n = read(fd, buf, sizeof(buf));
+        uint8_t extra;
+        ssize_t extra_n = read(fd, &extra, 1);
         close(fd);
-        if (n == 32) {
+        if (n == 32 && extra_n == 0) {
             memcpy(out, buf, 32);
             memset(buf, 0, sizeof(buf));
+            memset(&extra, 0, sizeof(extra));
             return true;
         }
+        /* Existing but malformed root file: fail closed instead of silently
+         * rotating the root and orphaning all encrypted user data. */
+        memset(buf, 0, sizeof(buf));
+        memset(&extra, 0, sizeof(extra));
+        return false;
     }
+    if (errno != ENOENT) return false;
     uint8_t buf[32];
     hal_random_bytes(buf, sizeof(buf));
     fd = open(ROOT_KEY_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0600);

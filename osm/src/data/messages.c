@@ -45,6 +45,8 @@ static void json_unescape(char *dst, const char *src, size_t max)
 
 void messages_load(void)
 {
+    g_app.message_count = 0;
+    g_app.next_message_id = 1;
     size_t len = 0;
     char *buf = NULL;
     if (hal_sd_is_mounted() && secure_storage_sd_exists(MESSAGES_SD_FILE)) {
@@ -54,9 +56,6 @@ void messages_load(void)
     if (!buf)
         buf = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE, &len);
     if (!buf) return;
-
-    g_app.message_count = 0;
-    g_app.next_message_id = 1;
 
     const char *p = buf;
     while (g_app.message_count < MAX_MESSAGES) {
@@ -75,7 +74,11 @@ void messages_load(void)
         if (dir_str) { int d; sscanf(dir_str, "\"dir\":%d", &d); m->direction = d; }
 
         const char *ts_str = strstr(id_str, "\"ts\":");
-        if (ts_str) sscanf(ts_str, "\"ts\":%ld", &m->timestamp);
+        if (ts_str) {
+            long long ts_ll = 0;
+            if (sscanf(ts_str, "\"ts\":%lld", &ts_ll) == 1)
+                m->timestamp = (time_t)ts_ll;
+        }
 
         const char *txt_str = strstr(id_str, "\"text\":\"");
         if (txt_str) {
@@ -124,8 +127,8 @@ void messages_save(void)
         char escaped[MAX_TEXT_LEN * 2];
         json_escape(escaped, m->plaintext, sizeof(escaped));
         pos += snprintf(buf + pos, buf_size - pos,
-                "  {\"id\":%u, \"cid\":%u, \"dir\":%d, \"ts\":%ld, \"text\":\"%s\"}%s\n",
-                m->id, m->contact_id, m->direction, m->timestamp, escaped,
+                "  {\"id\":%u, \"cid\":%u, \"dir\":%d, \"ts\":%lld, \"text\":\"%s\"}%s\n",
+                m->id, m->contact_id, m->direction, (long long)m->timestamp, escaped,
                 (i < g_app.message_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, buf_size - pos, "]\n");
@@ -142,11 +145,12 @@ void messages_save(void)
 
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext)
 {
+    if (!plaintext || strlen(plaintext) >= MAX_TEXT_LEN) return NULL;
     if (g_app.message_count >= MAX_MESSAGES) return NULL;
 
     message_t *m = &g_app.messages[g_app.message_count];
     memset(m, 0, sizeof(*m));
-    m->id = g_app.next_message_id++;
+    m->id = g_app.next_message_id;
     m->contact_id = contact_id;
     m->direction = dir;
     strncpy(m->plaintext, plaintext, MAX_TEXT_LEN - 1);
@@ -157,12 +161,14 @@ message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *pl
     if (g_app.identity.valid && c &&
         c->public_key[0] != '\0' &&
         crypto_b64_to_pubkey(c->public_key, peer_pk)) {
-        crypto_encrypt(plaintext, peer_pk, g_app.identity.privkey,
-                       m->ciphertext, MAX_CIPHER_LEN);
+        if (!crypto_encrypt(m->plaintext, peer_pk, g_app.identity.privkey,
+                            m->ciphertext, MAX_CIPHER_LEN))
+            return NULL;
     } else {
         snprintf(m->ciphertext, MAX_CIPHER_LEN, "(unencrypted)");
     }
 
+    g_app.next_message_id++;
     m->timestamp = hal_time_now();
     g_app.message_count++;
     return m;

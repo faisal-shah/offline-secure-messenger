@@ -42,6 +42,7 @@ static void derive_from_root(const char *label, const uint8_t root[32],
                              uint8_t out[32])
 {
     uint8_t buf[64 + 1 + 32];
+    if (!label) label = "";
     size_t llen = strlen(label);
     if (llen > 64) llen = 64;
     memcpy(buf, label, llen);
@@ -56,6 +57,7 @@ static void derive_from_root(const char *label, const uint8_t root[32],
 
 bool secure_storage_derive_device_key(const char *label, uint8_t out[32])
 {
+    if (!label || !out) return false;
     uint8_t root[32];
     if (!hal_device_root_key(root)) return false;
     derive_from_root(label, root, out);
@@ -66,10 +68,11 @@ bool secure_storage_derive_device_key(const char *label, uint8_t out[32])
 bool secure_storage_init(void)
 {
     if (s_inited) return true;
-    if (!secure_storage_derive_device_key("osm-device-store-v1", s_device_key))
-        return false;
+    memset(s_device_key, 0, sizeof(s_device_key));
     s_vault_ready = false;
     memset(s_vault_key, 0, sizeof(s_vault_key));
+    if (!secure_storage_derive_device_key("osm-device-store-v1", s_device_key))
+        return false;
     s_inited = true;
     return true;
 }
@@ -81,7 +84,7 @@ bool secure_storage_vault_ready(void)
 
 bool secure_storage_set_vault_key(const uint8_t key[32])
 {
-    if (!key) return false;
+    if (!key || !s_inited) return false;
     memcpy(s_vault_key, key, 32);
     s_vault_ready = true;
     return true;
@@ -103,6 +106,7 @@ void secure_storage_free(void *p, size_t len)
 
 static const uint8_t *tier_key(sec_tier_t tier)
 {
+    if (!s_inited) return NULL;
     if (tier == SEC_TIER_DEVICE) return s_device_key;
     if (tier == SEC_TIER_VAULT && s_vault_ready) return s_vault_key;
     return NULL;
@@ -301,6 +305,7 @@ static char *read_impl(bool on_sd, sec_tier_t tier, const char *name,
         if (fseek(fp, SEC_HEADER_SIZE, SEEK_SET) != 0) goto done;
         size_t body = (size_t)fsize - SEC_HEADER_SIZE;
         if (body == 0 || body % SEC_SEALED_SIZE != 0) goto done;
+        if (body / SEC_SEALED_SIZE > SEC_MAX_CHUNKS) goto done;
         chunks = (uint32_t)(body / SEC_SEALED_SIZE);
     } else {
         struct lfs *fs = lfs();
@@ -313,6 +318,7 @@ static char *read_impl(bool on_sd, sec_tier_t tier, const char *name,
         if (fsize < SEC_HEADER_SIZE) goto done;
         size_t body = (size_t)fsize - SEC_HEADER_SIZE;
         if (body == 0 || body % SEC_SEALED_SIZE != 0) goto done;
+        if (body / SEC_SEALED_SIZE > SEC_MAX_CHUNKS) goto done;
         chunks = (uint32_t)(body / SEC_SEALED_SIZE);
     }
 

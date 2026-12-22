@@ -129,9 +129,8 @@ void scr_diag_create(void)
     tasks_title = make_label(c3, &lv_font_montserrat_14, UI_COL_PRIMARY, "diag_tasks_title");
     host_note = make_label(c3, &lv_font_montserrat_12, UI_COL_MUTED, "diag_tasks_note");
     for (int i = 0; i < HAL_DIAG_MAX_TASKS; i++) {
-        char nm[24];
-        snprintf(nm, sizeof(nm), "diag_task:%d", i);
-        task_lbls[i] = make_label(c3, &lv_font_montserrat_12, 0xCCCCCC, nm);
+        task_lbls[i] = make_label(c3, &lv_font_montserrat_12, 0xCCCCCC, NULL);
+        ui_set_name_fmt(task_lbls[i], "diag_task:%d", i);
         lv_obj_add_flag(task_lbls[i], LV_OBJ_FLAG_HIDDEN);
     }
 }
