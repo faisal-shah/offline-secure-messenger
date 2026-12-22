@@ -505,3 +505,7 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - Hardware-only checks in `firmware/README.md`: power-cycle after flash,
   touch orientation/edges, real BLE/MTU with Chrome/Android Web Bluetooth,
   diagnostics values/reset reason, pairing persistence across reboot.
+- FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
+  (`partitions_4mb.csv` reference, Quad mode, 4 MB flash, GPIO26-32 reserved,
+  larger EPAD); current binary 1.176 MB, static PSRAM 892 KB, worst-case PSRAM
+  peak ~1.45 MB. See `firmware/README.md` migration section.

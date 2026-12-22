@@ -1,0 +1,9 @@
+# Reference partition layout for ESP32-S3FH4R2 (4 MB in-package flash).
+# Not used by the default 16 MB ES3C35P build; swap partitions.csv for this
+# file together with the sdkconfig changes documented in firmware/README.md.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x6000
+otadata,  data, ota,      0xf000,   0x2000
+phy_init, data, phy,      0x11000,  0x1000
+factory,  app,  factory,  0x20000,  0x200000
+storage,  data, littlefs, 0x220000, 0x1e0000

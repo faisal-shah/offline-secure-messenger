@@ -38,7 +38,8 @@ capacitive touch and the shared on-screen keyboard.
 firmware/
 ├── CMakeLists.txt
 ├── sdkconfig.defaults          # target, PSRAM octal, partition table, LVGL, NimBLE, FreeRTOS trace
-├── partitions.csv              # factory 4 MB app + 2 MB LittleFS storage
+├── partitions.csv              # ES3C35P 16 MB layout: 4 MB app + 2 MB LittleFS
+├── partitions_4mb.csv          # reference 4 MB layout for ESP32-S3FH4R2
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
 └── main/
@@ -188,6 +189,63 @@ Factory layout from `idf.py flash`:
 | `0xf000` | OTA data |
 | `0x20000` | OSM app (4 MB slot) |
 | `0x420000` | LittleFS storage (2 MB) |
+
+## Migration to ESP32-S3FH4R2 (4 MB flash / 2 MB PSRAM)
+
+The ESP32-S3FH4R2 (QFN56, 3.3 V VDD_SPI, –40 to 85 °C) integrates **4 MB Quad
+SPI flash and 2 MB Quad SPI PSRAM in-package** (ESP32-S3 Series Datasheet v2.2,
+Table 1-1). It is the same dual-core ESP32-S3 CPU/RAM/BLE radio, so all code
+in `osm/src` builds unchanged; only the memory configuration and partition
+table differ. Prepare for it by treating these as build-config changes, not a
+separate code path:
+
+| Setting | Current ES3C35P (16 MB/8 MB) | ESP32-S3FH4R2 (4 MB/2 MB) |
+|---|---|---|
+| Flash size | `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y` | `CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y` |
+| PSRAM mode | `CONFIG_SPIRAM_MODE_OCT=y` | `CONFIG_SPIRAM_MODE_QUAD=y` (remove OCT) |
+| PSRAM type/speed | `AUTO`, 80 MHz | `AUTO`, 40 or 80 MHz (quad PSRAM max 80 MHz) |
+| Partition table | `partitions.csv` (4 MB app + 2 MB LittleFS) | `partitions_4mb.csv` (2 MB app + 1.875 MB LittleFS) |
+
+`partitions_4mb.csv` is a reference layout only and is not selected by the
+current build. Flash maths (4,194,304 bytes total):
+
+| Region | Offset | Size | Notes |
+|---|---|---|---|
+| Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x11ef00` (1,175,808 B); 921,344 B (~900 KiB, 44%) free |
+| `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB; ~3x headroom |
+
+PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
+
+- Static `.ext_ram.bss` (`g_app` + BLE bss) = **891,628 B** (`g_app` alone
+  891,456 B), leaving **~1,205,500 B (~1.15 MiB)** PSRAM heap after mapping.
+- Largest transient heap use: `messages_save()` buffer at 256 messages =
+  `256 + 256 * (1024*2 + 128)` = **557,312 B**; `app_outbox_save()` max
+  **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.45 MB
+  of 2 MB PSRAM, leaving ~650 KB headroom. Typical queues use far less.
+- Internal SRAM/DIRAM is identical across ESP32-S3 variants (~125 KB static of
+  342 KB DIRAM, ~216 KB free before heap allocations).
+- Keep `CONFIG_LV_USE_CLIB_MALLOC=y`, `LV_CACHE_DEF_SIZE=0`,
+  `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`; LVGL widget/string allocations
+  stay in internal RAM and fonts stay in flash rodata. Do not enable
+  `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
+- Current partition is factory-only (no OTA staging); 4 MB flash cannot hold
+  two ~1.2 MB OTA slots plus storage. If OTA is required later, plan smaller
+  app slots/LittleFS or use a larger-flash part.
+
+Custom-PCB constraints for this package:
+
+- In-package flash + Quad PSRAM ties up **GPIO26–GPIO32** (chip pins 28,
+  30–35: SPICS1, SPIHD, SPIWP, SPICS0, SPICLK, SPIQ, SPID). Do not route
+  those to peripherals. Current OSM board pins (panel 9–14, touch 38/39/48,
+  LED 40, backlight 41, USB 19/20, battery 8) do not conflict.
+- **Package land pattern:** the ESP32-S3FH4R2 QFN56 has a **larger exposed
+  pad (EPAD)** than other ESP32-S3 variants (datasheet §7.2, Figure 7-2).
+  Use the FH4R2 EPAD dimensions (D2/E2) rather than assuming a generic
+  ESP32-S3 QFN56 footprint is identical.
+- VDD_SPI is **3.3 V** on FH4R2 (no external flash/PSRAM to route; keep VDD_SPI
+  decoupling tight and do not strap/eFuse it to 1.8 V). Ambient rating is
+  85 °C rather than 105 °C.
 
 ## First-Hardware Checklist
 
