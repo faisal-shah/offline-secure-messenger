@@ -43,20 +43,26 @@ static void json_unescape(char *dst, const char *src, size_t max)
     dst[j] = '\0';
 }
 
-void messages_load(void)
+static uint32_t messages_revision_of(const char *buf)
 {
-    g_app.message_count = 0;
-    g_app.next_message_id = 1;
-    size_t len = 0;
-    char *buf = NULL;
-    if (hal_sd_is_mounted() && secure_storage_sd_exists(MESSAGES_SD_FILE)) {
-        buf = secure_storage_read_sd(MESSAGES_SD_FILE, &len);
-        if (!buf) hal_log("SD", "Messages archive failed integrity check; using internal mirror");
+    if (!buf) return 0;
+    const char *p = strstr(buf, "\"rev\":");
+    if (!p) return 0;
+    p += 6;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p < '0' || *p > '9') return 0;
+    uint64_t v = 0;
+    while (*p >= '0' && *p <= '9') {
+        uint32_t d = (uint32_t)(*p - '0');
+        if (v > (uint64_t)((UINT32_MAX - d) / 10)) return 0;
+        v = v * 10 + d;
+        p++;
     }
-    if (!buf)
-        buf = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE, &len);
-    if (!buf) return;
+    return (uint32_t)v;
+}
 
+static void messages_parse(const char *buf, char *raw, size_t raw_cap)
+{
     const char *p = buf;
     while (g_app.message_count < MAX_MESSAGES) {
         const char *id_str = strstr(p, "\"id\":");
@@ -71,7 +77,12 @@ void messages_load(void)
         if (cid_str) sscanf(cid_str, "\"cid\":%u", &m->contact_id);
 
         const char *dir_str = strstr(id_str, "\"dir\":");
-        if (dir_str) { int d; sscanf(dir_str, "\"dir\":%d", &d); m->direction = d; }
+        if (dir_str) {
+            int d = 0;
+            if (sscanf(dir_str, "\"dir\":%d", &d) == 1 &&
+                (d == MSG_SENT || d == MSG_RECEIVED))
+                m->direction = (msg_direction_t)d;
+        }
 
         const char *ts_str = strstr(id_str, "\"ts\":");
         if (ts_str) {
@@ -81,15 +92,14 @@ void messages_load(void)
         }
 
         const char *txt_str = strstr(id_str, "\"text\":\"");
-        if (txt_str) {
+        if (txt_str && raw && raw_cap > 1) {
             txt_str += 8;
             /* Find closing quote (handle escaped quotes) */
-            char raw[MAX_TEXT_LEN];
             size_t j = 0;
-            for (size_t i = 0; txt_str[i] && j < MAX_TEXT_LEN - 1; i++) {
-                if (txt_str[i] == '\\' && txt_str[i+1]) {
+            for (size_t i = 0; txt_str[i] && j < raw_cap - 1; i++) {
+                if (txt_str[i] == '\\' && txt_str[i + 1]) {
                     raw[j++] = txt_str[i++];
-                    if (j < MAX_TEXT_LEN - 1) raw[j++] = txt_str[i];
+                    if (j < raw_cap - 1) raw[j++] = txt_str[i];
                 } else if (txt_str[i] == '"') {
                     break;
                 } else {
@@ -106,40 +116,111 @@ void messages_load(void)
         g_app.message_count++;
         p = id_str + 5;
     }
+}
 
-    secure_storage_free(buf, len);
-
+static void messages_parse_buffer(const char *buf, size_t len)
+{
+    char *raw = malloc(MAX_TEXT_LEN);
+    if (!raw) {
+        g_app.storage_error = true;
+        return;
+    }
+    messages_parse(buf, raw, MAX_TEXT_LEN);
+    secure_storage_free(raw, MAX_TEXT_LEN);
     if (g_app.message_count == 0 && len > 2)
         hal_log("Messages", "WARNING: file has data but 0 messages parsed");
 }
 
+void messages_load(void)
+{
+    g_app.message_count = 0;
+    g_app.message_revision = 0;
+    g_app.next_message_id = 1;
+
+    /* Keep only one decrypted history buffer in RAM at a time: parse internal
+     * first, free it, then inspect SD. On a 2 MB PSRAM build two 557 KB JSON
+     * copies would otherwise exceed the budget together with g_app. */
+    size_t internal_len = 0;
+    char *internal = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE,
+                                         &internal_len);
+    bool have_internal = false;
+    uint32_t internal_rev = 0;
+    if (internal) {
+        internal_rev = messages_revision_of(internal);
+        messages_parse_buffer(internal, internal_len);
+        g_app.message_revision = internal_rev;
+        have_internal = true;
+        secure_storage_free(internal, internal_len);
+    }
+
+    if (!hal_sd_is_mounted() || !secure_storage_sd_exists(MESSAGES_SD_FILE))
+        return;
+
+    size_t sd_len = 0;
+    char *sd = secure_storage_read_sd(MESSAGES_SD_FILE, &sd_len);
+    if (!sd) {
+        hal_log("SD", have_internal
+                ? "Messages archive failed integrity check; using internal mirror"
+                : "Messages archive failed integrity check; internal copy unavailable");
+        return;
+    }
+    uint32_t sd_rev = messages_revision_of(sd);
+    if (!have_internal || sd_rev > internal_rev) {
+        if (!have_internal)
+            hal_log("Messages", "Internal copy unavailable; using SD mirror");
+        /* Wipe messages parsed from an older internal copy so deleted
+         * plaintext does not linger in unused array slots. */
+        memset(g_app.messages, 0, sizeof(g_app.messages));
+        g_app.message_count = 0;
+        g_app.next_message_id = 1;
+        g_app.message_revision = sd_rev;
+        messages_parse_buffer(sd, sd_len);
+    }
+    secure_storage_free(sd, sd_len);
+}
+
 void messages_save(void)
 {
-    /* Messages can be large; use heap buffer */
-    size_t buf_size = 256 + g_app.message_count * (MAX_TEXT_LEN * 2 + 128);
+    /* Messages can be large; use heap buffer (backed by PSRAM on firmware). */
+    size_t buf_size = 320 + (size_t)g_app.message_count *
+                      (MAX_TEXT_LEN * 2 + 128);
     char *buf = malloc(buf_size);
-    if (!buf) return;
+    if (!buf) {
+        g_app.storage_error = true;
+        return;
+    }
+
+    uint32_t rev = g_app.message_revision + 1;
+    if (rev == 0) rev = 1;
 
     int pos = 0;
-    pos += snprintf(buf + pos, buf_size - pos, "[\n");
+    pos += snprintf(buf + pos, buf_size - (size_t)pos,
+                    "{\"rev\":%u,\"messages\":[\n", rev);
     for (uint32_t i = 0; i < g_app.message_count; i++) {
         message_t *m = &g_app.messages[i];
         char escaped[MAX_TEXT_LEN * 2];
         json_escape(escaped, m->plaintext, sizeof(escaped));
-        pos += snprintf(buf + pos, buf_size - pos,
+        pos += snprintf(buf + pos, buf_size - (size_t)pos,
                 "  {\"id\":%u, \"cid\":%u, \"dir\":%d, \"ts\":%lld, \"text\":\"%s\"}%s\n",
                 m->id, m->contact_id, m->direction, (long long)m->timestamp, escaped,
                 (i < g_app.message_count - 1) ? "," : "");
     }
-    pos += snprintf(buf + pos, buf_size - pos, "]\n");
-    if (!secure_storage_write(SEC_TIER_VAULT, MESSAGES_FILE, buf, (size_t)pos)) {
+    pos += snprintf(buf + pos, buf_size - (size_t)pos, "]}\n");
+
+    bool wrote_internal = secure_storage_write(SEC_TIER_VAULT, MESSAGES_FILE,
+                                               buf, (size_t)pos);
+    if (!wrote_internal) {
         g_app.storage_error = true;
         if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
+    bool wrote_sd = false;
     if (hal_sd_is_mounted()) {
-        if (!secure_storage_write_sd(MESSAGES_SD_FILE, buf, (size_t)pos))
+        wrote_sd = secure_storage_write_sd(MESSAGES_SD_FILE, buf, (size_t)pos);
+        if (!wrote_sd)
             hal_log("SD", "Message archive write failed");
     }
+    if (wrote_internal || wrote_sd)
+        g_app.message_revision = rev;
     secure_storage_free(buf, buf_size);
 }
 

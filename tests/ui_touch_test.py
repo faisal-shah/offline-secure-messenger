@@ -71,6 +71,14 @@ def test_setup_wizard_and_persistence():
         assert o.find("status_title")
         o.screenshot("01_setup_wizard")
 
+        # Before a PIN exists, Device & Hosts must not offer no-op lock controls.
+        o.tap_obj("status_host_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.find("lock_now_btn") is None
+        assert o.find("auto_lock_btn") is None
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "SETUP"
+
         o.tap_obj("generate_keypair_btn")
         pub = osm_pubkey(o)
         assert len(pub) == 44, pub
@@ -84,6 +92,11 @@ def test_setup_wizard_and_persistence():
         assert st["screen"] == "SETUP" and st["modals"] == "1", st
         assert o.find("setup_pin_input")
         o.screenshot("02b_setup_pin_modal")
+        # Numeric PIN fields reject letters/symbols even if keyboard mode changes.
+        o.open_textarea("setup_pin_input")
+        assert o.kb_mode == "num"
+        o.type_text("a")
+        assert o.text("setup_pin_input") == ""
         complete_pin_setup(o)
         assert o.ui_state()["screen"] == "CONTACTS"
         assert o.state()["contacts"] == []
@@ -127,7 +140,12 @@ def test_contacts_crud_touch_keyboard():
 
         # Add contact using shift + backspace + letters on the on-screen keyboard
         o.tap_obj("add_contact_btn")
+        o.tap_obj("modal_ok_btn")
+        assert o.ui_state()["modals"] == "1", "empty name must keep modal open"
+        assert "1-63" in (o.text("contact_name_error") or "")
+        assert o.state()["contacts"] == []
         o.open_textarea("contact_name_input")
+        assert o.text("contact_name_error") == ""
         o.screenshot("05_add_contact_keyboard")
         o.type_text("x")
         o.backspace(1)
@@ -158,7 +176,12 @@ def test_contacts_crud_touch_keyboard():
         o.open_textarea("rename_name_input")
         assert o.text("rename_name_input") == "Alice"
         o.backspace(5)
+        o.tap_obj("modal_ok_btn")
+        assert o.ui_state()["modals"] == "1", "empty rename must keep modal open"
+        assert "1-63" in (o.text("contact_rename_error") or "")
+        assert [c["name"] for c in o.state()["contacts"]] == ["Alice"]
         o.type_text("Alicia")
+        assert o.text("contact_rename_error") == ""
         assert o.text("rename_name_input") == "Alicia"
         o.tap_obj("modal_ok_btn")
         assert o.ui_state()["modals"] == "0"
@@ -318,7 +341,11 @@ def test_assign_key_later_badge_and_new_contact():
         o.tap_obj("pending_keys_badge")
         assert o.ui_state()["screen"] == "ASSIGN_KEY"
         o.tap_obj("assign_new_contact_btn")
+        o.tap_obj("assign_create_btn")
+        assert o.ui_state()["modals"] == "1", "empty new contact must stay open"
+        assert "1-63" in (o.text("assign_new_error") or "")
         o.open_textarea("assign_contact_name_input")
+        assert o.text("assign_new_error") == ""
         o.type_text("Eve")
         o.screenshot("assign_03_new_contact_keyboard")
         o.tap_obj("assign_create_btn")
@@ -830,6 +857,9 @@ def test_clock_status_bar_and_manual_set():
         o.backspace(10)
         o.type_text("2031-07-04")
         assert o.text("date_input") == "2031-07-04"
+        # Numeric date field rejects letters and extra characters at max length.
+        o.type_text("x9")
+        assert o.text("date_input") == "2031-07-04"
 
         o.open_textarea("time_input")
         assert o.kb_mode == "num"
@@ -967,7 +997,11 @@ def test_device_identity_settings_diagnostics():
         assert o.ui_state()["modals"] == "1"
         o.open_textarea("device_name_input")
         o.backspace(len("Alice"))
+        o.tap_obj("device_name_save_btn")
+        assert o.ui_state()["modals"] == "1", "empty device name must stay open"
+        assert "1-31" in (o.text("device_name_error") or "")
         o.type_text("Living Room")
+        assert o.text("device_name_error") == ""
         assert o.text("device_name_input") == "Living Room"
         o.tap_obj("device_name_save_btn")
         assert o.ui_state()["modals"] == "0"
@@ -1280,6 +1314,8 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
 
         # Wrong PIN keeps the vault locked; correct PIN unlocks and processes queue
         o.open_textarea("lock_pin_input")
+        o.type_text("a")
+        assert o.text("lock_pin_input") == "", "PIN field accepted a letter"
         o.type_text("000000")
         o.tap_obj("unlock_btn")
         o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
@@ -1300,6 +1336,21 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         assert {m["text"] for m in st["messages"]} >= {
             "LockedSecret42", "Queued while locked"}
         o.screenshot("lock_06_unlocked_contacts")
+
+        # On the fifth consecutive wrong PIN, surface cooldown immediately.
+        assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+        o.wait_for(lambda: o.ui_state()["screen"] == "LOCK", desc="locked again")
+        for attempt in range(5):
+            o.open_textarea("lock_pin_input")
+            o.type_text("000000")
+            o.tap_obj("unlock_btn")
+            if attempt < 4:
+                o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
+                           desc=f"wrong PIN {attempt + 1}")
+        o.wait_for(lambda: "Too many attempts" in (o.text("lock_error") or ""),
+                   desc="cool-down message on fifth wrong PIN")
+        assert "Wait" in (o.text("lock_error") or "")
+        assert o.ui_state()["screen"] == "LOCK"
     finally:
         for c in (ca, ca2):
             if c:

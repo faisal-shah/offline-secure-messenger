@@ -646,6 +646,7 @@ void app_clear_vault(void)
     g_app.next_contact_id = 1;
     wipe_mem(g_app.messages, sizeof(g_app.messages));
     g_app.message_count = 0;
+    g_app.message_revision = 0;
     g_app.next_message_id = 1;
     wipe_mem(g_app.pending_keys, sizeof(g_app.pending_keys));
     g_app.pending_key_count = 0;
@@ -935,6 +936,8 @@ static void handle_encrypted_msg(const char *ciphertext)
                     scr_inbox_refresh();
                 else if (g_app.current_screen == SCR_CONVERSATION)
                     scr_conversation_refresh();
+            } else {
+                app_log("CA->OSM", "Message list full — incoming message dropped");
             }
             secure_zero(plaintext, sizeof(plaintext));
             return;
@@ -1644,21 +1647,38 @@ void app_pending_key_remove(uint32_t index)
 void app_pending_keys_save(void)
 {
     if (!secure_storage_vault_ready()) return;
-    char buf[4096];
+    size_t buf_size = 64 + (size_t)g_app.pending_key_count *
+                      (MAX_KEY_LEN + 64);
+    char *buf = malloc(buf_size);
+    if (!buf) {
+        g_app.storage_error = true;
+        return;
+    }
     int pos = 0;
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "[\n");
+    pos += snprintf(buf + pos, buf_size - (size_t)pos, "[\n");
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
         pending_key_t *pk = &g_app.pending_keys[i];
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
+        int n = snprintf(buf + pos, buf_size - (size_t)pos,
                 "  {\"pubkey\":\"%s\", \"received\":%lld}%s\n",
                 pk->pubkey_b64, (long long)pk->received_at,
                 (i < g_app.pending_key_count - 1) ? "," : "");
+        if (n < 0 || (size_t)n >= buf_size - (size_t)pos) { pos = -1; break; }
+        pos += n;
     }
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    if (!secure_storage_write(SEC_TIER_VAULT, PENDING_KEYS_FILE, buf, (size_t)pos)) {
+    if (pos >= 0) {
+        int n = snprintf(buf + pos, buf_size - (size_t)pos, "]\n");
+        if (n < 0 || (size_t)n >= buf_size - (size_t)pos) pos = -1;
+        else pos += n;
+    }
+    if (pos < 0) {
+        g_app.storage_error = true;
+        g_app.storage_full = true;
+    } else if (!secure_storage_write(SEC_TIER_VAULT, PENDING_KEYS_FILE, buf,
+                                     (size_t)pos)) {
         g_app.storage_error = true;
         if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
+    secure_storage_free(buf, buf_size);
 }
 
 void app_pending_keys_load(void)
@@ -4058,6 +4078,48 @@ static void test_execute_step(void)
         }
         close(cfd);
         transport_stop(&srv);
+        break;
+    }
+
+    case 56: { /* Conversation: full message list keeps draft and shows feedback */
+        printf("[Step 56] Conversation: full message list feedback\n");
+        contact_t *fc = contacts_add("FeedbackTest");
+        if (!fc) { test_fail("Could not create feedback contact"); break; }
+        crypto_pubkey_to_b64(g_app.identity.pubkey, fc->public_key, MAX_KEY_LEN);
+        fc->status = CONTACT_ESTABLISHED;
+        uint32_t saved_selected = g_app.selected_contact_id;
+        screen_id_t saved_nav = g_app.nav_back_screen;
+        g_app.selected_contact_id = fc->id;
+        g_app.nav_back_screen = SCR_CONTACTS;
+        app_navigate_to(SCR_CONVERSATION);
+        scr_conversation_refresh();
+
+        uint32_t saved_count = g_app.message_count;
+        g_app.message_count = MAX_MESSAGES;  /* force messages_add() to refuse */
+        lv_textarea_set_text(scr_conversation_get_reply_ta(), "draft survives");
+        lv_obj_send_event(scr_conversation_get_send_btn(), LV_EVENT_CLICKED, NULL);
+        lv_timer_handler();
+
+        const char *left = lv_textarea_get_text(scr_conversation_get_reply_ta());
+        if (left && strcmp(left, "draft survives") == 0 &&
+            g_app.message_count == MAX_MESSAGES)
+            test_pass("Full message list rejects send without losing draft");
+        else
+            test_fail("Draft lost or message count changed when list full");
+
+        lv_obj_t *fb = find_widget("conversation_feedback", false, true);
+        if (fb && lv_obj_check_type(fb, &lv_label_class) &&
+            strstr(lv_label_get_text(fb), "full"))
+            test_pass("Conversation feedback explains full message list");
+        else
+            test_fail("Conversation feedback missing");
+
+        g_app.message_count = saved_count;
+        contacts_delete(fc->id);
+        g_app.selected_contact_id = saved_selected;
+        g_app.nav_back_screen = saved_nav;
+        app_navigate_to(SCR_CONTACTS);
+        scr_contacts_refresh();
         break;
     }
 

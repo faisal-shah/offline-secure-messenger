@@ -122,15 +122,15 @@
       </div>
 
       <nav class="tabs" role="tablist" aria-label="Device views">
-        <button class="tab active" data-tab="queue" id="tab-queue" role="tab" aria-selected="true">
+        <button class="tab active" data-tab="queue" id="tab-queue" role="tab" aria-selected="true" aria-controls="panel-queue">
           Queue <span id="queue-count" class="count-badge hidden">0</span>
         </button>
-        <button class="tab" data-tab="send" id="tab-send" role="tab" aria-selected="false">Send</button>
-        <button class="tab" data-tab="device" id="tab-device" role="tab" aria-selected="false">Device</button>
+        <button class="tab" data-tab="send" id="tab-send" role="tab" aria-selected="false" aria-controls="panel-send">Send</button>
+        <button class="tab" data-tab="device" id="tab-device" role="tab" aria-selected="false" aria-controls="panel-device">Device</button>
       </nav>
 
       <div class="tab-content">
-        <section id="panel-queue" class="panel active" role="tabpanel">
+        <section id="panel-queue" class="panel active" role="tabpanel" aria-labelledby="tab-queue">
           <div class="panel-head">
             <div>
               <h3>Received from device</h3>
@@ -140,7 +140,7 @@
           <div id="queue-list" class="card-list"></div>
         </section>
 
-        <section id="panel-send" class="panel" role="tabpanel">
+        <section id="panel-send" class="panel" role="tabpanel" aria-labelledby="tab-send">
           <div class="panel-head">
             <div>
               <h3>Send to device</h3>
@@ -149,7 +149,7 @@
           </div>
           <div class="composer">
             <label for="paste-input" class="sr-only">Ciphertext or envelope</label>
-            <textarea id="paste-input" rows="5" spellcheck="false" autocomplete="off" placeholder="Paste encrypted text or OSM:MSG:... / OSM:KEY:... envelope"></textarea>
+            <textarea id="paste-input" rows="5" maxlength="9216" spellcheck="false" autocomplete="off" placeholder="Paste encrypted text or OSM:MSG:... / OSM:KEY:... envelope"></textarea>
             <div class="composer-row">
               <span id="send-hint" class="muted small"></span>
               <button id="send-btn" class="btn primary">
@@ -164,7 +164,7 @@
           </div>
         </section>
 
-        <section id="panel-device" class="panel" role="tabpanel">
+        <section id="panel-device" class="panel" role="tabpanel" aria-labelledby="tab-device">
           <div class="panel-head">
             <div>
               <h3>Diagnostics</h3>

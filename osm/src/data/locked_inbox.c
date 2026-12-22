@@ -13,11 +13,9 @@
 /* Envelopes are ASCII protocol strings (prefixes, base64url recipient and
  * base64 ciphertext). Reject characters that would corrupt the JSON-ish
  * device-tier file or cannot be a valid envelope. */
-static bool valid_envelope_text(const char *s)
+static bool valid_envelope_range(const char *s, size_t len)
 {
-    if (!s || !s[0]) return false;
-    size_t len = strlen(s);
-    if (len >= MAX_LOCKED_ENVELOPE_LEN) return false;
+    if (!s || len == 0 || len >= MAX_LOCKED_ENVELOPE_LEN) return false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
         if (c < 0x21 || c > 0x7E || c == '"' || c == '\\') return false;
@@ -25,16 +23,24 @@ static bool valid_envelope_text(const char *s)
     return true;
 }
 
-static bool valid_host_text(const char *s)
+static bool valid_host_range(const char *s, size_t len)
 {
-    if (!s || !s[0]) return false;
-    size_t len = strlen(s);
-    if (len >= HOST_ID_LEN) return false;
+    if (!s || len == 0 || len >= HOST_ID_LEN) return false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
         if (c < 0x21 || c > 0x7E || c == '"' || c == '\\') return false;
     }
     return true;
+}
+
+static bool valid_envelope_text(const char *s)
+{
+    return s && valid_envelope_range(s, strlen(s));
+}
+
+static bool valid_host_text(const char *s)
+{
+    return s && valid_host_range(s, strlen(s));
 }
 
 void locked_inbox_load(void)
@@ -59,21 +65,17 @@ void locked_inbox_load(void)
         size_t elen = (size_t)(env_end - env_str);
         size_t hlen = (size_t)(host_end - host_str);
         const char *ts_str = strstr(host_end, "\"ts\":");
-        char env_tmp[MAX_LOCKED_ENVELOPE_LEN];
-        char host_tmp[HOST_ID_LEN];
-        if (elen >= sizeof(env_tmp) || hlen >= sizeof(host_tmp)) break;
-        memcpy(env_tmp, env_str, elen);
-        env_tmp[elen] = '\0';
-        memcpy(host_tmp, host_str, hlen);
-        host_tmp[hlen] = '\0';
-        if (!valid_envelope_text(env_tmp) || !valid_host_text(host_tmp)) {
+        if (!valid_envelope_range(env_str, elen) ||
+            !valid_host_range(host_str, hlen)) {
             p = host_end + 1;
             continue;
         }
         locked_inbox_entry_t *e = &g_app.locked_inbox[g_app.locked_inbox_count];
         memset(e, 0, sizeof(*e));
-        memcpy(e->envelope, env_tmp, elen + 1);
-        memcpy(e->host_id, host_tmp, hlen + 1);
+        memcpy(e->envelope, env_str, elen);
+        e->envelope[elen] = '\0';
+        memcpy(e->host_id, host_str, hlen);
+        e->host_id[hlen] = '\0';
         if (ts_str) {
             long long ts_ll = 0;
             if (sscanf(ts_str, "\"ts\":%lld", &ts_ll) == 1)

@@ -152,8 +152,11 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   (4-bit, pins in `osm_board_pins.h`) at `/sdcard` with
   `format_if_mount_failed=false`. `messages_save()` maintains the encrypted
   internal copy and writes an encrypted mirror `/sdcard/osm_messages.dat`
-  under `K_vault`; `messages_load()` prefers a valid SD copy and falls back to
-  internal if the card is absent, foreign or fails authentication. No
+  under `K_vault`; `messages_load()` chooses the newest authenticated revision
+  (internal wins ties), so a stale but valid SD mirror cannot override newer
+  internal history, and falls back to the other copy if the card is absent or
+  fails authentication. Only one decrypted history buffer is held in RAM at a
+  time. No
   identity/keys/host data are stored on SD; card removal/swap does not unlock
   anything.
 - **Production provisioning:** see
@@ -199,13 +202,15 @@ offset, no `TZ` dependency.
 
 - `g_app` (~944 KB including the 32-entry locked inbox) in PSRAM with
   `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 966,908 B, leaving ~1,130,244 B (~1.08 MiB)
+  Static `.ext_ram.bss` measures 966,924 B, leaving ~1,130,228 B (~1.08 MiB)
   PSRAM heap; worst-case `messages_save` 557,312 B peaks at ~1.53 MB of 2 MB.
+  `messages_load()` parses internal and SD histories one at a time, so it stays
+  at the same one-buffer peak rather than holding both decrypted copies.
 - LVGL uses C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`) on PSRAM-aware
   heap; internal DMA RAM holds display buffers/stacks.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,260,928 B app binary
-  (`0x133d80`, 70% free in 4 MB app partition); DIRAM 126,319 / 341,760 B
-  (36.96%, ~215 KB remain); flash image total ~1.26 MB.
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,266,624 B app binary
+  (`0x1353c0`, 70% free in 4 MB app partition); DIRAM 126,351 / 341,760 B
+  (36.97%, ~215 KB remain); flash image total ~1.27 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build and Flash
@@ -273,13 +278,13 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x133d80` (1,260,928 B); 836,224 B (~817 KiB, 40%) free |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x1353c0` (1,266,624 B); 830,528 B (~811 KiB, 39.6%) free |
 | `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **966,908 B**,
-  leaving **~1,130,244 B (~1.08 MiB)** PSRAM heap after mapping.
+- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **966,924 B**,
+  leaving **~1,130,228 B (~1.08 MiB)** PSRAM heap after mapping.
 - Largest transient heap use: `messages_save()` buffer at 256 messages =
   `256 + 256 * (1024*2 + 128)` = **557,312 B**; `app_outbox_save()` max
   **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.53 MB

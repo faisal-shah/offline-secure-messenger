@@ -61,10 +61,12 @@ flowchart TD
   (CLK GPIO5, CMD GPIO4, D0–D3 GPIO6/7/2/3), mounts an existing FAT32 card at
   `/sdcard` without auto-formatting, and stores an encrypted mirror of message
   history (`osm_messages.dat`) under `K_vault`. The internal LittleFS copy is
-  always updated too. A missing, foreign, or corrupted card fails the
-  authentication check and falls back to the internal copy; no identity,
-  keys, or host tokens are ever written to the card, and no automatic import
-  or backup/restore feature exists. A cloned card is useless on another
+  always updated too. Each history save carries an authenticated revision; boot
+  chooses the newer authenticated copy (internal on ties), so a stale valid SD
+  mirror cannot override newer internal messages. A missing, foreign, or
+  corrupted card fails the authentication check and falls back to the other
+  copy; no identity, keys, or host tokens are ever written to the card, and no
+  automatic import or backup/restore feature exists. A cloned card is useless on another
   device because `K_vault` is wrapped with that device's eFuse root.
 
 ### 1.2 Production vs development root key

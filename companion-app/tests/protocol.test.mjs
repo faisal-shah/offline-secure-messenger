@@ -139,6 +139,11 @@ test("outbound paste validates empty payloads and UTF-8 byte lengths", () => {
   assert.equal(normalizeOutboundPaste("OSM:MSG:" + "A".repeat(4089)).ok, false);
   // Multi-byte characters count as UTF-8 bytes, not UTF-16 code units.
   assert.equal(normalizeOutboundPaste("é".repeat(2045)).ok, false);
+  // Huge pasted input is rejected cheaply instead of encoding megabytes.
+  const huge = normalizeOutboundPaste("A".repeat(2 * 1024 * 1024));
+  assert.equal(huge.ok, false);
+  assert.equal(huge.error, "Envelope is too long.");
+  assert.equal(normalizeOutboundPaste(null).ok, false);
 });
 
 test("reassembler enforces declared total length and malformed START", () => {

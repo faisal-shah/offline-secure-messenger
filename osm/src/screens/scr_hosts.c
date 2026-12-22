@@ -27,6 +27,8 @@ static lv_obj_t *device_version_lbl;
 static lv_obj_t *hosts_list;
 static lv_obj_t *hint_lbl;
 static lv_obj_t *auto_lock_lbl;
+static lv_obj_t *lock_row;
+static lv_obj_t *name_error_lbl;
 
 static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
@@ -69,6 +71,7 @@ static void back_cb(lv_event_t *e)
 static void open_name_modal_cb(lv_event_t *e)
 {
     (void)e;
+    if (name_error_lbl) lv_label_set_text(name_error_lbl, "");
     lv_textarea_set_text(name_ta, g_app.device_name);
     ui_modal_open(name_modal);
 }
@@ -80,12 +83,27 @@ static void name_cancel_cb(lv_event_t *e)
     ui_modal_close(name_modal);
 }
 
+static void name_changed_cb(lv_event_t *e)
+{
+    lv_obj_t *err = (lv_obj_t *)lv_event_get_user_data(e);
+    if (err) lv_label_set_text(err, "");
+}
+
 static void name_save_cb(lv_event_t *e)
 {
     (void)e;
     const char *name = lv_textarea_get_text(name_ta);
-    if (name && device_valid_name(name, sizeof(g_app.device_name) - 1))
-        app_set_device_name(name);
+    if (!name || !device_valid_name(name, sizeof(g_app.device_name) - 1)) {
+        if (name_error_lbl)
+            lv_label_set_text(name_error_lbl, "Use 1-31 chars, not only spaces");
+        return;
+    }
+    if (!app_set_device_name(name)) {
+        if (name_error_lbl)
+            lv_label_set_text(name_error_lbl, "Could not save device name");
+        return;
+    }
+    if (name_error_lbl) lv_label_set_text(name_error_lbl, "");
     ui_keyboard_hide();
     ui_modal_close(name_modal);
     scr_hosts_refresh();
@@ -181,6 +199,7 @@ static void lock_now_cb(lv_event_t *e)
 static void auto_lock_cycle_cb(lv_event_t *e)
 {
     (void)e;
+    if (!lock_has_pin()) return;
     int cur = lock_auto_lock_minutes();
     int next = 5;
     if (cur == 5) next = 15;
@@ -279,7 +298,7 @@ void scr_hosts_create(void)
     ui_set_name(device_version_lbl, "device_version_value");
 
     /* Lock / auto-lock actions */
-    lv_obj_t *lock_row = lv_obj_create(body);
+    lock_row = lv_obj_create(body);
     lv_obj_set_size(lock_row, 300, 44);
     lv_obj_set_style_bg_opa(lock_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(lock_row, 0, 0);
@@ -345,7 +364,7 @@ void scr_hosts_create(void)
 
     /* Rename device modal (compact) */
     name_modal = ui_modal_create(scr);
-    lv_obj_t *ncard = ui_modal_card(name_modal, 296, 172, 60);
+    lv_obj_t *ncard = ui_modal_card(name_modal, 296, 188, 56);
     lv_obj_t *ntitle = lv_label_create(ncard);
     lv_label_set_text(ntitle, "Device Name");
     lv_obj_set_style_text_color(ntitle, lv_color_hex(UI_COL_PRIMARY), 0);
@@ -359,14 +378,30 @@ void scr_hosts_create(void)
     lv_textarea_set_max_length(name_ta, 31);
     ui_textarea_attach(name_ta);
 
+    name_error_lbl = lv_label_create(ncard);
+    lv_label_set_text(name_error_lbl, "");
+    lv_obj_set_style_text_color(name_error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(name_error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(name_error_lbl, 268);
+    lv_obj_set_height(name_error_lbl, 16);
+    lv_label_set_long_mode(name_error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(name_error_lbl, 14, 98);
+    ui_set_name(name_error_lbl, "device_name_error");
+    lv_obj_add_event_cb(name_ta, name_changed_cb, LV_EVENT_VALUE_CHANGED,
+                        name_error_lbl);
+    lv_obj_add_event_cb(name_ta, name_changed_cb, LV_EVENT_CLICKED,
+                        name_error_lbl);
+    lv_obj_add_event_cb(name_ta, name_changed_cb, LV_EVENT_FOCUSED,
+                        name_error_lbl);
+
     lv_obj_t *ncancel = ui_icon_button_create(ncard, LV_SYMBOL_CLOSE, 64, 44,
                                               0x424242, name_cancel_cb, NULL,
                                               "device_name_cancel_btn");
-    lv_obj_set_pos(ncancel, 14, 110);
+    lv_obj_set_pos(ncancel, 14, 132);
     lv_obj_t *nsave = ui_icon_button_create(ncard, LV_SYMBOL_OK, 64, 44,
                                             UI_COL_GREEN, name_save_cb, NULL,
                                             "device_name_save_btn");
-    lv_obj_set_pos(nsave, 218, 110);
+    lv_obj_set_pos(nsave, 218, 132);
 
     /* Unpair confirmation modal (compact) */
     remove_modal = ui_modal_create(scr);
@@ -443,6 +478,10 @@ void scr_hosts_refresh(void)
     lv_label_set_text_fmt(device_id_lbl, "ID  %s", g_app.device_id);
     lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
                           osm_get_version(), osm_get_build_id());
+    if (lock_row) {
+        if (lock_has_pin()) lv_obj_clear_flag(lock_row, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(lock_row, LV_OBJ_FLAG_HIDDEN);
+    }
     if (auto_lock_lbl) {
         int m = lock_auto_lock_minutes();
         char abuf[48];

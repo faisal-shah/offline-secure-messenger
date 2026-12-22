@@ -138,7 +138,25 @@ def main():
             screenshot(page, "web_03_device_connected.png")
             print("PASS: local bridge pairing with device approval")
 
-            # Rename the browser host; name propagates to the device
+            # Rename the browser host; validation errors keep the modal open
+            page.locator("#host-settings-btn").click()
+            page.wait_for_selector("#host-name-input")
+            page.wait_for_function(
+                "document.activeElement && document.activeElement.id === 'host-name-input'")
+            page.locator("#host-name-input").fill('bad"name')
+            page.locator(".modal-card button:has-text('Save name')").click()
+            assert page.locator(".modal-overlay").count() == 1
+            assert "without control characters" in page.locator(".modal-error").inner_text()
+            assert_eq(page.locator("#host-name-chip").inner_text(), "Web App")
+            # Keyboard focus is trapped in the dialog and restored on Escape.
+            page.keyboard.press("Shift+Tab")
+            assert_eq(page.evaluate(
+                "document.activeElement && document.activeElement.textContent.trim()"),
+                "Save name")
+            page.keyboard.press("Escape")
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=2000)
+            assert_eq(page.evaluate("document.activeElement.id"), "host-settings-btn")
+
             page.locator("#host-settings-btn").click()
             page.wait_for_selector("#host-name-input")
             page.locator("#host-name-input").fill("Desk Browser")
@@ -185,6 +203,14 @@ def main():
             page.wait_for_function(
                 "document.getElementById('dev-state').textContent === 'Offline'",
                 timeout=3000)
+            # Offline unpair confirmation warns that removal is local-only.
+            page.locator("#tab-device").click()
+            page.locator("#unpair-btn").click()
+            page.wait_for_selector(".modal-overlay")
+            assert "offline" in page.locator(".modal-card").inner_text().lower()
+            page.locator(".modal-card button:has-text('Cancel')").click()
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=2000)
+            page.locator("#tab-queue").click()
             page.locator("#dev-connect-btn").click()
             page.wait_for_function(
                 "document.getElementById('dev-state').textContent === 'Connected'",
@@ -210,7 +236,48 @@ def main():
             page.locator("#send-btn").click()
             assert "whitespace" in page.locator("#send-hint").inner_text()
             assert_eq(page.locator("#paste-input").input_value(), "not valid because spaces")
+            # Empty envelopes and oversized pastes are rejected without clearing input.
+            page.locator("#paste-input").fill("OSM:MSG:")
+            page.locator("#send-btn").click()
+            assert "no payload" in page.locator("#send-hint").inner_text()
+            assert_eq(page.locator("#paste-input").input_value(), "OSM:MSG:")
+            huge = "A" * 20000
+            page.locator("#paste-input").evaluate(
+                "(el, v) => { el.value = v; el.dispatchEvent(new Event('input')); }", huge)
+            page.locator("#send-btn").click()
+            assert "too long" in page.locator("#send-hint").inner_text()
+            assert page.locator("#paste-input").input_value() == huge
+            page.locator("#paste-input").fill("")
             print("PASS: paste/send validation and delivery ACK")
+
+            # Write failure while "connected" surfaces an error, disconnects
+            # cleanly and keeps the queued envelope for delivery after reconnect.
+            send_route = "**/api/session/*/send"
+            def fail_send(route):
+                route.fulfill(status=500, content_type="application/json", body="{}")
+            page.route(send_route, fail_send)
+            ct_fail = encrypt_from_peer("queued after failed send", peer_sk, osm_pub)
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill(ct_fail)
+            page.locator("#send-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Offline'",
+                timeout=3000)
+            assert "Send failed" in page.locator("#toast").inner_text()
+            assert page.locator("#outbox-section:not(.hidden) .outbox-item").count() == 1
+            assert "Queued until the device connects." in page.locator(
+                "#panel-send").inner_text()
+            page.unroute(send_route, fail_send)
+            page.locator("#dev-connect-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            sim_a.wait_for(
+                lambda: any(m["text"] == "queued after failed send"
+                            for m in sim_a.state()["messages"]),
+                desc="queued send after reconnect")
+            page.wait_for_selector("#outbox-section.hidden", state="attached", timeout=3000)
+            print("PASS: write failure feedback, cleanup and queue recovery")
 
             # Diagnostics tab reflects device snapshot
             page.locator("#tab-device").click()
@@ -281,6 +348,9 @@ def main():
                 timeout=4000)
             page2.wait_for_selector(".queue-card:has-text('For Bob')", timeout=2000)
             page2.screenshot(path=str(SHOTS / "web_08_second_host_mobile.png"), full_page=True)
+            assert page2.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth + 1"), \
+                "mobile layout overflows horizontally"
 
             # Device unpairs the second host -> web app marks unpaired, keeps queue
             sim_a.cmd(f"CMD:UNPAIR_HOST:{host2['id']}")

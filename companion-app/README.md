@@ -105,11 +105,12 @@ SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 ```
 
-`ui_test.py` covers pairing approval, host rename sync, device rename
-broadcast, recipient-tagged queue, clipboard copy, localStorage persistence,
-token reconnect, paste/send validation, diagnostics, multiple devices,
-multiple hosts routing, device-side unpair/re-pair, host-side unpair, locked
-device pairing denial (with unlock guidance) and the unsupported-browser
+`ui_test.py` covers pairing approval, modal focus/validation, host rename sync,
+device rename broadcast, recipient-tagged queue, clipboard copy, localStorage
+persistence, token reconnect, paste/send validation, write-failure recovery,
+diagnostics, multiple devices, multiple hosts routing, device-side
+unpair/re-pair, host-side and offline unpair messaging, mobile overflow,
+locked device pairing denial (with unlock guidance) and the unsupported-browser
 banner.
 
 ## Wire protocol additions

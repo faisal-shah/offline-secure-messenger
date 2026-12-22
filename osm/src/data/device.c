@@ -42,11 +42,13 @@ bool device_valid_name(const char *name, size_t max_len)
     if (!name) return false;
     size_t len = strlen(name);
     if (len == 0 || len > max_len) return false;
+    bool visible = false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)name[i];
         if (c < 0x20 || c == 0x7F || c == '"' || c == '\\') return false;
+        if (c != ' ') visible = true;
     }
-    return true;
+    return visible;
 }
 
 static bool valid_device_id(const char *id)

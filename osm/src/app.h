@@ -174,6 +174,7 @@ typedef struct {
     uint32_t      contact_count;
     message_t     messages[MAX_MESSAGES];
     uint32_t      message_count;
+    uint32_t      message_revision;  /* newest authenticated copy on disk/SD */
     uint32_t      next_contact_id;
     uint32_t      next_message_id;
 

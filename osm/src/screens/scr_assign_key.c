@@ -19,6 +19,7 @@ static lv_obj_t *contact_list;
 static lv_obj_t *new_contact_modal;
 static lv_obj_t *name_ta;
 static lv_obj_t *badge_lbl;
+static lv_obj_t *new_contact_error_lbl;
 static lv_obj_t *new_contact_ok_btn;   /* "Create" in new contact dialog */
 static lv_obj_t *new_contact_btn;
 
@@ -60,9 +61,16 @@ static void assign_to_contact_cb(lv_event_t *e)
     }
 }
 
+static void new_contact_changed_cb(lv_event_t *e)
+{
+    lv_obj_t *err = (lv_obj_t *)lv_event_get_user_data(e);
+    if (err) lv_label_set_text(err, "");
+}
+
 static void show_new_contact_cb(lv_event_t *e)
 {
     (void)e;
+    if (new_contact_error_lbl) lv_label_set_text(new_contact_error_lbl, "");
     lv_textarea_set_text(name_ta, "");
     ui_modal_open(new_contact_modal);
 }
@@ -78,13 +86,23 @@ static void confirm_new_cb(lv_event_t *e)
 {
     (void)e;
     const char *name = lv_textarea_get_text(name_ta);
-    if (!name || strlen(name) == 0) return;
-    if (current_pending_idx >= g_app.pending_key_count) return;
+    if (!contact_valid_name(name)) {
+        lv_label_set_text(new_contact_error_lbl,
+                          "Use 1-63 chars without quotes or \\");
+        return;
+    }
+    if (current_pending_idx >= g_app.pending_key_count) {
+        lv_label_set_text(new_contact_error_lbl, "No pending key");
+        return;
+    }
 
     const char *pubkey = g_app.pending_keys[current_pending_idx].pubkey_b64;
 
     contact_t *c = contacts_add(name);
-    if (!c) return;
+    if (!c) {
+        lv_label_set_text(new_contact_error_lbl, "Contact list is full (32)");
+        return;
+    }
     strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
     c->status = CONTACT_PENDING_RECEIVED;
     contacts_save();
@@ -178,7 +196,7 @@ void scr_assign_key_create(void)
 
     /* New contact modal (hidden by default) */
     new_contact_modal = ui_modal_create(scr);
-    lv_obj_t *card = ui_modal_card(new_contact_modal, 300, 166, 60);
+    lv_obj_t *card = ui_modal_card(new_contact_modal, 300, 188, 56);
 
     lv_obj_t *prompt = lv_label_create(card);
     lv_label_set_text(prompt, "New Contact");
@@ -194,15 +212,31 @@ void scr_assign_key_create(void)
     lv_textarea_set_max_length(name_ta, MAX_NAME_LEN - 1);
     ui_textarea_attach(name_ta);
 
+    new_contact_error_lbl = lv_label_create(card);
+    lv_label_set_text(new_contact_error_lbl, "");
+    lv_obj_set_style_text_color(new_contact_error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(new_contact_error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(new_contact_error_lbl, 272);
+    lv_obj_set_height(new_contact_error_lbl, 16);
+    lv_label_set_long_mode(new_contact_error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(new_contact_error_lbl, 14, 98);
+    ui_set_name(new_contact_error_lbl, "assign_new_error");
+    lv_obj_add_event_cb(name_ta, new_contact_changed_cb, LV_EVENT_VALUE_CHANGED,
+                        new_contact_error_lbl);
+    lv_obj_add_event_cb(name_ta, new_contact_changed_cb, LV_EVENT_CLICKED,
+                        new_contact_error_lbl);
+    lv_obj_add_event_cb(name_ta, new_contact_changed_cb, LV_EVENT_FOCUSED,
+                        new_contact_error_lbl);
+
     lv_obj_t *cancel_btn = ui_icon_button_create(card, LV_SYMBOL_CLOSE, 64, 44,
                                                  0x424242, cancel_new_cb, NULL,
                                                  "assign_cancel_btn");
-    lv_obj_set_pos(cancel_btn, 14, 108);
+    lv_obj_set_pos(cancel_btn, 14, 132);
 
     new_contact_ok_btn = ui_icon_button_create(card, LV_SYMBOL_OK, 64, 44,
                                                UI_COL_GREEN, confirm_new_cb, NULL,
                                                "assign_create_btn");
-    lv_obj_set_pos(new_contact_ok_btn, 222, 108);
+    lv_obj_set_pos(new_contact_ok_btn, 222, 132);
 }
 
 void scr_assign_key_refresh(void)
