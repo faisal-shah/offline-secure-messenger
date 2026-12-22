@@ -1,0 +1,84 @@
+cmake_minimum_required(VERSION 3.16)
+
+set(OSM_SRC "${CMAKE_CURRENT_LIST_DIR}/../../osm/src")
+set(OSM_LFS "${CMAKE_CURRENT_LIST_DIR}/../../osm/littlefs")
+
+set(OSM_APP_SOURCES
+    "${OSM_SRC}/app.c"
+    "${OSM_SRC}/crypto.c"
+    "${OSM_SRC}/tweetnacl.c"
+    "${OSM_SRC}/data/contacts.c"
+    "${OSM_SRC}/data/identity.c"
+    "${OSM_SRC}/data/device.c"
+    "${OSM_SRC}/data/messages.c"
+    "${OSM_SRC}/screens/scr_assign_key.c"
+    "${OSM_SRC}/screens/scr_contacts.c"
+    "${OSM_SRC}/screens/scr_conversation.c"
+    "${OSM_SRC}/screens/scr_inbox.c"
+    "${OSM_SRC}/screens/scr_key_exchange.c"
+    "${OSM_SRC}/screens/scr_setup.c"
+    "${OSM_SRC}/screens/scr_time.c"
+    "${OSM_SRC}/screens/scr_hosts.c"
+    "${OSM_SRC}/screens/scr_diag.c"
+    "${OSM_SRC}/screens/ui_common.c"
+    "${OSM_SRC}/transport/transport_common.c"
+    "${OSM_SRC}/transport/transport_ble_nimble.c"
+    "${OSM_SRC}/hal/hal_time_util.c"
+    "${OSM_SRC}/version.c"
+)
+
+idf_component_register(
+    SRCS "main.c"
+         "hal_storage_flash.c"
+         "hal_rng_esp.c"
+         "hal_log_esp.c"
+         "hal_time_esp.c"
+         "hal_id_esp.c"
+         "hal_diag_esp.c"
+         ${OSM_APP_SOURCES}
+         "${OSM_LFS}/lfs.c"
+         "${OSM_LFS}/lfs_util.c"
+    INCLUDE_DIRS "."
+    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support
+    PRIV_REQUIRES esp_hw_support esp_common app_update
+)
+
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../.."
+    OUTPUT_VARIABLE OSM_GIT_HASH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT OSM_GIT_HASH)
+    set(OSM_GIT_HASH "dev")
+endif()
+execute_process(
+    COMMAND git status --porcelain --untracked-files=no
+    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../.."
+    OUTPUT_VARIABLE OSM_GIT_DIRTY
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(OSM_GIT_DIRTY)
+    set(OSM_GIT_HASH "${OSM_GIT_HASH}-dirty")
+endif()
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    OSM_MCU_BUILD
+    OSM_VERSION_STR="0.2.0"
+    OSM_BUILD_ID="${OSM_GIT_HASH}"
+)
+# The shared app code targets LP64 desktop types; xtensa newlib has 32-bit long
+# and 64-bit time_t, so silence format warnings on the shared sources.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format -Wno-error=stringop-truncation -Wno-error=stringop-overflow -Wno-error=array-bounds -Wno-format -Wno-stringop-truncation)
+
+target_include_directories(${COMPONENT_LIB} PRIVATE
+    "${OSM_SRC}"
+    "${OSM_LFS}"
+    "${CMAKE_CURRENT_LIST_DIR}/../../osm"
+)
+
+set_source_files_properties("${OSM_SRC}/tweetnacl.c" PROPERTIES COMPILE_FLAGS "-w")
+set_source_files_properties("${OSM_LFS}/lfs.c" PROPERTIES COMPILE_FLAGS "-w -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR")
+set_source_files_properties("${OSM_LFS}/lfs_util.c" PROPERTIES COMPILE_FLAGS "-w -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR")

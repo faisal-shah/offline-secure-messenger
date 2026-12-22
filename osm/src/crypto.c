@@ -198,3 +198,71 @@ bool crypto_decrypt(const char *cipher_b64,
     memset(m, 0, padded_len);
     return true;
 }
+
+/* ---- URL-safe Base64 (no padding) ---- */
+static const char b64url_table[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+size_t crypto_b64url_encode(const uint8_t *src, size_t src_len,
+                            char *dst, size_t dst_len)
+{
+    size_t out_len = (src_len / 3) * 4;
+    if (src_len % 3 == 1) out_len += 2;
+    else if (src_len % 3 == 2) out_len += 3;
+    if (dst_len < out_len + 1) return 0;
+
+    size_t j = 0;
+    for (size_t i = 0; i < src_len; i += 3) {
+        uint32_t n = (uint32_t)src[i] << 16;
+        if (i + 1 < src_len) n |= (uint32_t)src[i + 1] << 8;
+        if (i + 2 < src_len) n |= (uint32_t)src[i + 2];
+
+        dst[j++] = b64url_table[(n >> 18) & 0x3F];
+        dst[j++] = b64url_table[(n >> 12) & 0x3F];
+        if (i + 1 < src_len) dst[j++] = b64url_table[(n >> 6) & 0x3F];
+        if (i + 2 < src_len) dst[j++] = b64url_table[n & 0x3F];
+    }
+    dst[j] = '\0';
+    return j;
+}
+
+static int b64url_val(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-') return 62;
+    if (c == '_') return 63;
+    return -1;
+}
+
+bool crypto_b64url_decode(const char *src,
+                          uint8_t *dst, size_t dst_len, size_t *out_len)
+{
+    size_t slen = strlen(src);
+    if ((slen % 4) == 1) return false;
+    size_t max_out = (slen / 4) * 3;
+    if (slen % 4 == 2) max_out += 1;
+    else if (slen % 4 == 3) max_out += 2;
+    if (dst_len < max_out) return false;
+
+    size_t j = 0;
+    for (size_t i = 0; i < slen; i += 4) {
+        int a = b64url_val(src[i]);
+        int b = (i + 1 < slen) ? b64url_val(src[i + 1]) : -1;
+        int c = (i + 2 < slen) ? b64url_val(src[i + 2]) : -1;
+        int d = (i + 3 < slen) ? b64url_val(src[i + 3]) : -1;
+        if (a < 0 || b < 0) return false;
+        if (i + 2 < slen && c < 0) return false;
+        if (i + 3 < slen && d < 0) return false;
+
+        uint32_t n = ((uint32_t)a << 18) | ((uint32_t)b << 12) |
+                     ((uint32_t)(c < 0 ? 0 : c) << 6) |
+                     (uint32_t)(d < 0 ? 0 : d);
+        dst[j++] = (uint8_t)(n >> 16);
+        if (i + 2 < slen) dst[j++] = (uint8_t)(n >> 8);
+        if (i + 3 < slen) dst[j++] = (uint8_t)n;
+    }
+    if (out_len) *out_len = j;
+    return true;
+}

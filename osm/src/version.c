@@ -1,0 +1,12 @@
+#include "version.h"
+
+#ifndef OSM_VERSION_STR
+#define OSM_VERSION_STR "0.2.0"
+#endif
+#ifndef OSM_BUILD_ID
+#define OSM_BUILD_ID "dev"
+#endif
+
+const char *osm_get_version(void) { return OSM_VERSION_STR; }
+const char *osm_get_build_id(void) { return OSM_BUILD_ID; }
+const char *osm_get_build_date(void) { return __DATE__ " " __TIME__; }

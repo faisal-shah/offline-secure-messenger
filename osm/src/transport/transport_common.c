@@ -148,6 +148,18 @@ void transport_set_callbacks(transport_t *t, transport_callbacks_t cbs)
     t->callbacks = cbs;
 }
 
+void transport_set_device_name(transport_t *t, const char *name)
+{
+    if (!t) return;
+    if (name && name[0]) {
+        strncpy(t->device_name, name, sizeof(t->device_name) - 1);
+        t->device_name[sizeof(t->device_name) - 1] = '\0';
+    } else {
+        strncpy(t->device_name, "OSM", sizeof(t->device_name) - 1);
+        t->device_name[sizeof(t->device_name) - 1] = '\0';
+    }
+}
+
 void transport_compute_msg_id(const uint8_t *data, size_t len,
                               uint8_t out[TRANSPORT_ACK_ID_LEN])
 {

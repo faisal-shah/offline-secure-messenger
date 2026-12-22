@@ -1,6 +1,7 @@
 /**
- * Secure Communicator — UI Prototype
- * Entry point: LVGL + SDL2 initialization
+ * Secure Communicator — Desktop simulator entry point.
+ * LVGL + SDL2 on a 320x480 portrait touch panel (same geometry as the
+ * ES3C35P / Hosyond ESP32-S3 3.5" board).
  */
 
 #include "lvgl.h"
@@ -10,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SDL_ZOOM        2
+#define SDL_DEFAULT_ZOOM 1
 
 static uint32_t tick_get_cb(void)
 {
@@ -19,9 +20,13 @@ static uint32_t tick_get_cb(void)
 
 int main(int argc, char *argv[])
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+
     bool test_mode = false;
     uint16_t port = TRANSPORT_DEFAULT_PORT;
     const char *name = "";
+    int zoom = SDL_DEFAULT_ZOOM;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--test") == 0)
             test_mode = true;
@@ -29,6 +34,11 @@ int main(int argc, char *argv[])
             port = (uint16_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc)
             name = argv[++i];
+        else if (strcmp(argv[i], "--zoom") == 0 && i + 1 < argc) {
+            zoom = atoi(argv[++i]);
+            if (zoom < 1) zoom = 1;
+            if (zoom > 3) zoom = 3;
+        }
     }
 
 #ifdef TRANSPORT_BLE
@@ -40,14 +50,15 @@ int main(int argc, char *argv[])
     lv_init();
     lv_tick_set_cb(tick_get_cb);
 
-    /* Device display — 320×240 (becomes default as first display) */
+    /* Device display — 320x480 portrait touchscreen (becomes default display) */
     lv_display_t *dev_disp = lv_sdl_window_create(DEVICE_HOR_RES, DEVICE_VER_RES);
-    lv_sdl_window_set_zoom(dev_disp, SDL_ZOOM);
+    lv_sdl_window_set_zoom(dev_disp, zoom);
     lv_sdl_window_set_title(dev_disp,
         name[0] ? name : "Secure Communicator");
 
-    /* Device input devices (dev_disp is already the default) */
+    /* Pointer input: mouse acts as the capacitive touch digitizer */
     lv_indev_t *mouse = lv_sdl_mouse_create();
+    /* Optional physical keyboard for desktop convenience */
     lv_indev_t *kb    = lv_sdl_keyboard_create();
 
     /* Device input group — do NOT set as default to avoid
@@ -71,6 +82,10 @@ int main(int argc, char *argv[])
     }
 
     app_deinit();
+    /* Detach widgets from the input group before LVGL tears down screens:
+     * deleting grouped textareas otherwise triggers a focus change into
+     * ta_clicked_cb() while the display is already being destroyed. */
+    lv_group_delete(dev_group);
     lv_sdl_quit();
     lv_deinit();
 

@@ -1,0 +1,12 @@
+description: Board support for the LCDwiki ES3C35P / Hosyond ESP32-S3 3.5" ST77922 QSPI touch display
+dependencies:
+  idf: ">=5.4"
+  lvgl/lvgl:
+    version: "9.4.0"
+    public: true
+  espressif/esp_lvgl_port:
+    version: "2.9.0"
+    public: true
+  espressif/esp_lcd_st77922: "2.0.2"
+  espressif/esp_lcd_touch_st7123: "1.0.2"
+  espressif/led_strip: "3.0.3"

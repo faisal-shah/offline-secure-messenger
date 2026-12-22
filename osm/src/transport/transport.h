@@ -45,7 +45,7 @@ typedef struct {
     uint16_t        rx_expected_seq;
     bool            rx_active;
 
-#ifndef TRANSPORT_BLE
+#ifdef TRANSPORT_TCP
     /* TCP-specific */
     int             fd;
     uint8_t         tcp_buf[TRANSPORT_MAX_MSG_SIZE];
@@ -76,11 +76,13 @@ typedef struct {
     transport_client_t  clients[TRANSPORT_MAX_CLIENTS];
     transport_callbacks_t callbacks;
 
-#ifndef TRANSPORT_BLE
+#ifdef TRANSPORT_TCP
     /* TCP-specific */
     int                 server_fd;
     uint16_t            port;
 #endif
+    /* Advertised / INFO characteristic device name (UTF-8, NUL-terminated) */
+    char                device_name[32];
 } transport_t;
 
 /* Initialize transport (does not start listening) */
@@ -114,6 +116,9 @@ int transport_connected_count(const transport_t *t);
 
 /* Set callbacks */
 void transport_set_callbacks(transport_t *t, transport_callbacks_t cbs);
+
+/* Set the device name exposed via BLE INFO / advertising */
+void transport_set_device_name(transport_t *t, const char *name);
 
 /* Compute message ID (first 8 bytes of SHA-256 of payload) */
 void transport_compute_msg_id(const uint8_t *data, size_t len,

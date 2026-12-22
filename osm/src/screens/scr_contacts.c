@@ -1,10 +1,18 @@
 /**
- * Contacts Screen — Manage contacts + initiate key exchange
- * Now includes status bar (top) and tab bar (bottom).
+ * Contacts Screen — Manage contacts + initiate key exchange.
+ * Touch-first layout for the 320x480 portrait panel.
+ *
+ * Interaction model:
+ *   - Tap a row: established -> Conversation; pending -> Key Exchange.
+ *   - Long-press a row: rename the contact.
+ *   - Swipe right on a row: show an inline Delete/Cancel confirmation in
+ *     that same row (no modal covering the list).
+ *   - Header "+" button adds a contact.
  */
 #include "scr_contacts.h"
 #include "scr_key_exchange.h"
 #include "scr_conversation.h"
+#include "scr_hosts.h"
 #include "ui_common.h"
 #include "../app.h"
 #include "../data/contacts.h"
@@ -16,17 +24,22 @@
 static lv_obj_t *status_bar;
 static lv_obj_t *tab_bar;
 static lv_obj_t *list_cont;
-static lv_obj_t *name_input_cont;
+static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
 static lv_obj_t *add_btn_hdr;
+static lv_obj_t *settings_btn_hdr;
 static lv_obj_t *ok_btn_dialog;
-static lv_obj_t *confirm_del_cont;
-static uint32_t  pending_delete_id;
 
 /* Rename dialog */
-static lv_obj_t *rename_input_cont;
+static lv_obj_t *rename_modal;
 static lv_obj_t *rename_ta;
 static uint32_t  rename_contact_id;
+
+/* Row gesture state */
+static int32_t  press_start_x;
+static int32_t  press_start_y;
+static uint32_t press_idx;
+static bool     swipe_consumed;
 
 static void add_contact_confirm_cb(lv_event_t *e)
 {
@@ -39,74 +52,50 @@ static void add_contact_confirm_cb(lv_event_t *e)
                                  c->public_key, MAX_KEY_LEN);
             c->status = CONTACT_PENDING_SENT;
             contacts_save();
-            app_send_key_exchange(c->public_key);
+            app_send_key_exchange(c->name, c->public_key);
             {
                 char ctx[128];
                 snprintf(ctx, sizeof(ctx), "DH Key -> %s (initiated)", c->name);
                 app_log(ctx, c->public_key);
             }
             g_app.selected_contact_id = c->id;
+            ui_modal_close(name_modal);
+            ui_keyboard_hide();
             app_navigate_to(SCR_KEY_EXCHANGE);
             scr_key_exchange_refresh();
         }
     }
-    lv_obj_add_flag(name_input_cont, LV_OBJ_FLAG_HIDDEN);
+    ui_modal_close(name_modal);
+    ui_keyboard_hide();
+}
+
+static void settings_open_cb(lv_event_t *e)
+{
+    (void)e;
+    scr_hosts_open(SCR_CONTACTS);
 }
 
 static void add_contact_cb(lv_event_t *e)
 {
     (void)e;
     lv_textarea_set_text(name_ta, "");
-    lv_obj_clear_flag(name_input_cont, LV_OBJ_FLAG_HIDDEN);
+    ui_modal_open(name_modal);
 }
 
 static void cancel_add_cb(lv_event_t *e)
 {
     (void)e;
-    lv_obj_add_flag(name_input_cont, LV_OBJ_FLAG_HIDDEN);
+    ui_keyboard_hide();
+    ui_modal_close(name_modal);
 }
 
-/* Delete contact */
-static void delete_contact_ask_cb(lv_event_t *e)
+/* ---- Rename dialog ---- */
+static void rename_ask(uint32_t idx)
 {
-    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
-    if (idx < g_app.contact_count) {
-        pending_delete_id = g_app.contacts[idx].id;
-        lv_obj_t *lbl = lv_obj_get_child(confirm_del_cont, 0);
-        char msg[128];
-        snprintf(msg, sizeof(msg), "Delete \"%s\"?\nAll messages will be removed.",
-                 g_app.contacts[idx].name);
-        lv_label_set_text(lbl, msg);
-        lv_obj_clear_flag(confirm_del_cont, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-static void delete_contact_yes_cb(lv_event_t *e)
-{
-    (void)e;
-    lv_obj_add_flag(confirm_del_cont, LV_OBJ_FLAG_HIDDEN);
-    messages_delete_for_contact(pending_delete_id);
-    contacts_delete(pending_delete_id);
-    contacts_save();
-    messages_save();
-    scr_contacts_refresh();
-}
-
-static void delete_contact_no_cb(lv_event_t *e)
-{
-    (void)e;
-    lv_obj_add_flag(confirm_del_cont, LV_OBJ_FLAG_HIDDEN);
-}
-
-/* Rename contact */
-static void rename_ask_cb(lv_event_t *e)
-{
-    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
-    if (idx < g_app.contact_count) {
-        rename_contact_id = g_app.contacts[idx].id;
-        lv_textarea_set_text(rename_ta, g_app.contacts[idx].name);
-        lv_obj_clear_flag(rename_input_cont, LV_OBJ_FLAG_HIDDEN);
-    }
+    if (idx >= g_app.contact_count) return;
+    rename_contact_id = g_app.contacts[idx].id;
+    lv_textarea_set_text(rename_ta, g_app.contacts[idx].name);
+    ui_modal_open(rename_modal);
 }
 
 static void rename_confirm_cb(lv_event_t *e)
@@ -121,211 +110,231 @@ static void rename_confirm_cb(lv_event_t *e)
             contacts_save();
         }
     }
-    lv_obj_add_flag(rename_input_cont, LV_OBJ_FLAG_HIDDEN);
+    ui_keyboard_hide();
+    ui_modal_close(rename_modal);
     scr_contacts_refresh();
 }
 
 static void rename_cancel_cb(lv_event_t *e)
 {
     (void)e;
-    lv_obj_add_flag(rename_input_cont, LV_OBJ_FLAG_HIDDEN);
+    ui_keyboard_hide();
+    ui_modal_close(rename_modal);
 }
 
-/* Tap contact row: established → conversation, pending → key exchange */
-static void contact_tap_cb(lv_event_t *e)
+/* ---- Inline swipe-to-delete confirmation ---- */
+static void row_show_confirm(lv_obj_t *row, bool show)
 {
-    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
-    if (idx < g_app.contact_count) {
-        contact_t *c = &g_app.contacts[idx];
-        g_app.selected_contact_id = c->id;
-        if (c->status == CONTACT_ESTABLISHED) {
-            g_app.nav_back_screen = SCR_CONTACTS;
-            c->unread_count = 0;
-            contacts_save();
-            app_navigate_to(SCR_CONVERSATION);
-            scr_conversation_refresh();
-        } else {
-            app_navigate_to(SCR_KEY_EXCHANGE);
-            scr_key_exchange_refresh();
-        }
+    if (!row) return;
+    lv_obj_t *normal = lv_obj_get_child(row, 0);
+    lv_obj_t *confirm = lv_obj_get_child(row, 1);
+    if (show) {
+        lv_obj_add_flag(normal, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(confirm, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x3A1824), 0);
+    } else {
+        lv_obj_clear_flag(normal, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(confirm, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(row, lv_color_hex(UI_COL_PANEL), 0);
     }
 }
 
-/* Message button on a contact row — go directly to conversation */
-static void message_btn_cb(lv_event_t *e)
+static void do_delete_contact_async(void *user_data)
+{
+    uint32_t id = (uint32_t)(uintptr_t)user_data;
+    messages_delete_for_contact(id);
+    contacts_delete(id);
+    contacts_save();
+    messages_save();
+    scr_contacts_refresh();
+}
+
+static void inline_delete_cb(lv_event_t *e)
 {
     uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     if (idx < g_app.contact_count) {
-        contact_t *c = &g_app.contacts[idx];
-        g_app.selected_contact_id = c->id;
+        uint32_t id = g_app.contacts[idx].id;
+        /* The inline button lives inside the row that will be removed;
+         * defer the list rebuild until after event processing. */
+        lv_async_call(do_delete_contact_async, (void *)(uintptr_t)id);
+    }
+}
+
+static void inline_cancel_cb(lv_event_t *e)
+{
+    lv_obj_t *btn = lv_event_get_target(e);
+    lv_obj_t *confirm = lv_obj_get_parent(btn);
+    lv_obj_t *row = lv_obj_get_parent(confirm);
+    row_show_confirm(row, false);
+    swipe_consumed = false;
+}
+
+/* ---- Row gesture callbacks ---- */
+static void contact_pressed_cb(lv_event_t *e)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    lv_obj_t *row = lv_event_get_current_target(e);
+    lv_obj_t *confirm = lv_obj_get_child(row, 1);
+    if (!lv_obj_has_flag(confirm, LV_OBJ_FLAG_HIDDEN)) return;
+
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    press_start_x = p.x;
+    press_start_y = p.y;
+    press_idx = idx;
+    swipe_consumed = false;
+}
+
+static void contact_pressing_cb(lv_event_t *e)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (idx != press_idx) return;
+    lv_obj_t *row = lv_event_get_current_target(e);
+    lv_obj_t *confirm = lv_obj_get_child(row, 1);
+    if (!lv_obj_has_flag(confirm, LV_OBJ_FLAG_HIDDEN)) return;
+
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    int32_t dx = p.x - press_start_x;
+    int32_t dy = p.y - press_start_y;
+    if (dy < 0) dy = -dy;
+    /* Swipe right reveals the inline delete confirmation. */
+    if (dx > 56 && dx > dy) {
+        swipe_consumed = true;
+        row_show_confirm(row, true);
+    }
+}
+
+static void contact_long_press_cb(lv_event_t *e)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    lv_obj_t *row = lv_event_get_current_target(e);
+    lv_obj_t *confirm = lv_obj_get_child(row, 1);
+    if (!lv_obj_has_flag(confirm, LV_OBJ_FLAG_HIDDEN)) return;
+    swipe_consumed = true;
+    rename_ask(idx);
+}
+
+/* Tap contact row: established -> conversation, pending -> key exchange */
+static void contact_tap_cb(lv_event_t *e)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (idx >= g_app.contact_count) return;
+    lv_obj_t *row = lv_event_get_current_target(e);
+    lv_obj_t *confirm = lv_obj_get_child(row, 1);
+    if (!lv_obj_has_flag(confirm, LV_OBJ_FLAG_HIDDEN)) return;
+    if (swipe_consumed && idx == press_idx) {
+        swipe_consumed = false;
+        return;
+    }
+
+    contact_t *c = &g_app.contacts[idx];
+    g_app.selected_contact_id = c->id;
+    if (c->status == CONTACT_ESTABLISHED) {
         g_app.nav_back_screen = SCR_CONTACTS;
         c->unread_count = 0;
         contacts_save();
         app_navigate_to(SCR_CONVERSATION);
         scr_conversation_refresh();
+    } else {
+        app_navigate_to(SCR_KEY_EXCHANGE);
+        scr_key_exchange_refresh();
     }
+}
+
+static lv_obj_t *build_text_modal(lv_obj_t *scr, const char *title,
+                                  const char *ta_name,
+                                  const char *cancel_name,
+                                  lv_obj_t **out_ta, lv_obj_t **out_ok,
+                                  lv_event_cb_t ok_cb, lv_event_cb_t cancel_cb)
+{
+    lv_obj_t *modal = ui_modal_create(scr);
+    lv_obj_t *card = ui_modal_card(modal, 300, 166, 60);
+
+    lv_obj_t *prompt = lv_label_create(card);
+    lv_label_set_text(prompt, title);
+    lv_obj_set_style_text_color(prompt, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(prompt, &lv_font_montserrat_20, 0);
+    lv_obj_set_pos(prompt, 14, 12);
+
+    lv_obj_t *ta = ui_textarea_create(card, 272, 50, "Contact name", ta_name);
+    lv_obj_set_pos(ta, 14, 44);
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(ta, 8, 0);
+    lv_textarea_set_max_length(ta, MAX_NAME_LEN - 1);
+    ui_textarea_attach(ta);
+
+    lv_obj_t *cancel = ui_icon_button_create(card, LV_SYMBOL_CLOSE, 64, 44,
+                                             0x424242, cancel_cb, NULL,
+                                             cancel_name);
+    lv_obj_set_pos(cancel, 14, 108);
+
+    lv_obj_t *ok = ui_icon_button_create(card, LV_SYMBOL_OK, 64, 44,
+                                         UI_COL_GREEN, ok_cb, NULL,
+                                         "modal_ok_btn");
+    lv_obj_set_pos(ok, 222, 108);
+
+    *out_ta = ta;
+    *out_ok = ok;
+    return modal;
 }
 
 void scr_contacts_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
     g_app.screens[SCR_CONTACTS] = scr;
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x1A1A2E), 0);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(scr, 0, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(scr, "screen_contacts");
 
-    /* Status bar at top */
     status_bar = ui_status_bar_create(scr);
 
-    /* Add button (positioned right of status bar) */
-    add_btn_hdr = lv_button_create(status_bar);
-    lv_obj_set_size(add_btn_hdr, 20, 16);
-    lv_obj_align(add_btn_hdr, LV_ALIGN_RIGHT_MID, -90, 0);
-    lv_obj_set_style_bg_color(add_btn_hdr, lv_color_hex(0x00C853), 0);
-    lv_obj_set_style_radius(add_btn_hdr, 4, 0);
-    lv_obj_set_style_pad_all(add_btn_hdr, 0, 0);
-    lv_obj_add_event_cb(add_btn_hdr, add_contact_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *add_lbl = lv_label_create(add_btn_hdr);
-    lv_label_set_text(add_lbl, LV_SYMBOL_PLUS);
-    lv_obj_set_style_text_color(add_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(add_lbl, &lv_font_montserrat_10, 0);
-    lv_obj_center(add_lbl);
+    lv_obj_t *header = ui_header_create(scr, "Contacts");
+    lv_obj_t *header_title = lv_obj_get_child(header, 0);
+    if (header_title) lv_obj_align(header_title, LV_ALIGN_LEFT_MID, 14, 0);
 
-    /* Contact list area — between status bar and tab bar */
+    add_btn_hdr = ui_icon_button_create(header, LV_SYMBOL_PLUS, 44, 44,
+                                        UI_COL_GREEN, add_contact_cb, NULL,
+                                        "add_contact_btn");
+    lv_obj_align(add_btn_hdr, LV_ALIGN_RIGHT_MID, -8, 0);
+
+    settings_btn_hdr = ui_icon_button_create(header, LV_SYMBOL_SETTINGS, 44, 44,
+                                             UI_COL_CARD, settings_open_cb, NULL,
+                                             "settings_btn");
+    lv_obj_align(settings_btn_hdr, LV_ALIGN_RIGHT_MID, -56, 0);
+
     list_cont = lv_obj_create(scr);
-    lv_obj_set_size(list_cont, DEVICE_HOR_RES, DEVICE_VER_RES - 20 - 32);
-    lv_obj_set_pos(list_cont, 0, 20);
-    lv_obj_set_style_bg_color(list_cont, lv_color_hex(0x1A1A2E), 0);
+    lv_obj_set_size(list_cont, DEVICE_HOR_RES,
+                    DEVICE_VER_RES - UI_STATUS_H - UI_HEADER_H - UI_TAB_H);
+    lv_obj_set_pos(list_cont, 0, UI_STATUS_H + UI_HEADER_H);
+    lv_obj_set_style_bg_color(list_cont, lv_color_hex(UI_COL_BG), 0);
     lv_obj_set_style_border_width(list_cont, 0, 0);
     lv_obj_set_style_radius(list_cont, 0, 0);
-    lv_obj_set_style_pad_all(list_cont, 4, 0);
+    lv_obj_set_style_pad_all(list_cont, 8, 0);
     lv_obj_set_layout(list_cont, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(list_cont, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(list_cont, 3, 0);
+    lv_obj_set_style_pad_row(list_cont, 8, 0);
+    lv_obj_set_scrollbar_mode(list_cont, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scroll_dir(list_cont, LV_DIR_VER);
+    ui_set_name(list_cont, "contacts_list");
 
-    /* Tab bar at bottom */
-    tab_bar = ui_tab_bar_create(scr, 0);  /* 0 = Contacts active */
+    tab_bar = ui_tab_bar_create(scr, 0);
 
-    /* Name input overlay (hidden by default) */
-    name_input_cont = lv_obj_create(scr);
-    lv_obj_set_size(name_input_cont, 280, 100);
-    lv_obj_center(name_input_cont);
-    lv_obj_set_style_bg_color(name_input_cont, lv_color_hex(0x0F3460), 0);
-    lv_obj_set_style_border_color(name_input_cont, lv_color_hex(0x00B0FF), 0);
-    lv_obj_set_style_border_width(name_input_cont, 2, 0);
-    lv_obj_set_style_radius(name_input_cont, 8, 0);
-    lv_obj_set_style_pad_all(name_input_cont, 8, 0);
-    lv_obj_add_flag(name_input_cont, LV_OBJ_FLAG_HIDDEN);
+    name_modal = build_text_modal(scr, "New Contact", "contact_name_input",
+                                  "modal_cancel_btn",
+                                  &name_ta, &ok_btn_dialog,
+                                  add_contact_confirm_cb, cancel_add_cb);
 
-    lv_obj_t *prompt = lv_label_create(name_input_cont);
-    lv_label_set_text(prompt, "New Contact Name:");
-    lv_obj_set_style_text_color(prompt, lv_color_white(), 0);
-    lv_obj_align(prompt, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    name_ta = lv_textarea_create(name_input_cont);
-    lv_obj_set_size(name_ta, 260, 30);
-    lv_obj_align(name_ta, LV_ALIGN_TOP_LEFT, 0, 20);
-    lv_textarea_set_one_line(name_ta, true);
-    lv_textarea_set_placeholder_text(name_ta, "Enter name...");
-    if (g_app.dev_group) lv_group_add_obj(g_app.dev_group, name_ta);
-
-    ok_btn_dialog = lv_button_create(name_input_cont);
-    lv_obj_set_size(ok_btn_dialog, 80, 26);
-    lv_obj_align(ok_btn_dialog, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_set_style_bg_color(ok_btn_dialog, lv_color_hex(0x00C853), 0);
-    lv_obj_add_event_cb(ok_btn_dialog, add_contact_confirm_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ok_lbl = lv_label_create(ok_btn_dialog);
-    lv_label_set_text(ok_lbl, "Create");
-    lv_obj_set_style_text_color(ok_lbl, lv_color_white(), 0);
-    lv_obj_center(ok_lbl);
-
-    lv_obj_t *cancel_btn = lv_button_create(name_input_cont);
-    lv_obj_set_size(cancel_btn, 80, 26);
-    lv_obj_align(cancel_btn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(cancel_btn, lv_color_hex(0x424242), 0);
-    lv_obj_add_event_cb(cancel_btn, cancel_add_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *cancel_lbl = lv_label_create(cancel_btn);
-    lv_label_set_text(cancel_lbl, "Cancel");
-    lv_obj_set_style_text_color(cancel_lbl, lv_color_white(), 0);
-    lv_obj_center(cancel_lbl);
-
-    /* Rename dialog (hidden by default) */
-    rename_input_cont = lv_obj_create(scr);
-    lv_obj_set_size(rename_input_cont, 280, 100);
-    lv_obj_center(rename_input_cont);
-    lv_obj_set_style_bg_color(rename_input_cont, lv_color_hex(0x0F3460), 0);
-    lv_obj_set_style_border_color(rename_input_cont, lv_color_hex(0x00B0FF), 0);
-    lv_obj_set_style_border_width(rename_input_cont, 2, 0);
-    lv_obj_set_style_radius(rename_input_cont, 8, 0);
-    lv_obj_set_style_pad_all(rename_input_cont, 8, 0);
-    lv_obj_add_flag(rename_input_cont, LV_OBJ_FLAG_HIDDEN);
-
-    lv_obj_t *ren_prompt = lv_label_create(rename_input_cont);
-    lv_label_set_text(ren_prompt, "Rename Contact:");
-    lv_obj_set_style_text_color(ren_prompt, lv_color_white(), 0);
-    lv_obj_align(ren_prompt, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    rename_ta = lv_textarea_create(rename_input_cont);
-    lv_obj_set_size(rename_ta, 260, 30);
-    lv_obj_align(rename_ta, LV_ALIGN_TOP_LEFT, 0, 20);
-    lv_textarea_set_one_line(rename_ta, true);
-    if (g_app.dev_group) lv_group_add_obj(g_app.dev_group, rename_ta);
-
-    lv_obj_t *ren_ok = lv_button_create(rename_input_cont);
-    lv_obj_set_size(ren_ok, 80, 26);
-    lv_obj_align(ren_ok, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_set_style_bg_color(ren_ok, lv_color_hex(0x00C853), 0);
-    lv_obj_add_event_cb(ren_ok, rename_confirm_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ren_ok_lbl = lv_label_create(ren_ok);
-    lv_label_set_text(ren_ok_lbl, "Save");
-    lv_obj_set_style_text_color(ren_ok_lbl, lv_color_white(), 0);
-    lv_obj_center(ren_ok_lbl);
-
-    lv_obj_t *ren_cancel = lv_button_create(rename_input_cont);
-    lv_obj_set_size(ren_cancel, 80, 26);
-    lv_obj_align(ren_cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(ren_cancel, lv_color_hex(0x424242), 0);
-    lv_obj_add_event_cb(ren_cancel, rename_cancel_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ren_cancel_lbl = lv_label_create(ren_cancel);
-    lv_label_set_text(ren_cancel_lbl, "Cancel");
-    lv_obj_set_style_text_color(ren_cancel_lbl, lv_color_white(), 0);
-    lv_obj_center(ren_cancel_lbl);
-
-    /* Delete confirmation dialog (hidden by default) */
-    confirm_del_cont = lv_obj_create(scr);
-    lv_obj_set_size(confirm_del_cont, 280, 110);
-    lv_obj_center(confirm_del_cont);
-    lv_obj_set_style_bg_color(confirm_del_cont, lv_color_hex(0x0F3460), 0);
-    lv_obj_set_style_border_color(confirm_del_cont, lv_color_hex(0xFF1744), 0);
-    lv_obj_set_style_border_width(confirm_del_cont, 2, 0);
-    lv_obj_set_style_radius(confirm_del_cont, 8, 0);
-    lv_obj_set_style_pad_all(confirm_del_cont, 8, 0);
-    lv_obj_add_flag(confirm_del_cont, LV_OBJ_FLAG_HIDDEN);
-
-    lv_obj_t *del_prompt = lv_label_create(confirm_del_cont);
-    lv_label_set_text(del_prompt, "");
-    lv_obj_set_style_text_color(del_prompt, lv_color_white(), 0);
-    lv_obj_set_width(del_prompt, 260);
-    lv_label_set_long_mode(del_prompt, LV_LABEL_LONG_WRAP);
-    lv_obj_align(del_prompt, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    lv_obj_t *del_yes = lv_button_create(confirm_del_cont);
-    lv_obj_set_size(del_yes, 80, 26);
-    lv_obj_align(del_yes, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_set_style_bg_color(del_yes, lv_color_hex(0xFF1744), 0);
-    lv_obj_add_event_cb(del_yes, delete_contact_yes_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *del_yes_lbl = lv_label_create(del_yes);
-    lv_label_set_text(del_yes_lbl, "Delete");
-    lv_obj_set_style_text_color(del_yes_lbl, lv_color_white(), 0);
-    lv_obj_center(del_yes_lbl);
-
-    lv_obj_t *del_no = lv_button_create(confirm_del_cont);
-    lv_obj_set_size(del_no, 80, 26);
-    lv_obj_align(del_no, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(del_no, lv_color_hex(0x424242), 0);
-    lv_obj_add_event_cb(del_no, delete_contact_no_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *del_no_lbl = lv_label_create(del_no);
-    lv_label_set_text(del_no_lbl, "Cancel");
-    lv_obj_set_style_text_color(del_no_lbl, lv_color_white(), 0);
-    lv_obj_center(del_no_lbl);
+    lv_obj_t *ren_ok = NULL;
+    rename_modal = build_text_modal(scr, "Rename Contact", "rename_name_input",
+                                    "rename_cancel_btn",
+                                    &rename_ta, &ren_ok,
+                                    rename_confirm_cb, rename_cancel_cb);
 }
 
 void scr_contacts_refresh(void)
@@ -333,11 +342,17 @@ void scr_contacts_refresh(void)
     ui_status_bar_refresh(status_bar);
     ui_tab_bar_refresh(tab_bar);
     lv_obj_clean(list_cont);
+    swipe_consumed = false;
 
     if (g_app.contact_count == 0) {
         lv_obj_t *lbl = lv_label_create(list_cont);
-        lv_label_set_text(lbl, "No contacts.\nTap " LV_SYMBOL_PLUS " to add one.");
+        lv_label_set_text(lbl, "No contacts yet.\nTap + to create one.");
         lv_obj_set_style_text_color(lbl, lv_color_hex(0x888888), 0);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_line_space(lbl, 4, 0);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(lbl, LV_PCT(100));
+        lv_obj_set_style_pad_top(lbl, 50, 0);
         return;
     }
 
@@ -345,100 +360,143 @@ void scr_contacts_refresh(void)
         contact_t *c = &g_app.contacts[i];
 
         lv_obj_t *row = lv_obj_create(list_cont);
-        lv_obj_set_size(row, LV_PCT(100), 32);
-        lv_obj_set_style_bg_color(row, lv_color_hex(0x16213E), 0);
-        lv_obj_set_style_radius(row, 4, 0);
+        lv_obj_set_size(row, LV_PCT(100), UI_ROW_H);
+        lv_obj_set_style_bg_color(row, lv_color_hex(UI_COL_PANEL), 0);
+        lv_obj_set_style_radius(row, 8, 0);
         lv_obj_set_style_border_width(row, 0, 0);
-        lv_obj_set_style_pad_all(row, 4, 0);
+        lv_obj_set_style_pad_all(row, 0, 0);
         lv_obj_set_scrollbar_mode(row, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(row, contact_pressed_cb, LV_EVENT_PRESSED,
+                            (void *)(uintptr_t)i);
+        lv_obj_add_event_cb(row, contact_pressing_cb, LV_EVENT_PRESSING,
+                            (void *)(uintptr_t)i);
+        lv_obj_add_event_cb(row, contact_long_press_cb, LV_EVENT_LONG_PRESSED,
+                            (void *)(uintptr_t)i);
         lv_obj_add_event_cb(row, contact_tap_cb, LV_EVENT_CLICKED,
                             (void *)(uintptr_t)i);
+        ui_set_name_fmt(row, "contact_row:%s", c->name);
 
-        /* Status icon */
+        /* ---- Normal row content (child 0) ---- */
+        lv_obj_t *normal = lv_obj_create(row);
+        lv_obj_set_size(normal, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(normal, 0, 0);
+        lv_obj_set_style_bg_opa(normal, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(normal, 0, 0);
+        lv_obj_set_style_pad_all(normal, 0, 0);
+        lv_obj_remove_flag(normal, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(normal, LV_OBJ_FLAG_CLICKABLE);
+        ui_set_name(normal, "contact_normal");
+
         const char *status_text;
         lv_color_t status_color;
         switch (c->status) {
         case CONTACT_ESTABLISHED:
-            status_text = LV_SYMBOL_OK;
-            status_color = lv_color_hex(0x00E676);
+            status_text = "Established";
+            status_color = lv_color_hex(UI_COL_GREEN_TXT);
             break;
         case CONTACT_PENDING_SENT:
-            status_text = LV_SYMBOL_UPLOAD;
-            status_color = lv_color_hex(0xFFD600);
+            status_text = "Pending sent";
+            status_color = lv_color_hex(UI_COL_YELLOW);
             break;
         case CONTACT_PENDING_RECEIVED:
-            status_text = LV_SYMBOL_DOWNLOAD;
-            status_color = lv_color_hex(0xFF9100);
+            status_text = "Pending received";
+            status_color = lv_color_hex(UI_COL_AMBER);
             break;
         default:
-            status_text = "?";
+            status_text = "Unknown";
             status_color = lv_color_hex(0x888888);
         }
 
-        lv_obj_t *ico = lv_label_create(row);
-        lv_label_set_text(ico, status_text);
-        lv_obj_set_style_text_color(ico, status_color, 0);
-        lv_obj_set_style_text_font(ico, &lv_font_montserrat_10, 0);
-        lv_obj_align(ico, LV_ALIGN_LEFT_MID, 0, 0);
+        const char *status_icon;
+        switch (c->status) {
+        case CONTACT_ESTABLISHED: status_icon = LV_SYMBOL_OK; break;
+        case CONTACT_PENDING_SENT: status_icon = LV_SYMBOL_UPLOAD; break;
+        case CONTACT_PENDING_RECEIVED: status_icon = LV_SYMBOL_DOWNLOAD; break;
+        default: status_icon = "?";
+        }
 
-        lv_obj_t *name = lv_label_create(row);
+        lv_obj_t *ico = lv_label_create(normal);
+        lv_label_set_text(ico, status_icon);
+        lv_obj_set_style_text_color(ico, status_color, 0);
+        lv_obj_set_style_text_font(ico, &lv_font_montserrat_20, 0);
+        lv_obj_set_pos(ico, 12, 24);
+
+        if (c->unread_count > 0) {
+            lv_obj_t *badge = lv_label_create(normal);
+            char btxt[12];
+            if (c->unread_count > 99) snprintf(btxt, sizeof(btxt), "99+");
+            else snprintf(btxt, sizeof(btxt), "%u", (unsigned)c->unread_count);
+            lv_label_set_text(badge, btxt);
+            lv_obj_set_style_text_color(badge, lv_color_white(), 0);
+            lv_obj_set_style_text_font(badge, &lv_font_montserrat_10, 0);
+            lv_obj_set_style_bg_color(badge, lv_color_hex(UI_COL_RED), 0);
+            lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(badge, 10, 0);
+            lv_obj_set_style_pad_hor(badge, 5, 0);
+            lv_obj_set_style_pad_ver(badge, 1, 0);
+            lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_pos(badge, 24, 4);
+            ui_set_name_fmt(badge, "contact_unread:%s", c->name);
+        }
+
+        lv_obj_t *name = lv_label_create(normal);
         lv_label_set_text(name, c->name);
         lv_obj_set_style_text_color(name, lv_color_white(), 0);
-        lv_obj_set_style_text_font(name, &lv_font_montserrat_12, 0);
-        lv_obj_align(name, LV_ALIGN_LEFT_MID, 16, 0);
+        lv_obj_set_style_text_font(name, &lv_font_montserrat_16, 0);
+        lv_obj_set_width(name, 236);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(name, 22);
+        lv_obj_set_pos(name, 42, 8);
+        ui_set_name_fmt(name, "contact_name:%s", c->name);
 
-        /* Action buttons — right side of row */
-        int btn_x = -2;
+        lv_obj_t *sub = lv_label_create(normal);
+        lv_label_set_text(sub, status_text);
+        lv_obj_set_style_text_color(sub, status_color, 0);
+        lv_obj_set_style_text_font(sub, &lv_font_montserrat_14, 0);
+        lv_obj_set_width(sub, 236);
+        lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(sub, 18);
+        lv_obj_set_pos(sub, 42, 40);
+        ui_set_name_fmt(sub, "contact_status:%s", c->name);
 
-        /* Delete button (always) */
-        lv_obj_t *del_btn = lv_button_create(row);
-        lv_obj_set_size(del_btn, 22, 20);
-        lv_obj_align(del_btn, LV_ALIGN_RIGHT_MID, btn_x, 0);
-        lv_obj_set_style_bg_color(del_btn, lv_color_hex(0xFF1744), 0);
-        lv_obj_set_style_radius(del_btn, 4, 0);
-        lv_obj_set_style_pad_all(del_btn, 0, 0);
-        lv_obj_add_event_cb(del_btn, delete_contact_ask_cb, LV_EVENT_CLICKED,
-                            (void *)(uintptr_t)i);
-        lv_obj_t *del_ico = lv_label_create(del_btn);
-        lv_label_set_text(del_ico, LV_SYMBOL_TRASH);
-        lv_obj_set_style_text_color(del_ico, lv_color_white(), 0);
-        lv_obj_set_style_text_font(del_ico, &lv_font_montserrat_10, 0);
-        lv_obj_center(del_ico);
-        btn_x -= 26;
+        /* ---- Inline delete confirmation (child 1, hidden) ---- */
+        lv_obj_t *confirm = lv_obj_create(row);
+        lv_obj_set_size(confirm, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(confirm, 0, 0);
+        lv_obj_set_style_bg_color(confirm, lv_color_hex(0x3A1824), 0);
+        lv_obj_set_style_bg_opa(confirm, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(confirm, 0, 0);
+        lv_obj_set_style_radius(confirm, 8, 0);
+        lv_obj_set_style_pad_all(confirm, 0, 0);
+        lv_obj_remove_flag(confirm, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(confirm, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(confirm, LV_OBJ_FLAG_HIDDEN);
+        ui_set_name(confirm, "contact_confirm");
 
-        /* Edit/rename button (always) */
-        lv_obj_t *edit_btn = lv_button_create(row);
-        lv_obj_set_size(edit_btn, 22, 20);
-        lv_obj_align(edit_btn, LV_ALIGN_RIGHT_MID, btn_x, 0);
-        lv_obj_set_style_bg_color(edit_btn, lv_color_hex(0x0F3460), 0);
-        lv_obj_set_style_radius(edit_btn, 4, 0);
-        lv_obj_set_style_pad_all(edit_btn, 0, 0);
-        lv_obj_add_event_cb(edit_btn, rename_ask_cb, LV_EVENT_CLICKED,
-                            (void *)(uintptr_t)i);
-        lv_obj_t *edit_ico = lv_label_create(edit_btn);
-        lv_label_set_text(edit_ico, LV_SYMBOL_EDIT);
-        lv_obj_set_style_text_color(edit_ico, lv_color_white(), 0);
-        lv_obj_set_style_text_font(edit_ico, &lv_font_montserrat_10, 0);
-        lv_obj_center(edit_ico);
-        btn_x -= 26;
+        lv_obj_t *prompt = lv_label_create(confirm);
+        char ptxt[MAX_NAME_LEN + 12];
+        snprintf(ptxt, sizeof(ptxt), "Delete %s?", c->name);
+        lv_label_set_text(prompt, ptxt);
+        lv_obj_set_style_text_color(prompt, lv_color_white(), 0);
+        lv_obj_set_style_text_font(prompt, &lv_font_montserrat_16, 0);
+        lv_obj_set_width(prompt, 188);
+        lv_label_set_long_mode(prompt, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(prompt, 22);
+        lv_obj_set_pos(prompt, 10, 23);
+        ui_set_name(prompt, "inline_delete_prompt");
 
-        /* Message button (only for established contacts) */
-        if (c->status == CONTACT_ESTABLISHED) {
-            lv_obj_t *msg_btn = lv_button_create(row);
-            lv_obj_set_size(msg_btn, 22, 20);
-            lv_obj_align(msg_btn, LV_ALIGN_RIGHT_MID, btn_x, 0);
-            lv_obj_set_style_bg_color(msg_btn, lv_color_hex(0x00C853), 0);
-            lv_obj_set_style_radius(msg_btn, 4, 0);
-            lv_obj_set_style_pad_all(msg_btn, 0, 0);
-            lv_obj_add_event_cb(msg_btn, message_btn_cb, LV_EVENT_CLICKED,
-                                (void *)(uintptr_t)i);
-            lv_obj_t *msg_ico = lv_label_create(msg_btn);
-            lv_label_set_text(msg_ico, LV_SYMBOL_ENVELOPE);
-            lv_obj_set_style_text_color(msg_ico, lv_color_white(), 0);
-            lv_obj_set_style_text_font(msg_ico, &lv_font_montserrat_10, 0);
-            lv_obj_center(msg_ico);
-        }
+        lv_obj_t *cancel = ui_icon_button_create(confirm, LV_SYMBOL_CLOSE, 44, 44,
+                                                 0x424242, inline_cancel_cb, NULL,
+                                                 "inline_delete_cancel_btn");
+        lv_obj_set_pos(cancel, 206, 12);
+
+        lv_obj_t *del = ui_icon_button_create(confirm, LV_SYMBOL_TRASH, 44, 44,
+                                              UI_COL_RED, inline_delete_cb,
+                                              (void *)(uintptr_t)i,
+                                              "inline_delete_confirm_btn");
+        lv_obj_set_pos(del, 254, 12);
     }
 }
 

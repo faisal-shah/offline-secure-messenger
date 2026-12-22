@@ -6,8 +6,10 @@
 #include "../app.h"
 #include "../data/identity.h"
 #include "scr_contacts.h"
+#include "ui_common.h"
 #include <stdio.h>
 
+static lv_obj_t *status_bar;
 static lv_obj_t *info_lbl;
 static lv_obj_t *pubkey_lbl;
 static lv_obj_t *generate_btn;
@@ -18,20 +20,7 @@ static void generate_cb(lv_event_t *e)
     (void)e;
     crypto_generate_keypair(&g_app.identity);
     identity_save(&g_app.identity);
-
-    char b64[CRYPTO_PUBKEY_B64_SIZE];
-    crypto_pubkey_to_b64(g_app.identity.pubkey, b64, sizeof(b64));
-
-    char text[128];
-    snprintf(text, sizeof(text), "Your public key:\n%.20s...", b64);
-    lv_label_set_text(pubkey_lbl, text);
-    lv_obj_clear_flag(pubkey_lbl, LV_OBJ_FLAG_HIDDEN);
-
-    lv_obj_add_flag(generate_btn, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
-
-    lv_label_set_text(info_lbl, LV_SYMBOL_OK " Keypair generated!");
-    lv_obj_set_style_text_color(info_lbl, lv_color_hex(0x00E676), 0);
+    scr_setup_refresh();
 }
 
 static void continue_cb(lv_event_t *e)
@@ -45,85 +34,92 @@ void scr_setup_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
     g_app.screens[SCR_SETUP] = scr;
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x1A1A2E), 0);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(scr, 0, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(scr, "screen_setup");
 
-    /* Header */
-    lv_obj_t *header = lv_obj_create(scr);
-    lv_obj_set_size(header, DEVICE_HOR_RES, 36);
-    lv_obj_set_pos(header, 0, 0);
-    lv_obj_set_style_bg_color(header, lv_color_hex(0x16213E), 0);
-    lv_obj_set_style_border_width(header, 0, 0);
-    lv_obj_set_style_radius(header, 0, 0);
-    lv_obj_set_style_pad_hor(header, 8, 0);
-    lv_obj_set_scrollbar_mode(header, LV_SCROLLBAR_MODE_OFF);
+    status_bar = ui_status_bar_create(scr);
 
-    lv_obj_t *title = lv_label_create(header);
-    lv_label_set_text(title, LV_SYMBOL_SETTINGS " Device Setup");
-    lv_obj_set_style_text_color(title, lv_color_hex(0x00B0FF), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-    lv_obj_align(title, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *title = lv_label_create(scr);
+    lv_label_set_text(title, "Offline Secure Messenger");
+    lv_obj_set_style_text_color(title, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 50);
+
+    lv_obj_t *subtitle = lv_label_create(scr);
+    lv_label_set_text(subtitle, "Device Setup");
+    lv_obj_set_style_text_color(subtitle, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(subtitle, &lv_font_montserrat_14, 0);
+    lv_obj_align(subtitle, LV_ALIGN_TOP_MID, 0, 82);
 
     /* Info text */
     info_lbl = lv_label_create(scr);
     lv_label_set_text(info_lbl,
-        "Welcome to Offline Secure Messenger.\n\n"
-        "Generate your encryption keypair to\n"
-        "get started. This key will be used\n"
-        "for all secure communications.");
+        "Generate your encryption keypair to get started. "
+        "This key will be used for all secure communications. "
+        "It never leaves this device.");
     lv_obj_set_width(info_lbl, DEVICE_HOR_RES - 32);
     lv_label_set_long_mode(info_lbl, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_color(info_lbl, lv_color_hex(0xCCCCCC), 0);
-    lv_obj_set_style_text_font(info_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_pos(info_lbl, 16, 48);
+    lv_obj_set_style_text_font(info_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_line_space(info_lbl, 5, 0);
+    lv_obj_set_pos(info_lbl, 16, 116);
+    ui_set_name(info_lbl, "setup_info");
 
     /* Generate button */
-    generate_btn = lv_button_create(scr);
-    lv_obj_set_size(generate_btn, 200, 40);
-    lv_obj_set_pos(generate_btn, (DEVICE_HOR_RES - 200) / 2, 155);
-    lv_obj_set_style_bg_color(generate_btn, lv_color_hex(0x0F3460), 0);
-    lv_obj_add_event_cb(generate_btn, generate_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *gen_lbl = lv_label_create(generate_btn);
-    lv_label_set_text(gen_lbl, LV_SYMBOL_CHARGE " Generate Keypair");
-    lv_obj_set_style_text_color(gen_lbl, lv_color_white(), 0);
-    lv_obj_center(gen_lbl);
+    generate_btn = ui_button_create(scr, LV_SYMBOL_CHARGE " Generate Keypair",
+                                    288, 56, UI_COL_CARD, generate_cb, NULL);
+    ui_button_set_font(generate_btn, &lv_font_montserrat_16);
+    lv_obj_align(generate_btn, LV_ALIGN_TOP_MID, 0, 330);
+    ui_set_name(generate_btn, "generate_keypair_btn");
 
     /* Public key display (hidden initially) */
     pubkey_lbl = lv_label_create(scr);
     lv_label_set_text(pubkey_lbl, "");
-    lv_obj_set_width(pubkey_lbl, DEVICE_HOR_RES - 32);
+    lv_obj_set_width(pubkey_lbl, 288);
     lv_label_set_long_mode(pubkey_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_color(pubkey_lbl, lv_color_hex(0x00E676), 0);
-    lv_obj_set_style_text_font(pubkey_lbl, &lv_font_montserrat_10, 0);
-    lv_obj_set_pos(pubkey_lbl, 16, 155);
+    lv_obj_set_style_text_color(pubkey_lbl, lv_color_hex(UI_COL_GREEN_TXT), 0);
+    lv_obj_set_style_text_font(pubkey_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_bg_color(pubkey_lbl, lv_color_hex(UI_COL_INPUT_BG), 0);
+    lv_obj_set_style_bg_opa(pubkey_lbl, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(pubkey_lbl, 12, 0);
+    lv_obj_set_style_radius(pubkey_lbl, 8, 0);
+    lv_obj_align(pubkey_lbl, LV_ALIGN_TOP_MID, 0, 204);
     lv_obj_add_flag(pubkey_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(pubkey_lbl, "setup_pubkey");
 
     /* Continue button (hidden until keypair generated) */
-    continue_btn = lv_button_create(scr);
-    lv_obj_set_size(continue_btn, 200, 40);
-    lv_obj_align(continue_btn, LV_ALIGN_BOTTOM_MID, 0, -16);
-    lv_obj_set_style_bg_color(continue_btn, lv_color_hex(0x238636), 0);
-    lv_obj_add_event_cb(continue_btn, continue_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *cont_lbl = lv_label_create(continue_btn);
-    lv_label_set_text(cont_lbl, LV_SYMBOL_RIGHT " Continue");
-    lv_obj_set_style_text_color(cont_lbl, lv_color_white(), 0);
-    lv_obj_center(cont_lbl);
+    continue_btn = ui_button_create(scr, LV_SYMBOL_RIGHT " Continue",
+                                    288, 56, UI_COL_GREEN, continue_cb, NULL);
+    ui_button_set_font(continue_btn, &lv_font_montserrat_16);
+    lv_obj_align(continue_btn, LV_ALIGN_BOTTOM_MID, 0, -24);
     lv_obj_add_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(continue_btn, "setup_continue_btn");
 }
 
 void scr_setup_refresh(void)
 {
+    ui_status_bar_refresh(status_bar);
+
     if (g_app.identity.valid) {
-        lv_label_set_text(info_lbl, LV_SYMBOL_OK " Keypair generated!");
-        lv_obj_set_style_text_color(info_lbl, lv_color_hex(0x00E676), 0);
+        lv_label_set_text(info_lbl,
+            "Your encryption keypair is ready. Share your public key "
+            "with a contact to begin a secure key exchange.");
+        lv_obj_set_style_text_color(info_lbl, lv_color_hex(UI_COL_GREEN_TXT), 0);
 
         char b64[CRYPTO_PUBKEY_B64_SIZE];
         crypto_pubkey_to_b64(g_app.identity.pubkey, b64, sizeof(b64));
         char text[128];
-        snprintf(text, sizeof(text), "Your public key:\n%.20s...", b64);
+        snprintf(text, sizeof(text), "Your public key:\n%s", b64);
         lv_label_set_text(pubkey_lbl, text);
         lv_obj_clear_flag(pubkey_lbl, LV_OBJ_FLAG_HIDDEN);
 
         lv_obj_add_flag(generate_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(pubkey_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(generate_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
     }
 }

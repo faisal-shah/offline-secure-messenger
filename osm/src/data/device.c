@@ -1,0 +1,309 @@
+/* Device identity (globally unique ID + user name) and paired-host storage. */
+#include "../app.h"
+#include "../hal/hal_id.h"
+#include "../hal/hal_rng.h"
+#include "../hal/hal_storage_util.h"
+#include "../hal/hal_time.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define DEVICE_FILE "data_device.json"
+#define HOSTS_FILE  "data_hosts.json"
+
+static bool json_get_string(const char *json, const char *key,
+                            char *out, size_t out_len)
+{
+    char pattern[48];
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    const char *p = strstr(json, pattern);
+    if (!p) return false;
+    p += strlen(pattern);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return false;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"') {
+        if (i + 1 < out_len) out[i++] = *p;
+        p++;
+    }
+    if (*p != '"') return false;
+    out[i] = '\0';
+    return true;
+}
+
+bool device_valid_name(const char *name, size_t max_len)
+{
+    if (!name) return false;
+    size_t len = strlen(name);
+    if (len == 0 || len > max_len) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F || c == '"' || c == '\\') return false;
+    }
+    return true;
+}
+
+static bool valid_device_id(const char *id)
+{
+    if (!id || strlen(id) != 16) return false;
+    if (strncmp(id, "OSM-", 4) != 0) return false;
+    for (int i = 4; i < 16; i++) {
+        if (!isxdigit((unsigned char)id[i])) return false;
+    }
+    return true;
+}
+
+static bool valid_host_id(const char *id)
+{
+    if (!id) return false;
+    size_t len = strlen(id);
+    if (len < 8 || len >= HOST_ID_LEN) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)id[i];
+        if (!(isalnum(c) || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
+static bool valid_token(const char *token)
+{
+    if (!token || strlen(token) != HOST_TOKEN_LEN - 1) return false;
+    for (size_t i = 0; token[i]; i++) {
+        if (!isxdigit((unsigned char)token[i])) return false;
+    }
+    return true;
+}
+
+static void generate_device_id(char *out, size_t out_len)
+{
+    uint8_t uid[6];
+    hal_device_uid_bytes(uid);
+    snprintf(out, out_len, "OSM-%02X%02X%02X%02X%02X%02X",
+             uid[0], uid[1], uid[2], uid[3], uid[4], uid[5]);
+}
+
+static void default_device_name(const char *device_id, char *out, size_t out_len)
+{
+    const char *suffix = (strlen(device_id) >= 4) ? device_id + strlen(device_id) - 4 : "OSM";
+    snprintf(out, out_len, "OSM-%s", suffix);
+}
+
+void device_save(void)
+{
+    char buf[512];
+    int len = snprintf(buf, sizeof(buf),
+            "{\n  \"id\": \"%s\",\n  \"name\": \"%s\",\n  \"active_host\": \"%s\"\n}\n",
+            g_app.device_id, g_app.device_name, g_app.active_host_id);
+    if (hal_storage_write_file(DEVICE_FILE, buf, (size_t)len) != 0) {
+        g_app.storage_error = true;
+    }
+}
+
+void device_load(const char *override_name)
+{
+    g_app.device_id[0] = '\0';
+    g_app.device_name[0] = '\0';
+    g_app.active_host_id[0] = '\0';
+
+    char saved_id[DEVICE_ID_LEN] = "";
+    char saved_name[32] = "";
+    char saved_active[HOST_ID_LEN] = "";
+
+    size_t len = 0;
+    char *buf = hal_storage_read_file(DEVICE_FILE, &len);
+    if (buf) {
+        json_get_string(buf, "id", saved_id, sizeof(saved_id));
+        json_get_string(buf, "name", saved_name, sizeof(saved_name));
+        json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
+        free(buf);
+    }
+
+    if (valid_device_id(saved_id)) {
+        snprintf(g_app.device_id, sizeof(g_app.device_id), "%s", saved_id);
+    } else {
+        generate_device_id(g_app.device_id, sizeof(g_app.device_id));
+    }
+
+    if (valid_host_id(saved_active)) {
+        snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s", saved_active);
+    }
+
+    bool changed = false;
+    if (override_name && override_name[0]) {
+        char trimmed[32];
+        snprintf(trimmed, sizeof(trimmed), "%.31s", override_name);
+        if (device_valid_name(trimmed, sizeof(trimmed) - 1)) {
+            snprintf(g_app.device_name, sizeof(g_app.device_name), "%s", trimmed);
+            if (strcmp(saved_name, g_app.device_name) != 0) changed = true;
+        }
+    }
+    if (!g_app.device_name[0]) {
+        if (device_valid_name(saved_name, sizeof(g_app.device_name) - 1)) {
+            snprintf(g_app.device_name, sizeof(g_app.device_name), "%s", saved_name);
+        } else {
+            default_device_name(g_app.device_id, g_app.device_name,
+                                sizeof(g_app.device_name));
+            changed = true;
+        }
+    }
+    if (!valid_device_id(saved_id)) changed = true;
+    if (changed) device_save();
+}
+
+bool device_set_name(const char *name)
+{
+    if (!device_valid_name(name, sizeof(g_app.device_name) - 1)) return false;
+    if (strcmp(g_app.device_name, name) == 0) return true;
+    snprintf(g_app.device_name, sizeof(g_app.device_name), "%s", name);
+    device_save();
+    return true;
+}
+
+bool device_set_active_host(const char *host_id)
+{
+    if (!host_id) host_id = "";
+    if (host_id[0]) {
+        if (!hosts_find_by_id(host_id)) return false;
+        if (strlen(host_id) >= sizeof(g_app.active_host_id)) return false;
+    }
+    if (strcmp(g_app.active_host_id, host_id) == 0) return true;
+    snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s", host_id);
+    device_save();
+    return true;
+}
+
+/* ---- Paired hosts ---- */
+
+void hosts_generate_token(char out[HOST_TOKEN_LEN])
+{
+    uint8_t raw[16];
+    hal_random_bytes(raw, sizeof(raw));
+    for (int i = 0; i < 16; i++) {
+        snprintf(out + i * 2, 3, "%02x", raw[i]);
+    }
+    out[32] = '\0';
+}
+
+paired_host_t *hosts_find_by_id(const char *host_id)
+{
+    if (!host_id) return NULL;
+    for (uint32_t i = 0; i < g_app.host_count; i++) {
+        if (strcmp(g_app.hosts[i].host_id, host_id) == 0)
+            return &g_app.hosts[i];
+    }
+    return NULL;
+}
+
+paired_host_t *hosts_add(const char *host_id, const char *host_name,
+                         char out_token[HOST_TOKEN_LEN])
+{
+    if (!valid_host_id(host_id)) return NULL;
+    if (!device_valid_name(host_name, MAX_NAME_LEN - 1)) return NULL;
+
+    paired_host_t *h = hosts_find_by_id(host_id);
+    if (!h) {
+        if (g_app.host_count >= MAX_PAIRED_HOSTS) return NULL;
+        h = &g_app.hosts[g_app.host_count++];
+        memset(h, 0, sizeof(*h));
+        snprintf(h->host_id, sizeof(h->host_id), "%s", host_id);
+    }
+    snprintf(h->host_name, sizeof(h->host_name), "%s", host_name);
+    hosts_generate_token(h->token);
+    h->paired_at = hal_time_now();
+    if (out_token) snprintf(out_token, HOST_TOKEN_LEN, "%s", h->token);
+    return h;
+}
+
+bool hosts_remove(const char *host_id)
+{
+    for (uint32_t i = 0; i < g_app.host_count; i++) {
+        if (strcmp(g_app.hosts[i].host_id, host_id) == 0) {
+            for (uint32_t j = i; j + 1 < g_app.host_count; j++)
+                g_app.hosts[j] = g_app.hosts[j + 1];
+            g_app.host_count--;
+            memset(&g_app.hosts[g_app.host_count], 0, sizeof(paired_host_t));
+            return true;
+        }
+    }
+    return false;
+}
+
+void hosts_save(void)
+{
+    char buf[2048];
+    int pos = 0;
+    pos += snprintf(buf + pos, sizeof(buf) - pos, "[\n");
+    for (uint32_t i = 0; i < g_app.host_count; i++) {
+        paired_host_t *h = &g_app.hosts[i];
+        pos += snprintf(buf + pos, sizeof(buf) - pos,
+                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\",\"paired\":%ld}%s\n",
+                h->host_id, h->host_name, h->token, (long)h->paired_at,
+                (i + 1 < g_app.host_count) ? "," : "");
+        if (pos >= (int)sizeof(buf) - 1) break;
+    }
+    pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
+    if (hal_storage_write_file(HOSTS_FILE, buf, (size_t)pos) != 0) {
+        g_app.storage_error = true;
+    }
+}
+
+void hosts_load(void)
+{
+    g_app.host_count = 0;
+    size_t len = 0;
+    char *buf = hal_storage_read_file(HOSTS_FILE, &len);
+    if (!buf) return;
+
+    const char *p = buf;
+    while (g_app.host_count < MAX_PAIRED_HOSTS) {
+        const char *id_str = strstr(p, "\"id\":\"");
+        if (!id_str) break;
+        id_str += 6;
+        const char *id_end = strchr(id_str, '"');
+        if (!id_end) break;
+        char hid[HOST_ID_LEN] = "";
+        size_t hlen = (size_t)(id_end - id_str);
+        if (hlen >= sizeof(hid)) hlen = sizeof(hid) - 1;
+        memcpy(hid, id_str, hlen);
+
+        const char *name_key = strstr(id_end, "\"name\":\"");
+        const char *tok_key = strstr(id_end, "\"token\":\"");
+        if (!name_key || !tok_key) break;
+
+        char hname[MAX_NAME_LEN] = "";
+        const char *np = name_key + 8;
+        const char *nend = strchr(np, '"');
+        if (!nend) break;
+        size_t nlen = (size_t)(nend - np);
+        if (nlen >= sizeof(hname)) nlen = sizeof(hname) - 1;
+        memcpy(hname, np, nlen);
+
+        char tok[HOST_TOKEN_LEN] = "";
+        const char *tp = tok_key + 9;
+        const char *tend = strchr(tp, '"');
+        if (!tend) break;
+        size_t tlen = (size_t)(tend - tp);
+        if (tlen >= sizeof(tok)) tlen = sizeof(tok) - 1;
+        memcpy(tok, tp, tlen);
+
+        if (valid_host_id(hid) && valid_token(tok) &&
+            device_valid_name(hname, MAX_NAME_LEN - 1)) {
+            paired_host_t *h = &g_app.hosts[g_app.host_count++];
+            memset(h, 0, sizeof(*h));
+            snprintf(h->host_id, sizeof(h->host_id), "%s", hid);
+            snprintf(h->host_name, sizeof(h->host_name), "%s", hname);
+            snprintf(h->token, sizeof(h->token), "%s", tok);
+            const char *paired_key = strstr(tend, "\"paired\":");
+            if (paired_key) sscanf(paired_key, "\"paired\":%ld", (long *)&h->paired_at);
+        }
+        p = id_end + 1;
+    }
+    free(buf);
+    if (g_app.host_count == 0 && len > 2)
+        app_log("Hosts", "WARNING: hosts file had no valid entries");
+}

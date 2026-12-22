@@ -1,0 +1,520 @@
+/**
+ * BLE transport — NimBLE GATT server for the ESP32-S3 OSM firmware.
+ *
+ * Implements the same GATT service and fragmentation protocol as the desktop
+ * BlueZ backend and the Companion App:
+ *   Service 0xFE00
+ *     TX     0xFE02  Notify               OSM -> CA
+ *     RX     0xFE03  Write / WriteNoRsp   CA -> OSM
+ *     STATUS 0xFE04  Read
+ *     INFO   0xFE05  Read (device name)
+ *
+ * NimBLE callbacks run in the NimBLE host task.  They never touch the app or
+ * LVGL directly: connection/subscription/MTU changes and inbound fragments
+ * are queued and drained by transport_poll() in the UI task.
+ */
+#include "transport.h"
+#include "../hal/hal_log.h"
+
+#include <string.h>
+#include <stdio.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_err.h"
+
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "host/ble_store.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+#define TAG "Transport"
+
+/* 128-bit Bluetooth SIG base UUIDs 0000FE0x-0000-1000-8000-00805F9B34FB */
+static const ble_uuid128_t s_svc_uuid = BLE_UUID128_INIT(
+    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x00, 0xfe, 0x00, 0x00);
+static const ble_uuid128_t s_tx_uuid = BLE_UUID128_INIT(
+    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x02, 0xfe, 0x00, 0x00);
+static const ble_uuid128_t s_rx_uuid = BLE_UUID128_INIT(
+    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x03, 0xfe, 0x00, 0x00);
+static const ble_uuid128_t s_status_uuid = BLE_UUID128_INIT(
+    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x04, 0xfe, 0x00, 0x00);
+static const ble_uuid128_t s_info_uuid = BLE_UUID128_INIT(
+    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x05, 0xfe, 0x00, 0x00);
+
+/* Minimum ATT MTU for our 200-byte protocol fragments + 3-byte notification opcode/handle */
+#define BLE_REQUIRED_MTU (TRANSPORT_MTU + 3)
+
+#define BLE_EVT_CONNECT    1
+#define BLE_EVT_DISCONNECT 2
+#define BLE_EVT_RX         3
+
+typedef struct {
+    uint8_t  type;
+    uint8_t  slot;
+    uint16_t len;
+    uint8_t  data[TRANSPORT_MTU];
+} ble_evt_t;
+
+typedef struct {
+    bool     used;
+    uint16_t conn_handle;
+    uint16_t mtu;
+    bool     subscribed;
+    bool     connected_notified;
+} ble_slot_t;
+
+static transport_t *s_transport;
+static QueueHandle_t s_evt_q;
+static ble_slot_t s_slots[TRANSPORT_MAX_CLIENTS];
+static uint8_t s_own_addr_type;
+static uint16_t s_tx_val_handle;
+static bool s_running;
+
+void ble_store_config_init(void);
+
+/* ---- helpers ---- */
+
+static int slot_for_conn(uint16_t conn_handle)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (s_slots[i].used && s_slots[i].conn_handle == conn_handle) return i;
+    }
+    return -1;
+}
+
+static int alloc_slot(uint16_t conn_handle)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (!s_slots[i].used) {
+            memset(&s_slots[i], 0, sizeof(s_slots[i]));
+            s_slots[i].used = true;
+            s_slots[i].conn_handle = conn_handle;
+            s_slots[i].mtu = 23;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void queue_evt(uint8_t type, int slot, const uint8_t *data, size_t len)
+{
+    if (!s_evt_q || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
+    ble_evt_t evt;
+    memset(&evt, 0, sizeof(evt));
+    evt.type = type;
+    evt.slot = (uint8_t)slot;
+    if (data && len > 0) {
+        if (len > sizeof(evt.data)) len = sizeof(evt.data);
+        memcpy(evt.data, data, len);
+        evt.len = (uint16_t)len;
+    }
+    xQueueSend(s_evt_q, &evt, 0);
+}
+
+static void maybe_notify_connected(int slot)
+{
+    if (slot < 0 || !s_slots[slot].used) return;
+    if (s_slots[slot].connected_notified) return;
+    if (!s_slots[slot].subscribed) return;
+    if (s_slots[slot].mtu < BLE_REQUIRED_MTU) return;
+    s_slots[slot].connected_notified = true;
+    queue_evt(BLE_EVT_CONNECT, slot, NULL, 0);
+}
+
+static void notify_disconnected(int slot)
+{
+    if (slot < 0) return;
+    if (s_slots[slot].connected_notified) {
+        s_slots[slot].connected_notified = false;
+        queue_evt(BLE_EVT_DISCONNECT, slot, NULL, 0);
+    }
+    s_slots[slot].subscribed = false;
+}
+
+static void advertise(void);
+
+static int gap_event_cb(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT: {
+        if (event->connect.status != 0) {
+            hal_log(TAG, "BLE connect failed");
+            advertise();
+            break;
+        }
+        int slot = alloc_slot(event->connect.conn_handle);
+        if (slot < 0) {
+            hal_log(TAG, "BLE no free slots, rejecting connection");
+            ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            break;
+        }
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BLE connected (slot %d, handle %u)",
+                 slot, event->connect.conn_handle);
+        hal_log(TAG, msg);
+        /* MTU is negotiated by the central OS stack (Chrome/Android/BlueZ);
+         * the client is accepted once TX is subscribed and MTU >= 203. */
+        advertise();   /* keep accepting other companions on free slots */
+        break;
+    }
+    case BLE_GAP_EVENT_DISCONNECT: {
+        uint16_t ch = event->disconnect.conn.conn_handle;
+        int slot = slot_for_conn(ch);
+        if (slot >= 0) {
+            notify_disconnected(slot);
+            s_slots[slot].used = false;
+            s_slots[slot].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            char msg[64];
+            snprintf(msg, sizeof(msg), "BLE disconnected (slot %d, reason 0x%x)",
+                     slot, event->disconnect.reason);
+            hal_log(TAG, msg);
+        }
+        advertise();
+        break;
+    }
+    case BLE_GAP_EVENT_SUBSCRIBE: {
+        if (event->subscribe.attr_handle == s_tx_val_handle) {
+            int slot = slot_for_conn(event->subscribe.conn_handle);
+            if (slot < 0) break;
+            if (event->subscribe.cur_notify) {
+                s_slots[slot].subscribed = true;
+                maybe_notify_connected(slot);
+            } else {
+                notify_disconnected(slot);
+            }
+        }
+        break;
+    }
+    case BLE_GAP_EVENT_MTU: {
+        int slot = slot_for_conn(event->mtu.conn_handle);
+        if (slot >= 0) {
+            s_slots[slot].mtu = event->mtu.value;
+            char msg[64];
+            snprintf(msg, sizeof(msg), "BLE MTU %u (slot %d)",
+                     event->mtu.value, slot);
+            hal_log(TAG, msg);
+            maybe_notify_connected(slot);
+        }
+        break;
+    }
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        if (s_running) advertise();
+        break;
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        /* No bonding/pairing required by the OSM protocol. */
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static void advertise(void)
+{
+    if (!s_running) return;
+
+    /* If all client slots are occupied there is no point advertising. */
+    bool free_slot = false;
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (!s_slots[i].used) { free_slot = true; break; }
+    }
+    if (!free_slot) return;
+
+    const char *name = (s_transport && s_transport->device_name[0])
+        ? s_transport->device_name : "OSM";
+    size_t name_len = strlen(name);
+    if (name_len > 8) name_len = 8;  /* flags + 128-bit UUID leave 10 bytes for name */
+
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.uuids128 = &s_svc_uuid;
+    fields.num_uuids128 = 1;
+    fields.uuids128_is_complete = 1;
+    fields.name = (const uint8_t *)name;
+    fields.name_len = (uint8_t)name_len;
+    fields.name_is_complete = (name_len == strlen(name)) ? 1 : 0;
+
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        char msg[48];
+        snprintf(msg, sizeof(msg), "adv_set_fields failed rc=%d", rc);
+        hal_log(TAG, msg);
+        return;
+    }
+
+    /* Full device name in scan response (for active scanners / Android) */
+    struct ble_hs_adv_fields rsp;
+    memset(&rsp, 0, sizeof(rsp));
+    const char *full = (s_transport && s_transport->device_name[0])
+        ? s_transport->device_name : "OSM";
+    rsp.name = (const uint8_t *)full;
+    rsp.name_len = (uint8_t)strlen(full);
+    rsp.name_is_complete = 1;
+    ble_gap_adv_rsp_set_fields(&rsp);
+
+    struct ble_gap_adv_params params;
+    memset(&params, 0, sizeof(params));
+    params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER,
+                           &params, gap_event_cb, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        char msg[48];
+        snprintf(msg, sizeof(msg), "adv_start failed rc=%d", rc);
+        hal_log(TAG, msg);
+    }
+}
+
+/* ---- GATT server ---- */
+
+static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
+                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)attr_handle;
+    (void)arg;
+
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        if (ble_uuid_cmp(ctxt->chr->uuid, &s_info_uuid.u) == 0) {
+            const char *name = (s_transport && s_transport->device_name[0])
+                ? s_transport->device_name : "OSM";
+            int rc = os_mbuf_append(ctxt->om, name, strlen(name));
+            return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        if (ble_uuid_cmp(ctxt->chr->uuid, &s_status_uuid.u) == 0) {
+            uint8_t status = 0;
+            for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+                if (s_slots[i].used && s_slots[i].connected_notified) status++;
+            }
+            int rc = os_mbuf_append(ctxt->om, &status, 1);
+            return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        if (ble_uuid_cmp(ctxt->chr->uuid, &s_rx_uuid.u) != 0)
+            return BLE_ATT_ERR_UNLIKELY;
+
+        int slot = slot_for_conn(conn_handle);
+        if (slot < 0) return BLE_ATT_ERR_UNLIKELY;
+
+        uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+        if (len == 0) return 0;
+        if (len > TRANSPORT_MTU) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+
+        ble_evt_t evt;
+        memset(&evt, 0, sizeof(evt));
+        evt.type = BLE_EVT_RX;
+        evt.slot = (uint8_t)slot;
+        evt.len = len;
+        if (ble_hs_mbuf_to_flat(ctxt->om, evt.data, sizeof(evt.data), NULL) != 0)
+            return BLE_ATT_ERR_UNLIKELY;
+        xQueueSend(s_evt_q, &evt, 0);
+        return 0;
+    }
+
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static const struct ble_gatt_svc_def s_svcs[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &s_svc_uuid.u,
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid = &s_tx_uuid.u,
+                .access_cb = gatt_access_cb,
+                .flags = BLE_GATT_CHR_F_NOTIFY,
+                .val_handle = &s_tx_val_handle,
+            }, {
+                .uuid = &s_rx_uuid.u,
+                .access_cb = gatt_access_cb,
+                .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE,
+            }, {
+                .uuid = &s_status_uuid.u,
+                .access_cb = gatt_access_cb,
+                .flags = BLE_GATT_CHR_F_READ,
+            }, {
+                .uuid = &s_info_uuid.u,
+                .access_cb = gatt_access_cb,
+                .flags = BLE_GATT_CHR_F_READ,
+            }, {
+                0,
+            },
+        },
+    }, {
+        0,
+    },
+};
+
+static int gatt_svr_init(void)
+{
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    int rc = ble_gatts_count_cfg(s_svcs);
+    if (rc != 0) return rc;
+    return ble_gatts_add_svcs(s_svcs);
+}
+
+/* ---- NimBLE host lifecycle ---- */
+
+static void on_reset(int reason)
+{
+    char msg[48];
+    snprintf(msg, sizeof(msg), "NimBLE reset, reason=%d", reason);
+    hal_log(TAG, msg);
+}
+
+static void on_sync(void)
+{
+    int rc = ble_hs_util_ensure_addr(0);
+    if (rc != 0) {
+        hal_log(TAG, "ensure_addr failed");
+        return;
+    }
+    rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (rc != 0) {
+        hal_log(TAG, "infer_auto addr failed");
+        return;
+    }
+    advertise();
+    hal_log(TAG, "BLE advertising");
+}
+
+static void host_task(void *param)
+{
+    (void)param;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+/* ---- transport_t interface ---- */
+
+void transport_init(transport_t *t, uint16_t port)
+{
+    (void)port;
+    memset(t, 0, sizeof(*t));
+    s_transport = t;
+    s_running = false;
+    memset(s_slots, 0, sizeof(s_slots));
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        s_slots[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        t->clients[i].state = CLIENT_DISCONNECTED;
+    }
+    if (!s_evt_q) s_evt_q = xQueueCreate(48, sizeof(ble_evt_t));
+}
+
+bool transport_start(transport_t *t)
+{
+    if (s_running) return true;
+
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        hal_log(TAG, "nimble_port_init failed");
+        return false;
+    }
+
+    ble_hs_cfg.reset_cb = on_reset;
+    ble_hs_cfg.sync_cb = on_sync;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+
+    if (gatt_svr_init() != 0) {
+        hal_log(TAG, "GATT service registration failed");
+        return false;
+    }
+
+    const char *name = t->device_name[0] ? t->device_name : "OSM";
+    ble_svc_gap_device_name_set(name);
+    ble_store_config_init();
+
+    s_running = true;
+    nimble_port_freertos_init(host_task);
+    return true;
+}
+
+void transport_stop(transport_t *t)
+{
+    if (!s_running) return;
+    s_running = false;
+    ble_gap_adv_stop();
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (s_slots[i].used) {
+            ble_gap_terminate(s_slots[i].conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            s_slots[i].used = false;
+            s_slots[i].subscribed = false;
+            s_slots[i].connected_notified = false;
+        }
+        t->clients[i].state = CLIENT_DISCONNECTED;
+    }
+}
+
+void transport_poll(transport_t *t)
+{
+    if (!s_evt_q) return;
+    ble_evt_t evt;
+    while (xQueueReceive(s_evt_q, &evt, 0) == pdTRUE) {
+        int slot = evt.slot;
+        if (slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) continue;
+
+        switch (evt.type) {
+        case BLE_EVT_CONNECT:
+            t->clients[slot].state = CLIENT_CONNECTED;
+            snprintf(t->clients[slot].name, sizeof(t->clients[slot].name),
+                     "BLE-%d", slot);
+            if (t->callbacks.on_connect) t->callbacks.on_connect(slot);
+            break;
+
+        case BLE_EVT_DISCONNECT:
+            if (t->clients[slot].state == CLIENT_CONNECTED &&
+                t->callbacks.on_disconnect) {
+                t->callbacks.on_disconnect(slot);
+            }
+            t->clients[slot].state = CLIENT_DISCONNECTED;
+            t->clients[slot].rx_active = false;
+            t->clients[slot].rx_len = 0;
+            break;
+
+        case BLE_EVT_RX:
+            transport_process_fragment(t, slot, CHAR_UUID_RX,
+                                       evt.data, evt.len);
+            break;
+        }
+    }
+}
+
+bool transport_send_raw(transport_t *t, int client_idx,
+                        uint16_t char_uuid,
+                        const uint8_t *data, size_t len)
+{
+    if (!s_running) return false;
+    if (char_uuid != CHAR_UUID_TX) return false;
+    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
+    if (t->clients[client_idx].state != CLIENT_CONNECTED) return false;
+    if (!s_slots[client_idx].used || !s_slots[client_idx].subscribed) return false;
+    if (!s_slots[client_idx].connected_notified) return false;
+    if (len > TRANSPORT_MTU) return false;
+    if (s_slots[client_idx].mtu < len + 3) return false;
+
+    uint16_t conn_handle = s_slots[client_idx].conn_handle;
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
+    if (!om) return false;
+
+    int rc = ble_gatts_notify_custom(conn_handle, s_tx_val_handle, om);
+    return rc == 0;
+}
+
+/* transport_common.c supplies send_message, broadcast, connected_count,
+ * set_callbacks, compute_msg_id, send_ack and process_fragment. */

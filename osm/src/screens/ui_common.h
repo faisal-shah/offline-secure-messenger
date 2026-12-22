@@ -2,20 +2,93 @@
 #define UI_COMMON_H
 
 #include "lvgl.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <time.h>
+
+/* Layout metrics for the 320x480 portrait capacitive-touch panel. */
+#define UI_STATUS_H   32
+#define UI_HEADER_H   48
+#define UI_TAB_H      56
+#define UI_KB_H       208
+#define UI_ROW_H      68
+
+/* Shared palette */
+#define UI_COL_BG         0x1A1A2E
+#define UI_COL_PANEL      0x16213E
+#define UI_COL_CARD       0x0F3460
+#define UI_COL_PRIMARY    0x00B0FF
+#define UI_COL_GREEN      0x00C853
+#define UI_COL_GREEN_TXT  0x00E676
+#define UI_COL_RED        0xFF1744
+#define UI_COL_AMBER      0xFF9100
+#define UI_COL_YELLOW     0xFFD600
+#define UI_COL_MUTED      0x99A5B5
+#define UI_COL_INPUT_BG   0x0D1117
+
+/* Assign a stable object name (used by touch-driven test harness). */
+void ui_set_name(lv_obj_t *obj, const char *name);
+void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...);
+
+/* Convenience widget factories */
+lv_obj_t *ui_button_create(lv_obj_t *parent, const char *text,
+                           int32_t w, int32_t h, uint32_t bg_color,
+                           lv_event_cb_t cb, void *user_data);
+void ui_button_set_font(lv_obj_t *btn, const lv_font_t *font);
+void ui_button_set_text(lv_obj_t *btn, const char *text);
+lv_obj_t *ui_icon_button_create(lv_obj_t *parent, const char *symbol,
+                                int32_t w, int32_t h, uint32_t bg_color,
+                                lv_event_cb_t cb, void *user_data,
+                                const char *name);
+lv_obj_t *ui_textarea_create(lv_obj_t *parent, int32_t w, int32_t h,
+                             const char *placeholder, const char *name);
+
+/* Format a device-clock timestamp for compact UI labels:
+ * same local day -> "HH:MM", same year -> "D Mon HH:MM", older -> "D Mon YYYY".
+ * Returns an empty string for unset/zero timestamps. */
+void ui_format_timestamp(time_t ts, char *out, size_t out_len);
 
 /* Shared status bar — device name, CA indicator, pending-keys badge.
- * Returns the bar container (20px high). Parent should be the screen root. */
+ * Returns the bar container (UI_STATUS_H high). Parent should be the screen root. */
 lv_obj_t *ui_status_bar_create(lv_obj_t *parent);
 
 /* Update the status bar indicators (CA count, storage, pending keys).
  * Call from each screen's refresh function. */
 void ui_status_bar_refresh(lv_obj_t *bar);
+void ui_status_bar_refresh_all(void);
 
 /* Bottom tab bar — Contacts | Inbox. active_tab: 0=Contacts, 1=Inbox.
- * Returns the bar container (32px high). */
+ * Returns the bar container (UI_TAB_H high). */
 lv_obj_t *ui_tab_bar_create(lv_obj_t *parent, int active_tab);
 
 /* Update the inbox unread badge on a tab bar. */
 void ui_tab_bar_refresh(lv_obj_t *bar);
+
+/* Header row (UI_HEADER_H high) below the status bar with a centred title.
+ * Screens add their own buttons on top of it. */
+lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title);
+lv_obj_t *ui_back_button_create(lv_obj_t *header, lv_event_cb_t cb);
+
+/* Modal overlay helpers: full-screen dimmed backdrop that swallows touches. */
+lv_obj_t *ui_modal_create(lv_obj_t *parent);
+void ui_modal_open(lv_obj_t *overlay);
+void ui_modal_close(lv_obj_t *overlay);
+lv_obj_t *ui_modal_card(lv_obj_t *overlay, int32_t w, int32_t h, int32_t y);
+
+/* On-screen keyboard (shared, lives on lv_layer_top(), hidden by default).
+ * The device is touch-only, so every textarea must be attached with
+ * ui_textarea_attach() to open the keyboard when tapped. */
+void ui_keyboard_init(void);
+void ui_textarea_attach(lv_obj_t *ta);
+void ui_textarea_set_numeric(lv_obj_t *ta, bool numeric);
+void ui_keyboard_show(lv_obj_t *ta);
+void ui_keyboard_hide(void);
+bool ui_keyboard_is_visible(void);
+lv_obj_t *ui_keyboard_get(void);
+lv_obj_t *ui_keyboard_get_textarea(void);
+
+typedef void (*ui_kb_visibility_cb_t)(bool visible);
+void ui_keyboard_set_visibility_cb(ui_kb_visibility_cb_t cb);
 
 #endif /* UI_COMMON_H */

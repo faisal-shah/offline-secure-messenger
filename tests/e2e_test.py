@@ -28,7 +28,13 @@ import time
 import os
 import signal
 import base64
+import calendar
 import glob as globmod
+import uuid
+
+# Test-only simulator hook: auto-approve pairing requests (the web/UI tests
+# exercise manual approval separately).
+os.environ["OSM_AUTO_PAIR"] = "1"
 
 BINARY = os.path.join(os.path.dirname(__file__), "..", "osm", "build", "secure_communicator")
 PORT_A = 19210
@@ -36,7 +42,19 @@ PORT_B = 19211
 
 # Data files that OSM persists (relative to cwd)
 DATA_FILES = ["data_contacts.json", "data_messages.json", "data_identity.json",
-              "data_pending_keys.json", "data_outbox.json", "osm_data.img"]
+              "data_pending_keys.json", "data_outbox.json", "data_device.json",
+              "data_hosts.json", "osm_data.img"]
+
+
+def b64url_encode(data) -> str:
+    if isinstance(data, str):
+        data = data.encode()
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def b64url_decode(text: str) -> str:
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    return base64.urlsafe_b64decode(text + pad).decode()
 
 # Fragmentation constants (must match transport.h)
 FRAG_FLAG_START = 0x01
@@ -49,14 +67,26 @@ ACK_ID_LEN = 8
 
 
 class TcpClient:
-    """Simulates a Companion App TCP client."""
+    """Simulates a Companion App TCP client (with host pairing handshake)."""
 
     def __init__(self, port: int, name: str = "CA"):
         self.port = port
         self.name = name
+        self.host_id = str(uuid.uuid4())
+        self.token: str | None = None
+        self.device_id: str | None = None
+        self.last_error: str = ""
+        self.device_name: str | None = None
+        self.fw_version: str | None = None
+        self.build_id: str | None = None
         self.sock: socket.socket | None = None
         self.received: list[tuple[int, bytes]] = []  # (char_uuid, data)
         self.acks_received: list[bytes] = []  # msg_id bytes from ACKs we received
+        self._queued: list[tuple[int, bytes]] = []
+        self._rxbuf = bytearray()
+        self._asm_buf = bytearray()
+        self._asm_seq = 0
+        self._asm_active = False
 
     @staticmethod
     def compute_msg_id(data: bytes) -> bytes:
@@ -66,11 +96,17 @@ class TcpClient:
 
     def send_ack(self, msg_id: bytes):
         """Send an ACK frame for a received message."""
+        if not self.sock:
+            raise OSError("not connected")
         frag = struct.pack("<BH", FRAG_FLAG_ACK, 0) + msg_id[:ACK_ID_LEN]
         frame = struct.pack("!IH", len(frag), CHAR_UUID_RX) + frag
-        self.sock.sendall(frame)
+        self.sock.setblocking(True)
+        try:
+            self.sock.sendall(frame)
+        finally:
+            self.sock.setblocking(False)
 
-    def connect(self, timeout: float = 5.0) -> bool:
+    def connect(self, timeout: float = 5.0, pair: bool = True) -> bool:
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -78,127 +114,228 @@ class TcpClient:
                 self.sock.settimeout(1.0)
                 self.sock.connect(("127.0.0.1", self.port))
                 self.sock.setblocking(False)
-                return True
+                break
             except (ConnectionRefusedError, OSError):
                 if self.sock:
                     self.sock.close()
                     self.sock = None
                 time.sleep(0.2)
+        else:
+            return False
+        if pair:
+            if self.token:
+                if not self.hello(timeout=3.0):
+                    self.disconnect()
+                    return False
+            elif not self.pair(timeout=3.0):
+                self.disconnect()
+                return False
+        return True
+
+    def pair_request(self, host_name: str | None = None):
+        name = host_name or self.name
+        self.send_message(
+            CHAR_UUID_RX,
+            f"OSM:PAIR:{self.host_id}:{b64url_encode(name)}".encode())
+
+    def _parse_auth(self, data: bytes) -> bool:
+        text = data.decode(errors="replace")
+        if text.startswith("OSM:PAIR_OK:"):
+            parts = text[len("OSM:PAIR_OK:"):].split(":")
+            if len(parts) < 4:
+                return False
+            self.device_id = parts[0]
+            self.device_name = b64url_decode(parts[1])
+            self.token = parts[2]
+            if len(parts) >= 6:
+                self.fw_version = parts[4]
+                self.build_id = parts[5]
+            return True
+        if text.startswith("OSM:HELLO_OK:"):
+            parts = text[len("OSM:HELLO_OK:"):].split(":")
+            if len(parts) < 2:
+                return False
+            self.device_id = parts[0]
+            self.device_name = b64url_decode(parts[1])
+            if len(parts) >= 4:
+                self.fw_version = parts[2]
+                self.build_id = parts[3]
+            return True
         return False
+
+    def _wait_auth(self, prefix: bytes, timeout: float = 3.0) -> bool:
+        deadline = time.time() + timeout
+        extras = []
+        ok = False
+        while time.time() < deadline:
+            msgs = self._poll_new(timeout=0.1)
+            for uuid_, data in msgs:
+                if data.startswith(prefix):
+                    if self._parse_auth(data):
+                        ok = True
+                    continue
+                if data.startswith((b"OSM:PAIR_DENIED:", b"OSM:PAIR_FULL",
+                                    b"OSM:UNPAIRED:")):
+                    self.last_error = data.decode(errors="replace")
+                    if extras:
+                        self._queued = extras + self._queued
+                    return False
+                extras.append((uuid_, data))
+            if ok:
+                break
+            if self.sock is None:
+                break
+        if extras:
+            self._queued = extras + self._queued
+        return ok
+
+    def pair(self, host_name: str | None = None, timeout: float = 3.0) -> bool:
+        self.pair_request(host_name=host_name)
+        return self._wait_auth(b"OSM:PAIR_OK:", timeout)
+
+    def hello(self, host_name: str | None = None, timeout: float = 3.0) -> bool:
+        name = host_name or self.name
+        if not self.token:
+            return False
+        self.send_message(
+            CHAR_UUID_RX,
+            f"OSM:HELLO:{self.host_id}:{self.token}:{b64url_encode(name)}".encode())
+        return self._wait_auth(b"OSM:HELLO_OK:", timeout)
 
     def disconnect(self):
         if self.sock:
             self.sock.close()
             self.sock = None
+        self._rxbuf.clear()
+        self._asm_buf.clear()
+        self._asm_active = False
 
     def send_message(self, char_uuid: int, data: bytes):
         """Send data with fragmentation protocol."""
+        if not self.sock:
+            raise OSError("not connected")
         max_payload = MTU - 3  # flags(1) + seq(2)
         offset = 0
         seq = 0
+        self.sock.setblocking(True)
+        try:
+            while offset < len(data):
+                is_start = offset == 0
+                overhead = 2 if is_start else 0  # total_len in START
+                chunk_size = min(len(data) - offset, max_payload - overhead)
+                is_end = (offset + chunk_size >= len(data))
 
-        while offset < len(data):
-            is_start = offset == 0
-            overhead = 2 if is_start else 0  # total_len in START
-            chunk_size = min(len(data) - offset, max_payload - overhead)
-            is_end = (offset + chunk_size >= len(data))
+                flags = 0
+                if is_start:
+                    flags |= FRAG_FLAG_START
+                if is_end:
+                    flags |= FRAG_FLAG_END
 
-            flags = 0
-            if is_start:
-                flags |= FRAG_FLAG_START
-            if is_end:
-                flags |= FRAG_FLAG_END
+                frag = struct.pack("<BH", flags, seq)
+                if is_start:
+                    frag += struct.pack("<H", len(data))
+                frag += data[offset:offset + chunk_size]
 
-            frag = struct.pack("<BH", flags, seq)
-            if is_start:
-                frag += struct.pack("<H", len(data))
-            frag += data[offset:offset + chunk_size]
+                # TCP frame: [4B len big-endian][2B uuid big-endian][frag]
+                frame = struct.pack("!IH", len(frag), char_uuid) + frag
+                self.sock.sendall(frame)
 
-            # TCP frame: [4B len big-endian][2B uuid big-endian][frag]
-            frame = struct.pack("!IH", len(frag), char_uuid) + frag
-            self.sock.sendall(frame)
+                offset += chunk_size
+                seq += 1
+        finally:
+            if self.sock:
+                self.sock.setblocking(False)
 
-            offset += chunk_size
-            seq += 1
-
-    def poll(self, timeout: float = 0.5) -> list[tuple[int, bytes]]:
-        """Read and reassemble incoming messages. Returns list of (uuid, data).
-        Also handles incoming ACK frames and sends ACKs for received messages."""
+    def _poll_new(self, timeout: float = 0.5) -> list[tuple[int, bytes]]:
+        """Read and reassemble new incoming messages, ACKing complete ones."""
         messages = []
-        rx_buf = bytearray()
-        rx_seq = 0
-        rx_active = False
+        if not self.sock:
+            return messages
         deadline = time.time() + timeout
 
         while time.time() < deadline:
             try:
-                raw = self.sock.recv(4096)
+                raw = self.sock.recv(8192)
                 if not raw:
                     break
+                self._rxbuf.extend(raw)
             except BlockingIOError:
                 time.sleep(0.01)
                 continue
             except OSError:
                 break
 
-            # Buffer and parse TCP frames
-            buf = raw
-            pos = 0
-            while pos + 6 <= len(buf):
-                msg_len, char_uuid = struct.unpack("!IH", buf[pos:pos+6])
-                pos += 6
-                if pos + msg_len > len(buf):
+            while len(self._rxbuf) >= 6:
+                msg_len, char_uuid = struct.unpack("!IH", self._rxbuf[:6])
+                if len(self._rxbuf) < 6 + msg_len:
                     break
-                frag = buf[pos:pos+msg_len]
-                pos += msg_len
+                frag = bytes(self._rxbuf[6:6 + msg_len])
+                del self._rxbuf[:6 + msg_len]
 
                 if len(frag) < 3:
                     continue
                 flags, seq = struct.unpack("<BH", frag[:3])
                 payload = frag[3:]
 
-                # Handle ACK frame from OSM
                 if flags & FRAG_FLAG_ACK:
                     if len(payload) >= ACK_ID_LEN:
                         self.acks_received.append(payload[:ACK_ID_LEN])
                     continue
 
                 if flags & FRAG_FLAG_START:
-                    rx_buf = bytearray()
-                    rx_seq = 0
-                    rx_active = True
+                    self._asm_buf = bytearray()
+                    self._asm_seq = 0
+                    self._asm_active = True
                     if len(payload) >= 2:
-                        payload = payload[2:]  # skip total_len
+                        payload = payload[2:]
 
-                if not rx_active or seq != rx_seq:
-                    rx_active = False
+                if not self._asm_active or seq != self._asm_seq:
+                    self._asm_active = False
                     continue
 
-                rx_buf.extend(payload)
-                rx_seq += 1
+                self._asm_buf.extend(payload)
+                self._asm_seq += 1
 
                 if flags & FRAG_FLAG_END:
-                    complete = bytes(rx_buf)
+                    complete = bytes(self._asm_buf)
                     messages.append((char_uuid, complete))
-                    # Send ACK back to OSM
                     try:
                         msg_id = self.compute_msg_id(complete)
                         self.send_ack(msg_id)
                     except OSError:
                         pass
-                    rx_active = False
-                    rx_buf = bytearray()
+                    self._asm_active = False
+                    self._asm_buf = bytearray()
 
         self.received.extend(messages)
         return messages
+
+    def poll(self, timeout: float = 0.5) -> list[tuple[int, bytes]]:
+        messages = list(self._queued)
+        self._queued = []
+        if not self.sock:
+            return messages
+        messages.extend(self._poll_new(timeout=timeout))
+        return messages
+
+    def poll_until(self, predicate, timeout: float = 3.0):
+        collected = []
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            collected.extend(self.poll(timeout=0.1))
+            if predicate(collected):
+                return collected
+        return collected
 
 
 class OsmProcess:
     """Manages an OSM simulator instance."""
 
-    def __init__(self, port: int, name: str = "OSM", work_dir: str = None):
+    def __init__(self, port: int, name: str = "OSM", work_dir: str = None,
+                 auto_pair: bool = True):
         self.port = port
         self.name = name
+        self.auto_pair = auto_pair
         self.proc: subprocess.Popen | None = None
         self.work_dir = work_dir  # if set, run OSM in this directory
 
@@ -215,6 +352,7 @@ class OsmProcess:
             self.cleanup_data_files(self.work_dir)
         env = os.environ.copy()
         env["SDL_VIDEODRIVER"] = "dummy"
+        env["OSM_AUTO_PAIR"] = "1" if self.auto_pair else "0"
         binary = os.path.abspath(BINARY) if self.work_dir else BINARY
         try:
             self.proc = subprocess.Popen(
@@ -274,7 +412,7 @@ class OsmProcess:
                     break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:", "CMD:DEVICE:", "CMD:DIAG:")):
                         # Collected enough
                         deadline = 0  # break outer loop
                         break
@@ -490,6 +628,47 @@ def test_unknown_envelope():
     time.sleep(0.5)
     assert osm.proc.poll() is None, "OSM crashed on unknown envelope"
     print("  PASS: Unknown envelope handled gracefully")
+
+    ca.disconnect()
+    osm.stop()
+
+
+def test_time_sync_envelope():
+    """Test: Companion App sets the device clock over the transport."""
+    print("\n[Test] Time sync envelope")
+    osm = OsmProcess(PORT_A, "OSM-A")
+    assert osm.start(), "OSM failed to start"
+
+    ca = TcpClient(PORT_A, "CA-A")
+    assert ca.connect(), "CA failed to connect"
+
+    # UTC 2032-05-06 10:15:00 with a -300 minute (UTC-5) local offset -> 05:15
+    epoch = calendar.timegm((2032, 5, 6, 10, 15, 0))
+    ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch}:-300".encode())
+    time.sleep(0.5)
+    resp = osm.send_cmd("CMD:TIME")
+    assert f"CMD:TIME:" in resp, resp
+    line = [l for l in resp.splitlines() if l.startswith("CMD:TIME:")][0]
+    parts = line[len("CMD:TIME:"):].split(":")
+    local = ":".join(parts[1:4])
+    assert abs(int(parts[0]) - epoch) <= 2, line
+    assert local.startswith("2032-05-06T05:15"), line
+    assert int(parts[4]) == -300, line
+    print(f"  PASS: clock set via OSM:TIME -> {local} tz={parts[4]}")
+
+    # Malformed and out-of-range envelopes leave the clock unchanged
+    for bad in (b"OSM:TIME:bogus", b"OSM:TIME:0:0", b"OSM:TIME:4102444800:0",
+                b"OSM:TIME:1966632000:9999", b"OSM:TIME:1966632000:-300junk"):
+        ca.send_message(CHAR_UUID_RX, bad)
+    time.sleep(0.4)
+    resp2 = osm.send_cmd("CMD:TIME")
+    line2 = [l for l in resp2.splitlines() if l.startswith("CMD:TIME:")][0]
+    parts2 = line2[len("CMD:TIME:"):].split(":")
+    local2 = ":".join(parts2[1:4])
+    assert local2.startswith("2032-05-06T05:15"), line2
+    assert int(parts2[4]) == -300, line2
+    assert osm.proc.poll() is None, "OSM crashed on bad TIME envelope"
+    print("  PASS: invalid TIME envelopes rejected without changing clock")
 
     ca.disconnect()
     osm.stop()
@@ -1162,7 +1341,7 @@ def test_full_kex_and_messaging_isolated():
                     break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0
                         break
             if proc.poll() is not None:
@@ -1373,7 +1552,7 @@ def test_ui_driven_kex_and_messaging():
                     break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0
                         break
             if proc.poll() is not None:
@@ -1701,7 +1880,7 @@ def test_offline_queue_delivery():
         print("  PASS: 5 messages queued while CA disconnected")
 
         # Reconnect CA
-        ca2 = TcpClient(PORT_A, "CA-reconnect")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         # Wait for outbox flush on next poll cycle
         time.sleep(2.0)
@@ -1767,7 +1946,7 @@ def test_ack_basic():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -1870,7 +2049,7 @@ def test_ca_disconnect_during_burst():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -1913,8 +2092,8 @@ def test_ca_disconnect_during_burst():
         ca.disconnect()
         time.sleep(0.5)
 
-        # Reconnect
-        ca2 = TcpClient(PORT_A, "CA-reconnect")
+        # Reconnect with the same paired host identity
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -1981,7 +2160,7 @@ def test_osm_restart_with_outbox():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2036,7 +2215,7 @@ def test_osm_restart_with_outbox():
         assert proc, "OSM failed to restart"
 
         # Reconnect CA
-        ca2 = TcpClient(PORT_A, "CA-after-restart")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -2101,7 +2280,7 @@ def test_rapid_reconnect():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2134,7 +2313,7 @@ def test_rapid_reconnect():
 
         total_received = 0
         for cycle in range(5):
-            ca_cycle = TcpClient(PORT_A, f"CA-cycle-{cycle}")
+            ca_cycle = ca
             assert ca_cycle.connect(), f"CA reconnect failed on cycle {cycle}"
             time.sleep(0.5)
 
@@ -2206,7 +2385,7 @@ def test_kex_interrupted_by_disconnect():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2238,7 +2417,7 @@ def test_kex_interrupted_by_disconnect():
         print("  PASS: CA disconnected after KEX initiation")
 
         # Reconnect CA — outbox should re-send the KEX message
-        ca2 = TcpClient(PORT_A, "CA-reconnect")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -2323,7 +2502,7 @@ def test_outbox_overflow():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2364,7 +2543,7 @@ def test_outbox_overflow():
         print("  PASS: 35 messages queued (overflow)")
 
         # Reconnect CA
-        ca2 = TcpClient(PORT_A, "CA-overflow")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -2439,7 +2618,7 @@ def test_bidirectional_queue():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2520,9 +2699,7 @@ def test_bidirectional_queue():
         print("  PASS: 5 messages queued on each OSM")
 
         # Reconnect both CAs
-        ca_alice = TcpClient(PORT_A, "CA-Alice-2")
         assert ca_alice.connect(), "CA-Alice reconnect failed"
-        ca_bob = TcpClient(PORT_B, "CA-Bob-2")
         assert ca_bob.connect(), "CA-Bob reconnect failed"
         time.sleep(2.0)
 
@@ -2645,7 +2822,7 @@ def test_message_ordering():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2687,7 +2864,7 @@ def test_message_ordering():
         print("  PASS: 20 numbered messages queued")
 
         # Reconnect CA
-        ca2 = TcpClient(PORT_A, "CA-order")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -2757,7 +2934,7 @@ def test_ack_removes_from_outbox():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2877,7 +3054,7 @@ def test_offline_message_persistence():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -2932,7 +3109,7 @@ def test_offline_message_persistence():
         assert proc, "OSM failed to restart"
 
         # Reconnect CA
-        ca2 = TcpClient(PORT_A, "CA-persist")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -2997,7 +3174,7 @@ def test_compose_navigates_to_conversation():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3101,7 +3278,7 @@ def test_ca_queue_while_disconnected():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3147,8 +3324,8 @@ def test_ca_queue_while_disconnected():
         assert "outbox=3" in state, f"Expected outbox=3, got: {state}"
         print("  PASS: Outbox count = 3")
 
-        # Reconnect CA — should receive all 3 queued messages
-        ca2 = TcpClient(PORT_A, "CA-reconnect")
+        # Reconnect CA with the same paired host identity
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -3221,7 +3398,7 @@ def _setup_single_osm_with_peer():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3295,7 +3472,7 @@ def _setup_two_osms_with_kex():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3394,7 +3571,7 @@ def test_osm_killed_mid_send():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3448,7 +3625,7 @@ def test_osm_killed_mid_send():
         print("  PASS: OSM restarted")
 
         # Connect CA — should get all 5 messages
-        ca2 = TcpClient(PORT_A, "CA-post-kill")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
 
@@ -3573,7 +3750,7 @@ def test_max_size_message():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3749,7 +3926,7 @@ def test_simultaneous_kex():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3927,7 +4104,7 @@ def test_kex_while_outbox_full():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -3974,7 +4151,7 @@ def test_kex_while_outbox_full():
         print("  PASS: KEX initiated despite full outbox")
 
         # Reconnect CA and verify KEX message was sent
-        ca2 = TcpClient(PORT_A, "CA-kex")
+        ca2 = ca
         assert ca2.connect(), "CA reconnect failed"
         time.sleep(2.0)
         msgs = ca2.poll(timeout=3.0)
@@ -4138,7 +4315,7 @@ def test_out_of_order_ack():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -4247,7 +4424,7 @@ def test_out_of_order_ack():
 
 
 def test_two_cas_one_osm():
-    """Test 42: Two CAs connected to one OSM — both receive broadcast messages."""
+    """Test 42: Two paired hosts on one OSM — routing follows the active host."""
     print("\n[Test 42] Two CAs connected to one OSM")
 
     import tempfile, shutil
@@ -4298,7 +4475,7 @@ def test_two_cas_one_osm():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -4332,21 +4509,36 @@ def test_two_cas_one_osm():
         resp = send_cmd(proc, "CMD:ASSIGN:Peer")
         assert "ESTABLISHED" in resp
 
-        # Send a message — both CAs should receive it (broadcast)
-        resp = send_cmd(proc, "CMD:UI_COMPOSE:Peer:BroadcastTest")
+        # Outbound messages go only to the active host. CA-1 paired first so
+        # it is active; the envelope carries the recipient metadata.
+        resp = send_cmd(proc, "CMD:UI_COMPOSE:Peer:ActiveHost1")
         assert "CMD:OK:ui_compose" in resp
-        time.sleep(1.0)
+        time.sleep(0.8)
 
-        msgs1 = ca1.poll(timeout=2.0)
-        msgs2 = ca2.poll(timeout=2.0)
+        msgs1 = ca1.poll(timeout=1.5)
+        msgs2 = ca2.poll(timeout=0.5)
+        enc1 = [d.decode() for _, d in msgs1 if d.decode().startswith("OSM:MSG:")]
+        enc2 = [d.decode() for _, d in msgs2 if d.decode().startswith("OSM:MSG:")]
+        print(f"  CA-1 got {len(enc1)} msgs, CA-2 got {len(enc2)} msgs")
+        assert len(enc1) == 1, f"CA-1 (active host) should get message: {enc1}"
+        assert len(enc2) == 0, f"CA-2 should not receive active host message: {enc2}"
+        parts = enc1[0][len("OSM:MSG:"):].split(":", 1)
+        assert len(parts) == 2 and b64url_decode(parts[0]) == "Peer", enc1[0]
 
-        enc1 = sum(1 for _, d in msgs1 if d.decode().startswith("OSM:MSG:"))
-        enc2 = sum(1 for _, d in msgs2 if d.decode().startswith("OSM:MSG:"))
+        # Switch the active host to CA-2; new messages route to it only.
+        resp = send_cmd(proc, f"CMD:SET_ACTIVE_HOST:{ca2.host_id}")
+        assert "CMD:OK:set_active_host" in resp, resp
+        resp = send_cmd(proc, "CMD:UI_COMPOSE:Peer:ActiveHost2")
+        assert "CMD:OK:ui_compose" in resp
+        time.sleep(0.8)
 
-        print(f"  CA-1 got {enc1} msgs, CA-2 got {enc2} msgs")
-        assert enc1 >= 1, f"CA-1 should get message, got {enc1}"
-        assert enc2 >= 1, f"CA-2 should get message, got {enc2}"
-        print("  PASS: Both CAs received the broadcast message")
+        msgs1b = ca1.poll(timeout=0.5)
+        msgs2b = ca2.poll(timeout=1.5)
+        enc1b = [d for _, d in msgs1b if d.decode().startswith("OSM:MSG:")]
+        enc2b = [d for _, d in msgs2b if d.decode().startswith("OSM:MSG:")]
+        assert len(enc2b) == 1, f"CA-2 (now active) should get message: {enc2b}"
+        assert len(enc1b) == 0, f"CA-1 should not receive message after switch: {enc1b}"
+        print("  PASS: Messages routed to the active host with recipient metadata")
 
         assert proc.poll() is None, "OSM crashed"
         ca1.disconnect()
@@ -4405,7 +4597,7 @@ def test_send_to_invalid_device():
                 if is_state and "CMD:STATE:END" in text: break
                 for line in text.split("\n"):
                     line = line.strip()
-                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:")):
+                    if not is_state and line.startswith(("CMD:OK:", "CMD:ERR:", "CMD:IDENTITY:", "CMD:TIME:")):
                         deadline = 0; break
             if proc.poll() is not None: break
         return "\n".join(l.strip() for l in buf.decode(errors="replace").split("\n") if l.strip().startswith("CMD:"))
@@ -4909,3 +5101,119 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_diag_and_host_protocol():
+    """Test: diagnostics query, envelope metadata, auth gating and host unpair."""
+    import json
+    print("\n[Test] Diagnostics & host pairing protocol")
+    osm = OsmProcess(PORT_A, "OSM-A")
+    assert osm.start(), "OSM failed to start"
+    ca = TcpClient(PORT_A, "Laptop")
+    assert ca.connect(), "CA failed to pair/connect"
+    assert ca.device_id and ca.device_id.startswith("OSM-"), ca.device_id
+    assert ca.fw_version == "0.2.0" and ca.build_id, (ca.fw_version, ca.build_id)
+    dev = osm.send_cmd("CMD:DEVICE")
+    assert ca.device_id in dev and ":1" in dev, dev
+    assert "CMD:HOST:" in osm.send_cmd("CMD:STATE")
+
+    # Diagnostics request is answered directly over TX, not via the outbox
+    ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+    msgs = ca.poll_until(
+        lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=3)
+    diag_msgs = [d for _, d in msgs if d.startswith(b"OSM:DIAG:")]
+    assert diag_msgs, "no diagnostics response"
+    diag = json.loads(diag_msgs[0].decode()[len("OSM:DIAG:"):])
+    assert diag["fw"] == "0.2.0" and diag["build"] == ca.build_id, diag
+    for key in ("reset", "uptime", "heap_free", "heap_total", "storage_total", "tasks"):
+        assert key in diag, (key, diag)
+    assert isinstance(diag["tasks"], list) and diag["tasks"]
+    sleep_for = 0.3
+    time.sleep(sleep_for)
+    assert "outbox=0" in osm.send_cmd("CMD:STATE")
+
+    # Device name update is broadcast to connected hosts
+    assert "CMD:OK:set_name" in osm.send_cmd("CMD:SET_NAME:Lab Unit")
+    got = ca.poll_until(
+        lambda ms: any(d.startswith(b"OSM:DEV_NAME:") for _, d in ms), timeout=2)
+    dev_name_msg = [d for _, d in got if d.startswith(b"OSM:DEV_NAME:")][0]
+    assert b64url_decode(dev_name_msg.decode()[len("OSM:DEV_NAME:"):]) == "Lab Unit"
+
+    # Unpaired socket cannot query diagnostics, send messages or change time
+    rogue = TcpClient(PORT_A, "Rogue")
+    assert rogue.connect(pair=False), "raw socket failed"
+    rogue.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+    rogue.send_message(CHAR_UUID_RX, b"OSM:MSG:Unauthenticated")
+    rogue.send_message(CHAR_UUID_RX, b"OSM:TIME:1966632000:0")
+    time.sleep(0.4)
+    rogue_msgs = rogue.poll(timeout=0.4)
+    assert not any(d.startswith(b"OSM:DIAG:") for _, d in rogue_msgs)
+    assert "1966632000" not in osm.send_cmd("CMD:TIME")
+    assert osm.proc.poll() is None, "OSM crashed on unauthenticated traffic"
+
+    # Wrong pairing token for a known host id is rejected
+    rogue.send_message(
+        CHAR_UUID_RX,
+        f"OSM:HELLO:{ca.host_id}:{'0' * 32}:{b64url_encode('Rogue')}".encode())
+    rej = rogue.poll_until(
+        lambda ms: any(d.startswith(b"OSM:UNPAIRED:") for _, d in ms), timeout=2)
+    assert rej, "bad HELLO token was not rejected"
+
+    # Pair a second host, switch active host, and unpair from the host side
+    ca2 = TcpClient(PORT_A, "Phone")
+    assert ca2.connect(), "second host failed"
+    state = osm.send_cmd("CMD:STATE")
+    assert state.count("CMD:HOST:") == 2, state
+    assert "CMD:OK:set_active_host" in osm.send_cmd(f"CMD:SET_ACTIVE_HOST:{ca2.host_id}")
+    ca2.send_message(CHAR_UUID_RX, f"OSM:UNPAIR:{ca2.host_id}:{ca2.token}".encode())
+    ack = ca2.poll_until(
+        lambda ms: any(d.startswith(b"OSM:UNPAIRED:") and b":ok" in d for _, d in ms),
+        timeout=2)
+    assert ack, "UNPAIR ack missing"
+    time.sleep(0.2)
+    assert osm.send_cmd("CMD:STATE").count("CMD:HOST:") == 1
+
+    # Device-initiated unpair notifies the connected host
+    assert "CMD:OK:unpair_host" in osm.send_cmd(f"CMD:UNPAIR_HOST:{ca.host_id}")
+    removed = ca.poll_until(
+        lambda ms: any(d.startswith(b"OSM:UNPAIRED:") and b":removed" in d for _, d in ms),
+        timeout=2)
+    assert removed, "device unpair notification missing"
+    time.sleep(0.2)
+    assert osm.send_cmd("CMD:STATE").count("CMD:HOST:") == 0
+
+    ca.disconnect()
+    ca2.disconnect()
+    rogue.disconnect()
+    osm.stop()
+
+
+def test_manual_pair_approval_and_deny():
+    """Test: pair requests require device approval; denial leaves hosts unchanged."""
+    print("\n[Test] Manual pairing approval and denial")
+    osm = OsmProcess(PORT_A, "OSM-Manual", auto_pair=False)
+    assert osm.start(), "OSM failed to start"
+    ca = TcpClient(PORT_A, "Manual")
+    assert ca.connect(pair=False), "socket failed"
+    ca.pair_request("Manual")
+    time.sleep(0.3)
+    resp = osm.send_cmd("CMD:PAIR_APPROVE")
+    assert "CMD:OK:pair_approve" in resp, resp
+    assert ca._wait_auth(b"OSM:PAIR_OK:", timeout=3), "pairing approval failed"
+    assert ca.token and ca.device_id
+
+    denied = TcpClient(PORT_A, "Denied")
+    assert denied.connect(pair=False)
+    denied.pair_request("Denied")
+    time.sleep(0.3)
+    resp = osm.send_cmd("CMD:PAIR_DENY")
+    assert "CMD:OK:pair_deny" in resp, resp
+    msgs = denied.poll_until(
+        lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:") for _, d in ms), timeout=2)
+    assert msgs, "denial not delivered"
+    state = osm.send_cmd("CMD:STATE")
+    assert state.count("CMD:HOST:") == 1, state
+
+    ca.disconnect()
+    denied.disconnect()
+    osm.stop()

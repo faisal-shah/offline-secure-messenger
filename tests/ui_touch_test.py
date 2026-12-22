@@ -1,0 +1,1184 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pynacl",
+#     "pytest",
+#     "pillow",
+# ]
+# ///
+"""
+Touch-driven end-to-end UI tests for the OSM 320x480 portrait simulator.
+
+Every interaction goes through the same LVGL pointer path as the hardware
+capacitive touchscreen: the test finds a visible widget's rendered rectangle,
+injects a synthetic touch tap/swipe at its centre (`CMD:TAP`, `CMD:SWIPE`), and
+types through the on-screen keyboard by tapping individual keys.
+
+Run:
+    cd osm/build && cmake .. && make -j$(nproc)
+    SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow \
+        pytest tests/ui_touch_test.py -v
+"""
+
+import base64
+import calendar
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from osm_touch_helpers import (  # noqa: E402
+    CHAR_UUID_RX, UI_KB_TOP, OsmProc, TcpClient, b64url_decode, b64url_encode,
+    encrypt_from_peer, establish_pair_via_ui, free_port, make_peer_keys,
+    osm_pubkey, pair_host_via_ui, start_ready,
+)
+
+SYM_OK = "\uf00c"
+SYM_CLOSE = "\uf00d"
+SYM_TRASH = "\uf2ed"
+SYM_LEFT = "\uf053"
+SYM_PLUS = "\uf067"
+
+
+def _cleanup(*procs):
+    for p in procs:
+        try:
+            p.cleanup()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Setup wizard + persistence
+# ---------------------------------------------------------------------------
+
+def test_setup_wizard_and_persistence():
+    work = tempfile.mkdtemp(prefix="osm_ui_setup_")
+    o = None
+    o2 = None
+    try:
+        o = OsmProc(name="Alice", work_dir=work).start()
+        st = o.ui_state()
+        assert st["screen"] == "SETUP", st
+        assert st["keyboard"] == "0" and st["modals"] == "0"
+        assert o.find("generate_keypair_btn")
+        assert o.find("setup_continue_btn") is None  # hidden until keygen
+        assert o.find("status_title")
+        o.screenshot("01_setup_wizard")
+
+        o.tap_obj("generate_keypair_btn")
+        pub = osm_pubkey(o)
+        assert len(pub) == 44, pub
+        assert o.find("setup_continue_btn")
+        assert o.find("setup_pubkey")
+        assert o.find("generate_keypair_btn") is None
+        o.screenshot("02_setup_keypair_ready")
+
+        o.tap_obj("setup_continue_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.state()["contacts"] == []
+        o.screenshot("03_contacts_empty")
+
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        assert o2.ui_state()["screen"] == "CONTACTS"  # skips setup
+        assert osm_pubkey(o2) == pub
+        assert "Alice" in (o2.text("status_title") or "")
+        o2.screenshot("04_contacts_after_restart")
+    finally:
+        if o:
+            o.stop()
+        if o2:
+            o2.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Contacts CRUD through touch + on-screen keyboard
+# ---------------------------------------------------------------------------
+
+def test_contacts_crud_touch_keyboard():
+    work = tempfile.mkdtemp(prefix="osm_ui_contacts_")
+    o = None
+    o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+
+        # Add dialog cancel
+        o.tap_obj("add_contact_btn")
+        assert o.ui_state()["modals"] == "1"
+        o.tap_obj("modal_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+
+        # Add contact using shift + backspace + letters on the on-screen keyboard
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+        o.screenshot("05_add_contact_keyboard")
+        o.type_text("x")
+        o.backspace(1)
+        o.type_text("Alice")
+        assert o.text("contact_name_input") == "Alice"
+        o.screenshot("06_add_contact_typed")
+        o.tap_obj("modal_ok_btn")
+
+        assert o.ui_state()["screen"] == "KEY_EXCHANGE"
+        st = o.state()
+        assert any(c["name"] == "Alice" and c["status"] == "PENDING_SENT"
+                   for c in st["contacts"]), st
+        assert st["outbox"] >= 1
+        o.screenshot("07_key_exchange_pending")
+
+        # Tapping Waiting... on PENDING_SENT is a no-op
+        o.tap_obj("kex_action_btn")
+        assert o.state()["contacts"][0]["status"] == "PENDING_SENT"
+
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.find("contact_row:Alice")
+
+        # Rename via long-press on the row, clear with backspace, type new name
+        o.long_press_obj("contact_row:Alice")
+        assert o.ui_state()["modals"] == "1", "long press did not open rename"
+        o.screenshot("08_rename_modal")
+        o.open_textarea("rename_name_input")
+        assert o.text("rename_name_input") == "Alice"
+        o.backspace(5)
+        o.type_text("Alicia")
+        assert o.text("rename_name_input") == "Alicia"
+        o.tap_obj("modal_ok_btn")
+        assert o.ui_state()["modals"] == "0"
+        names = [c["name"] for c in o.state()["contacts"]]
+        assert "Alicia" in names and "Alice" not in names, names
+        o.screenshot("09_contacts_renamed")
+
+        # Add Bob via touch, then swipe-right for inline delete confirmation
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+        o.type_text("Bob")
+        o.tap_obj("modal_ok_btn")
+        assert o.ui_state()["screen"] == "KEY_EXCHANGE"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Swipe right reveals inline Cancel/Delete in the same row (no modal)
+        o.swipe_right_on_row("contact_row:Bob")
+        assert o.ui_state()["modals"] == "0"
+        assert o.find("inline_delete_cancel_btn", name_only=True)
+        assert o.find("inline_delete_confirm_btn", name_only=True)
+        assert o.find("contact_name:Bob", name_only=True) is None
+        o.screenshot("10_inline_delete_confirm")
+
+        # Cancel restores the normal row
+        o.tap_obj("inline_delete_cancel_btn")
+        assert o.find("contact_name:Bob", name_only=True)
+        assert o.find("inline_delete_confirm_btn", name_only=True) is None
+        assert any(c["name"] == "Bob" for c in o.state()["contacts"])
+
+        # Swipe again and confirm delete inline
+        o.swipe_right_on_row("contact_row:Bob")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: not o.find("contact_row:Bob", name_only=True),
+                   desc="inline delete removes Bob")
+        names = [c["name"] for c in o.state()["contacts"]]
+        assert "Bob" not in names and "Alicia" in names, names
+        o.screenshot("11_contacts_after_delete")
+
+        # Tapping a long-pressed row without holding still opens KEX normally
+        o.tap_obj("contact_name:Alicia")
+        assert o.ui_state()["screen"] == "KEY_EXCHANGE"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Tapping a pending contact row opens Key Exchange; Back returns
+        o.tap_obj("contact_name:Alicia")
+        assert o.ui_state()["screen"] == "KEY_EXCHANGE"
+        assert o.text("back_btn") == SYM_LEFT, "back button should be an icon"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Add and back/delete controls are icon-only
+        assert o.text("add_contact_btn") == SYM_PLUS
+        o.swipe_right_on_row("contact_row:Alicia")
+        assert o.text("inline_delete_cancel_btn") == SYM_CLOSE
+        assert o.text("inline_delete_confirm_btn") == SYM_TRASH
+        o.tap_obj("inline_delete_cancel_btn")
+        o.tap_obj("add_contact_btn")
+        assert o.text("modal_cancel_btn") == SYM_CLOSE
+        assert o.text("modal_ok_btn") == SYM_OK
+        o.tap_obj("modal_cancel_btn")
+
+        # Persistence across restart
+        o.stop()
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        assert o2.ui_state()["screen"] == "CONTACTS"
+        assert [c["name"] for c in o2.state()["contacts"]] == ["Alicia"]
+        o2.screenshot("12_contacts_after_restart")
+    finally:
+        if o:
+            o.stop()
+        if o2:
+            o2.stop()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Full two-device key exchange through touch UI + protocol transport
+# ---------------------------------------------------------------------------
+
+def test_full_kex_touch_flow_two_devices():
+    alice_dir = tempfile.mkdtemp(prefix="osm_ui_alice_")
+    bob_dir = tempfile.mkdtemp(prefix="osm_ui_bob_")
+    alice = bob = ca_a = ca_b = None
+    try:
+        alice = start_ready("Alice", work_dir=alice_dir)
+        bob = start_ready("Bob", work_dir=bob_dir)
+        ca_a = TcpClient(alice.port, "CA-A")
+        ca_b = TcpClient(bob.port, "CA-B")
+        assert ca_a.connect() and ca_b.connect()
+        alice.wait_for(lambda: (alice.text("status_host") or "") == "CA-A",
+                       desc="Alice host connected indicator")
+
+        establish_pair_via_ui(alice, bob, ca_a, ca_b)
+
+        for dev, peer in ((alice, "Bob"), (bob, "Alice")):
+            st = dev.state()
+            assert any(c["name"] == peer and c["status"] == "ESTABLISHED"
+                       for c in st["contacts"]), (dev.name, st)
+        assert alice.ui_state()["screen"] == "CONTACTS"
+        assert bob.ui_state()["screen"] == "KEY_EXCHANGE" or \
+               bob.ui_state()["screen"] == "CONTACTS"
+        # Bob's Complete Exchange stays on Key Exchange showing established state
+        bob.screenshot("kex_08_bob_final")
+    finally:
+        for ca in (ca_a, ca_b):
+            if ca:
+                ca.disconnect()
+        _cleanup(alice, bob)
+        shutil.rmtree(alice_dir, ignore_errors=True)
+        shutil.rmtree(bob_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Assign Key screen: Later, pending badge, cancel modal, create new contact
+# ---------------------------------------------------------------------------
+
+def test_assign_key_later_badge_and_new_contact():
+    work = tempfile.mkdtemp(prefix="osm_ui_assign_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect()
+        _, peer_pk = make_peer_keys()
+        peer_b64 = base64.b64encode(peer_pk).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer_b64}".encode())
+
+        o.wait_for(lambda: o.state()["pending"] == 1, desc="pending key")
+        assert o.ui_state()["screen"] == "ASSIGN_KEY"
+        o.screenshot("assign_01_screen")
+
+        # Modal cancel
+        o.tap_obj("assign_new_contact_btn")
+        assert o.ui_state()["modals"] == "1"
+        o.tap_obj("assign_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+
+        # Later -> Contacts, pending badge visible and tappable
+        o.tap_obj("assign_later_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.find("pending_keys_badge")
+        o.screenshot("assign_02_pending_badge_contacts")
+
+        o.tap_obj("pending_keys_badge")
+        assert o.ui_state()["screen"] == "ASSIGN_KEY"
+
+        # Back leaves the key pending; badge remains
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.find("pending_keys_badge")
+
+        # Badge -> Assign -> Create New Contact -> type on keyboard -> create
+        o.tap_obj("pending_keys_badge")
+        assert o.ui_state()["screen"] == "ASSIGN_KEY"
+        o.tap_obj("assign_new_contact_btn")
+        o.open_textarea("assign_contact_name_input")
+        o.type_text("Eve")
+        o.screenshot("assign_03_new_contact_keyboard")
+        o.tap_obj("assign_create_btn")
+
+        assert o.ui_state()["screen"] == "KEY_EXCHANGE"
+        st = o.state()
+        assert any(c["name"] == "Eve" and c["status"] == "PENDING_RECEIVED"
+                   for c in st["contacts"]), st
+        assert st["pending"] == 0
+        o.screenshot("assign_04_new_contact_kex")
+
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.find("pending_keys_badge") is None
+        o.screenshot("assign_05_contacts_after_assign")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Messaging: on-screen keyboard, crypto round-trip, inbox, offline queue+ACK
+# ---------------------------------------------------------------------------
+
+def test_messaging_conversation_keyboard_and_crypto():
+    alice_dir = tempfile.mkdtemp(prefix="osm_ui_msg_a_")
+    bob_dir = tempfile.mkdtemp(prefix="osm_ui_msg_b_")
+    alice = bob = ca_a = ca_b = ca_a2 = None
+    try:
+        alice = start_ready("Alice", work_dir=alice_dir)
+        bob = start_ready("Bob", work_dir=bob_dir)
+        ca_a = TcpClient(alice.port, "CA-A")
+        ca_b = TcpClient(bob.port, "CA-B")
+        assert ca_a.connect() and ca_b.connect()
+        establish_pair_via_ui(alice, bob, ca_a, ca_b)
+        if bob.ui_state()["screen"] == "KEY_EXCHANGE":
+            bob.tap_obj("kex_action_btn")   # Back to Contacts
+            assert bob.ui_state()["screen"] == "CONTACTS"
+
+        # Navigate to Bob conversation from Contacts row
+        alice.tap_obj("contact_name:Bob")
+        assert alice.ui_state()["screen"] == "CONVERSATION"
+        assert alice.state()["messages"] == []
+        alice.screenshot("msg_01_conversation_empty")
+
+        # Touch textarea -> keyboard opens, reply bar moves above keyboard
+        alice.open_textarea("reply_input")
+        assert alice.ui_state()["keyboard"] == "1"
+        ta_rect = alice.find("reply_input", name_only=True)
+        assert ta_rect["y2"] <= UI_KB_TOP, ta_rect
+        alice.screenshot("msg_02_compose_keyboard")
+
+        alice.type_text("Hello Bob!")
+        assert alice.text("reply_input") == "Hello Bob!"
+        alice.screenshot("msg_03_composed")
+        alice.tap_obj("send_btn")
+        assert alice.ui_state()["keyboard"] == "0"
+        st_a = alice.state()
+        assert any(m["text"] == "Hello Bob!" and m["dir"] == 0
+                   for m in st_a["messages"]), st_a
+        alice.screenshot("msg_04_sent")
+
+        # Ciphertext leaves the device — plaintext never crosses transport
+        out = ca_a.poll_until(
+            lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms), timeout=3)
+        data = [d for _, d in out if d.startswith(b"OSM:MSG:")][0]
+        assert b"Hello Bob!" not in data
+        assert data.startswith(b"OSM:MSG:")
+
+        ca_b.send_message(CHAR_UUID_RX, data)
+        bob.wait_for(lambda: len(bob.state()["messages"]) >= 1,
+                     desc="Bob received encrypted message")
+        assert bob.state()["unread"].get("Alice") == 1
+        bob.screenshot("msg_05_bob_contacts_unread")
+
+        # Inbox row with preview + unread badge; opening clears unread
+        bob.tap_obj("tab_inbox")
+        assert bob.ui_state()["screen"] == "INBOX"
+        bob.screenshot("msg_06_bob_inbox_unread")
+        bob.tap_obj("inbox_row:Alice")
+        assert bob.ui_state()["screen"] == "CONVERSATION"
+        assert bob.state()["unread"].get("Alice") == 0
+        bst = bob.state()
+        assert any(m["text"] == "Hello Bob!" and m["dir"] == 1
+                   for m in bst["messages"]), bst
+        bob.screenshot("msg_07_bob_conversation")
+
+        # Bob replies with uppercase + digits + punctuation via keyboard modes
+        bob.open_textarea("reply_input")
+        bob.type_text("Hi Alice, 42!")
+        assert bob.text("reply_input") == "Hi Alice, 42!"
+        bob.screenshot("msg_08_reply_composed")
+        bob.tap_obj("send_btn")
+        out_b = ca_b.poll_until(
+            lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms), timeout=3)
+        reply_data = [d for _, d in out_b if d.startswith(b"OSM:MSG:")][0]
+        ca_a.send_message(CHAR_UUID_RX, reply_data)
+
+        alice.wait_for(lambda: len(alice.state()["messages"]) >= 2,
+                       desc="Alice received reply")
+        assert any(m["text"] == "Hi Alice, 42!" and m["dir"] == 1
+                   for m in alice.state()["messages"])
+        alice.screenshot("msg_09_alice_live_reply")
+
+        # Return key sends the conversation message and hides the keyboard
+        alice.open_textarea("reply_input")
+        alice.type_text("Sent with return")
+        n_before = len(alice.state()["messages"])
+        alice.press_enter()
+        assert alice.ui_state()["keyboard"] == "0"
+        assert len(alice.state()["messages"]) == n_before + 1
+        assert alice.state()["messages"][-1]["text"] == "Sent with return"
+        alice.screenshot("msg_09b_enter_sent")
+
+        # Long message wraps inside bubble
+        alice.open_textarea("reply_input")
+        alice.type_text("The quick brown fox jumps over the lazy dog")
+        alice.screenshot("msg_10_long_compose")
+        alice.tap_obj("send_btn")
+        alice.screenshot("msg_11_long_wrapped")
+        ca_a.poll_until(
+            lambda ms: any(b"The quick brown" not in d and
+                           d.startswith(b"OSM:MSG:") for _, d in ms), timeout=2)
+
+        # Offline queue + reconnect delivery + ACK from touch compose.
+        # Reconnect uses the same paired host identity/token.
+        ca_a.disconnect()
+        time.sleep(0.2)
+        alice.open_textarea("reply_input")
+        alice.type_text("Offline")
+        alice.tap_obj("send_btn")
+        assert alice.state()["outbox"] == 1
+        alice.screenshot("msg_12_offline_queued")
+
+        assert ca_a.connect()
+        off = ca_a.poll_until(
+            lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms), timeout=3)
+        assert off, "queued ciphertext not delivered on reconnect"
+        alice.wait_for(lambda: alice.state()["outbox"] == 0,
+                       desc="ACK removes outbox entry")
+
+        err_a = alice.stop()
+        err_b = bob.stop()
+        alice = bob = None
+        assert "Decrypted from" in err_a
+        assert "Decrypted from" in err_b
+    finally:
+        for ca in (ca_a, ca_b, ca_a2):
+            if ca:
+                ca.disconnect()
+        _cleanup(alice, bob)
+        shutil.rmtree(alice_dir, ignore_errors=True)
+        shutil.rmtree(bob_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Inbox sorting + unread badges + navigation back origin
+# ---------------------------------------------------------------------------
+
+def test_inbox_sorting_and_unread():
+    work = tempfile.mkdtemp(prefix="osm_ui_inbox_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        osm_pub = base64.b64decode(osm_pubkey(o))
+        keys = {}
+        for name in ("Carol", "Bob", "Dave"):
+            sk, pk = make_peer_keys()
+            keys[name] = sk
+            o.cmd(f"CMD:ADD_CONTACT:{name}:2:{base64.b64encode(pk).decode()}")
+
+        # Send in order Dave, Bob, Carol (same wall-clock second): array order
+        # is the recency tie-breaker, so Inbox order must be Carol, Bob, Dave.
+        o.cmd("CMD:SEND:Dave:d1")
+        o.cmd("CMD:SEND:Bob:b1")
+        o.cmd("CMD:SEND:Carol:c1")
+
+        o.tap_obj("tab_inbox")
+        assert o.ui_state()["screen"] == "INBOX"
+        r_c = o.find("inbox_row:Carol", name_only=True)
+        r_b = o.find("inbox_row:Bob", name_only=True)
+        r_d = o.find("inbox_row:Dave", name_only=True)
+        assert r_c["y1"] < r_b["y1"] < r_d["y1"], (r_c, r_b, r_d)
+        o.screenshot("inbox_01_sorted")
+
+        # Incoming message to Bob via CA: decrypts, unread++, row jumps to top
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect()
+        ca.poll(timeout=0.3)
+        ct = encrypt_from_peer("incoming for bob", keys["Bob"], osm_pub)
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
+        o.wait_for(lambda: o.state()["unread"].get("Bob") == 1,
+                   desc="Bob unread incremented")
+        r_b2 = o.find("inbox_row:Bob", name_only=True)
+        r_c2 = o.find("inbox_row:Carol", name_only=True)
+        assert r_b2["y1"] < r_c2["y1"], (r_b2, r_c2)
+        tab_badge = o.find("inbox_tab_badge", name_only=True)
+        assert tab_badge and o.text("inbox_tab_badge") == "1", "tab unread badge missing"
+        o.screenshot("inbox_02_unread_top")
+
+        # Contacts row shows numeric unread badge (not words)
+        o.tap_obj("tab_contacts")
+        row_badge = o.find("contact_unread:Bob", name_only=True)
+        assert row_badge and o.text("contact_unread:Bob") == "1"
+        assert o.text("contact_status:Bob") == "Established", \
+            "status text should not contain an 'N unread' phrase"
+        o.screenshot("inbox_03_contact_unread")
+
+        # Opening conversation clears unread; Back returns to origin screen
+        o.tap_obj("contact_name:Bob")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+        assert o.state()["unread"].get("Bob") == 0
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        o.tap_obj("tab_inbox")
+        o.tap_obj("inbox_row:Bob")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "INBOX"
+        assert o.find("inbox_tab_badge", name_only=True) is None
+        o.screenshot("inbox_04_read")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Delete single message, delete thread, delete contact (modals + backdrop)
+# ---------------------------------------------------------------------------
+
+def test_delete_message_thread_and_contact():
+    work = tempfile.mkdtemp(prefix="osm_ui_del_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        o.cmd(f"CMD:ADD_CONTACT:Bob:2:{base64.b64encode(peer_pk).decode()}")
+        o.cmd("CMD:SEND:Bob:first message")
+        o.cmd("CMD:SEND:Bob:second message")
+
+        o.tap_obj("contact_name:Bob")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+        o.screenshot("del_01_conversation")
+
+        # Tap bubble (label centre hits the clickable bubble ancestor)
+        o.tap_obj("first message", name_only=False)
+        assert o.ui_state()["modals"] == "1"
+        assert o.text("msg_cancel_btn") == SYM_CLOSE
+        assert o.text("msg_delete_btn") == SYM_TRASH
+        card = o.find("modal_card", name_only=True)
+        assert card and (card["y2"] - card["y1"]) <= 130, card
+        o.screenshot("del_02_delete_message_modal")
+        o.tap(10, 10)  # backdrop blocks underlying screen
+        assert o.ui_state()["modals"] == "1"
+        o.tap_obj("msg_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert len(o.state()["messages"]) == 2
+
+        o.tap_obj("first message", name_only=False)
+        o.tap_obj("msg_delete_btn")
+        assert o.ui_state()["modals"] == "0"
+        texts = [m["text"] for m in o.state()["messages"]]
+        assert texts == ["second message"], texts
+        o.screenshot("del_03_message_deleted")
+
+        # Delete thread: cancel then confirm
+        o.tap_obj("delete_thread_btn")
+        assert o.ui_state()["modals"] == "1"
+        o.screenshot("del_04_delete_thread_modal")
+        o.tap_obj("thread_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert len(o.state()["messages"]) == 1
+
+        o.tap_obj("delete_thread_btn")
+        o.tap_obj("thread_delete_btn")
+        assert o.state()["messages"] == []
+        assert any(c["name"] == "Bob" for c in o.state()["contacts"])
+        o.screenshot("del_05_thread_deleted")
+
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        o.swipe_right_on_row("contact_row:Bob")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: o.state()["contacts"] == [],
+                   desc="inline delete removes Bob")
+        o.screenshot("del_06_contact_deleted")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Conversation paging + scrolling; Contacts list scrolling
+# ---------------------------------------------------------------------------
+
+def test_conversation_paging_scroll_and_contacts_scroll():
+    work = tempfile.mkdtemp(prefix="osm_ui_scroll_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        o.cmd(f"CMD:ADD_CONTACT:Bob:2:{base64.b64encode(peer_pk).decode()}")
+        for i in range(1, 26):
+            o.cmd(f"CMD:SEND:Bob:msg {i:02d}")
+
+        o.tap_obj("contact_name:Bob")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+        assert o.find("load_earlier_btn")
+        assert o.find("msg 01", name_only=False) is None
+        assert o.find("msg 25", name_only=False) is not None
+        o.screenshot("scr_01_conversation_paged")
+
+        # Scroll up through the thread until the Load earlier button is visible
+        for _ in range(12):
+            r = o.find("load_earlier_btn", name_only=True)
+            if r and 72 <= r["cy"] <= 424:
+                break
+            o.swipe(160, 120, 160, 400, steps=10)
+        r = o.find("load_earlier_btn", name_only=True)
+        assert r and 72 <= r["cy"] <= 424, r
+        o.tap_obj("load_earlier_btn")
+        r01 = o.find("msg 01", name_only=False)
+        assert r01 is not None
+        assert 70 <= r01["y1"] < 430, r01
+        o.screenshot("scr_02_earlier_loaded")
+
+        r25_before = o.find("msg 25", name_only=False)
+        assert r25_before is not None
+        o.swipe(160, 370, 160, 140, steps=10)
+        r25_after = o.find("msg 25", name_only=False)
+        assert r25_after is not None
+        assert r25_after["y1"] < r25_before["y1"], (r25_before, r25_after)
+        o.screenshot("scr_03_scrolled_to_latest")
+
+        # Contacts list with 10 rows scrolls by swipe
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        for i in range(1, 11):
+            o.cmd(f"CMD:ADD_CONTACT:Contact{i:02d}:0:")
+        last_before = o.find("contact_row:Contact10", name_only=True)
+        assert last_before is not None
+        o.screenshot("scr_04_contacts_long")
+        o.swipe(160, 380, 160, 150, steps=10)
+        last_after = o.find("contact_row:Contact10", name_only=True)
+        assert last_after is not None
+        assert last_after["y1"] < last_before["y1"], (last_before, last_after)
+        o.screenshot("scr_05_contacts_scrolled")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Status bar live connection indicator
+# ---------------------------------------------------------------------------
+
+def test_status_bar_connection_indicator():
+    work = tempfile.mkdtemp(prefix="osm_ui_status_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        txt = o.text("status_host") or ""
+        assert "No host" in txt, txt
+        assert "Alice" in (o.text("status_title") or "")
+        o.screenshot("status_01_disconnected")
+
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect()
+        o.wait_for(lambda: (o.text("status_host") or "") == "Laptop",
+                   desc="active host indicator")
+        assert o.state()["hosts"][0]["connected"] is True
+        o.screenshot("status_02_connected")
+
+        ca.disconnect()
+        ca = None
+        o.wait_for(lambda: o.state()["hosts"] and
+                   o.state()["hosts"][0]["connected"] is False,
+                   desc="host disconnected state")
+        # Active host stays selected while offline so the user knows where
+        # queued messages will go when it reconnects.
+        assert o.text("status_host") == "Laptop"
+        o.screenshot("status_03_disconnected_again")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
+# On-screen keyboard: magnified callout bubble + slide-to-correct release
+# ---------------------------------------------------------------------------
+
+def test_keyboard_callout_and_slide_correction():
+    work = tempfile.mkdtemp(prefix="osm_ui_kbpop_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+
+        q = o.keypos("q")
+        w = o.keypos("w")
+        e = o.keypos("e")
+        assert q and w and e
+
+        # Touch down shows a magnified callout above the finger
+        o.touch_down(q["cx"], q["cy"])
+        pop = o.find("kb_popup", name_only=True)
+        assert pop, "key callout bubble not shown on touch down"
+        assert pop["y2"] <= q["cy"], (pop, q)
+        assert o.text("kb_popup_label") == "q"
+        assert o.text("contact_name_input") == ""  # not committed yet
+        o.screenshot("kb_01_callout_q")
+
+        # Sliding the finger updates the hovered key and callout
+        o.touch_move(w["cx"], w["cy"])
+        pop = o.find("kb_popup", name_only=True)
+        assert pop and pop["y2"] <= w["cy"]
+        assert o.text("kb_popup_label") == "w"
+        assert o.text("contact_name_input") == ""  # still not committed
+        o.screenshot("kb_02_callout_slid_to_w")
+
+        # Lifting commits the key under the finger (w), not the first touch (q)
+        o.touch_up()
+        assert o.text("contact_name_input") == "w"
+        assert o.find("kb_popup", name_only=True) is None
+
+        # Sliding off the keyboard cancels the press on release
+        o.touch_down(e["cx"], e["cy"])
+        assert o.text("kb_popup_label") == "e"
+        o.touch_move(160, 120)
+        assert o.find("kb_popup", name_only=True) is None
+        o.touch_up()
+        assert o.text("contact_name_input") == "w"
+
+        # Shift/uppercase mode and wide Space key callout
+        o.tap_key("Shift")
+        o.kb_mode = "upper"
+        q_u = o.keypos("Q")
+        assert q_u
+        o.touch_down(q_u["cx"], q_u["cy"])
+        assert o.text("kb_popup_label") == "Q"
+        o.touch_up()
+        assert o.text("contact_name_input") == "wQ"
+
+        o.tap_key("Shift")
+        o.kb_mode = "lower"
+        sp = o.keypos(" ")
+        assert sp
+        o.touch_down(sp["cx"], sp["cy"])
+        assert o.text("kb_popup_label") == "Space"
+        pop = o.find("kb_popup", name_only=True)
+        assert pop and (pop["x2"] - pop["x1"]) > (pop["y2"] - pop["y1"])
+        o.screenshot("kb_03_callout_space")
+        o.touch_up()
+        assert o.text("contact_name_input") == "wQ "
+
+        # One mode-cycle button: letters -> numbers -> symbols -> letters
+        o.tap_key("123")
+        o.kb_mode = "num"
+        assert o.keypos("1") and o.keypos("q") is None
+        o.screenshot("kb_04_numbers_page")
+        o.tap_key("#+=")
+        o.kb_mode = "sym"
+        assert o.keypos("[") and o.keypos("1") is None
+        o.screenshot("kb_05_symbols_page")
+        o.tap_key("ABC")
+        o.kb_mode = "lower"
+        assert o.keypos("q") and o.keypos("[") is None
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
+# Clock: status bar, manual Date & Time screen, message timestamps, CA sync
+# ---------------------------------------------------------------------------
+
+def test_clock_status_bar_and_manual_set():
+    work = tempfile.mkdtemp(prefix="osm_ui_clock_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        clk0 = o.clock()
+        assert clk0 and len(o.text("status_clock")) == 5, clk0
+        assert o.text("status_clock") == clk0["local"][11:16]
+        o.screenshot("time_00_status_clock")
+
+        # Tapping the status-bar clock opens Date & Time
+        o.tap_obj("status_clock_btn")
+        assert o.ui_state()["screen"] == "TIME"
+        assert o.text("time_input") == clk0["local"][11:16]
+        assert o.text("date_input") == clk0["local"][:10]
+        o.screenshot("time_01_screen")
+
+        # Date and time fields open the numeric keyboard page directly
+        o.open_textarea("date_input")
+        assert o.kb_mode == "num" and o.keypos("1") and o.keypos("q") is None
+        o.backspace(10)
+        o.type_text("2031-07-04")
+        assert o.text("date_input") == "2031-07-04"
+
+        o.open_textarea("time_input")
+        assert o.kb_mode == "num"
+        o.backspace(5)
+        o.type_text("09:45")
+        assert o.text("time_input") == "09:45"
+        assert o.text("date_input") == "2031-07-04"
+        o.screenshot("time_02_editing_keyboard")
+
+        o.tap_obj("time_save_btn")
+        assert o.ui_state()["keyboard"] == "0"
+        assert o.text("time_message") == "Clock updated"
+        clk1 = o.clock()
+        assert clk1["local"].startswith("2031-07-04T09:45"), clk1
+        assert clk1["tz"] == clk0["tz"]
+        assert o.text("status_clock") == "09:45"
+        o.screenshot("time_03_saved")
+
+        # New messages use the device RTC for timestamps
+        _, peer_pk = make_peer_keys()
+        o.cmd(f"CMD:ADD_CONTACT:Peer:2:{base64.b64encode(peer_pk).decode()}")
+        o.cmd("CMD:SEND:Peer:time-check")
+        msg = [m for m in o.state()["messages"] if m["text"] == "time-check"][0]
+        assert abs(msg["ts"] - clk1["epoch"]) <= 2, (msg, clk1)
+
+        # Clock persists in every screen's status bar
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.text("status_clock") == "09:45"
+        o.screenshot("time_04_contacts_clock")
+
+        # Conversation bubble and Inbox row show device-clock times
+        o.tap_obj("contact_row:Peer")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+        assert o.text(f"bubble_time:{msg['id']}") == "09:45"
+        assert o.text("status_clock") == "09:45"
+        o.screenshot("time_04b_conversation_time")
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        o.tap_obj("tab_inbox")
+        assert o.ui_state()["screen"] == "INBOX"
+        assert o.text("inbox_meta:Peer") == "09:45"
+        o.screenshot("time_04c_inbox_time")
+        o.tap_obj("tab_contacts")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Invalid input is rejected without changing the clock
+        o.tap_obj("status_clock_btn")
+        o.open_textarea("time_input")
+        o.backspace(5)
+        o.type_text("25:99")
+        o.tap_obj("time_save_btn")
+        assert o.text("time_message") == "Invalid date or time"
+        assert o.clock()["local"].startswith("2031-07-04T09:45")
+        o.screenshot("time_05_invalid")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_clock_sync_from_companion():
+    work = tempfile.mkdtemp(prefix="osm_ui_clock_ca_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect()
+        o.wait_for(lambda: (o.text("status_host") or "") == "CA",
+                   desc="host connected")
+
+        # UTC 2032-05-06 10:15:00 with a -300 minute local offset -> 05:15
+        epoch = calendar.timegm((2032, 5, 6, 10, 15, 0))
+        ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch}:-300".encode())
+        o.wait_for(lambda: (o.clock() or {}).get("local", "").startswith(
+                       "2032-05-06T05:15"), desc="companion time sync")
+        clk = o.clock()
+        assert clk["tz"] == -300
+        assert o.text("status_clock") == "05:15"
+        assert o.state()["messages"] == []
+        assert o.state()["pending"] == 0
+
+        # Syncing while the Date & Time screen is open updates its fields
+        o.tap_obj("status_clock_btn")
+        assert o.ui_state()["screen"] == "TIME"
+        epoch2 = calendar.timegm((2032, 5, 6, 10, 45, 0))
+        ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch2}:-300".encode())
+        o.wait_for(lambda: o.text("time_input") == "05:45",
+                   desc="time screen field update")
+        assert o.text("date_input") == "2032-05-06"
+        o.screenshot("time_06_companion_synced")
+
+        # Malformed / out-of-range envelopes are ignored
+        ca.send_message(CHAR_UUID_RX, b"OSM:TIME:bogus")
+        ca.send_message(CHAR_UUID_RX, b"OSM:TIME:0:0")
+        ca.send_message(CHAR_UUID_RX, b"OSM:TIME:2000000000:9999")
+        time.sleep(0.25)
+        clk_after = o.clock()
+        assert clk_after["local"].startswith("2032-05-06T05:45"), clk_after
+        assert clk_after["tz"] == -300
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Device identity, naming, host pairing, routing, unpair and diagnostics
+# ---------------------------------------------------------------------------
+
+def test_device_identity_settings_diagnostics():
+    work = tempfile.mkdtemp(prefix="osm_ui_hosts_id_")
+    o = None
+    o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        info = o.device_info()
+        assert re.fullmatch(r"OSM-[0-9A-F]{12}", info["id"]), info
+        assert info["name"] == "Alice" and info["host_count"] == 0
+        assert "No host" in (o.text("status_host") or "")
+        assert o.text("settings_btn") == "\uf013"
+
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert info["id"] in o.text("device_id_value")
+        assert "0.2.0" in o.text("device_version_value")
+        assert o.text("device_version_value").split("(build ", 1)[1].rstrip(")") in o.cmd("CMD:DIAG")[0]
+        assert o.find("hosts_empty")
+        o.screenshot("hosts_01_device_empty")
+
+        # Rename device with the on-screen keyboard
+        o.tap_obj("device_name_btn")
+        assert o.ui_state()["modals"] == "1"
+        o.open_textarea("device_name_input")
+        o.backspace(len("Alice"))
+        o.type_text("Living Room")
+        assert o.text("device_name_input") == "Living Room"
+        o.tap_obj("device_name_save_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert o.ui_state()["keyboard"] == "0"
+        assert o.device_info()["name"] == "Living Room"
+        assert o.text("device_name_value") == "Living Room"
+        assert "Living" in (o.text("status_title") or "")
+        o.screenshot("hosts_02_renamed")
+
+        # Diagnostics screen + CLI snapshot agree
+        o.tap_obj("diag_btn")
+        assert o.ui_state()["screen"] == "DIAG"
+        diag = o.diag()
+        assert diag["fw"] == "0.2.0" and diag["build"], diag
+        assert diag["reset"] == "Simulator"
+        assert "0.2.0" in o.text("diag_fw")
+        assert o.text("diag_reset") == "Reset: Simulator"
+        assert "Heap" in o.text("diag_heap")
+        assert "Flash storage" in o.text("diag_flash")
+        assert "Tasks" in o.text("diag_tasks_title")
+        o.screenshot("hosts_03_diagnostics")
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Device ID and user-set name survive restart
+        o.stop()
+        o = None
+        o2 = OsmProc(name="", work_dir=work, clean=False, auto_pair=False).start()
+        assert o2.ui_state()["screen"] == "CONTACTS"
+        assert o2.device_info()["id"] == info["id"]
+        assert o2.device_info()["name"] == "Living Room"
+        assert "Living" in (o2.text("status_title") or "")
+        o2.tap_obj("settings_btn")
+        assert o2.text("device_name_value") == "Living Room"
+    finally:
+        if o:
+            o.cleanup()
+        if o2:
+            o2.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_pairing_multi_host_routing_and_unpair():
+    work = tempfile.mkdtemp(prefix="osm_ui_hosts_pair_")
+    o = ca1 = ca2 = ca3 = rogue = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+
+        # Host 1 pairs only after touch approval on the device
+        ca1 = TcpClient(o.port, "Laptop")
+        assert ca1.connect(pair=False)
+        ca1.pair_request("Laptop")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   desc="pairing prompt")
+        assert o.text("pair_host_name") == "Laptop"
+        assert "ID:" in o.text("pair_host_id")
+        o.screenshot("hosts_04_pair_prompt")
+        o.tap_obj("pair_approve_btn")
+        assert ca1._wait_auth(b"OSM:PAIR_OK:", 3.0)
+        assert len(ca1.token) == 32
+        assert ca1.device_id == o.device_info()["id"]
+        assert ca1.fw_version == "0.2.0" and ca1.build_id
+        assert o.text("status_host") == "Laptop"
+        st = o.state()
+        assert len(st["hosts"]) == 1 and st["hosts"][0]["connected"]
+        assert st["hosts"][0]["active"] and st["active_host"] == ca1.host_id
+
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.text(f"host_name:{ca1.host_id}") == "Laptop"
+        assert "Active" in o.text(f"host_status:{ca1.host_id}")
+        assert "Connected" in o.text(f"host_status:{ca1.host_id}")
+
+        # Host 2 pairs; active stays Laptop until selected
+        ca2 = TcpClient(o.port, "Phone")
+        assert ca2.connect(pair=False)
+        ca2.pair_request("Phone")
+        o.wait_for(lambda: o.text("pair_host_name") == "Phone", desc="second pair prompt")
+        o.tap_obj("pair_approve_btn")
+        assert ca2._wait_auth(b"OSM:PAIR_OK:", 3.0)
+        st = o.state()
+        assert len(st["hosts"]) == 2
+        assert st["active_host"] == ca1.host_id
+        assert o.text("status_host") == "Laptop"
+        o.screenshot("hosts_05_two_hosts")
+
+        # Select Phone as active
+        o.tap_obj(f"host_select:{ca2.host_id}")
+        assert o.state()["active_host"] == ca2.host_id
+        assert o.text("status_host") == "Phone"
+        assert "Active" in o.text(f"host_status:{ca2.host_id}")
+        assert "Active" not in o.text(f"host_status:{ca1.host_id}")
+
+        # Messages go only to the active host, tagged with recipient name
+        _, peer_pk = make_peer_keys()
+        o.cmd(f"CMD:ADD_CONTACT:Bob:2:{base64.b64encode(peer_pk).decode()}")
+        o.cmd("CMD:SEND:Bob:via phone")
+        got2 = ca2.poll_until(
+            lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms), timeout=3)
+        msg2 = [d.decode() for _, d in got2 if d.startswith(b"OSM:MSG:")][0]
+        recipient_b64, cipher = msg2[len("OSM:MSG:"):].split(":", 1)
+        assert b64url_decode(recipient_b64) == "Bob"
+        assert cipher and b"via phone" not in msg2.encode()
+        assert not [d for _, d in ca1.poll(0.4) if d.startswith(b"OSM:MSG:")]
+        o.wait_for(lambda: o.state()["outbox"] == 0, desc="phone ACK clears outbox")
+
+        # Switch active back to Laptop via the host row
+        o.tap_obj(f"host_select:{ca1.host_id}")
+        assert o.state()["active_host"] == ca1.host_id
+        assert o.text("status_host") == "Laptop"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        o.cmd("CMD:SEND:Bob:via laptop")
+        got1 = ca1.poll_until(
+            lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms), timeout=3)
+        msg1 = [d.decode() for _, d in got1 if d.startswith(b"OSM:MSG:")][0]
+        assert b64url_decode(msg1[len("OSM:MSG:"):].split(":", 1)[0]) == "Bob"
+        assert not [d for _, d in ca2.poll(0.4) if d.startswith(b"OSM:MSG:")]
+        o.wait_for(lambda: o.state()["outbox"] == 0, desc="laptop ACK clears outbox")
+
+        # Denying a third host leaves the paired list unchanged
+        o.tap_obj("settings_btn")
+        ca3 = TcpClient(o.port, "Tablet")
+        assert ca3.connect(pair=False)
+        ca3.pair_request("Tablet")
+        o.wait_for(lambda: o.text("pair_host_name") == "Tablet", desc="third pair prompt")
+        o.tap_obj("pair_deny_btn")
+        denied = ca3.poll_until(
+            lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:") for _, d in ms), timeout=2)
+        assert denied
+        assert len(o.state()["hosts"]) == 2
+
+        # Wrong token for a known host id is rejected
+        rogue = TcpClient(o.port, "Rogue")
+        assert rogue.connect(pair=False)
+        rogue.host_id = ca1.host_id
+        rogue.token = "0" * 32
+        rogue.send_message(
+            CHAR_UUID_RX,
+            f"OSM:HELLO:{rogue.host_id}:{rogue.token}:{b64url_encode('Rogue')}".encode())
+        rej = rogue.poll_until(
+            lambda ms: any(d.startswith(b"OSM:UNPAIRED:") for _, d in ms), timeout=2)
+        assert rej
+
+        # Device unpairs Phone with compact trash confirmation; Phone is told
+        o.tap_obj(f"host_remove:{ca2.host_id}")
+        assert o.ui_state()["modals"] == "1"
+        assert "Unpair Phone?" in o.text("host_remove_prompt")
+        o.screenshot("hosts_06_unpair_confirm")
+        o.tap_obj("host_remove_cancel_btn")
+        assert len(o.state()["hosts"]) == 2
+        o.tap_obj(f"host_remove:{ca2.host_id}")
+        o.tap_obj("host_remove_confirm_btn")
+        o.wait_for(lambda: len(o.state()["hosts"]) == 1, desc="Phone removed")
+        unp = ca2.poll_until(
+            lambda ms: any(d.startswith(b"OSM:UNPAIRED:") for _, d in ms), timeout=2)
+        assert any(b":removed" in d for _, d in unp)
+        assert o.state()["active_host"] == ca1.host_id
+        o.screenshot("hosts_07_one_host_left")
+
+        # Host-initiated unpair removes the last host on device
+        ca1.send_message(CHAR_UUID_RX, f"OSM:UNPAIR:{ca1.host_id}:{ca1.token}".encode())
+        ack = ca1.poll_until(
+            lambda ms: any(d.startswith(b"OSM:UNPAIRED:") and b":ok" in d for _, d in ms),
+            timeout=2)
+        assert ack
+        o.wait_for(lambda: o.device_info()["host_count"] == 0, desc="host unpair")
+        assert o.state()["active_host"] == ""
+        assert "No host" in (o.text("status_host") or "")
+        o.wait_for(lambda: o.find("hosts_empty", name_only=True), desc="empty hosts list")
+        o.screenshot("hosts_08_no_hosts")
+    finally:
+        for ca in (ca1, ca2, ca3, rogue):
+            if ca:
+                ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_host_reconnect_rename_and_device_broadcast():
+    work = tempfile.mkdtemp(prefix="osm_ui_hosts_sync_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        ca = TcpClient(o.port, "Browser")
+        assert ca.connect(pair=False)
+        assert pair_host_via_ui(o, ca, name="Browser")
+        assert o.state()["active_host"] == ca.host_id
+
+        # Reconnect uses HELLO token and updates stored host name
+        ca.disconnect()
+        ca.name = "Work Browser"
+        assert ca.connect()  # token set -> HELLO
+        o.wait_for(lambda: o.state()["hosts"] and
+                   o.state()["hosts"][0]["name"] == "Work Browser",
+                   desc="host rename on reconnect")
+        assert o.state()["hosts"][0]["connected"] is True
+        assert len(o.state()["hosts"]) == 1
+
+        # Device rename broadcasts OSM:DEV_NAME to connected hosts
+        assert o.cmd("CMD:SET_NAME:Desk Unit")[-1].startswith("CMD:OK:")
+        msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:DEV_NAME:") for _, d in ms), timeout=2)
+        devmsg = [d for _, d in msgs if d.startswith(b"OSM:DEV_NAME:")][0]
+        assert b64url_decode(devmsg.decode()[len("OSM:DEV_NAME:"):]) == "Desk Unit"
+        assert "Desk" in (o.text("status_title") or "")
+        assert o.device_info()["name"] == "Desk Unit"
+
+        # Device unpair while connected; stale token reconnect is rejected
+        o.cmd(f"CMD:UNPAIR_HOST:{ca.host_id}")
+        unp = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:UNPAIRED:") for _, d in ms), timeout=2)
+        assert unp
+        ca.disconnect()
+        assert ca.connect() is False
+        assert "UNPAIRED" in (ca.last_error or "")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
