@@ -66,7 +66,15 @@ bool crypto_sealedbox_open(const uint8_t *cipher, size_t cipher_len,
                            const uint8_t key[32], const uint8_t nonce[24],
                            uint8_t *out);
 
-/* PBKDF2-HMAC-SHA512 (single 32-byte output block). */
+/* PBKDF2-HMAC-SHA512 (single 32-byte output block).
+ * The _ex variant invokes progress(done, total, ctx) after chunks of
+ * iterations so UI callers can render cooperative progress feedback. */
+typedef void (*crypto_pbkdf2_progress_t)(uint32_t done, uint32_t total,
+                                         void *ctx);
+bool crypto_pbkdf2_sha512_ex(const char *password,
+                             const uint8_t *salt, size_t salt_len,
+                             uint32_t iterations, uint8_t out[32],
+                             crypto_pbkdf2_progress_t progress, void *ctx);
 bool crypto_pbkdf2_sha512(const char *password,
                           const uint8_t *salt, size_t salt_len,
                           uint32_t iterations, uint8_t out[32]);

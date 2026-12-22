@@ -66,6 +66,7 @@ static void add_contact_confirm_cb(lv_event_t *e)
     crypto_pubkey_to_b64(g_app.identity.pubkey,
                          c->public_key, MAX_KEY_LEN);
     c->status = CONTACT_PENDING_SENT;
+    ui_busy_show("Saving contact...");
     contacts_save();
     app_send_key_exchange(c->name, c->public_key);
     {
@@ -73,6 +74,7 @@ static void add_contact_confirm_cb(lv_event_t *e)
         snprintf(ctx, sizeof(ctx), "DH Key -> %s (initiated)", c->name);
         app_log(ctx, c->public_key);
     }
+    ui_busy_hide();
     g_app.selected_contact_id = c->id;
     ui_modal_close(name_modal);
     ui_keyboard_hide();
@@ -124,7 +126,9 @@ static void rename_confirm_cb(lv_event_t *e)
         lv_label_set_text(rename_error_lbl, "Contact no longer exists");
         return;
     }
+    ui_busy_show("Saving contact...");
     contacts_save();
+    ui_busy_hide();
     ui_keyboard_hide();
     ui_modal_close(rename_modal);
     scr_contacts_refresh();
@@ -157,10 +161,12 @@ static void row_show_confirm(lv_obj_t *row, bool show)
 static void do_delete_contact_async(void *user_data)
 {
     uint32_t id = (uint32_t)(uintptr_t)user_data;
+    ui_busy_show("Deleting contact...");
     messages_delete_for_contact(id);
     contacts_delete(id);
     contacts_save();
     messages_save();
+    ui_busy_hide();
     scr_contacts_refresh();
 }
 
@@ -251,8 +257,10 @@ static void contact_tap_cb(lv_event_t *e)
     g_app.selected_contact_id = c->id;
     if (c->status == CONTACT_ESTABLISHED) {
         g_app.nav_back_screen = SCR_CONTACTS;
-        c->unread_count = 0;
-        contacts_save();
+        if (c->unread_count > 0) {
+            c->unread_count = 0;
+            contacts_save();
+        }
         app_navigate_to(SCR_CONVERSATION);
         scr_conversation_refresh();
     } else {

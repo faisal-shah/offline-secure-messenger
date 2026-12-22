@@ -98,7 +98,10 @@ static void name_save_cb(lv_event_t *e)
             lv_label_set_text(name_error_lbl, "Use 1-31 chars, not only spaces");
         return;
     }
-    if (!app_set_device_name(name)) {
+    ui_busy_show("Saving device name...");
+    bool saved = app_set_device_name(name);
+    ui_busy_hide();
+    if (!saved) {
         if (name_error_lbl)
             lv_label_set_text(name_error_lbl, "Could not save device name");
         return;
@@ -132,7 +135,9 @@ static void remove_confirm_cb(lv_event_t *e)
 {
     (void)e;
     ui_modal_close(remove_modal);
+    ui_busy_show("Unpairing host...");
     app_unpair_host(remove_host_id);
+    ui_busy_hide();
 }
 
 /* ---- Active host selection ---- */
@@ -173,7 +178,9 @@ bool scr_hosts_pair_prompt_visible(void)
 static void pair_approve_cb(lv_event_t *e)
 {
     (void)e;
+    ui_busy_show("Pairing host...");
     app_pairing_approve();
+    ui_busy_hide();
     scr_hosts_refresh();
 }
 

@@ -2837,6 +2837,21 @@ static void test_set_peer_pubkey(contact_t *c)
     crypto_pubkey_to_b64(peer.pubkey, c->public_key, MAX_KEY_LEN);
 }
 
+typedef struct {
+    uint32_t calls;
+    uint32_t last_done;
+    uint32_t last_total;
+} test_progress_ctx_t;
+
+static void test_progress_cb(uint32_t done, uint32_t total, void *ctx)
+{
+    test_progress_ctx_t *p = (test_progress_ctx_t *)ctx;
+    if (!p) return;
+    p->calls++;
+    p->last_done = done;
+    p->last_total = total;
+}
+
 /* Each step: do an action, take a screenshot, verify state */
 static void test_execute_step(void)
 {
@@ -4120,6 +4135,46 @@ static void test_execute_step(void)
         g_app.nav_back_screen = saved_nav;
         app_navigate_to(SCR_CONTACTS);
         scr_contacts_refresh();
+        break;
+    }
+
+    case 57: { /* Cooperative progress callback + busy overlay */
+        printf("[Step 57] Progress feedback: PBKDF2 callback + busy overlay\n");
+        uint8_t salt[16] = {0};
+        uint8_t out[32];
+        test_progress_ctx_t prog = {0, 0, 0};
+        bool pb_ok = crypto_pbkdf2_sha512_ex("123456", salt, sizeof(salt),
+                                             512, out, test_progress_cb, &prog);
+        if (pb_ok && prog.calls > 0 && prog.last_done == 512 &&
+            prog.last_total == 512)
+            test_pass("PBKDF2 progress callback reports completion");
+        else
+            test_fail("PBKDF2 progress callback missing or incorrect");
+
+        ui_busy_show_progress("Creating encrypted vault...");
+        lv_obj_t *busy = find_widget("busy_overlay", false, true);
+        lv_obj_t *msg = find_widget("busy_message", false, true);
+        lv_obj_t *bar = find_widget("busy_progress", false, true);
+        lv_obj_t *pct = find_widget("busy_percent", false, true);
+        if (busy && ui_busy_is_visible() && msg &&
+            strstr(lv_label_get_text(msg), "Creating") && bar && pct)
+            test_pass("Busy overlay shown with progress widgets");
+        else
+            test_fail("Busy overlay missing expected widgets");
+
+        ui_busy_progress(50, 100, NULL);
+        if (pct && strcmp(lv_label_get_text(pct), "50%") == 0 && bar &&
+            lv_bar_get_value(bar) == 50)
+            test_pass("Busy progress bar updates cooperatively");
+        else
+            test_fail("Busy progress bar did not update");
+
+        ui_busy_hide();
+        if (!ui_busy_is_visible() &&
+            find_widget("busy_overlay", false, true) == NULL)
+            test_pass("Busy overlay hides cleanly");
+        else
+            test_fail("Busy overlay still visible after hide");
         break;
     }
 

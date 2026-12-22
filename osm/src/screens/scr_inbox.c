@@ -22,7 +22,7 @@ static void convo_tap_cb(lv_event_t *e)
     g_app.selected_contact_id = contact_id;
     g_app.nav_back_screen = SCR_INBOX;
     contact_t *c = contacts_find_by_id(contact_id);
-    if (c) {
+    if (c && c->unread_count > 0) {
         c->unread_count = 0;
         contacts_save();
     }

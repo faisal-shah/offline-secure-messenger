@@ -893,6 +893,12 @@ void ui_textarea_attach(lv_obj_t *ta)
     if (!ta) return;
     if (g_app.dev_group) lv_group_add_obj(g_app.dev_group, ta);
     lv_obj_add_flag(ta, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    /* Highlight the field currently receiving keyboard input. */
+    lv_obj_set_style_outline_color(ta, lv_color_hex(UI_COL_PRIMARY),
+                                   LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_opa(ta, LV_OPA_COVER, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_width(ta, 2, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(ta, 0, LV_STATE_FOCUSED);
     lv_obj_add_event_cb(ta, ta_clicked_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(ta, ta_clicked_cb, LV_EVENT_FOCUSED, NULL);
 }
@@ -945,4 +951,151 @@ lv_obj_t *ui_keyboard_get_textarea(void)
 void ui_keyboard_set_visibility_cb(ui_kb_visibility_cb_t cb)
 {
     g_kb_cb = cb;
+}
+
+/* ---- Blocking-operation busy overlay ---- */
+
+static lv_obj_t *g_busy_overlay;
+static lv_obj_t *g_busy_card;
+static lv_obj_t *g_busy_label;
+static lv_obj_t *g_busy_bar;
+static lv_obj_t *g_busy_pct;
+
+static void busy_ensure_created(void)
+{
+    if (g_busy_overlay) return;
+    lv_obj_t *top = lv_layer_top();
+    if (!top) return;
+    g_busy_overlay = lv_obj_create(top);
+    lv_obj_set_size(g_busy_overlay, DEVICE_HOR_RES, DEVICE_VER_RES);
+    lv_obj_set_pos(g_busy_overlay, 0, 0);
+    lv_obj_set_style_bg_color(g_busy_overlay, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(g_busy_overlay, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(g_busy_overlay, 0, 0);
+    lv_obj_set_style_radius(g_busy_overlay, 0, 0);
+    lv_obj_set_style_pad_all(g_busy_overlay, 0, 0);
+    lv_obj_remove_flag(g_busy_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_busy_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_busy_overlay, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(g_busy_overlay, "busy_overlay");
+
+    g_busy_card = lv_obj_create(g_busy_overlay);
+    lv_obj_set_size(g_busy_card, 284, 104);
+    lv_obj_align(g_busy_card, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_style_bg_color(g_busy_card, lv_color_hex(0x0F1B33), 0);
+    lv_obj_set_style_border_color(g_busy_card, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_border_width(g_busy_card, 2, 0);
+    lv_obj_set_style_radius(g_busy_card, 12, 0);
+    lv_obj_set_style_pad_all(g_busy_card, 0, 0);
+    lv_obj_set_style_shadow_width(g_busy_card, 0, 0);
+    lv_obj_remove_flag(g_busy_card, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(g_busy_card, "busy_card");
+
+    g_busy_label = lv_label_create(g_busy_card);
+    lv_obj_set_width(g_busy_label, 252);
+    lv_obj_set_style_text_color(g_busy_label, lv_color_white(), 0);
+    lv_obj_set_style_text_font(g_busy_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_align(g_busy_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(g_busy_label, LV_LABEL_LONG_WRAP);
+    ui_set_name(g_busy_label, "busy_message");
+
+    g_busy_bar = lv_bar_create(g_busy_card);
+    lv_obj_set_size(g_busy_bar, 232, 12);
+    lv_obj_align(g_busy_bar, LV_ALIGN_TOP_MID, 0, 50);
+    lv_bar_set_range(g_busy_bar, 0, 100);
+    lv_bar_set_value(g_busy_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(g_busy_bar, lv_color_hex(UI_COL_INPUT_BG), 0);
+    lv_obj_set_style_bg_opa(g_busy_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(g_busy_bar, lv_color_hex(UI_COL_PRIMARY),
+                              LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(g_busy_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(g_busy_bar, 6, 0);
+    lv_obj_set_style_radius(g_busy_bar, 6, LV_PART_INDICATOR);
+    ui_set_name(g_busy_bar, "busy_progress");
+    lv_obj_add_flag(g_busy_bar, LV_OBJ_FLAG_HIDDEN);
+
+    g_busy_pct = lv_label_create(g_busy_card);
+    lv_obj_set_width(g_busy_pct, 232);
+    lv_obj_align(g_busy_pct, LV_ALIGN_TOP_MID, 0, 68);
+    lv_obj_set_style_text_color(g_busy_pct, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(g_busy_pct, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_align(g_busy_pct, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(g_busy_pct, "0%");
+    ui_set_name(g_busy_pct, "busy_percent");
+    lv_obj_add_flag(g_busy_pct, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void busy_refresh_now(void)
+{
+    if (!g_busy_overlay) return;
+    lv_obj_update_layout(g_busy_overlay);
+    if (g_app.dev_disp) lv_refr_now(g_app.dev_disp);
+}
+
+static void busy_present(const char *message)
+{
+    busy_ensure_created();
+    if (!g_busy_overlay) return;
+    ui_keyboard_hide();
+    keyboard_popup_hide();
+    lv_label_set_text(g_busy_label, message ? message : "Working...");
+    lv_obj_clear_flag(g_busy_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_busy_overlay);
+    busy_refresh_now();
+}
+
+void ui_busy_show(const char *message)
+{
+    busy_ensure_created();
+    if (!g_busy_overlay) return;
+    lv_obj_set_height(g_busy_card, 86);
+    lv_obj_align(g_busy_card, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_height(g_busy_label, LV_SIZE_CONTENT);
+    lv_obj_center(g_busy_label);
+    lv_obj_add_flag(g_busy_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_busy_pct, LV_OBJ_FLAG_HIDDEN);
+    busy_present(message);
+}
+
+void ui_busy_show_progress(const char *message)
+{
+    busy_ensure_created();
+    if (!g_busy_overlay) return;
+    lv_obj_set_height(g_busy_card, 104);
+    lv_obj_align(g_busy_card, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_height(g_busy_label, 36);
+    lv_obj_align(g_busy_label, LV_ALIGN_TOP_MID, 0, 8);
+    lv_bar_set_value(g_busy_bar, 0, LV_ANIM_OFF);
+    lv_label_set_text(g_busy_pct, "0%");
+    lv_obj_clear_flag(g_busy_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(g_busy_pct, LV_OBJ_FLAG_HIDDEN);
+    busy_present(message);
+}
+
+void ui_busy_progress(uint32_t done, uint32_t total, void *ctx)
+{
+    (void)ctx;
+    if (!g_busy_overlay) return;
+    uint32_t pct = 0;
+    if (total > 0) {
+        if (done >= total) pct = 100;
+        else pct = (uint32_t)(((uint64_t)done * 100u) / total);
+    }
+    lv_bar_set_value(g_busy_bar, (int32_t)pct, LV_ANIM_OFF);
+    lv_label_set_text_fmt(g_busy_pct, "%u%%", (unsigned)pct);
+    lv_obj_move_foreground(g_busy_overlay);
+    busy_refresh_now();
+}
+
+void ui_busy_hide(void)
+{
+    if (!g_busy_overlay) return;
+    lv_obj_add_flag(g_busy_overlay, LV_OBJ_FLAG_HIDDEN);
+    keyboard_popup_hide();
+}
+
+bool ui_busy_is_visible(void)
+{
+    return g_busy_overlay &&
+           !lv_obj_has_flag(g_busy_overlay, LV_OBJ_FLAG_HIDDEN);
 }

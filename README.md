@@ -232,7 +232,7 @@ cd osm && mkdir -p build && cd build
 cmake .. && make -j$(nproc)
 ./secure_communicator              # interactive (port 19200, --zoom 2 for 2x)
 ./secure_communicator --help       # CLI options incl. --data-dir
-./secure_communicator --test       # 95 built-in tests + 33 screenshots
+./secure_communicator --test       # 99 built-in tests + 33 screenshots
 ./companion-app/run_local.py       # web companion + simulator bridge
 ```
 
@@ -310,7 +310,7 @@ Test logs and screenshots are written under
 files. The underlying commands remain available for focused debugging:
 
 ```bash
-# 1. Built-in simulator tests (95 checks, 33 screenshots)
+# 1. Built-in simulator tests (99 checks, 33 screenshots)
 cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 

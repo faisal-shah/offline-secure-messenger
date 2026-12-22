@@ -60,6 +60,8 @@ static void pin_changed_cb(lv_event_t *e)
     if (s_cooldown_msg) {
         s_cooldown_msg = false;
         set_error("");
+    } else if (error_lbl && lv_label_get_text(error_lbl)[0] != '\0') {
+        set_error("");
     }
 }
 
@@ -67,7 +69,18 @@ static void unlock_attempt_cb(lv_event_t *e)
 {
     (void)e;
     const char *pin = lv_textarea_get_text(pin_ta);
+    bool slow = lock_has_pin() && !lock_is_corrupt() &&
+                lock_pin_valid_format(pin) &&
+                lock_cooldown_remaining_s() == 0;
+    if (slow) {
+        lock_set_progress_callback(ui_busy_progress, NULL);
+        ui_busy_show_progress("Unlocking device...");
+    }
     lock_result_t res = app_unlock_device(pin);
+    if (slow) {
+        lock_set_progress_callback(NULL, NULL);
+        ui_busy_hide();
+    }
     if (res == LOCK_OK) {
         s_cooldown_msg = false;
         clear_pin_entry();

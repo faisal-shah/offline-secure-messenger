@@ -97,7 +97,23 @@ def test_setup_wizard_and_persistence():
         assert o.kb_mode == "num"
         o.type_text("a")
         assert o.text("setup_pin_input") == ""
-        complete_pin_setup(o)
+        # Mismatch keeps the modal open, shows inline error and clears it on edit.
+        o.open_textarea("setup_pin_input")
+        o.type_text("123456")
+        o.open_textarea("setup_pin_confirm")
+        o.type_text("12345")
+        o.tap_obj("setup_pin_save_btn")
+        st = o.ui_state()
+        assert st["screen"] == "SETUP" and st["modals"] == "1", st
+        assert "do not match" in (o.text("setup_pin_error") or "")
+        assert "6 vs 5 digits" in (o.text("setup_pin_error") or "")
+        o.backspace(1)
+        assert o.text("setup_pin_error") == ""
+        o.type_text("56")
+        o.tap_obj("setup_pin_save_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+                   desc="contacts after PIN setup")
+        assert o.find("busy_overlay", name_only=True) is None
         assert o.ui_state()["screen"] == "CONTACTS"
         assert o.state()["contacts"] == []
         o.screenshot("03_contacts_empty")
@@ -1329,6 +1345,7 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         o.tap_obj("unlock_btn")
         o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
                    desc="contacts after unlock")
+        assert o.find("busy_overlay", name_only=True) is None
         assert o.ui_state()["keyboard"] == "0"
         o.wait_for(lambda: len(o.state()["messages"]) == 2,
                    desc="locked message processed")

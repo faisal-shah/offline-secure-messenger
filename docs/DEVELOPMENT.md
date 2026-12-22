@@ -175,7 +175,7 @@ introspection protocol and widget names).
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
 | `node` | 13 protocol unit tests (`node --test`) |
 | `bridge` | 3 local bridge HTTP API tests |
-| `builtin` | 95 built-in simulator checks + 33 screenshots + smoke validation |
+| `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
 | `touch` | 16 touch-driven device UI suites (all screens/flows) |
 | `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators |

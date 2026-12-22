@@ -97,6 +97,7 @@ static void send_reply_cb(lv_event_t *e)
                       : "Could not encrypt message");
         return;  /* keep draft so the user does not lose it */
     }
+    ui_busy_show("Saving message...");
     app_send_encrypted_msg(c->name, msg->ciphertext);
     {
         char ctx[128];
@@ -104,6 +105,7 @@ static void send_reply_cb(lv_event_t *e)
         app_log(ctx, msg->ciphertext);
     }
     messages_save();
+    ui_busy_hide();
     lv_textarea_set_text(reply_ta, "");
     ui_keyboard_hide();
     scr_conversation_refresh();
@@ -129,8 +131,10 @@ static void delete_thread_yes_cb(lv_event_t *e)
 {
     (void)e;
     ui_modal_close(confirm_del_thread);
+    ui_busy_show("Deleting conversation...");
     messages_delete_for_contact(g_app.selected_contact_id);
     messages_save();
+    ui_busy_hide();
     scr_conversation_refresh();
 }
 
@@ -151,8 +155,10 @@ static void delete_msg_yes_cb(lv_event_t *e)
 {
     (void)e;
     ui_modal_close(confirm_del_msg);
+    ui_busy_show("Deleting message...");
     messages_delete_by_id(pending_del_msg_id);
     messages_save();
+    ui_busy_hide();
     scr_conversation_refresh();
 }
 

@@ -43,6 +43,7 @@ static void assign_to_contact_cb(lv_event_t *e)
 
     strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
     c->status = CONTACT_ESTABLISHED;
+    ui_busy_show("Saving contact...");
     contacts_save();
 
     char ctx[128];
@@ -51,6 +52,7 @@ static void assign_to_contact_cb(lv_event_t *e)
 
     app_pending_key_remove(current_pending_idx);
     app_pending_keys_save();
+    ui_busy_hide();
 
     if (g_app.pending_key_count > 0) {
         current_pending_idx = 0;
@@ -105,6 +107,7 @@ static void confirm_new_cb(lv_event_t *e)
     }
     strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
     c->status = CONTACT_PENDING_RECEIVED;
+    ui_busy_show("Saving contact...");
     contacts_save();
 
     char ctx[128];
@@ -113,6 +116,7 @@ static void confirm_new_cb(lv_event_t *e)
 
     app_pending_key_remove(current_pending_idx);
     app_pending_keys_save();
+    ui_busy_hide();
 
     ui_keyboard_hide();
     ui_modal_close(new_contact_modal);
