@@ -107,6 +107,19 @@ static int alloc_slot(uint16_t conn_handle)
     return -1;
 }
 
+/* GAP connect/subscribe/MTU callbacks and GATT writes can arrive in any
+ * order. In particular a central with cached GATT handles may negotiate MTU
+ * or subscribe to TX before NimBLE delivers BLE_GAP_EVENT_CONNECT (which for
+ * a peripheral fires only after the remote version/feature reads complete).
+ * Allocate the slot on first sight of the connection handle so early
+ * MTU/subscribe/write events are never dropped. */
+static int slot_ensure(uint16_t conn_handle)
+{
+    int slot = slot_for_conn(conn_handle);
+    if (slot >= 0) return slot;
+    return alloc_slot(conn_handle);
+}
+
 static void queue_evt(uint8_t type, int slot, const uint8_t *data, size_t len)
 {
     if (!s_evt_q || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
@@ -142,6 +155,17 @@ static void notify_disconnected(int slot)
     s_slots[slot].subscribed = false;
 }
 
+/* Any valid RX write proves the ACL link is usable. Queue the transport
+ * connect event before the first RX event so an early protocol message is
+ * never processed before its client slot is marked connected. */
+static void force_notify_connected(int slot)
+{
+    if (slot < 0 || !s_slots[slot].used) return;
+    if (s_slots[slot].connected_notified) return;
+    s_slots[slot].connected_notified = true;
+    queue_evt(BLE_EVT_CONNECT, slot, NULL, 0);
+}
+
 static void advertise(void);
 
 static int gap_event_cb(struct ble_gap_event *event, void *arg)
@@ -165,11 +189,20 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
                      rc == 0 ? "active" : "absent");
             hal_log(TAG, emsg);
             if (rc != 0) {
+                int early = slot_for_conn(event->connect.conn_handle);
+                if (early >= 0) {
+                    notify_disconnected(early);
+                    s_slots[early].used = false;
+                    s_slots[early].subscribed = false;
+                    s_slots[early].connected_notified = false;
+                    s_slots[early].mtu = 23;
+                    s_slots[early].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                }
                 advertise();
                 break;
             }
         }
-        int slot = alloc_slot(event->connect.conn_handle);
+        int slot = slot_ensure(event->connect.conn_handle);
         if (slot < 0) {
             hal_log(TAG, "BLE no free slots, rejecting connection");
             ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -181,6 +214,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         hal_log(TAG, msg);
         /* MTU is negotiated by the central OS stack (Chrome/Android/BlueZ);
          * the client is accepted once TX is subscribed and MTU >= 203. */
+        maybe_notify_connected(slot);
         advertise();   /* keep accepting other companions on free slots */
         break;
     }
@@ -190,6 +224,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         if (slot >= 0) {
             notify_disconnected(slot);
             s_slots[slot].used = false;
+            s_slots[slot].subscribed = false;
+            s_slots[slot].connected_notified = false;
+            s_slots[slot].mtu = 23;
             s_slots[slot].conn_handle = BLE_HS_CONN_HANDLE_NONE;
             char msg[64];
             snprintf(msg, sizeof(msg), "BLE disconnected (slot %d, reason 0x%x)",
@@ -201,10 +238,13 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     }
     case BLE_GAP_EVENT_SUBSCRIBE: {
         if (event->subscribe.attr_handle == s_tx_val_handle) {
-            int slot = slot_for_conn(event->subscribe.conn_handle);
+            int slot = slot_ensure(event->subscribe.conn_handle);
             if (slot < 0) break;
             if (event->subscribe.cur_notify) {
                 s_slots[slot].subscribed = true;
+                char msg[48];
+                snprintf(msg, sizeof(msg), "BLE TX subscribed (slot %d)", slot);
+                hal_log(TAG, msg);
                 maybe_notify_connected(slot);
             } else {
                 notify_disconnected(slot);
@@ -213,7 +253,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         break;
     }
     case BLE_GAP_EVENT_MTU: {
-        int slot = slot_for_conn(event->mtu.conn_handle);
+        int slot = slot_ensure(event->mtu.conn_handle);
         if (slot >= 0) {
             s_slots[slot].mtu = event->mtu.value;
             char msg[64];
@@ -323,12 +363,14 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_rx_uuid.u) != 0)
             return BLE_ATT_ERR_UNLIKELY;
 
-        int slot = slot_for_conn(conn_handle);
+        int slot = slot_ensure(conn_handle);
         if (slot < 0) return BLE_ATT_ERR_UNLIKELY;
+        maybe_notify_connected(slot);
 
         uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
         if (len == 0) return 0;
         if (len > TRANSPORT_MTU) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        force_notify_connected(slot);
 
         ble_evt_t evt;
         memset(&evt, 0, sizeof(evt));

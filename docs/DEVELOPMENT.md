@@ -173,7 +173,7 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 13 protocol unit tests (`node --test`) |
+| `node` | 15 protocol unit tests (`node --test`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
 | `touch` | 16 touch-driven device UI suites (all screens/flows) |
@@ -276,6 +276,8 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:RECV_COUNT:<name>` | count received messages for a contact (`CMD:OK:recv_count:<name>:<n>`) |
 | `CMD:DELETE:<name>` | delete a contact and its messages |
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
+| `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
+| `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
 `ui_busy_show()` / `ui_busy_show_progress()` / `ui_busy_progress()` feed the
@@ -315,6 +317,15 @@ OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 \
 answer `CMD:PING`, rebuild with `./dev firmware build --fresh-config` so the new
 Kconfig symbol is applied.
 
+Reset/persistence hardware test (provisioned board, non-destructive to existing
+data; creates and removes `ResetPeer`, resets twice, verifies locked-boot,
+vault restore, and deletion persistence):
+
+```bash
+OSM_HARDWARE_STORAGE_TEST=1 uv run --with pytest --no-project \
+    pytest tests/firmware_storage_test.py -v
+```
+
 The console reports textarea contents (including PIN entry) and widget state
 over USB and is intended only for development boards; dev builds also leave
 JTAG and the NVS device root available. Production config disables it and
@@ -352,6 +363,22 @@ NVS/LittleFS flash layout.
 For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
 through `companion-app/run_local.py` and `tests/osm_touch_helpers.py`.
+
+### Real Chrome Web Bluetooth pairing
+
+To test the actual Web Bluetooth path (no proxy/bridge), serve
+`companion-app/` over `http://localhost:<port>/` (or GitHub Pages), open it in
+Chrome with `--enable-experimental-web-platform-features`, click **Pair** and
+select the `OSM-...` chooser entry, then approve **Pair new host?** on the
+device. Successful serial logs show `BLE connect ... link=active`,
+`BLE connected`, `BLE MTU`, `BLE TX subscribed`, `Client 0 connected`, and
+`Paired host 'Web App'`; the browser stores the host record and shows
+Connected. Test both a fresh browser profile and re-pairing in the same tab /
+persistent profile after unpairing on the device (Chromium keeps delivering
+notifications to the first TX characteristic wrapper across reconnects; the app
+routes them to the active link). If pairing times out, the device logs
+`Pairing failed: PAIR_OK not delivered` and keeps the prompt retryable instead
+of persisting a host the browser never received a token for.
 
 ### JTAG debugging with GDB
 

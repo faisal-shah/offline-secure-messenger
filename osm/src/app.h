@@ -250,7 +250,7 @@ void app_note_activity(void);
 bool app_pairing_has_prompt(void);
 const char *app_pairing_host_name(void);
 const char *app_pairing_host_id(void);
-void app_pairing_approve(void);
+bool app_pairing_approve(void);
 void app_pairing_deny(void);
 void app_pairing_show_next(void);
 

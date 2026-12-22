@@ -113,13 +113,30 @@ export class OsmConnection {
 
 /* ---- Web Bluetooth link ---- */
 
+/* Chromium keeps delivering GATT notifications to the first
+ * BluetoothRemoteGATTCharacteristic wrapper created for a device even after
+ * reconnecting, while a freshly retrieved wrapper is required for
+ * startNotifications()/writes. Keep the first TX listener alive per device and
+ * route its fragments to whichever WebBluetoothLink is currently connected. */
+const bluetoothNotifyHubs = new Map();
+
+function getBluetoothHub(device) {
+  const key = device?.id || device?.name || "bluetooth-device";
+  let hub = bluetoothNotifyHubs.get(key);
+  if (!hub) {
+    hub = { firstTx: null, activeLink: null };
+    bluetoothNotifyHubs.set(key, hub);
+  }
+  return hub;
+}
+
 export class WebBluetoothLink {
   constructor(btDevice) {
     this.btDevice = btDevice;
     this.onFragment = null;
     this.onDisconnect = null;
-    this._notifyBound = false;
     this._disconnectBound = false;
+    this._hub = getBluetoothHub(btDevice);
   }
 
   get label() {
@@ -128,12 +145,6 @@ export class WebBluetoothLink {
 
   async connect() {
     if (!this.btDevice?.gatt) throw new Error("Bluetooth device is unavailable");
-    this._onNotify = (event) => {
-      const value = event.target.value;
-      if (!value) return;
-      const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-      this.onFragment?.(bytes);
-    };
     this._onGattDisconnected = () => this.onDisconnect?.();
     this.btDevice.addEventListener("gattserverdisconnected", this._onGattDisconnected);
     this._disconnectBound = true;
@@ -151,12 +162,27 @@ export class WebBluetoothLink {
     } catch {
       this.infoName = "";
     }
-    if (!tx.properties?.notify && !tx.properties?.indicate) {
-      /* Some stacks omit properties; startNotifications will validate. */
+    const hub = this._hub;
+    let receiver = null;
+    if (!hub.firstTx) {
+      receiver = (event) => {
+        const value = event.target.value;
+        if (!value) return;
+        const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        hub.activeLink?.onFragment?.(bytes);
+      };
+      tx.addEventListener("characteristicvaluechanged", receiver);
     }
-    tx.addEventListener("characteristicvaluechanged", this._onNotify);
-    this._notifyBound = true;
-    await tx.startNotifications();
+    try {
+      await tx.startNotifications();
+    } catch (err) {
+      if (receiver) {
+        try { tx.removeEventListener("characteristicvaluechanged", receiver); } catch {}
+      }
+      throw err;
+    }
+    if (receiver) hub.firstTx = tx;
+    hub.activeLink = this;
   }
 
   async writeFragment(bytes) {
@@ -169,14 +195,11 @@ export class WebBluetoothLink {
   }
 
   disconnect() {
-    if (this._notifyBound && this.tx) {
-      try { this.tx.removeEventListener("characteristicvaluechanged", this._onNotify); } catch {}
-    }
     if (this._disconnectBound) {
       try { this.btDevice.removeEventListener("gattserverdisconnected", this._onGattDisconnected); } catch {}
     }
-    this._notifyBound = false;
     this._disconnectBound = false;
+    if (this._hub.activeLink === this) this._hub.activeLink = null;
     try {
       if (this.btDevice?.gatt?.connected) this.btDevice.gatt.disconnect();
     } catch {

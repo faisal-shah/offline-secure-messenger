@@ -116,6 +116,13 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   MTU >= 203 (central OS stack handles MTU negotiation; BLE central role is
   disabled in firmware so no gattc MTU call). Fragments exceeding MTU-3 are
   refused.
+- GAP connect/subscribe/MTU/GATT callbacks may arrive in any order (cached
+  GATT handles on the central can trigger MTU or TX subscribe before NimBLE's
+  delayed `BLE_GAP_EVENT_CONNECT`). Slots are allocated on first sight of the
+  connection handle; an RX write queues the transport connect event before
+  its fragment so early requests are not dropped. If `PAIR_OK` cannot be sent,
+  the in-memory host record is rolled back, the pair prompt stays retryable
+  with an error hint, and nothing is persisted to LittleFS.
 - App-level pairing/auth: new hosts send `OSM:PAIR`, device shows top-layer
   approval modal; token stored; reconnects use `OSM:HELLO`. Only authenticated
   hosts can send messages/keys/clock/diag; outbound envelopes route only to
@@ -283,13 +290,18 @@ unplugging.
 
 **Dev debug touch console:** `CONFIG_OSM_DEBUG_UI=y` (dev default; explicitly
 disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
-`CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups and
-`CMD:UI_STATE`/`CMD:BUSY` queries on the USB-Serial/JTAG console. Use
-`tools/osm_dev/hw_ui.py` or `tests/firmware_ui_test.py`; protocol and safety
-notes are in [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
+`CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups,
+`CMD:UI_STATE`/`CMD:BUSY` queries, `CMD:UNPAIR_ALL`, and `CMD:RESET` (software
+restart for persistence checks) on the USB-Serial/JTAG console. Use
+`tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
+`tests/firmware_storage_test.py`; protocol and safety notes are in
+[`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
 For real-hardware browser E2E, `tools/osm_dev/ble_tcp_proxy.py` maps the BLE
 GATT peripheral to a virtual simulator port for `companion-app/run_local.py`
-(see `tests/firmware_webapp_test.py`).
+(see `tests/firmware_webapp_test.py`). Real Chrome Web Bluetooth can be tested
+directly against the board with
+`--enable-experimental-web-platform-features` (fresh profile and re-pairing
+after a device unpair).
 
 ### ESP32-S3 QEMU firmware tests
 
@@ -403,14 +415,18 @@ remaining:
    localhost): confirm scan/chooser finds `0000fe00-…`, approve prompt appears,
    web shows device name/ID, MTU >= 203 accepted according to serial logs.
    Note Chrome desktop/Android OS handles ATT MTU negotiation; if a host stack
-   keeps MTU at 23, check serial log `BLE MTU`.
+   keeps MTU at 23, check serial log `BLE MTU`. Test reconnecting after a
+   device-side unpair in the same browser tab/profile as well as a fresh
+   profile.
 3. On Device & Hosts: rename device, pair a second host, select active host,
    verify status bar host name and routing; unpair from device and verify web
    shows Unpaired on device.
 4. Send/receive encrypted messages both ways; verify ciphertext only appears
    in web app with recipient tag and plaintext decrypts on OSM.
 5. Reboot with data present: identity, contacts, messages, outbox, device
-   name, paired hosts and active host persist from LittleFS.
+   name, paired hosts and active host persist from LittleFS. On a provisioned
+   dev board, `OSM_HARDWARE_STORAGE_TEST=1 ... pytest tests/firmware_storage_test.py`
+   exercises contact/message writes across software resets via `CMD:RESET`.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar time, then reboot and confirm NVS-restored epoch/offset.
 7. Diagnostics screen and web Device tab: verify firmware version/build ID,

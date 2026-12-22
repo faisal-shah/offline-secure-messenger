@@ -66,6 +66,10 @@ for approval on the OSM hardware, regardless of transport.
     or **Remove**.
   - Reconnecting with a stale token returns `OSM:UNPAIRED` and shows the same
     unpaired state.
+  - Chromium keeps delivering GATT notifications to the first TX characteristic
+    wrapper after reconnecting; the app keeps one notification listener per
+    paired Bluetooth device and routes fragments to the active link, so
+    re-pairing in the same tab works.
 
 ## Running locally against the simulator
 
