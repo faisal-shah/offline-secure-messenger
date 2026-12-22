@@ -1,91 +1,127 @@
-# Companion App (CA)
+# OSM Companion — Static Web App
 
-Desktop/Android companion app for the Offline Secure Messenger (OSM).
-Acts as a **clipboard bridge** — receives encrypted ciphertext from the OSM
-over BLE (or TCP in simulator mode) and displays it for the user to copy
-into their messaging app. Incoming ciphertext from messaging apps is pasted
-into the CA and sent to the OSM for decryption.
+Browser-based companion for the Offline Secure Messenger. It is a static web
+app with no build step, served from this repository by GitHub Pages and usable
+locally against the desktop simulator.
 
-## Architecture
+- **Production (GitHub Pages):** <https://faisal-shah.github.io/offline-secure-messenger/>
+- **Local simulator mode:** `./companion-app/run_local.py`
 
-```mermaid
-graph LR
-    OSM[OSM Device] -->|ciphertext via BLE/TCP| CA[Companion App]
-    CA -->|user copies to clipboard| MSG[Signal / WhatsApp / etc.]
-    MSG -->|user pastes from clipboard| CA
-    CA -->|ciphertext via BLE/TCP| OSM
-```
+The app handles only ciphertext. Plaintext is encrypted and decrypted on the
+OSM device.
 
-## Tech Stack
+## Browser requirements
 
-- **Kotlin Multiplatform** + **Compose Multiplatform**
-- Desktop (JVM) + Android targets
-- TCP transport for desktop simulator, BLE for Android (future)
-
-## Building & Running (Desktop)
-
-Requires JDK 11+.
-
-```bash
-cd companion-app
-
-# Build
-./gradlew :desktopApp:compileKotlinDesktop
-
-# Run (auto-discovers all OSMs on ports 19200-19209)
-./gradlew :desktopApp:run
-
-# Run targeting a specific OSM port with window title
-./gradlew :desktopApp:createDistributable
-./desktopApp/build/compose/binaries/main/app/companion-app/bin/companion-app \
-    --port 19200 --title Alice
-```
-
-CLI arguments:
-- `--port <N>` — restrict discovery to a single OSM port (instead of scanning 19200-19209)
-- `--title <name>` — set the window title to "CA — &lt;name&gt;"
-
-Or use the locally-installed Gradle if the wrapper has SSL issues:
-```bash
-/tmp/gradle-8.10/bin/gradle :desktopApp:run --no-daemon
-```
-
-## Simulator Mode
-
-The CA scans localhost ports 19200–19209 for running OSM instances (or a single
-port if `--port` is specified). Start one or more OSM simulators first:
-
-```bash
-cd osm/build
-./secure_communicator --port 19200 --name Alice
-./secure_communicator --port 19201 --name Bob
-```
-
-Then launch the CA — it will auto-discover and auto-connect to running OSMs.
-
-## UI
-
-| Panel | Purpose |
+| Feature | Requirement |
 |---|---|
-| **Device List** (left) | Discovered OSM devices with connection status, connect/disconnect buttons |
-| **Device Detail** (right) | Received ciphertext with Copy buttons, send field with Paste + Send |
+| Real OSM hardware | Web Bluetooth in Chrome or Edge on desktop or Android, over HTTPS (GitHub Pages or `localhost`) |
+| Local simulator | Any Chromium browser via `run_local.py`; no Bluetooth adapter required |
+| Clipboard | `navigator.clipboard` (with fallback); HTTPS or localhost |
+| Local persistence | `localStorage` under the key `osm.companion.v1` |
 
-## Project Structure
+Safari/iOS and Firefox do not implement Web Bluetooth; the app shows a clear
+compatibility banner there. The unified `pair-device` / `pair` flow still asks
+for approval on the OSM hardware, regardless of transport.
 
+## Features
+
+- **Multiple devices:** pair and switch between any number of OSM devices;
+  each has its own received queue, pending outbound queue, firmware/build
+  info and diagnostics snapshot.
+- **Multiple hosts per device:** each browser has a persistent host identity
+  (`host_id` + editable name, shown on the OSM). A device can hold up to 8
+  paired hosts; the device screen shows which are connected and which one is
+  the active send target.
+- **Pairing handshake:** new hosts send `OSM:PAIR` and are approved or denied
+  on the OSM screen; the device returns a random 32-hex token stored by both
+  sides. Reconnects use `OSM:HELLO` with that token.
+- **Recipient-tagged queue:** ciphertext received from the OSM (`OSM:MSG` /
+  `OSM:KEY`) is shown with the contact it is addressed to and a Copy button
+  that copies the canonical envelope (`OSM:MSG:<cipher>` / `OSM:KEY:<key>`).
+  Each item can be dismissed; duplicated resends are deduplicated by message ID.
+- **Paste & send:** paste ciphertext from any channel into Send. `OSM:MSG:` and
+  `OSM:KEY:` envelopes are sent as-is; bare ciphertext is wrapped as
+  `OSM:MSG:`. Items queue locally while the device is offline and clear on
+  transport ACK.
+- **Clock sync:** on every authenticated connection the app sends
+  `OSM:TIME:<utc_epoch>:<tz_offset_minutes>` using host time; the OSM updates
+  its status-bar clock and timezone offset.
+- **Diagnostics:** after authentication the app sends `OSM:DIAG_REQ` and renders
+  firmware version, build ID, build time, reset reason, uptime, internal heap,
+  PSRAM, app/storage flash usage and per-task minimum free stack (`OSM:DIAG`).
+  The Refresh button re-queries the connected device.
+- **Unpairing:**
+  - Unpairing on the web app sends `OSM:UNPAIR` when connected, then deletes
+    the local record and queues. If offline, the device keeps its host entry
+    until removed on-device or re-paired from the same browser.
+  - Unpairing on the OSM device sends `OSM:UNPAIRED`; the web app marks the
+    device **Unpaired on device**, keeps the queue, and offers **Pair again**
+    or **Remove**.
+  - Reconnecting with a stale token returns `OSM:UNPAIRED` and shows the same
+    unpaired state.
+
+## Running locally against the simulator
+
+The static files are the production app. `run_local.py` adds a small
+localhost-only bridge that exposes running OSM simulators (TCP ports
+19200–19209) to the same UI with the same fragmentation/ACK protocol as Web
+Bluetooth.
+
+```bash
+# Terminal 1: start one or more simulators (default port 19200, or --port 19201)
+cd osm/build && ./secure_communicator --name Alice
+
+# Terminal 2: serve the web app and simulator bridge (opens browser)
+./companion-app/run_local.py
+# or: python3 companion-app/run_local.py --port 8787 --no-open
 ```
-companion-app/
-├── build.gradle.kts          # Root Gradle config
-├── settings.gradle.kts
-├── gradle.properties
-├── gradlew / gradlew.bat     # Gradle wrapper
-├── shared/                   # Shared KMP module
-│   └── src/
-│       ├── commonMain/kotlin/com/osmapp/
-│       │   ├── model/AppState.kt
-│       │   ├── transport/Transport.kt
-│       │   └── ui/CompanionAppUI.kt
-│       └── desktopMain/kotlin/com/osmapp/
-│           └── transport/TcpTransport.kt
-└── desktopApp/               # Desktop entry point
-    └── src/desktopMain/kotlin/Main.kt
+
+Open <http://127.0.0.1:8787/>, click **Pair** next to the simulator in the
+sidebar, and approve **Pair new host?** on the simulator's touch UI. The app
+and simulator then pair, sync the clock, and load diagnostics exactly as with
+hardware.
+
+The bridge binds only `127.0.0.1`; it serves the five static app files plus
+`/api/devices`, `/api/connect`, `/api/session/<id>/send|poll|disconnect`.
+
+## Tests
+
+```bash
+# Protocol helpers (Node built-ins, no dependencies)
+node --test companion-app/tests/protocol.test.mjs
+
+# Browser UI E2E against real simulators through run_local.py
+SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
+    --no-project python companion-app/tests/ui_test.py
 ```
+
+`ui_test.py` covers pairing approval, host rename sync, device rename
+broadcast, recipient-tagged queue, clipboard copy, localStorage persistence,
+token reconnect, paste/send validation, diagnostics, multiple devices,
+multiple hosts routing, device-side unpair/re-pair, host-side unpair and the
+unsupported-browser banner.
+
+## Wire protocol additions
+
+All host traffic uses the transport fragmentation protocol in
+`osm/src/transport/` (200-byte fragments, SHA-512/8 ACKs). Envelopes handled by
+this app:
+
+| Envelope | Direction | Meaning |
+|---|---|---|
+| `OSM:PAIR:<host_id>:<name_b64url>` | host → device | Request pairing |
+| `OSM:PAIR_OK:<device_id>:<device_name_b64>:<token>:<host_id>:<fw>:<build>` | device → host | Pairing approved |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected / 8-host limit |
+| `OSM:HELLO:<host_id>:<token>:<name_b64url>` | host → device | Authenticated reconnect / host rename |
+| `OSM:HELLO_OK:<device_id>:<device_name_b64>:<fw>:<build>` | device → host | Session authenticated |
+| `OSM:UNPAIR:<host_id>:<token>` | host → device | Host removes pairing |
+| `OSM:UNPAIRED:<host_id>:<reason>` | both ways | Pairing removed or token rejected |
+| `OSM:DEV_NAME:<name_b64url>` | device → hosts | Device renamed |
+| `OSM:TIME:<epoch>:<tz_minutes>` | host → device | Set device clock |
+| `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ device | Diagnostics request / snapshot |
+| `OSM:MSG:<recipient_b64url>:<cipher_b64>` | device → host | Encrypted message with recipient |
+| `OSM:MSG:<cipher_b64>` | host → device | Encrypted message to decrypt |
+
+All messages except `OSM:PAIR` / `OSM:HELLO` / `OSM:UNPAIR` require an
+authenticated host session. Names use unpadded base64url so colon-delimited
+parsing stays unambiguous.

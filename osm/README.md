@@ -1,223 +1,288 @@
 # OSM — Offline Secure Messenger
 
-Desktop simulator for the OSM hardware device. Built with **C + LVGL 9.4 + SDL2**.
-The 320×240 device display is rendered at 2× zoom (640×480) for comfortable
-desktop interaction.
+Shared application, LVGL UI, crypto, data layer and transport stack for the
+OSM device. The desktop simulator renders the **320x480 portrait** panel
+pixel-for-pixel; the same `src/` code is compiled into the ESP32-S3 firmware
+under `../firmware/`.
+
+The Companion side is the static web app in [`../companion-app/`](../companion-app/):
+Web Bluetooth for hardware, or `run_local.py` bridging this simulator's TCP
+transport to the browser.
+
+## Display and Input
+
+- **Resolution**: 320x480 portrait (native ST77922 panel orientation). Simulator
+  window is 320x480 at 1x zoom; `--zoom 2` gives 640x960.
+- **Touch-only UI**: mouse clicks act as capacitive touch. Every text entry
+  opens the custom full-width on-screen keyboard and keeps the active field
+  visible. Physical desktop keyboard is optional convenience, no workflow
+  requires it.
+- **Keyboard layout**: three full-width rows (`qwertyuiop` ~30 px keys,
+  `asdfghjkl` ~33 px, `zxcvbnm` ~43 px) plus `Shift | 123/#+=/ABC | Space |
+  Backspace | Enter`. One mode button cycles letters → numbers → symbols;
+  numeric/symbol pages drop Shift so Space grows to ~140 px. Keys commit on
+  release with a magnified callout above the fingertip, slide-to-correct and
+  slide-off cancel. Date/time fields open on the number page directly.
+- **Shared layout metrics** (`src/screens/ui_common.h`): status bar 32 px,
+  header 48 px, tab bar 56 px, list row 68 px, keyboard 208 px (top y=272).
+- Fixed-height ellipsis labels (`LV_LABEL_LONG_DOT` needs explicit height in
+  LVGL 9); names and previews truncate cleanly with `...`.
 
 ## Screens
 
 | Screen | Purpose |
 |---|---|
-| **Setup** | First-launch keypair generation wizard (gates all other screens) |
-| **Contacts** | Add/view/rename/delete contacts; message button for established contacts. Bottom tab bar. |
-| **Key Exchange** | 3-step Diffie-Hellman wizard (send → receive → establish) |
-| **Assign Key** | Assign incoming anonymous public keys to contacts |
-| **Inbox** | Conversation list sorted by most-recent message. Bottom tab bar. |
-| **Conversation** | Full-screen chat with inline reply bar, delete messages or thread |
+| **Setup** | First-launch keypair generation wizard (gates other screens) |
+| **Contacts** | `+` icon adds contact; gear icon opens Device & Hosts; tap row opens; long-press renames; swipe right shows inline delete confirmation (X cancel / trash delete); numeric unread badge; bottom tab bar |
+| **Key Exchange** | Guided Diffie-Hellman exchange (send → receive → establish); icon Back |
+| **Assign Key** | Assign incoming anonymous public keys to a pending contact or create a new one; Later keeps keys pending; icon Back |
+| **Inbox** | Conversation list sorted by recency with numeric unread badges, latest message time (`inbox_meta:<name>`) or `N msgs` if clock unset |
+| **Conversation** | Chat bubbles with device-clock times (`bubble_time:<id>`), tap bubble to delete message, header trash deletes thread, reply bar + keyboard, paged history (20/page + Load earlier) |
+| **Date & Time** | Opened from status-bar clock; shows local date/time, manual `HH:MM` / `YYYY-MM-DD` entry, validates 2000-2099 & calendar dates, saves via `hal_time_set_epoch`; Back returns to origin |
+| **Device & Hosts** | Opened from Contacts gear icon or status-bar active-host pill. Shows unique device ID, editable device name, firmware version/build, Diagnostics button, paired host list (tap = active host for sending; trash = unpair) and top-layer "Pair new host?" approval modal |
+| **Diagnostics** | Opened from Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
 
-All screens share a **status bar** (20px top) showing device name, pending-key
-badge, and CA connection status. Contacts and Inbox have a **tab bar** (32px
-bottom) for switching between them. Conversation is full-screen with a back
-button returning to the originating tab.
+All screens share the **status bar** (32 px): device name (left), tappable
+`HH:MM` device clock (`status_clock_btn`, shows `--:--` until set), pending-key
+numeric badge (when >0; tap opens Assign Key), and tappable active-host pill
+(`status_host_btn`, shows active host name in green when connected / amber when
+offline / red `No host`; storage warnings override). Contacts/Inbox have the
+bottom **tab bar**; Conversation is full-screen.
 
-### Contact Lifecycle
+### Device identity and hosts
 
-```mermaid
-stateDiagram-v2
-    [*] --> PendingSent: Add Contact
-    PendingSent --> PendingReceived: Receive DH Reply
-    PendingReceived --> Established: Complete Exchange
-    Established --> Established: Send/Receive Messages
-```
+- Device ID: `OSM-<12 uppercase hex>` derived on firmware from the ESP32-S3
+  eFuse base MAC (`hal_id_esp.c`); desktop generates/persists a random ID in
+  `data_device.json`.
+- Device name: editable in Device & Hosts, persisted, broadcast to connected
+  hosts via `OSM:DEV_NAME:<name_b64url>`, reflected in BLE INFO/status bar.
+- Paired hosts (`data_hosts.json`, max 8): id (UUID), name (max 63 printable),
+  random 32-hex token, paired timestamp. Pairing starts with `OSM:PAIR` from a
+  host, shows a "Pair new host?" modal on top of any screen, and requires
+  Approve/Deny on the device. Reconnect uses `OSM:HELLO` + token. Existing
+  host re-pair also prompts and rotates the token.
+- Active host: new `OSM:KEY`/`OSM:MSG` envelopes are queued with the active
+  host ID and delivered only to that host's authenticated connection. Active
+  host persists in `data_device.json`; messages wait if it is offline rather
+  than silently switching. Selecting another host row makes it active.
+- Unpairing:
+  - host → device `OSM:UNPAIR:<id>:<token>` validated, sends `OSM:UNPAIRED:id:ok`
+    and removes; or device UI trash → confirm → `OSM:UNPAIRED:id:removed`.
+  - Removing a host clears its session(s), shifts active host if needed, and
+    re-targets its unacked outbox entries for the active host.
+  - Wrong tokens on HELLO get `OSM:UNPAIRED:<id>:unknown`.
 
-### Contact & Message Management
+## Touch interactions
 
-- **Delete contact**: Red trash button per row, confirmation dialog warns about
-  message removal.
-- **Delete thread**: Trash button in conversation header clears all messages,
-  preserves contact.
-- **Delete message**: Tap any bubble for a single-message delete prompt.
+- Tap contact row: established → Conversation; pending → Key Exchange.
+- Long-press contact row → rename modal. Swipe right → inline delete
+  confirmation in same row (X cancel, trash delete); no per-row action buttons.
+- Header `+`, Back, and all Cancel/Delete/OK confirmation actions are icon-only
+  (`LV_SYMBOL_CLOSE`, `LV_SYMBOL_TRASH`, `LV_SYMBOL_OK`). Confirmation modals
+  are compact: delete message 292x118, delete thread 292x136, unpair host
+  292x124, contact rename/add 300x166, pairing prompt 300x172; no dead vertical
+  space.
+- Modals dim/block the screen; backdrop tap does not dismiss destructive
+  confirms. Conversation reflows above the keyboard; pairing prompt is on
+  `lv_layer_top()` and hides the keyboard.
+- Lists/conversations scroll by drag/swipe; thread renders latest 20 messages.
 
 ## Encryption
 
-Uses **TweetNaCl** (X25519 + XSalsa20-Poly1305):
-- Keypair generated on first launch and persisted to LittleFS
-- Messages encrypted with `crypto_box()`, nonce prepended, base64-encoded
-- Decryption with `crypto_box_open()` — authentication failure rejects message
+TweetNaCl (X25519 + XSalsa20-Poly1305):
+- Keypair generated on first launch, persisted in LittleFS
+- Encrypt with `crypto_box()`, nonce prepended, base64-encoded
+- Decrypt with `crypto_box_open()`; auth failure rejects
+- Plaintext never crosses transport. Host sees ciphertext envelopes plus
+  (unencrypted) recipient metadata, clock sync and diagnostics JSON.
 
-## Persistent Storage
-
-All data is stored in a **LittleFS** filesystem image (`osm_data.img`):
+## Persistent Storage (LittleFS)
 
 | File | Contents |
 |---|---|
-| `identity.json` | Public/private keypair |
-| `contacts.json` | Contact list with pubkeys and status |
-| `messages.json` | Message history |
-| `outbox.json` | Queued outbound ciphertext (delivered on CA connect) |
-| `pending_keys.json` | Incoming anonymous keys awaiting assignment |
+| `data_identity.json` | Public/private keypair |
+| `data_contacts.json` | Contact list with pubkeys and status |
+| `data_messages.json` | Message history + timestamps |
+| `data_outbox.json` | Queued outbound envelopes + ACK ID + target `host` |
+| `data_pending_keys.json` | Incoming anonymous keys awaiting assignment |
+| `data_device.json` | Unique device ID, name, active host ID |
+| `data_hosts.json` | Paired hosts (host ID, name, token, paired time) |
 
 ```bash
-# Clear all persistent data and start fresh
-rm osm_data.img
+rm osm_data.img   # clear simulator data (1 MB image, auto-created)
 ```
 
-On first run, the image is auto-created (1 MB, auto-formatted).
-On the MCU target, LittleFS maps directly to SPI flash.
+Firmware stores LittleFS on the 2 MB `storage` partition; clock epoch/UTC
+offset live in NVS namespace `osmclock` (immediate on set + up to every 15 min,
+restored at boot).
 
 ## Transport Layer
 
-The OSM communicates with the **Companion App (CA)** over a TCP transport
-(simulating BLE GATT in desktop mode).
+Fragmented protocol shared by TCP, BlueZ, NimBLE and web app/bridge:
 
-- OSM listens on TCP port (default: 19200, configurable via `--port`)
-- Fragmentation protocol: `[flags][seq][payload]` with START/END markers
-- Outbound message queue: ciphertext queued when no CA connected, flushed on connect
-- Status bar shows CA connection status indicator on all screens
+- **TCP (desktop default)**: simulator listens on 19200 (scan 19200-19209);
+  frame `[4B len BE][2B uuid BE][fragment]`.
+- **BlueZ BLE** (`-DTRANSPORT_BLE=ON`): GATT server via D-Bus.
+- **NimBLE BLE** (firmware): GATT peripheral, up to 4 connections, accepts TX
+  subscription + ATT MTU >= 203; INFO returns device name.
+- **Web app**: Web Bluetooth writes/notifies RX/TX; `run_local.py` bridges the
+  same fragments to simulator TCP. Both use 200-byte fragments and SHA-512/8
+  ACKs.
+
+Wire fragment: `[flags:1][seq:2][total_len:2 (START only)][payload:N]`;
+flags `START=0x01`, `END=0x02`, `ACK=0x04`; ACK id = first 8 bytes SHA-512 of
+reassembled payload; max message 4096 bytes.
 
 ### Message Envelope Protocol
 
-All messages between OSM and CA use a text-based envelope:
+| Prefix | Format | Direction | Purpose |
+|---|---|---|---|
+| `OSM:PAIR:` | `OSM:PAIR:<host_id>:<name_b64url>` | host → OSM | Request pairing (device approval) |
+| `OSM:PAIR_OK:` | `OSM:PAIR_OK:<device_id>:<device_name_b64>:<token>:<host_id>:<fw>:<build>` | OSM → host | Approved + pairing token |
+| `OSM:PAIR_DENIED:` / `PAIR_FULL` | reason / static | OSM → host | Denied / max 8 hosts |
+| `OSM:HELLO:` | `OSM:HELLO:<host_id>:<token>:<host_name_b64url>` | host → OSM | Authenticated reconnect / host rename |
+| `OSM:HELLO_OK:` | `OSM:HELLO_OK:<device_id>:<device_name_b64>:<fw>:<build>` | OSM → host | Authenticated |
+| `OSM:UNPAIR:` | `OSM:UNPAIR:<host_id>:<token>` | host → OSM | Host removes pairing |
+| `OSM:UNPAIRED:` | `OSM:UNPAIRED:<host_id>:<reason>` | both | Unpaired / bad token (`ok`,`removed`,`unknown`) |
+| `OSM:DEV_NAME:` | `OSM:DEV_NAME:<name_b64url>` | OSM → hosts | Device renamed |
+| `OSM:TIME:` | `OSM:TIME:<utc_epoch>:<tz_offset_minutes>` | host → OSM | Set clock (auth required; range 2000-2099, -840..+840 min) |
+| `OSM:DIAG_REQ` / `OSM:DIAG:` | `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics snapshot (auth required) |
+| `OSM:MSG:` | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | OSM → host | Encrypted message tagged with contact name |
+| `OSM:MSG:` | `OSM:MSG:<cipher_b64>` | host → OSM | Message to decrypt (recipient metadata form also accepted) |
+| `OSM:KEY:` | `OSM:KEY:<recipient_b64url>:<pubkey_b64>` / `<pubkey_b64>` | both | Key exchange |
 
-| Prefix | Format | Purpose |
-|---|---|---|
-| `OSM:KEY:` | `OSM:KEY:<pubkey_b64>` | Key exchange (anonymous — queued for user assignment) |
-| `OSM:MSG:` | `OSM:MSG:<ciphertext_b64>` | Encrypted message |
+Auth: only PAIR/HELLO/UNPAIR accepted before authenticated session; all other
+envelopes from unauthenticated connections are ignored. `OSM:DIAG:<json>`
+fields: `fw, build, built, reset, uptime, heap_free, heap_min, heap_total,
+psram_free, psram_total, storage_used, storage_total, app_used, app_total,
+tasks[{name, stack_free, stack_total, prio}]`.
 
-**Key exchange flow:**
-1. Alice adds "Bob" → OSM sends `OSM:KEY:<alice_pubkey>` to CA (no sender name)
-2. Bob receives via his CA → OSM queues pubkey in **pending keys** queue
-3. Bob opens "Assign Key" screen → assigns key to new contact "Alice" (PENDING_RECEIVED)
-4. Bob completes exchange → OSM sends `OSM:KEY:<bob_pubkey>`
-5. Alice receives → "Assign Key" → selects "Bob (Pending Sent)" → ESTABLISHED
+Key exchange flow:
+1. Alice adds "Bob" → OSM sends `OSM:KEY:<bob_b64>:<alice_pubkey>` to active host.
+2. Web app shows "Key exchange for Bob"; user copies `OSM:KEY:<alice_pubkey>`
+   into their channel to Bob's web app, which sends it to Bob's OSM.
+3. Bob's OSM queues pending key, opens Assign Key; Create New Contact → PENDING_RECEIVED → Complete Exchange sends Bob's key.
+4. Alice assigns pending key to Bob → ESTABLISHED; messages then flow as
+   recipient-tagged `OSM:MSG:` envelopes with outbox+ACK.
 
-Incoming keys are stored in a pending queue (max 8). The status bar shows an
-orange badge when keys await assignment. Contact names are entirely local — the
-protocol carries no identity information.
-
-## Building
+## Building & Running
 
 ```bash
 cd osm
 mkdir -p build && cd build
 cmake ..
 make -j$(nproc)
+
+./secure_communicator                              # port 19200, 320x480
+./secure_communicator --zoom 2                     # 640x960
+./secure_communicator --port 19201 --name Bob
 ```
 
-### Incremental rebuild
+Use mouse as finger; click text fields for on-screen keyboard. For the web
+Companion app, see [`../companion-app/README.md`](../companion-app/README.md)
+(`../companion-app/run_local.py` or `../tests/launch_test_session.sh`).
 
-```bash
-cd osm/build && make -j$(nproc)
-```
-
-### Clean rebuild
-
-```bash
-rm -rf osm/build && mkdir osm/build && cd osm/build && cmake .. && make -j$(nproc)
-```
-
-## Running
-
-### Interactive mode
+### Built-in self-test
 
 ```bash
 cd osm/build
-./secure_communicator                           # default port 19200
-./secure_communicator --port 19201              # custom port
-./secure_communicator --port 19200 --name Alice # named instance
+rm -f osm_data.img
+SDL_VIDEODRIVER=dummy ./secure_communicator --test
 ```
 
-`--name` sets the device identity displayed in the header bar.
+Runs 69 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
+exits 0. Python suites:
 
-One SDL window opens at 640×480 (320×240 at 2× zoom). Use mouse and keyboard.
-Click textareas to focus before typing.
-
-### Self-test mode
-
-```bash
-cd osm/build
-./secure_communicator --test
-```
-
-Runs 69 automated tests covering screens, navigation, input, CRUD, deletion,
-encryption, and transport. Screenshots saved to `osm/screenshots/`. Exits 0 on
-success. Additionally, 51 E2E integration tests run via Python.
+- `tests/e2e_test.py` — 54 protocol/adversarial integration tests
+- `tests/ui_touch_test.py` — 15 touch-driven UI suites (screenshots in
+  `tests/screenshots/`)
+- `companion-app/tests/protocol.test.mjs` — web protocol unit tests (`node --test`)
+- `companion-app/tests/ui_test.py` — browser UI E2E against simulators
+- `tests/ble_integration_test.py` — BLE GATT client tests
 
 ### Smoke test
 
 ```bash
 cd osm/build
-python3 ../tests/smoke_test.py
+SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 ```
 
 ## Project Structure
 
 ```
 osm/
-├── CMakeLists.txt
-├── lv_conf.h               # LVGL compile-time settings
-├── lvgl/                   # LVGL 9.4.0 (git submodule)
-├── littlefs/               # LittleFS filesystem (vendored)
-│   └── bd/                 # Block device backends (filebd, rambd)
+├── CMakeLists.txt           # desktop build; injects version + git build ID
+├── lv_conf.h                # 320x480 SDL2 LVGL config
+├── lvgl/                    # LVGL 9.4 submodule
+├── littlefs/                # LittleFS + filebd/rambd backends
 ├── src/
-│   ├── main.c              # Entry point, SDL window + input setup
-│   ├── app.h               # Types, constants, app state
-│   ├── app.c               # App lifecycle, navigation, test driver
-│   ├── crypto.h/c          # TweetNaCl encryption wrapper
-│   ├── tweetnacl.h/c       # TweetNaCl library (vendored)
-│   ├── hal/                # Platform Abstraction Layer
-│   │   ├── hal_storage.h   # LittleFS init/mount/get API
-│   │   ├── hal_storage_filebd.c  # Desktop: file-backed block device
-│   │   ├── hal_storage_util.h    # Read/write file helpers
-│   │   ├── hal_rng.h       # Random bytes API
-│   │   ├── hal_rng_posix.c # Desktop: /dev/urandom
-│   │   ├── hal_log.h       # Logging API
-│   │   └── hal_log_posix.c # Desktop: fprintf(stderr)
-│   ├── transport/
-│   │   ├── transport.h     # Abstract transport interface
-│   │   ├── transport_common.c  # Fragmentation, reassembly, ACK
-│   │   ├── transport_tcp.c # TCP server (desktop simulator)
-│   │   └── transport_ble.c # BLE GATT server (BlueZ)
-│   ├── data/
-│   │   ├── contacts.h/c    # Contact CRUD + LittleFS persistence
-│   │   ├── messages.h/c    # Message CRUD + LittleFS persistence
-│   │   └── identity.h/c    # Keypair persistence
-│   └── screens/
-│       ├── ui_common.h/c       # Shared status bar + tab bar
-│       ├── scr_setup.h/c
-│       ├── scr_contacts.h/c
-│       ├── scr_key_exchange.h/c
-│       ├── scr_assign_key.h/c
-│       ├── scr_inbox.h/c
-│       └── scr_conversation.h/c
-└── tests/
-    └── smoke_test.py
+│   ├── main.c               # SDL window/input; lv_group_delete before lv_deinit
+│   ├── app.h / app.c        # state, init, transport glue, CMD protocol, test driver
+│   ├── version.h / version.c
+│   ├── crypto.h / crypto.c  # TweetNaCl + base64 + base64url
+│   ├── tweetnacl.h/c
+│   ├── hal/
+│   │   ├── hal_storage.h / hal_storage_util.h / hal_storage_filebd.c
+│   │   ├── hal_rng_posix.c, hal_log_posix.c
+│   │   ├── hal_time.h, hal_time_posix.c, hal_time_util.c
+│   │   ├── hal_id.h, hal_id_posix.c
+│   │   └── hal_diag.h, hal_diag_posix.c
+│   ├── transport/ (transport.h, transport_common.c, transport_tcp.c,
+│   │               transport_ble_bluez.c, transport_ble_nimble.c)
+│   ├── data/ (contacts, messages, identity, device)
+│   └── screens/ (ui_common, scr_setup, scr_contacts, scr_key_exchange,
+│                 scr_assign_key, scr_inbox, scr_conversation, scr_time,
+│                 scr_hosts, scr_diag)
+└── tests/smoke_test.py
 ```
+
+## Test / Automation Command Protocol (Desktop)
+
+Simulator reads newline-delimited commands on stdin; responses prefixed `CMD:`.
+
+Data/device commands: `CMD:STATE` (includes `CMD:ACTIVE_HOST`, `CMD:HOST`,
+`CMD:UNREAD`, `CMD:MSGTS` lines), `CMD:KEYGEN`, `CMD:IDENTITY`, `CMD:PRIVKEY`,
+`CMD:SET_IDENTITY:<pub>:<priv>`, `CMD:ADD:<name>`, `CMD:ADD_CONTACT:<name>:<status>:<pubkey>`,
+`CMD:ASSIGN:<name>`, `CMD:CREATE:<name>`, `CMD:COMPLETE:<name>`, `CMD:SEND:<name>:<text>`,
+`CMD:RECV_COUNT:<name>`, `CMD:DELETE:<name>`, `CMD:DELETE_MSG:<text>`, `CMD:RENAME:<old>:<new>`,
+`CMD:DEVICE`, `CMD:SET_NAME:<name>`, `CMD:SET_ACTIVE_HOST:<host_id>`,
+`CMD:UNPAIR_HOST:<host_id>`, `CMD:DIAG`, `CMD:AUTO_PAIR:0|1`,
+`CMD:PAIR_APPROVE`, `CMD:PAIR_DENY`, `CMD:TIME`, plus `CMD:UI_*` flows
+(`UI_ADD_CONTACT`, `UI_COMPOSE`, `UI_REPLY`, `UI_OPEN_CHAT`,
+`UI_ASSIGN_PENDING`, `UI_NEW_FROM_PENDING`, `UI_COMPLETE_KEX`).
+
+Touch/introspection commands:
+
+| Command | Description |
+|---|---|
+| `CMD:TAP:x:y` | Inject pointer press/release via synthetic LVGL indev |
+| `CMD:TOUCH_DOWN:x:y` / `CMD:TOUCH_MOVE:x:y` / `CMD:TOUCH_UP` | Split touch phases (callout, slide-to-correct) |
+| `CMD:SWIPE:x1:y1:x2:y2[:steps]` | Drag gesture |
+| `CMD:FIND:<text>` / `FIND_SUB` / `FIND_NAME` | Rect lookup |
+| `CMD:KEYPOS:<key>` | Keyboard key rect |
+| `CMD:TEXT:<name>` | Text of named label/textarea/button |
+| `CMD:TIME` | `CMD:TIME:<epoch>:<YYYY-MM-DDTHH:MM:SS>:<tz_minutes>` |
+| `CMD:UI_STATE` | `screen=...,keyboard=0/1,ta=<name>,text=...,modals=<n>` |
+| `CMD:SCREENSHOT:<name>` | Save `screenshots/<name>.bmp` (320x480) |
 
 ## Technical Decisions
 
-- **LittleFS for persistence**: Unified storage layer that works on desktop
-  (file-backed) and MCU (SPI flash). Replaces loose JSON files.
-- **HAL abstraction**: `hal_storage`, `hal_rng`, `hal_log` keep platform-specific
-  code isolated. Desktop-only code guarded by `#ifndef OSM_MCU_BUILD`.
-- **Manual input group management**: `lv_group_set_default()` is avoided.
-  Textareas are explicitly added to `dev_group` via `lv_group_add_obj()`.
-- **Display–indev binding**: `lv_indev_create()` binds to whichever display is
-  default at creation time.
-- **C11, minimal deps**: SDL2 (desktop only) + LVGL + TweetNaCl + LittleFS.
-  Keeps the path to ESP32 deployment short.
-- **Dark theme**: bg `#1A1A2E`, header `#16213E`, primary `#00B0FF`,
-  green `#00E676`, red `#FF1744`.
-
-## Configuration
-
-Key `lv_conf.h` values:
-
-| Setting | Value | Purpose |
-|---|---|---|
-| `LV_COLOR_DEPTH` | 16 | Match embedded LCD panels |
-| `LV_MEM_SIZE` | 128 KB | LVGL memory pool |
-| `LV_FONT_MONTSERRAT_*` | 10, 12, 14, 16 | Available font sizes |
-| `LV_FONT_DEFAULT` | Montserrat 12 | Default UI font |
-| `LV_USE_SDL` | 1 | SDL2 display/input drivers |
-| `LV_SDL_DIRECT_EXIT` | 1 | `exit(0)` on SDL window close |
+- **Portrait touch UI**: phone-like 320x480 layout, 40-56 px touch targets,
+  16-20 px primary text.
+- **On-screen keyboard shared across screens**: custom `lv_buttonmatrix` on
+  `lv_layer_top()`, release-commit + magnified callout + slide correction;
+  Conversation shifts reply bar above it.
+- **Multi-host pairing in app layer**: transport stays generic fragmentation;
+  `client_sessions` per connection implements pairing/auth and active-host
+  routing with per-host outbox target IDs. Host tokens gate all non-pairing
+  envelopes; device approval modal is on top layer.
+- **Static web Companion**: no bundler; GitHub Pages stages only static app
+  files; local Python bridge reuses identical fragment/ACK protocol for
+  simulator development and browser test automation.
+- **Paged conversation history**: max 20 bubbles at once + Load earlier.
+- **LittleFS + HAL**: storage/time/RNG/log/ID/diagnostics abstracted; clock
+  persists in NVS on firmware; desktop uses offset from host clock.
+- **C11 minimal deps**: SDL2 desktop only + LVGL + TweetNaCl + LittleFS.
+- **Dark theme**: bg `#1A1A2E`, panel `#16213E`, card `#0F3460`, primary
+  `#00B0FF`, green `#00C853`, red `#FF1744`, amber `#FF9100`.
+- **No touch calibration mode**: ST7123 factory-calibrated capacitive TDDI.

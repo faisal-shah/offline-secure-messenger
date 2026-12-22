@@ -1,0 +1,308 @@
+/* OSM wire protocol helpers: envelopes, base64url metadata, fragmentation. */
+
+export const SERVICE_UUID = "0000fe00-0000-1000-8000-00805f9b34fb";
+export const TX_CHAR_UUID = "0000fe02-0000-1000-8000-00805f9b34fb";
+export const RX_CHAR_UUID = "0000fe03-0000-1000-8000-00805f9b34fb";
+export const INFO_CHAR_UUID = "0000fe05-0000-1000-8000-00805f9b34fb";
+export const STATUS_CHAR_UUID = "0000fe04-0000-1000-8000-00805f9b34fb";
+
+export const FRAG_FLAG_START = 0x01;
+export const FRAG_FLAG_END = 0x02;
+export const FRAG_FLAG_ACK = 0x04;
+export const MTU = 200;
+export const MAX_MSG_SIZE = 4096;
+export const ACK_ID_LEN = 8;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export function utf8Encode(text) {
+  return encoder.encode(text);
+}
+
+export function utf8Decode(bytes) {
+  return decoder.decode(bytes);
+}
+
+export function b64urlEncode(text) {
+  const bytes = typeof text === "string" ? utf8Encode(text) : text;
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export function b64urlDecode(value) {
+  const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return utf8Decode(bytes);
+}
+
+export function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function concatBytes(parts) {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+/* First 8 bytes of SHA-512, used as the transport ACK message ID. */
+export async function sha512Short(bytes) {
+  const digest = await crypto.subtle.digest("SHA-512", bytes);
+  return new Uint8Array(digest, 0, ACK_ID_LEN);
+}
+
+/* ---- Envelopes ---- */
+
+export function buildPairEnvelope(hostId, hostName) {
+  return `OSM:PAIR:${hostId}:${b64urlEncode(hostName)}`;
+}
+
+export function buildHelloEnvelope(hostId, token, hostName) {
+  return `OSM:HELLO:${hostId}:${token}:${b64urlEncode(hostName)}`;
+}
+
+export function buildUnpairEnvelope(hostId, token) {
+  return `OSM:UNPAIR:${hostId}:${token}`;
+}
+
+export function buildTimeSyncEnvelope(nowMs = Date.now()) {
+  const epoch = Math.floor(nowMs / 1000);
+  const tzMinutes = -new Date(nowMs).getTimezoneOffset();
+  return `OSM:TIME:${epoch}:${tzMinutes}`;
+}
+
+export const DIAG_REQUEST = "OSM:DIAG_REQ";
+
+/*
+ * Parse a payload received from the OSM device.
+ * Returns a typed object; unknown envelopes are { type: "unknown" }.
+ */
+export function parseEnvelope(payload) {
+  if (typeof payload !== "string") payload = utf8Decode(payload);
+
+  if (payload.startsWith("OSM:PAIR_OK:")) {
+    const parts = payload.slice("OSM:PAIR_OK:".length).split(":");
+    if (parts.length < 4) return { type: "invalid", raw: payload };
+    return {
+      type: "pair_ok",
+      deviceId: parts[0],
+      deviceName: b64urlDecode(parts[1]),
+      token: parts[2],
+      hostId: parts[3],
+      version: parts[4] || "",
+      buildId: parts[5] || "",
+    };
+  }
+  if (payload.startsWith("OSM:HELLO_OK:")) {
+    const parts = payload.slice("OSM:HELLO_OK:".length).split(":");
+    if (parts.length < 2) return { type: "invalid", raw: payload };
+    return {
+      type: "hello_ok",
+      deviceId: parts[0],
+      deviceName: b64urlDecode(parts[1]),
+      version: parts[2] || "",
+      buildId: parts[3] || "",
+    };
+  }
+  if (payload.startsWith("OSM:UNPAIRED:")) {
+    const parts = payload.slice("OSM:UNPAIRED:".length).split(":");
+    return { type: "unpaired", hostId: parts[0] || "", reason: parts[1] || "unknown" };
+  }
+  if (payload.startsWith("OSM:PAIR_DENIED:")) {
+    return { type: "pair_denied", reason: payload.slice("OSM:PAIR_DENIED:".length) };
+  }
+  if (payload === "OSM:PAIR_FULL" || payload.startsWith("OSM:PAIR_FULL")) {
+    return { type: "pair_full" };
+  }
+  if (payload.startsWith("OSM:DEV_NAME:")) {
+    try {
+      return { type: "device_name", name: b64urlDecode(payload.slice("OSM:DEV_NAME:".length)) };
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
+  }
+  if (payload.startsWith("OSM:DIAG:")) {
+    try {
+      return { type: "diag", data: JSON.parse(payload.slice("OSM:DIAG:".length)) };
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
+  }
+  if (payload.startsWith("OSM:MSG:")) {
+    return parseDataEnvelope(payload, "OSM:MSG:", "msg");
+  }
+  if (payload.startsWith("OSM:KEY:")) {
+    return parseDataEnvelope(payload, "OSM:KEY:", "key");
+  }
+  return { type: "unknown", raw: payload };
+}
+
+function parseDataEnvelope(payload, prefix, kind) {
+  const rest = payload.slice(prefix.length);
+  const sep = rest.indexOf(":");
+  let recipient = "";
+  let body = rest;
+  if (sep >= 0) {
+    const encodedRecipient = rest.slice(0, sep);
+    body = rest.slice(sep + 1);
+    try {
+      recipient = b64urlDecode(encodedRecipient);
+    } catch {
+      recipient = "";
+    }
+  }
+  return {
+    type: "data",
+    kind,
+    recipient,
+    body,
+    /* Canonical copy text shared between peers (recipient metadata stripped). */
+    copyText: `${prefix}${body}`,
+    raw: payload,
+  };
+}
+
+/*
+ * Normalize text pasted by the user before sending it to the OSM.
+ * Accepts OSM:MSG:/OSM:KEY: envelopes as-is; wraps bare ciphertext.
+ */
+export function normalizeOutboundPaste(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return { ok: false, error: "Paste a ciphertext or key envelope first." };
+  if (trimmed.startsWith("OSM:MSG:") || trimmed.startsWith("OSM:KEY:")) {
+    if (trimmed.length > MAX_MSG_SIZE) return { ok: false, error: "Envelope is too long." };
+    return { ok: true, envelope: trimmed };
+  }
+  if (/^OSM:[A-Z_]+:/.test(trimmed)) {
+    return { ok: false, error: "Only OSM:MSG: or OSM:KEY: envelopes can be sent to the device." };
+  }
+  if (/\s/.test(trimmed)) {
+    return { ok: false, error: "Ciphertext must not contain whitespace." };
+  }
+  const envelope = `OSM:MSG:${trimmed}`;
+  if (envelope.length > MAX_MSG_SIZE) return { ok: false, error: "Envelope is too long." };
+  return { ok: true, envelope };
+}
+
+/* ---- Fragmentation / reassembly ---- */
+
+export function fragmentMessage(data) {
+  if (data.length > MAX_MSG_SIZE) throw new Error("Message exceeds maximum size");
+  const maxPayload = MTU - 3; /* flags(1) + seq(2) */
+  const fragments = [];
+  let offset = 0;
+  let seq = 0;
+  while (offset < data.length) {
+    const isStart = offset === 0;
+    const overhead = isStart ? 2 : 0;
+    const chunk = Math.min(data.length - offset, maxPayload - overhead);
+    const isEnd = offset + chunk >= data.length;
+    const frag = new Uint8Array(3 + overhead + chunk);
+    frag[0] = (isStart ? FRAG_FLAG_START : 0) | (isEnd ? FRAG_FLAG_END : 0);
+    frag[1] = seq & 0xff;
+    frag[2] = (seq >> 8) & 0xff;
+    let p = 3;
+    if (isStart) {
+      frag[p++] = data.length & 0xff;
+      frag[p++] = (data.length >> 8) & 0xff;
+    }
+    frag.set(data.subarray(offset, offset + chunk), p);
+    fragments.push(frag);
+    offset += chunk;
+    seq++;
+  }
+  return fragments;
+}
+
+export function buildAckFragment(msgId) {
+  const frag = new Uint8Array(3 + ACK_ID_LEN);
+  frag[0] = FRAG_FLAG_ACK;
+  return frag.map((v, i) => (i === 0 ? v : i >= 3 ? msgId[i - 3] : 0));
+}
+
+export class Reassembler {
+  constructor() {
+    this.buf = new Uint8Array(0);
+    this.expectedSeq = 0;
+    this.active = false;
+  }
+
+  /* Feed one fragment; returns {kind:"ack",id} | {kind:"message",data}|null */
+  push(fragment) {
+    if (fragment.length < 3) return null;
+    const flags = fragment[0];
+    const seq = fragment[1] | (fragment[2] << 8);
+    let payload = fragment.subarray(3);
+
+    if (flags & FRAG_FLAG_ACK) {
+      if (payload.length < ACK_ID_LEN) return null;
+      return { kind: "ack", id: payload.slice(0, ACK_ID_LEN) };
+    }
+
+    if (flags & FRAG_FLAG_START) {
+      this.buf = new Uint8Array(0);
+      this.expectedSeq = 0;
+      this.active = true;
+      if (payload.length >= 2) {
+        const total = payload[0] | (payload[1] << 8);
+        if (total > MAX_MSG_SIZE) {
+          this.active = false;
+          return null;
+        }
+        payload = payload.subarray(2);
+      }
+    }
+
+    if (!this.active || seq !== this.expectedSeq) {
+      this.active = false;
+      return null;
+    }
+
+    if (this.buf.length + payload.length > MAX_MSG_SIZE) {
+      this.active = false;
+      return null;
+    }
+
+    const merged = new Uint8Array(this.buf.length + payload.length);
+    merged.set(this.buf, 0);
+    merged.set(payload, this.buf.length);
+    this.buf = merged;
+    this.expectedSeq++;
+
+    if (flags & FRAG_FLAG_END) {
+      const data = this.buf;
+      this.buf = new Uint8Array(0);
+      this.active = false;
+      return { kind: "message", data };
+    }
+    return null;
+  }
+}
+
+/* ---- Small formatting helpers shared by UI/tests ---- */
+
+export function formatBytes(n) {
+  if (n == null || Number.isNaN(n)) return "—";
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+export function formatUptime(seconds) {
+  if (seconds == null) return "—";
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+  return `${d}d ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
