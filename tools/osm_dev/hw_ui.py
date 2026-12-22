@@ -334,12 +334,38 @@ class FirmwareUi:
             time.sleep(interval)
         raise AssertionError(f"timeout waiting for {desc} (last={last!r})")
 
+    def identity(self) -> str:
+        resp = self.cmd("CMD:IDENTITY")
+        if not resp.startswith("CMD:IDENTITY:"):
+            raise RuntimeError(resp)
+        return resp[len("CMD:IDENTITY:"):]
+
+    def add_contact(self, name: str, status: int = 2,
+                    pubkey_b64: str = "") -> str:
+        return self.expect_ok(f"CMD:ADD_CONTACT:{name}:{status}:{pubkey_b64}")
+
+    def send_message(self, name: str, text: str, timeout: float = 30.0) -> str:
+        return self.expect_ok(f"CMD:SEND:{name}:{text}", timeout)
+
+    def recv_count(self, name: str) -> int:
+        resp = self.cmd("CMD:RECV_COUNT:" + name)
+        if not resp.startswith("CMD:OK:recv_count:"):
+            raise RuntimeError(resp)
+        return int(resp.rsplit(":", 1)[1])
+
+    def delete_contact(self, name: str) -> str:
+        return self.expect_ok("CMD:DELETE:" + name)
+
+    def lock_device(self) -> str:
+        return self.expect_ok("CMD:LOCK")
+
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Talk to the OSM firmware debug touch console")
     p.add_argument("--port", default=None, help="serial port (default /dev/ttyACM*)")
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("ping", "state", "lock-state", "busy", "reset-busy"):
+    for name in ("ping", "state", "lock-state", "busy", "reset-busy",
+                 "identity"):
         sub.add_parser(name)
     p_text = sub.add_parser("text")
     p_text.add_argument("name")
@@ -379,6 +405,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_lp.add_argument("--ms", type=int, default=650)
     p_raw = sub.add_parser("cmd")
     p_raw.add_argument("line")
+    p_add = sub.add_parser("add-contact")
+    p_add.add_argument("name")
+    p_add.add_argument("pubkey", nargs="?", default="")
+    p_add.add_argument("--status", type=int, default=2)
+    p_send = sub.add_parser("send")
+    p_send.add_argument("name")
+    p_send.add_argument("text")
+    p_recv = sub.add_parser("recv-count")
+    p_recv.add_argument("name")
+    p_del = sub.add_parser("delete-contact")
+    p_del.add_argument("name")
+    sub.add_parser("lock")
     return p
 
 
@@ -429,6 +467,18 @@ def main(argv: list[str] | None = None) -> int:
             print(ui.longpress(args.x, args.y, args.ms))
         elif args.command == "cmd":
             print(ui.cmd(args.line, 60.0))
+        elif args.command == "identity":
+            print(ui.identity())
+        elif args.command == "add-contact":
+            print(ui.add_contact(args.name, args.status, args.pubkey))
+        elif args.command == "send":
+            print(ui.send_message(args.name, args.text))
+        elif args.command == "recv-count":
+            print(ui.recv_count(args.name))
+        elif args.command == "delete-contact":
+            print(ui.delete_contact(args.name))
+        elif args.command == "lock":
+            print(ui.lock_device())
     return 0
 
 

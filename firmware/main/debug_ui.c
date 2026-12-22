@@ -16,6 +16,8 @@
 #if CONFIG_OSM_DEBUG_UI
 
 #include "app.h"
+#include "data/contacts.h"
+#include "data/messages.h"
 #include "screens/ui_common.h"
 #include "security/lock.h"
 #include "hal/hal_time.h"
@@ -323,7 +325,8 @@ static void handle_command(char *cmd)
     } else if (strcmp(cmd, "HELP") == 0) {
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
-              "LOCK_STATE,BUSY,RESET_BUSY,PING");
+              "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
+              "RECV_COUNT,DELETE,LOCK,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -475,12 +478,13 @@ static void handle_command(char *cmd)
               modals, g_app.locked ? 1 : 0, busy ? 1 : 0, busy_pct);
     } else if (strcmp(cmd, "LOCK_STATE") == 0) {
         reply("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,failed=%u,"
-              "contacts=%u,messages=%u,identity=%d",
+              "contacts=%u,messages=%u,identity=%d,hosts=%u,connected_hosts=%d",
               g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
               lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
               (unsigned)lock_failed_attempts(), (unsigned)g_app.contact_count,
               (unsigned)g_app.message_count,
-              g_app.identity.valid ? 1 : 0);
+              g_app.identity.valid ? 1 : 0, (unsigned)g_app.host_count,
+              app_connected_host_count());
     } else if (strcmp(cmd, "BUSY") == 0) {
         uint32_t elapsed = s_busy_visible
                                ? (hal_get_ms() - s_busy_show_ms)
@@ -497,6 +501,108 @@ static void handle_command(char *cmd)
         s_busy_last_ms = 0;
         s_busy_label[0] = '\0';
         reply("CMD:OK:reset_busy");
+    } else if (strcmp(cmd, "IDENTITY") == 0) {
+        if (!g_app.identity.valid) {
+            reply("CMD:ERR:no_identity");
+        } else {
+            char b64[CRYPTO_PUBKEY_B64_SIZE];
+            crypto_pubkey_to_b64(g_app.identity.pubkey, b64, sizeof(b64));
+            reply("CMD:IDENTITY:%s", b64);
+        }
+    } else if (strncmp(cmd, "ADD_CONTACT:", 12) == 0) {
+        const char *rest = cmd + 12;
+        const char *c1 = strchr(rest, ':');
+        const char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (!c1 || !c2) {
+            reply("CMD:ERR:add_contact_syntax");
+        } else {
+            char name[MAX_NAME_LEN];
+            size_t nlen = (size_t)(c1 - rest);
+            if (nlen >= sizeof(name)) nlen = sizeof(name) - 1;
+            memcpy(name, rest, nlen);
+            name[nlen] = '\0';
+            int status = atoi(c1 + 1);
+            const char *pk = c2 + 1;
+            uint8_t pk_check[CRYPTO_PUBKEY_BYTES];
+            if (!contact_valid_name(name)) {
+                reply("CMD:ERR:invalid_contact_name");
+            } else if (status < CONTACT_PENDING_SENT ||
+                       status > CONTACT_ESTABLISHED) {
+                reply("CMD:ERR:invalid_contact_status");
+            } else if (pk[0] && !crypto_b64_to_pubkey(pk, pk_check)) {
+                reply("CMD:ERR:invalid_contact_pubkey");
+            } else if (!contacts_add(name)) {
+                reply("CMD:ERR:contacts_full");
+            } else {
+                contact_t *ct = contacts_find_by_name(name);
+                ct->status = (contact_status_t)status;
+                snprintf(ct->public_key, sizeof(ct->public_key), "%s", pk);
+                contacts_save();
+                reply("CMD:OK:add_contact:%s", name);
+            }
+        }
+    } else if (strncmp(cmd, "SEND:", 5) == 0) {
+        const char *rest = cmd + 5;
+        const char *colon = strchr(rest, ':');
+        if (!colon) {
+            reply("CMD:ERR:send_syntax");
+        } else {
+            char name[64];
+            size_t nlen = (size_t)(colon - rest);
+            if (nlen >= sizeof(name)) nlen = sizeof(name) - 1;
+            memcpy(name, rest, nlen);
+            name[nlen] = '\0';
+            const char *plaintext = colon + 1;
+            contact_t *c = contacts_find_by_name(name);
+            if (!c) {
+                reply("CMD:ERR:contact_not_found:%s", name);
+            } else if (c->status != CONTACT_ESTABLISHED) {
+                reply("CMD:ERR:not_established:%s", name);
+            } else {
+                message_t *m = messages_add(c->id, MSG_SENT, plaintext);
+                if (!m) {
+                    reply("CMD:ERR:send_msg_add_failed");
+                } else {
+                    app_send_encrypted_msg(c->name, m->ciphertext);
+                    messages_save();
+                    reply("CMD:OK:send:%s:%u", name, (unsigned)m->id);
+                }
+            }
+        }
+    } else if (strncmp(cmd, "RECV_COUNT:", 11) == 0) {
+        const char *name = cmd + 11;
+        contact_t *c = contacts_find_by_name(name);
+        if (!c) {
+            reply("CMD:ERR:contact_not_found:%s", name);
+        } else {
+            uint32_t recv_count = 0;
+            for (uint32_t i = 0; i < g_app.message_count; i++) {
+                if (g_app.messages[i].contact_id == c->id &&
+                    g_app.messages[i].direction == MSG_RECEIVED)
+                    recv_count++;
+            }
+            reply("CMD:OK:recv_count:%s:%u", name, (unsigned)recv_count);
+        }
+    } else if (strncmp(cmd, "DELETE:", 7) == 0) {
+        const char *name = cmd + 7;
+        contact_t *c = contacts_find_by_name(name);
+        if (!c) {
+            reply("CMD:ERR:contact_not_found:%s", name);
+        } else {
+            uint32_t cid = c->id;
+            messages_delete_for_contact(cid);
+            contacts_delete(cid);
+            contacts_save();
+            messages_save();
+            reply("CMD:OK:delete:%s", name);
+        }
+    } else if (strcmp(cmd, "LOCK") == 0) {
+        if (!lock_has_pin()) {
+            reply("CMD:ERR:no_pin");
+        } else {
+            app_lock_device();
+            reply("CMD:OK:lock");
+        }
     } else {
         reply("CMD:ERR:unknown_command");
     }
