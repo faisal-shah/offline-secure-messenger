@@ -269,7 +269,13 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:KEYPOS:key` | keyboard key rectangle by legend (`a`, `1`, `Shift`, `Space`, `BKSP`, `ENTER`, ...) |
 | `CMD:TEXT:name` | textarea/label/button text (`CMD:TEXT:...`) |
 | `CMD:UI_STATE` | `CMD:UI:screen=...,keyboard=...,ta=...,text=...,modals=...,locked=...,busy=...,busy_pct=...` |
-| `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity flags |
+| `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity/hosts/connected_hosts flags |
+| `CMD:IDENTITY` | device identity public key (`CMD:IDENTITY:<base64>`) |
+| `CMD:ADD_CONTACT:<name>:<status>:<pubkey>` | test setup: add contact (status `0` pending sent, `1` pending received, `2` established) |
+| `CMD:SEND:<name>:<text>` | encrypt and queue a message to an established contact |
+| `CMD:RECV_COUNT:<name>` | count received messages for a contact (`CMD:OK:recv_count:<name>:<n>`) |
+| `CMD:DELETE:<name>` | delete a contact and its messages |
+| `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
 `ui_busy_show()` / `ui_busy_show_progress()` / `ui_busy_progress()` feed the
@@ -313,6 +319,39 @@ The console reports textarea contents (including PIN entry) and widget state
 over USB and is intended only for development boards; dev builds also leave
 JTAG and the NVS device root available. Production config disables it and
 compiles `debug_ui.c` out entirely.
+
+### Hardware web-app E2E (BLE proxy + browser)
+
+`tools/osm_dev/ble_tcp_proxy.py` exposes the board's real BLE GATT peripheral
+as a virtual local simulator endpoint (`127.0.0.1:19200-19209`). Fragment
+frames written over TCP are forwarded to the BLE RX characteristic and TX
+notifications are returned as framed fragments. Because it looks like a local
+simulator to `companion-app/run_local.py`, the actual static Companion web app
+runs unchanged in Chromium against real hardware (the sidebar labels it
+`OSM simulator :<port>`).
+
+`tests/firmware_webapp_test.py` drives the full browser → bridge → BLE →
+firmware path while approving pairing on the real touchscreen through the
+debug console:
+
+```bash
+OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright \
+    --with pynacl --with bleak --no-project \
+    pytest tests/firmware_webapp_test.py -v
+```
+
+It verifies pairing approval, hardware diagnostics in the Device tab
+(firmware/build/PSRAM/flash/LittleFS), device→web queue metadata + clipboard
+copy, web→device encrypted message delivery/decrypt/ACK, unpair from the web
+app removing the hardware host, and locked-device pairing denial with unlock
+guidance. It leaves the board locked and cleans up its test contact. The board
+must already be provisioned with PIN + identity (`OSM_HW_PIN` defaults to
+`123456`); `OSM_BLE_NAME` defaults to `OSM-F3BC`. The test does not modify
+NVS/LittleFS flash layout.
+
+For simulated firmware nodes + the simulated web app, `./dev test webui`
+already runs the equivalent Playwright flow against two live simulators
+through `companion-app/run_local.py` and `tests/osm_touch_helpers.py`.
 
 ### JTAG debugging with GDB
 

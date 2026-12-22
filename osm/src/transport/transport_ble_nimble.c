@@ -27,6 +27,7 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "host/ble_gap.h"
 #include "host/util/util.h"
 #include "host/ble_store.h"
 #include "services/gap/ble_svc_gap.h"
@@ -150,9 +151,23 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT: {
         if (event->connect.status != 0) {
-            hal_log(TAG, "BLE connect failed");
-            advertise();
-            break;
+            /* For a peripheral connection NimBLE reports this event after
+             * reading the peer's remote features; some centrals (e.g. older
+             * CSR/BlueZ stacks) fail that optional exchange with status 0x1a
+             * even though the ACL link is established and usable. Accept the
+             * link whenever the host connection object exists. */
+            struct ble_gap_conn_desc desc;
+            int rc = ble_gap_conn_find(event->connect.conn_handle, &desc);
+            char emsg[80];
+            snprintf(emsg, sizeof(emsg),
+                     "BLE connect status=0x%x link=%s",
+                     (unsigned)event->connect.status,
+                     rc == 0 ? "active" : "absent");
+            hal_log(TAG, emsg);
+            if (rc != 0) {
+                advertise();
+                break;
+            }
         }
         int slot = alloc_slot(event->connect.conn_handle);
         if (slot < 0) {

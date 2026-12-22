@@ -107,6 +107,11 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   exist. INFO returns current name after rename.
 - NimBLE host callbacks enqueue events/fragments; `transport_poll()` drains
   them on LVGL task so all app/UI/storage access stays single-threaded.
+- Connection acceptance tolerates NimBLE reporting a nonzero `connect.status`
+  (observed `0x1a`, unsupported remote feature during the optional peer
+  feature read) when `ble_gap_conn_find()` confirms the ACL link is active;
+  some centrals (e.g. older CSR/BlueZ stacks) otherwise fail to establish any
+  GATT session even though the link is up.
 - A client counts as connected after subscribing to TX **and** negotiating ATT
   MTU >= 203 (central OS stack handles MTU negotiation; BLE central role is
   disabled in firmware so no gattc MTU call). Fragments exceeding MTU-3 are
@@ -282,6 +287,9 @@ disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
 `CMD:UI_STATE`/`CMD:BUSY` queries on the USB-Serial/JTAG console. Use
 `tools/osm_dev/hw_ui.py` or `tests/firmware_ui_test.py`; protocol and safety
 notes are in [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
+For real-hardware browser E2E, `tools/osm_dev/ble_tcp_proxy.py` maps the BLE
+GATT peripheral to a virtual simulator port for `companion-app/run_local.py`
+(see `tests/firmware_webapp_test.py`).
 
 ### ESP32-S3 QEMU firmware tests
 

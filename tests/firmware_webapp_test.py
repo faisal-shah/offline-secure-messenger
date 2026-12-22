@@ -1,0 +1,341 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pytest",
+#     "playwright",
+#     "pynacl",
+#     "bleak",
+# ]
+# ///
+"""Hardware Companion web-app E2E test (BLE -> local bridge -> browser).
+
+Drives the real static companion web app in headless Chromium against the
+ESP32-S3 board's BLE GATT peripheral through:
+  * tools/osm_dev/ble_tcp_proxy.py (BLE GATT <-> virtual simulator TCP port),
+  * companion-app/run_local.py (localhost bridge serving the static app),
+  * tools/osm_dev/hw_ui.py (debug touch console on USB-Serial/JTAG for pairing
+    approval and hardware UI checks).
+
+Requires a board already provisioned with a PIN + identity (for example after
+tests/firmware_ui_test.py) and the dev firmware with CONFIG_OSM_DEBUG_UI=y.
+Gated so normal test runs skip it:
+
+    OSM_HARDWARE_WEBAPP_TEST=1 \
+    uv run --with pytest --with playwright --with pynacl --with bleak \
+        --no-project pytest tests/firmware_webapp_test.py -v
+
+Environment overrides:
+    OSM_PORT        serial port (default /dev/ttyACM*)
+    OSM_HW_PIN      unlock PIN (default 123456)
+    OSM_BLE_NAME    BLE peripheral name (default OSM-F3BC)
+    OSM_SCREENSHOT_DIR  save key browser screenshots if set
+"""
+from __future__ import annotations
+
+import base64
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+import nacl.bindings
+import pytest
+from playwright.sync_api import sync_playwright
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+
+from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("OSM_HARDWARE_WEBAPP_TEST") != "1",
+    reason="set OSM_HARDWARE_WEBAPP_TEST=1 to run against a connected board",
+)
+
+PROXY = REPO / "tools" / "osm_dev" / "ble_tcp_proxy.py"
+BRIDGE = REPO / "companion-app" / "run_local.py"
+SHOT_DIR = os.environ.get("OSM_SCREENSHOT_DIR")
+
+
+def _pick_virtual_port() -> int:
+    for port in range(19209, 19199, -1):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    raise RuntimeError("No free simulator port in 19200-19209")
+
+
+def _free_port() -> int:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+def _port_open(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _wait_port(port: int, timeout: float = 20.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _port_open(port):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _wait_bridge(web_port: int, want_ports: set[int],
+                 timeout: float = 10.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{web_port}/api/devices",
+                    timeout=1) as resp:
+                data = __import__("json").loads(resp.read().decode())
+            ports = {d["port"] for d in data.get("devices", [])}
+            if want_ports.issubset(ports):
+                return
+        except Exception:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"web bridge did not list virtual simulator ports {want_ports}")
+
+
+def _stop(proc: subprocess.Popen | None) -> None:
+    if not proc:
+        return
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            if stream:
+                stream.close()
+        except Exception:
+            pass
+
+
+def _tail(path: Path, lines: int = 30) -> str:
+    try:
+        return "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def _screenshot(page, name: str) -> None:
+    if SHOT_DIR:
+        Path(SHOT_DIR).mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(Path(SHOT_DIR) / name), full_page=True)
+
+
+def _encrypt_from_peer(plaintext: str, peer_sk: bytes, osm_pub: bytes) -> str:
+    nonce = nacl.bindings.randombytes(24)
+    ct = nacl.bindings.crypto_box(plaintext.encode(), nonce, osm_pub, peer_sk)
+    return base64.b64encode(nonce + ct).decode()
+
+
+def test_hardware_companion_webapp_e2e():
+    pin = os.environ.get("OSM_HW_PIN", "123456")
+    ble_name = os.environ.get("OSM_BLE_NAME", "OSM-F3BC")
+    work = Path(tempfile.mkdtemp(prefix="osm_hw_web_"))
+    proxy_log = work / "proxy.log"
+    bridge_log = work / "bridge.log"
+    proxy = bridge = None
+    browser = None
+    ui = FirmwareUi(os.environ.get("OSM_PORT"))
+    try:
+        ui.wait_ready(timeout=15.0)
+        lk = ui.lock_state()
+        if lk["pin"] == 0:
+            pytest.skip("hardware board has no PIN configured; run setup first")
+        if lk["locked"]:
+            ui.open_textarea("lock_pin_input")
+            ui.type_text(pin)
+            ui.tap_obj("unlock_btn", timeout=60.0)
+        lk = ui.lock_state()
+        assert lk["locked"] == 0 and lk["identity"] == 1, lk
+
+        # Deterministic contact setup; add a synthetic established peer.
+        try:
+            ui.delete_contact("WebPeer")
+        except RuntimeError:
+            pass
+        peer_sk = nacl.bindings.randombytes(32)
+        peer_pk = nacl.bindings.crypto_scalarmult_base(peer_sk)
+        ui.add_contact("WebPeer", 2, base64.b64encode(peer_pk).decode())
+        osm_pub = base64.b64decode(ui.identity())
+
+        # Start BLE -> virtual TCP simulator port bridge.
+        vport = _pick_virtual_port()
+        proxy_cmd = [
+            sys.executable, str(PROXY), "--port", str(vport),
+            "--name", ble_name,
+        ]
+        pf = open(proxy_log, "w", encoding="utf-8")
+        proxy = subprocess.Popen(proxy_cmd, cwd=REPO, text=True,
+                                 stdout=pf, stderr=subprocess.STDOUT)
+        pf.close()
+        if not _wait_port(vport, timeout=25.0):
+            raise AssertionError(
+                f"BLE proxy did not become ready:\n{_tail(proxy_log)}")
+        if proxy.poll() is not None:
+            raise AssertionError(f"BLE proxy exited:\n{_tail(proxy_log)}")
+
+        # Start the localhost web bridge serving the static companion app.
+        web_port = _free_port()
+        bf = open(bridge_log, "w", encoding="utf-8")
+        bridge = subprocess.Popen(
+            [sys.executable, str(BRIDGE), "--port", str(web_port), "--no-open"],
+            cwd=REPO, text=True, stdout=bf, stderr=subprocess.STDOUT,
+        )
+        bf.close()
+        _wait_bridge(web_port, {vport})
+        url = f"http://127.0.0.1:{web_port}/"
+
+        with sync_playwright() as pw:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            launch = {"headless": True}
+            if chrome:
+                launch["executable_path"] = chrome
+            browser = pw.chromium.launch(**launch)
+            ctx = browser.new_context(viewport={"width": 1280, "height": 840})
+            ctx.grant_permissions(
+                ["clipboard-read", "clipboard-write"], origin=url.rstrip("/"))
+            page = ctx.new_page()
+            page.set_default_timeout(8000)
+            errors: list[str] = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(url)
+            page.wait_for_function(
+                "document.querySelectorAll('.sim-row').length >= 1",
+                timeout=7000)
+            row = page.locator(f".sim-row:has-text(':{vport}')")
+            assert row.count() == 1, f"virtual hardware row missing for :{vport}"
+            assert page.locator("#mode-pill").inner_text() == "Simulator bridge"
+            row.locator("button").click()
+
+            # Approve pairing on the real hardware touch UI.
+            ui.wait_for(lambda: ui.find_rect("pair_approve_btn"),
+                        timeout=10.0, desc="hardware pairing prompt")
+            ui.tap_obj("pair_approve_btn")
+            page.wait_for_selector(".device-item.selected", timeout=7000)
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=7000)
+            dev_id = page.locator("#dev-id").inner_text().strip()
+            assert re.search(r"OSM-[0-9A-F]{12}", dev_id), dev_id
+            dev_name = page.locator("#dev-name").inner_text().strip()
+            assert dev_name, "device name empty"
+            lk = ui.lock_state()
+            assert lk["hosts"] >= 1 and lk["connected_hosts"] >= 1, lk
+            _screenshot(page, "hwweb_01_connected.png")
+
+            # Hardware diagnostics rendered in the browser.
+            page.locator("#tab-device").click()
+            page.wait_for_selector("#diag-content:not(.hidden)", timeout=6000)
+            diag_upper = page.locator("#panel-device").inner_text().upper()
+            assert "V0.2.0" in diag_upper, diag_upper[:300]
+            assert "INTERNAL HEAP" in diag_upper
+            assert "PSRAM" in diag_upper and "NOT PRESENT" not in diag_upper
+            assert "FLASH — STORAGE" in diag_upper
+            _screenshot(page, "hwweb_02_diagnostics.png")
+
+            # Device -> webapp queue with recipient metadata + clipboard copy.
+            page.locator("#tab-queue").click()
+            ui.send_message("WebPeer", "hardware to webapp")
+            card = page.locator(".queue-card", has_text="For WebPeer")
+            card.wait_for(timeout=6000)
+            assert "For WebPeer" in card.locator(".recipient-pill").inner_text()
+            cipher_text = card.locator(".cipher-box").inner_text()
+            assert cipher_text.startswith("OSM:MSG:"), cipher_text[:80]
+            assert "hardware to webapp" not in cipher_text
+            card.locator("button:has-text('Copy')").click()
+            card.locator("button:has-text('Copied')").wait_for(timeout=3000)
+            clipboard = page.evaluate("navigator.clipboard.readText()")
+            assert clipboard == cipher_text
+            _screenshot(page, "hwweb_03_queue.png")
+
+            # Webapp -> hardware encrypted message decrypts + ACKs.
+            plaintext = "hardware web message"
+            ciphertext = _encrypt_from_peer(plaintext, peer_sk, osm_pub)
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill(ciphertext)
+            page.locator("#send-btn").click()
+            ui.wait_for(lambda: ui.recv_count("WebPeer") >= 1, timeout=10.0,
+                        desc="hardware decrypts webapp message")
+            page.wait_for_selector("#outbox-section.hidden", state="attached",
+                                   timeout=5000)
+            assert "hardware web message" not in ciphertext
+            _screenshot(page, "hwweb_04_send.png")
+
+            # Unpair from the webapp removes the pairing on hardware.
+            page.locator("#tab-device").click()
+            page.locator("#unpair-btn").click()
+            page.wait_for_selector(".modal-overlay")
+            page.locator(".modal-card button:has-text('Unpair device')").click()
+            page.wait_for_function(
+                "document.querySelectorAll('.device-item').length === 0",
+                timeout=7000)
+            ui.wait_for(lambda: ui.lock_state()["hosts"] == 0, timeout=6.0,
+                        desc="hardware host removed by webapp unpair")
+
+            # Locked hardware rejects a new pairing with unlock guidance.
+            ui.delete_contact("WebPeer")
+            ui.lock_device()
+            assert ui.lock_state()["locked"] == 1
+            page.locator(f".sim-row:has-text(':{vport}') button").click()
+            page.wait_for_function(
+                "document.getElementById('toast').textContent.toLowerCase().includes('locked')",
+                timeout=6000)
+            toast = page.locator("#toast").inner_text()
+            assert "unlock" in toast.lower(), toast
+            page.wait_for_selector(".modal-overlay", state="detached",
+                                   timeout=4000)
+            _screenshot(page, "hwweb_05_locked_pair_denied.png")
+            assert not errors, f"page errors: {errors}"
+            browser.close()
+            browser = None
+    finally:
+        try:
+            shutil.rmtree(work, ignore_errors=True)
+        except Exception:
+            pass
+        if browser:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        _stop(bridge)
+        _stop(proxy)
+        if ui:
+            try:
+                lk = ui.lock_state()
+                if lk.get("pin") and lk.get("identity") and not lk.get("locked"):
+                    try:
+                        ui.delete_contact("WebPeer")
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            ui.close()
