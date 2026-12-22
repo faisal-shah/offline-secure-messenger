@@ -1,0 +1,198 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pytest",
+# ]
+# ///
+"""Tests for the ./dev developer CLI and simulator/session tooling."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+
+from osm_dev.util import pick_free_port, port_open, proc_alive  # noqa: E402
+
+
+def dev_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_dev(args: list[str], *, env: dict[str, str] | None = None,
+            timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(REPO / "dev"), *args],
+        cwd=REPO,
+        env=dev_env(env),
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def wait_port(port: int, timeout: float = 8.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if port_open(port):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_dev_help_and_version():
+    res = run_dev(["--help"])
+    assert res.returncode == 0
+    for command in ("doctor", "build", "run", "up", "down", "test", "firmware"):
+        assert command in res.stdout
+    res = run_dev(["--version"])
+    assert res.returncode == 0
+    assert "dev tooling" in res.stdout
+    res = run_dev(["test", "--list"])
+    assert res.returncode == 0
+    assert "qemu" in res.stdout and "asan" in res.stdout
+
+
+def test_simulator_cli_help_version_and_data_dir(tmp_path):
+    binary = REPO / "osm" / "build" / "secure_communicator"
+    if not binary.is_file():
+        res = run_dev(["build", "sim"], timeout=180)
+        assert res.returncode == 0, res.stdout + res.stderr
+    res = subprocess.run([str(binary), "--help"], text=True, capture_output=True)
+    assert res.returncode == 0
+    assert "--data-dir" in res.stdout and "--test" in res.stdout
+    res = subprocess.run([str(binary), "--version"], text=True, capture_output=True)
+    assert res.returncode == 0
+    assert "Offline Secure Messenger" in res.stdout
+    res = subprocess.run([str(binary), "--bogus"], text=True, capture_output=True)
+    assert res.returncode == 2
+    assert "Unknown option" in res.stderr
+
+    data_dir = tmp_path / "nested" / "device"
+    port = pick_free_port(19350)
+    env = os.environ.copy()
+    env["SDL_VIDEODRIVER"] = "dummy"
+    proc = subprocess.Popen(
+        [str(binary), "--data-dir", str(data_dir), "--port", str(port)],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        assert wait_port(port), "simulator did not listen with --data-dir"
+        assert data_dir.is_dir()
+        assert (data_dir / "osm_data.img").is_file()
+        assert (data_dir / "device_root.bin").is_file()
+    finally:
+        if proc_alive(proc.pid):
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=3)
+
+
+def test_udev_rule_looks_valid():
+    rule = REPO / "tools" / "udev" / "99-osm-esp32s3.rules"
+    text = rule.read_text()
+    assert 'idVendor}=="303a"' in text
+    assert 'idProduct}=="1001"' in text
+    assert 'GROUP="plugdev"' in text
+    if shutil.which("udevadm"):
+        res = subprocess.run(["udevadm", "verify", str(rule)],
+                             text=True, capture_output=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_firmware_helper_defaults(tmp_path):
+    from osm_dev import firmware
+
+    if firmware.find_idf() is None:
+        pytest.skip("ESP-IDF not installed on this machine")
+    assert firmware.find_idf() is not None
+    probe = firmware.idf_probe()
+    assert probe and probe.get("OPENOCD"), "OpenOCD expected in ESP-IDF tools"
+    assert probe.get("GDB"), "Xtensa GDB expected in ESP-IDF tools"
+    qemu_sdkconfig, qemu_defaults = firmware._defaults_paths("qemu", tmp_path, None)
+    assert qemu_sdkconfig.name == "sdkconfig.qemu"
+    assert "sdkconfig.qemu.defaults" in qemu_defaults
+    with pytest.raises(Exception):
+        firmware._defaults_paths("prod", tmp_path, None)
+    key = tmp_path / "key.pem"
+    key.write_text("test")
+    prod_sdkconfig, prod_defaults = firmware._defaults_paths("prod", tmp_path, key)
+    try:
+        assert prod_sdkconfig.name == "sdkconfig.prod"
+        assert "sdkconfig.production.defaults" in prod_defaults
+        assert str(key.resolve()) in " ".join(
+            Path(p).read_text() for p in prod_defaults.split(";")
+            if p.endswith(".signing")
+        )
+    finally:
+        (REPO / "firmware" / "sdkconfig.prod.signing").unlink(missing_ok=True)
+
+
+def test_session_start_status_logs_and_stop(tmp_path):
+    binary = REPO / "osm" / "build" / "secure_communicator"
+    if not binary.is_file():
+        res = run_dev(["build", "sim"], timeout=180)
+        assert res.returncode == 0, res.stdout + res.stderr
+    state_dir = tmp_path / "state"
+    web_port = pick_free_port(8790)
+    env = {"OSM_DEV_STATE_DIR": str(state_dir)}
+    started = False
+    try:
+        res = run_dev([
+            "up", "--detach", "--headless", "--no-open", "--no-build",
+            "--count", "2", "--web-port", str(web_port),
+        ], env=env, timeout=30)
+        assert res.returncode == 0, res.stdout + res.stderr
+        started = True
+        session_file = state_dir / "session.json"
+        assert session_file.is_file()
+        session = json.loads(session_file.read_text())
+        assert len(session["devices"]) == 2
+        ports = [int(d["port"]) for d in session["devices"]]
+        assert all(port_open(p) for p in ports)
+        assert session["web_url"] == f"http://127.0.0.1:{web_port}/"
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{web_port}/api/devices", timeout=3) as resp:
+            devices = json.loads(resp.read().decode())["devices"]
+        assert set(ports).issubset({int(d["port"]) for d in devices})
+
+        res = run_dev(["status"], env=env)
+        assert res.returncode == 0
+        assert "running" in res.stdout and "Alice" in res.stdout
+
+        res = run_dev(["logs", "alice", "--lines", "5"], env=env)
+        assert res.returncode == 0
+        assert "--- Alice" in res.stdout
+
+        # A single simulator launcher should also build/use the same binary.
+        res = run_dev(["run", "--help"])
+        assert res.returncode == 0 and "--data-dir" in res.stdout
+    finally:
+        if started:
+            res = run_dev(["down"], env=env, timeout=15)
+            assert res.returncode == 0
+    assert not (state_dir / "session.json").exists()
+    assert not any(port_open(p) for p in ports)
+    res = run_dev(["status"], env=env)
+    assert res.returncode == 0
+    assert "No active OSM dev session" in res.stdout

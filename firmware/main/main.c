@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_lvgl_port.h"
@@ -24,6 +25,68 @@
 #include "app.h"
 
 static const char *TAG = "osm_main";
+
+#if CONFIG_OSM_QEMU_TEST
+#include "esp_timer.h"
+#include "qemu_test.h"
+
+#define QEMU_DRAW_LINES 20
+static uint8_t s_qemu_draw_buf[OSM_PANEL_WIDTH * QEMU_DRAW_LINES * 2];
+
+static uint32_t qemu_tick_cb(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000ULL);
+}
+
+static void qemu_flush_cb(lv_display_t *disp, const lv_area_t *area,
+                          uint8_t *px_map)
+{
+    (void)area;
+    (void)px_map;
+    lv_display_flush_ready(disp);
+}
+
+static lv_display_t *qemu_display_init(void)
+{
+    lv_init();
+    lv_tick_set_cb(qemu_tick_cb);
+    lv_display_t *disp = lv_display_create(OSM_PANEL_WIDTH, OSM_PANEL_HEIGHT);
+    if (!disp) return NULL;
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(disp, s_qemu_draw_buf, NULL,
+                           sizeof(s_qemu_draw_buf),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(disp, qemu_flush_cb);
+    return disp;
+}
+
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    lv_display_t *disp = qemu_display_init();
+    if (!disp) {
+        ESP_LOGE(TAG, "QEMU LVGL display init failed");
+        return;
+    }
+    lv_group_t *group = lv_group_create();
+    app_init(disp, NULL, NULL, group, false, 0, "");
+    ESP_LOGI(TAG, "OSM QEMU test firmware ready: %s (%s, build %s)",
+             g_app.device_id, g_app.device_name, osm_get_build_id());
+    qemu_test_run(disp, group);
+    while (true) {
+        lv_timer_handler();
+        app_transport_poll();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+#else
 
 static void update_status_led(void)
 {
@@ -100,3 +163,5 @@ void app_main(void)
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     }
 }
+
+#endif /* CONFIG_OSM_QEMU_TEST */

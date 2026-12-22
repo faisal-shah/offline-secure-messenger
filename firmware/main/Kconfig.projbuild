@@ -10,3 +10,18 @@ config OSM_REQUIRE_EFUSE_ROOT
         will then refuse to use the NVS fallback.
 
 endmenu
+
+menu "OSM Simulation"
+
+config OSM_QEMU_TEST
+    bool "QEMU headless firmware test build"
+    default n
+    help
+        Build a hardware-independent firmware profile for the ESP32-S3
+        QEMU machine: headless LVGL display, UART console and an in-memory
+        transport harness replace the ES3C35P display/touch and NimBLE radio.
+        Used by ./dev firmware qemu-test to exercise firmware boot, real
+        ESP-IDF NVS/LittleFS storage, lock vault, locked inbox and protocol
+        handling under emulation.
+
+endmenu

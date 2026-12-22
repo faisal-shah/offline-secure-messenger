@@ -34,7 +34,7 @@ from osm_touch_helpers import (  # noqa: E402
 )
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-SHOTS = ROOT / "tests" / "screenshots"
+SHOTS = Path(os.environ.get("OSM_SCREENSHOT_DIR", str(ROOT / "tests" / "screenshots")))
 BRIDGE = ROOT / "companion-app" / "run_local.py"
 
 

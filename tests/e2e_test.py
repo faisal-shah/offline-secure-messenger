@@ -41,7 +41,11 @@ os.environ["OSM_AUTO_PAIR"] = "1"
 os.environ["OSM_AUTO_UNLOCK_PIN"] = "123456"
 os.environ.setdefault("OSM_SD_DISABLE", "1")
 
-BINARY = os.path.join(os.path.dirname(__file__), "..", "osm", "build", "secure_communicator")
+BINARY = os.path.abspath(
+    os.environ.get("OSM_SIM_BINARY")
+    or os.path.join(os.path.dirname(__file__), "..", "osm", "build",
+                    "secure_communicator")
+)
 PORT_A = 19210
 PORT_B = 19211
 

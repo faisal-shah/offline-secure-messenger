@@ -1,0 +1,360 @@
+# Development Guide
+
+Everything in this repository is driven by one executable at the repo root:
+
+```bash
+./dev --help
+```
+
+It wraps simulator builds, the web companion session, tests (including
+sanitizers and ESP32-S3 QEMU), firmware builds/flashing, and USB-JTAG
+debugging. No scripts need to be assembled by hand.
+
+## One-time setup
+
+```bash
+# 1. Initialize the LVGL submodule if you cloned without --recurse-submodules
+./dev setup submodules
+
+# 2. Check compiler, SDL2, Node, ESP-IDF, OpenOCD/GDB, QEMU, USB rules
+./dev doctor
+
+# 3. Linux only: install the ESP32-S3 USB-Serial/JTAG udev rule (one sudo)
+./dev setup udev
+```
+
+`./dev doctor` auto-detects the local ESP-IDF v5.5.5 install and toolchains
+(`~/opt/esp-idf-v5.5.5` and `~/opt/esp-idf-tools`, or `IDF_PATH` /
+`IDF_TOOLS_PATH`) and a local SDL2 prefix at `~/opt/sdl2`. If a required
+dependency is missing it prints the exact fix.
+
+`./dev setup udev` installs `tools/udev/99-osm-esp32s3.rules` to
+`/etc/udev/rules.d/99-osm-esp32s3.rules` and reloads udev. The rule grants
+`plugdev` access and systemd `uaccess` to Espressif VID `303a` PIDs `1001`
+(USB-Serial/JTAG) and `1002` for both the `/dev/ttyACM*` serial port and the
+USB device node used by OpenOCD. Replug the board's USB-C cable after adding
+the rule. `./dev setup udev --dry-run` prints the exact commands if you prefer
+to run them manually.
+
+## Simulation workflow
+
+### Build the simulator
+
+```bash
+./dev build                 # default: TCP simulator -> osm/build/
+./dev build debug asan ble  # debugging, sanitizers, BlueZ BLE
+./dev build firmware        # ESP-IDF dev firmware -> firmware/build/
+./dev build --clean sim     # wipe and reconfigure a build directory
+```
+
+Build variants live side by side:
+
+| Variant | Directory | Purpose |
+|---|---|---|
+| `sim` | `osm/build/` | TCP simulator used by tests and the web bridge |
+| `debug` | `osm/build-debug/` | full `-g` debug build for GDB |
+| `asan` | `osm/build-asan/` | AddressSanitizer + UBSan |
+| `ble` | `osm/build-ble/` | BlueZ GATT peripheral instead of TCP |
+| `firmware` | `firmware/build/` | ESP-IDF v5.5.5 dev build (no eFuse burn) |
+
+### Launch the complete interactive experience
+
+```bash
+./dev up
+```
+
+Starts two simulators (Alice on the first free port in 19200–19209, Bob on the
+next), the local web companion bridge (default `http://127.0.0.1:8787/`), opens
+the web app in your browser when a desktop session is available, and follows all
+logs in the foreground. Press **Ctrl+C** to stop everything cleanly.
+
+Useful variations:
+
+```bash
+./dev up --reset              # wipe simulator data and start at first-run Setup
+./dev up --count 3            # Alice, Bob, Carol
+./dev up --detach             # background session; then ./dev status / logs / down
+./dev up --headless --no-open # no windows; drive via tests/bridge only
+./dev up --no-web             # simulators only
+./dev up --port-base 19204    # explicit TCP port range
+./dev up --web-port 8899      # explicit web port
+```
+
+Commands for a background (or any) session:
+
+```bash
+./dev status
+./dev logs alice -n 80
+./dev logs -f                 # follow all logs with prefixes
+./dev down
+```
+
+Runtime data and logs live outside the repo under
+`/tmp/osm-dev-$UID/` (override with `OSM_DEV_STATE_DIR`):
+
+```
+/tmp/osm-dev-$UID/
+├── session.json                    # active session PIDs/ports
+├── devices/alice/                  # osm_data.img, device_root.bin, sdcard/, screenshots/
+├── devices/bob/
+├── logs/alice.log, bob.log, web.log
+└── test-runs/latest/               # test logs + generated screenshots
+```
+
+Device state persists between `./dev up` runs, including the PIN, contacts and
+paired hosts. Use `--reset` (or delete `/tmp/osm-dev-$UID/devices/`) for a
+brand-new Setup flow.
+
+### Simulated end-to-end walkthrough
+
+1. On Alice and Bob, tap **Generate Keypair**, then **Continue**, and set a
+   6–12 digit PIN (confirm it) on each simulator.
+2. In the web app, click **Pair** next to each simulator. Approve the
+   **Pair new host?** prompt on the simulator touchscreen.
+3. On Alice add contact **Bob**: pass `OSM:KEY:` ciphertext through the web
+   queue/your channel to Bob's simulator, assign the pending key on Bob, then
+   complete the exchange.
+4. Compose on either simulator; recipient-tagged `OSM:MSG:` envelopes appear
+   in that device's web **Queue**. Copy the ciphertext into the other browser's
+   **Send** tab to deliver it to the destination simulator.
+5. Lock a simulator (**Device & Hosts → Lock now** or **Auto-lock** presses),
+   verify the clock/waiting count, try a wrong PIN, inspect cooldown feedback,
+   send ciphertext from an authenticated web session while locked, then unlock
+   with the PIN and confirm the queued ciphertext is processed.
+6. Rename the device, change the active host, add a second host, and unpair
+   from either side; inspect **Diagnostics** from the Device tab.
+7. microSD emulation lives in each device's `sdcard/` directory
+   (`osm_messages.dat`). Delete/corrupt it or set `OSM_SD_DISABLE=1` to verify
+   internal fallback; reboot and confirm the authenticated revision wins.
+
+The same full UX is exercised automatically by `./dev test ui` (touch UI +
+browser) and `./dev test standard` (plus protocol E2E).
+
+### Single simulator and GDB
+
+```bash
+./dev run --name Alice --port 19200
+./dev run --data-dir /tmp/my-device --reset
+./dev run --ble                 # BlueZ BLE simulator
+./dev run --asan                # sanitizer build
+
+./dev debug                     # GDB with osm/build-debug/secure_communicator
+./dev debug --break send_reply_cb   # stop at a function and run
+./dev debug --port 19205 --name Debug
+```
+
+`./dev run` uses `/tmp/osm-dev-$UID/run` unless `--data-dir` is given. The
+simulator itself also supports `--help`, `--version`, `--data-dir`, `--port`,
+`--name`, `--zoom` and `--test` (see `osm/README.md` for the `CMD:` test/
+introspection protocol and widget names).
+
+### Simulator environment hooks
+
+| Variable | Effect |
+|---|---|
+| `OSM_SIM_BINARY` | Override simulator binary used by Python test helpers (sanitizer runs) |
+| `OSM_SCREENSHOT_DIR` | Redirect touch/browser test screenshots (default `tests/screenshots/`) |
+| `SDL_VIDEODRIVER=dummy` | Headless SDL (tests and `--headless`) |
+| `OSM_AUTO_PAIR=1` | Test-only auto-approve pairing |
+| `OSM_AUTO_UNLOCK_PIN=123456` | Test-only create/unlock vault with PIN |
+| `OSM_SD_DISABLE=1` / `OSM_SD_ROOT=DIR` | Disable or relocate microSD emulation |
+
+## Testing
+
+```bash
+./dev test                    # default "standard" suite set
+./dev test --list             # show suites and groups
+./dev test quick              # tooling + node + bridge + built-in (~20 s)
+./dev test ui                 # built-in + touch + browser UI
+./dev test all                # standard + ASan/UBSan + QEMU firmware + BLE
+./dev test e2e --keep-going   # run remaining suites even if one fails
+```
+
+| Suite | Coverage |
+|---|---|
+| `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
+| `node` | 13 protocol unit tests (`node --test`) |
+| `bridge` | 3 local bridge HTTP API tests |
+| `builtin` | 95 built-in simulator checks + 33 screenshots + smoke validation |
+| `touch` | 16 touch-driven device UI suites (all screens/flows) |
+| `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
+| `webui` | Playwright browser flows against two live simulators |
+| `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset |
+| `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
+| `ble` | GATT integration test (skips gracefully without adapter/peripheral) |
+
+Groups: `quick`, `ui`, `standard` (tooling/node/bridge/builtin/touch/e2e/webui),
+`all` (standard + asan + qemu + ble).
+
+Each run writes logs and screenshots under
+`/tmp/osm-dev-$UID/test-runs/<timestamp>/` (symlinked as `latest/`) so tests do
+not dirty tracked `tests/screenshots/`. Build directories are updated
+incrementally unless `--no-build` is passed. Sanitizer runs use the
+`osm/build-asan/` binary and disable leak checking for SDL/LVGL process
+teardown (`ASAN_OPTIONS=detect_leaks=0`) while keeping UBSan fatal.
+
+## ESP32-S3 hardware development
+
+### What the USB-C port gives you
+
+The ES3C35P's USB-C connector is wired to the ESP32-S3 **native
+USB-Serial/JTAG** controller (GPIO19/20, USB VID `303a`, PID `1001`). That one
+cable provides:
+
+- firmware flashing (`esptool`/`idf.py flash`),
+- serial console/monitor (`idf.py monitor`),
+- **JTAG debugging** via OpenOCD's `board/esp32s3-builtin.cfg` using the
+  chip's built-in USB-JTAG adapter — no external JTAG probe is needed.
+
+Development firmware permits JTAG. Production builds intentionally disable JTAG
+and ROM download through eFuse policy, so this applies to dev boards only.
+
+### Check readiness
+
+```bash
+./dev firmware doctor
+```
+
+Verifies ESP-IDF, Xtensa GCC/GDB, OpenOCD + `esp32s3-builtin.cfg`, QEMU,
+`plugdev` membership, the udev rule, enumerated `303a:1001` USB device,
+`/dev/ttyACM*` permissions and the dev `sdkconfig`. Without a board connected it
+reports a warning and exits 0; once the board is plugged in, both the USB node
+and serial port should show `rw`.
+
+If the board is not enumerating, verify a data-capable USB-C cable and run
+`lsusb | grep -i 303a`; hold **BOOT** (GPIO0), tap **RESET**, release **BOOT**
+to force ROM download mode.
+
+### Build, flash, monitor
+
+```bash
+./dev firmware build              # dev profile -> firmware/build/osm_firmware.{bin,elf}
+./dev firmware flash --monitor    # incremental build, auto-detect port, flash, monitor
+./dev firmware monitor            # reopen monitor (Ctrl+] exits)
+./dev firmware flash-monitor
+./dev firmware size               # idf.py size breakdown
+./dev firmware erase --yes        # erase dev flash data (NVS + LittleFS), no fuses
+./dev firmware menuconfig         # interactive menuconfig for the dev build
+```
+
+`--port /dev/ttyACM0` overrides auto-detection. The first flash over a different
+firmware image should be followed by a physical USB-C unplug/replug: the LCD
+reset is tied to `CHIP_PU`, and a USB reset alone can leave the panel dark.
+Later reflashes work without replugging. Flash `erase` does not touch eFuses.
+
+### JTAG debugging with GDB
+
+```bash
+./dev firmware gdb                # build dev firmware, start OpenOCD, stop at app_main
+./dev firmware gdb --tui          # same, with GDB TUI
+./dev firmware gdb --no-break     # attach without a temporary app_main breakpoint
+./dev firmware gdb --no-reset     # attach without monitor reset/halt
+./dev firmware gdb --elf firmware/build-prod/osm_firmware.elf
+```
+
+By default `gdb` runs an incremental dev build, starts OpenOCD in the
+background with `board/esp32s3-builtin.cfg` (log in
+`/tmp/osm-dev-$UID/logs/openocd.log`), connects GDB to `localhost:3333`, issues
+`monitor reset halt`, sets a temporary breakpoint at `app_main`, and continues.
+When you exit GDB, the OpenOCD instance it started is stopped. If OpenOCD is
+already listening on port 3333 (for example from another terminal), `gdb`
+attaches to it and leaves it running.
+
+Run OpenOCD yourself for an IDE debugger or a split setup:
+
+```bash
+./dev firmware openocd --check   # verify tools/rules/board without connecting
+./dev firmware openocd           # foreground OpenOCD on :3333
+```
+
+Useful GDB commands: `bt`, `info threads`, `thread 1`, `monitor reset halt`,
+`thbreak send_reply_cb`, `continue`, `x/16wx &g_app.locked`.
+
+Wiring notes: `firmware/sdkconfig.defaults` already selects
+`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y` and the target `esp32s3`; no extra
+OpenOCD config is required. The same USB-C device provides `/dev/ttyACM0` for
+`idf.py monitor` and the USB-JTAG endpoint used by OpenOCD. If a flash operation
+or OpenOCD attach gets stuck, close the monitor and unplug/replug USB-C or use
+BOOT+RESET to enter download mode.
+
+### Production build check
+
+```bash
+./dev firmware build --prod --signing-key /secure/path/osm_signing.pem
+```
+
+Layers `sdkconfig.production.defaults` (Secure Boot v2, flash encryption release
+mode, eFuse HMAC_UP root requirement, production partition table at `0x10000`)
+into `firmware/build-prod/` with `firmware/sdkconfig.prod`. The command only
+builds; it never burns fuses. Provisioning, eFuse key burning and first-boot
+acceptance are in [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md).
+Never commit the signing key or flash a production build onto a dev board.
+
+## ESP32-S3 firmware in QEMU
+
+Espressif's QEMU fork (`qemu-system-xtensa -M esp32s3`) is installed with ESP-IDF
+tools and wired into the dev CLI. QEMU emulates the ESP32-S3 CPU, flash, NVS,
+PSRAM, UART and timers, but not the ST77922/ST7123 display/touch, microSD slot or
+BLE radio. The firmware therefore has a dedicated **headless QEMU test
+profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
+
+- UART0 console (QEMU does not model the USB-Serial/JTAG peripheral),
+- single-core FreeRTOS and DIO flash mode for reliable QEMU SPI-flash reads,
+- headless LVGL display buffer (all screens/widgets are still built and timers
+  run) and an in-memory loopback transport harness,
+- real ESP-IDF NVS + LittleFS storage backend on the emulated flash image.
+
+Run the automated firmware test:
+
+```bash
+./dev firmware qemu-test
+```
+
+The tool builds `firmware/build-qemu/` and runs QEMU with `-m 8M` PSRAM to match
+the ES3C35P's 8 MB PSRAM (ESP-IDF's default `idf.py qemu` uses 32 MB, which can
+exhaust the flash MMU address range on this firmware). Each run generates a
+fresh 16 MB flash image, then the firmware runs two boot phases joined by a
+software `esp_restart()`:
+
+- **Phase 1 (fresh flash):** Setup screen, device ID, PSRAM/LittleFS/task
+  diagnostics, RNG, X25519 encrypt/decrypt/tamper rejection, PIN vault creation,
+  contact validation/storage, message encryption/revisioned save, pending key,
+  device-side pairing approval, HELLO token re-auth, DIAG JSON, rename
+  broadcast, `OSM:TIME` clock/timezone sync, fragmented `OSM:MSG` transmit plus
+  host ACK clearing the outbox, and pre-staging a locked-inbox envelope in NVS.
+- **Phase 2 (after reboot):** PIN persisted, device boots locked, vault absent
+  from RAM, device-tier name/host persisted, NVS clock/timezone restored,
+  authenticated HELLO while locked, locked pairing denied, diagnostics/clock
+  sync while locked, ciphertext buffered in the encrypted locked inbox, wrong
+  PIN rejected, correct PIN unlocks and processes the inbox, original messages/
+  contacts/pending key/host survive, and raw storage-partition bytes contain no
+  `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext.
+
+`./dev test qemu` runs the same test as part of the test runner and archives
+the log. `./dev firmware qemu` launches the QEMU image interactively (serial
+console; Ctrl+C exits). `./dev firmware build --qemu --fresh-config` rebuilds
+the QEMU profile from defaults if that profile's sdkconfig is stale. QEMU does not replace hardware validation for display,
+touch, microSD, BLE radio behavior or production fuses; use the desktop
+simulator for UI/protocol UX and the hardware checklist in
+[`../firmware/README.md`](../firmware/README.md) on real boards.
+
+## Cleanup and troubleshooting
+
+```bash
+./dev clean              # sim build dirs + runtime state/test artifacts
+./dev clean --sim        # only simulator builds
+./dev clean --firmware   # firmware/build*, firmware/sdkconfig*
+./dev clean --state      # /tmp/osm-dev-$UID (session, data, test logs)
+./dev clean --all
+```
+
+| Symptom | Fix |
+|---|---|
+| `No active OSM dev session` | `./dev up` first |
+| Port 19200/8787 busy | `./dev up` auto-selects free ports; or pass `--port-base` / `--web-port` |
+| Web app says Web Bluetooth unavailable | Local simulator mode uses the bridge and works in any Chromium browser; click Pair in the Simulator list |
+| No display in SSH/CI | `./dev up --headless --no-open` or `./dev test` |
+| `ESP-IDF export.sh failed` | `./dev doctor`; verify IDF tools path (`IDF_TOOLS_PATH`) |
+| Permission denied on `ttyACM*`/USB | `./dev setup udev`, then unplug/replug USB-C or join `plugdev` |
+| OpenOCD can't find adapter | `./dev firmware doctor`; check `lsusb` for `303a:1001`; `./dev firmware openocd --check` |
+| `firmware qemu-test` times out | First run can take ~1 min to build; use `--no-build` after a successful build; ensure QEMU is installed (`./dev doctor`) |

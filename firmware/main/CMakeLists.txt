@@ -26,10 +26,17 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/ui_common.c"
     "${OSM_SRC}/transport/transport_common.c"
-    "${OSM_SRC}/transport/transport_ble_nimble.c"
     "${OSM_SRC}/hal/hal_time_util.c"
     "${OSM_SRC}/version.c"
 )
+
+set(OSM_QEMU_SRCS "")
+if(CONFIG_OSM_QEMU_TEST)
+    list(APPEND OSM_APP_SOURCES "transport_qemu.c")
+    list(APPEND OSM_QEMU_SRCS "qemu_test.c")
+else()
+    list(APPEND OSM_APP_SOURCES "${OSM_SRC}/transport/transport_ble_nimble.c")
+endif()
 
 idf_component_register(
     SRCS "main.c"
@@ -41,12 +48,13 @@ idf_component_register(
          "hal_diag_esp.c"
          "hal_secret_esp.c"
          "hal_sd_esp.c"
+         ${OSM_QEMU_SRCS}
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"
          "${OSM_LFS}/lfs_util.c"
     INCLUDE_DIRS "."
     REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc
-    PRIV_REQUIRES esp_hw_support esp_common app_update efuse
+    PRIV_REQUIRES esp_hw_support esp_common app_update efuse spi_flash
 )
 
 execute_process(

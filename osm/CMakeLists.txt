@@ -17,6 +17,11 @@ target_include_directories(lvgl PUBLIC ${SDL2_INCLUDE_ROOT} ${SDL2_INCLUDE_DIRS}
 
 # Transport backend selection
 option(TRANSPORT_BLE "Use BlueZ BLE transport instead of TCP" OFF)
+option(OSM_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE "RelWithDebInfo" CACHE STRING "Build type" FORCE)
+endif()
 
 # Firmware/simulator build identity (git short hash + dirty marker)
 execute_process(
@@ -94,6 +99,13 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
     OSM_BUILD_ID="${OSM_GIT_HASH}"
 )
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+if(OSM_ENABLE_SANITIZERS)
+    target_compile_options(${PROJECT_NAME} PRIVATE
+        -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(${PROJECT_NAME} PRIVATE
+        -fsanitize=address,undefined)
+endif()
 
 if(NOT TRANSPORT_BLE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE TRANSPORT_TCP)

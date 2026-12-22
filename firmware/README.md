@@ -40,6 +40,7 @@ firmware/
 ├── CMakeLists.txt
 ├── sdkconfig.defaults          # target, PSRAM octal, partition table, LVGL, NimBLE, FreeRTOS trace (dev: no fuse burn)
 ├── sdkconfig.production.defaults # production overlay: eFuse root + Secure Boot v2 + flash encryption + debug lockdown
+├── sdkconfig.qemu.defaults     # headless ESP32-S3 QEMU test profile (UART console, DIO flash, single core)
 ├── partitions.csv              # ES3C35P 16 MB dev layout: 4 MB app + 2 MB LittleFS
 ├── partitions_production.csv   # ES3C35P production layout (partition table at 0x10000 for secure bootloader)
 ├── partitions_4mb.csv          # reference 4 MB dev layout for ESP32-S3FH4R2
@@ -47,15 +48,17 @@ firmware/
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
 └── main/
-    ├── main.c                  # app_main (NVS, panel/touch/LED, app_init, 20 ms poll timer)
+    ├── main.c                  # app_main (dev: NVS/BSP/display/touch/LED; QEMU: headless LVGL + test runner)
+    ├── qemu_test.c/.h          # ESP32-S3 QEMU firmware tests (boot, crypto, lock, inbox, persistence)
+    ├── transport_qemu.c/.h     # in-memory loopback transport harness for QEMU
     ├── hal_storage_flash.c     # LittleFS on "storage" partition + usage stats
     ├── hal_rng_esp.c           # esp_fill_random
-    ├── hal_log_esp.c           # ESP_LOGI over USB serial
+    ├── hal_log_esp.c           # ESP_LOGI over USB serial / UART console
     ├── hal_time_esp.c          # esp_timer ticks, internal RTC, NVS osmclock, tz
     ├── hal_id_esp.c            # eFuse base MAC → 6-byte device UID
     ├── hal_secret_esp.c        # device root: eFuse HMAC_UP (prod) or NVS random fallback (dev)
-    ├── hal_sd_esp.c            # SDMMC slot 1 4-bit mount + FATFS usage, no auto-format
-    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT guard
+    ├── hal_sd_esp.c            # SDMMC slot 1 4-bit mount + FATFS usage, no auto-format (stubbed on QEMU)
+    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
 ```
 
@@ -213,31 +216,80 @@ offset, no `TZ` dependency.
   (36.97%, ~215 KB remain); flash image total ~1.27 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
-## Build and Flash
+## Build, Flash and Debug
 
 Requires ESP-IDF v5.5.x (tested v5.5.5; `espressif/esp_lvgl_port` 2.9.0,
 `lvgl/lvgl` 9.4.0, `esp_lcd_st77922` 2.0.2, `esp_lcd_touch_st7123` 1.0.2,
-`led_strip` 3.0.3). Delete `firmware/sdkconfig` if changing
-`sdkconfig.defaults` (existing sdkconfig caches old values).
+`led_strip` 3.0.3). The `./dev` CLI auto-detects `~/opt/esp-idf-v5.5.5` and
+`~/opt/esp-idf-tools` (or `IDF_PATH` / `IDF_TOOLS_PATH`), so no manual
+`export.sh` is needed:
 
 ```bash
+./dev setup udev                 # one-time Linux USB-C serial + JTAG udev rule
+./dev firmware doctor            # tools, rules, enumerated board, port access
+./dev firmware build             # dev profile -> firmware/build/
+./dev firmware flash --monitor   # incremental build, auto-detect /dev/ttyACM*, flash, monitor
+./dev firmware gdb               # OpenOCD + GDB over built-in USB-JTAG, stop at app_main
+./dev firmware qemu-test         # ESP-IDF + app tests in ESP32-S3 QEMU
+```
+
+Manual ESP-IDF invocation (equivalent):
+
+```bash
+export IDF_TOOLS_PATH=$HOME/opt/esp-idf-tools
 . ~/opt/esp-idf-v5.5.5/export.sh
 cd firmware
-idf.py set-target esp32s3
+idf.py set-target esp32s3       # only on a fresh checkout / fresh sdkconfig
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
+Delete `firmware/sdkconfig` (or use `./dev firmware build --fresh-config`) if
+changing `sdkconfig.defaults`; an existing sdkconfig caches old values.
+
+### USB-C serial + built-in USB-JTAG
+
+The board's USB-C port is the ESP32-S3 native USB-Serial/JTAG controller
+(GPIO19/20, VID `303a`, PID `1001`). The same cable handles flash/monitor and
+JTAG debugging (`openocd` uses `board/esp32s3-builtin.cfg`); no external JTAG
+adapter is needed. On Linux, `./dev setup udev` installs
+`tools/udev/99-osm-esp32s3.rules` for `/dev/ttyACM*` and USB device access.
+
+- `./dev firmware openocd` runs OpenOCD in the foreground (GDB server on
+  `:3333`) for an IDE; `--check` validates tools/rules/board without attaching.
+- `./dev firmware gdb` runs an incremental dev build, starts OpenOCD if needed,
+  issues `monitor reset halt`, sets a temporary breakpoint at `app_main` and
+  continues. Options: `--tui`, `--no-reset`, `--no-break`, `--elf PATH`,
+  `--no-build`.
+- `./dev firmware monitor` / `flash-monitor` handles serial monitoring; `erase
+  --yes` clears dev NVS/LittleFS without touching fuses.
+
 Flash over USB-Serial/JTAG (`/dev/ttyACM0` or `/dev/cu.usbmodem*`). Hold BOOT
 (GPIO0) while tapping RESET if not in download mode. Default builds are
-development builds (no eFuse burn, NVS device root); production flashing uses
-`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` with Secure Boot v2 and flash encryption as
-described in [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
+development builds (no eFuse burn, NVS device root, JTAG enabled); production
+flashing uses `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` with Secure Boot v2 and flash
+encryption as described in [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
 
 **After first flash over other firmware, physically unplug USB-C and replug.**
 LCD reset is tied to CHIP_PU; USB reset does not reset panel and it can stay
 dark with a clean log until real power-on reset. Later reflashes work without
 unplugging.
+
+### ESP32-S3 QEMU firmware tests
+
+`./dev firmware qemu-test` builds the headless QEMU test profile
+(`CONFIG_OSM_QEMU_TEST`, `sdkconfig.qemu.defaults`) into `firmware/build-qemu/`
+and runs it on `qemu-system-xtensa -M esp32s3 -m 8M`. The profile uses UART0
+console, single-core FreeRTOS and DIO flash mode for QEMU compatibility,
+replaces the ES3C35P display/touch with a headless LVGL display and replaces
+NimBLE with an in-memory loopback transport harness. It runs real ESP-IDF NVS,
+LittleFS, PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox
+ACK and encrypted-at-rest raw-flash checks across a software reboot
+(39 phase-1 + 31 phase-2 checks). `./dev firmware qemu` launches the same image
+interactively. QEMU does not emulate ST77922/ST7123, microSD, BLE radio or
+production fuses; see [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for
+scope and limitations. QEMU tests are supplemental to the desktop simulator UX
+suites and the physical checklist below.
 
 Factory layout from `idf.py flash`:
 
@@ -318,9 +370,17 @@ Custom-PCB constraints for this package:
 
 ## First-Hardware Checklist
 
-Simulation covers UI, crypto, pairing, diagnostics and protocol end to end;
-physical items remaining:
+Run `./dev doctor` and `./dev firmware doctor` first; `./dev firmware flash
+--monitor` flashes and starts the serial log, and `./dev firmware gdb` attaches
+over the same USB-C cable if deeper inspection is needed.
 
+Simulation covers UI, crypto, pairing, diagnostics and protocol end to end
+plus firmware boot/storage/lock/protocol in ESP32-S3 QEMU; physical items
+remaining:
+
+0. Plug the board in via USB-C (data cable), confirm `lsusb` shows `303a:1001`
+   and `./dev firmware doctor` shows both the USB device and `/dev/ttyACM*` as
+   `rw`.
 1. Power-cycle after flashing; confirm portrait Setup screen (no mirroring or
    offset) and touches respond across full panel (corners + keyboard edges).
 2. Complete pairing with the web Companion App from Chrome/Edge (HTTPS or

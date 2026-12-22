@@ -144,6 +144,10 @@ graph LR
 
 ```text
 offline-secure-messenger/
+├── dev                     # unified developer CLI: ./dev --help
+├── tools/
+│   ├── osm_dev/            # CLI modules: build, session, tests, doctor, firmware/JTAG/QEMU
+│   └── udev/99-osm-esp32s3.rules # USB-Serial/JTAG + USB-JTAG permission rule
 ├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
 │   ├── src/
 │   │   ├── hal/            # Platform HAL: storage, RNG, log, time, device UID, diagnostics
@@ -154,20 +158,22 @@ offline-secure-messenger/
 │   └── tests/smoke_test.py
 ├── firmware/               # ESP-IDF v5.5 firmware for the ES3C35P / Hosyond board
 │   ├── components/osm_board/  # ST77922 QSPI display, ST7123 touch, I2C, WS2812
-│   └── main/               # entry point, flash LittleFS/SD, eFuse/NVS root key, RNG/log/time/ID/diag HALs, NimBLE glue
+│   ├── main/               # entry point, flash LittleFS/SD, root key/RNG/log/time/ID/diag HALs, NimBLE + QEMU test harness
+│   └── sdkconfig.qemu.defaults # headless ESP32-S3 QEMU test profile (./dev test qemu)
 ├── companion-app/          # Static web app (no build step)
 │   ├── index.html, styles.css, app.js, protocol.js, transports.js
 │   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
 │   └── tests/              # protocol.test.mjs (Node), bridge_api_test.py, ui_test.py (Playwright)
-├── .github/workflows/pages.yml  # publishes companion-app static files to GitHub Pages
-├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE tests
+├── docs/
+│   ├── DEVELOPMENT.md      # developer CLI, simulation UX, debugging, JTAG and QEMU guide
+│   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption guide
+├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
 │   ├── ui_touch_test.py    # 16 touch-driven UI suites (every screen/feature)
+│   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
-│   ├── launch_test_session.sh
 │   └── screenshots/        # Rendered device + web UI validation screenshots (PNG)
-├── docs/PRODUCTION_PROVISIONING.md  # Factory/customer board eFuse + Secure Boot/flash-encryption guide
 ├── AGENTS.md
 ├── LICENSE
 └── README.md
@@ -197,26 +203,37 @@ and detailed usage.
 ## Quick Start — Simulator + Web App
 
 ```bash
-# Clone with submodules
 git clone --recurse-submodules https://github.com/faisal-shah/offline-secure-messenger.git
 cd offline-secure-messenger
 
-# Build the 320x480 portrait simulator (TCP, default)
+./dev doctor        # verify compiler, SDL2, Node/uv, ESP-IDF/OpenOCD/GDB/QEMU
+./dev up            # build + start Alice & Bob simulators + web companion
+```
+
+`./dev up` launches two simulators and the web bridge
+(`http://127.0.0.1:8787/`), opens the browser, and shows live logs; Ctrl+C
+stops everything cleanly. Use `./dev up -d` for a background session with
+`./dev status`, `./dev logs -f` and `./dev down`. State and logs live under
+`/tmp/osm-dev-$UID/`; add `--reset` for a fresh Setup run. See
+[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the full walkthrough, build
+variants, debugging, sanitizers, hardware/JTAG setup and ESP32-S3 QEMU tests.
+
+For a single simulator:
+
+```bash
+./dev run --name Alice --port 19200
+./dev build debug && ./dev debug --break send_reply_cb
+```
+
+Or use the underlying tools directly:
+
+```bash
 cd osm && mkdir -p build && cd build
 cmake .. && make -j$(nproc)
 ./secure_communicator              # interactive (port 19200, --zoom 2 for 2x)
+./secure_communicator --help       # CLI options incl. --data-dir
 ./secure_communicator --test       # 95 built-in tests + 33 screenshots
-./secure_communicator --port 19201 --name Bob
-
-# Terminal 2: serve the static web Companion App + simulator bridge
-./companion-app/run_local.py       # opens http://127.0.0.1:8787/
-```
-
-Or launch two simulators (Alice/Bob) plus the bridge at once:
-
-```bash
-./tests/launch_test_session.sh
-./tests/launch_test_session.sh stop
+./companion-app/run_local.py       # web companion + simulator bridge
 ```
 
 On first run the simulator starts in Setup: tap **Generate Keypair**, then
@@ -234,33 +251,38 @@ unlock.
 
 | Target | Display / Input | Transport | Build / Run |
 |---|---|---|---|
-| **OSM simulator (default)** | SDL2 320x480, mouse = touch + on-screen keyboard | TCP 19200 | `cd osm/build && cmake .. && make && ./secure_communicator` |
-| **OSM simulator (BLE)** | SDL2 320x480 | BlueZ GATT via D-Bus | `cd osm/build_ble && cmake .. -DTRANSPORT_BLE=ON && make && sudo ./secure_communicator` |
-| **OSM firmware (ES3C35P)** | ST77922 QSPI 320x480 + ST7123 touch | NimBLE BLE GATT | `cd firmware && idf.py set-target esp32s3 && idf.py build` |
-| **Web Companion** | Chrome/Edge (desktop & Android) | Web Bluetooth or local bridge | GitHub Pages or `./companion-app/run_local.py` |
+| **OSM simulator (default)** | SDL2 320x480, mouse = touch + on-screen keyboard | TCP 19200 | `./dev run` (or `./dev up`) |
+| **OSM simulator (BLE)** | SDL2 320x480 | BlueZ GATT via D-Bus | `./dev run --ble` (or `./dev build ble`) |
+| **OSM firmware (ES3C35P)** | ST77922 QSPI 320x480 + ST7123 touch | NimBLE BLE GATT | `./dev firmware flash --monitor` (JTAG: `./dev firmware gdb`) |
+| **ESP32-S3 QEMU firmware tests** | headless LVGL + UART | in-memory harness | `./dev firmware qemu-test` |
+| **Web Companion** | Chrome/Edge (desktop & Android) | Web Bluetooth or local bridge | GitHub Pages or `./dev up` |
 
 ## Firmware (ES3C35P / Hosyond)
 
-Requires ESP-IDF v5.5.x (tested v5.5.5) and its `esp32s3` toolchain.
-Managed components (LVGL 9.4.0, `esp_lvgl_port` 2.9.0, `esp_lcd_st77922`
-2.0.2, `esp_lcd_touch_st7123` 1.0.2, `led_strip` 3.0.3) are pinned in
-`firmware/components/osm_board/idf_component.yml` and fetched automatically.
+Requires ESP-IDF v5.5.x (tested v5.5.5) and its `esp32s3` toolchain; `./dev`
+auto-detects `~/opt/esp-idf-v5.5.5` and `~/opt/esp-idf-tools` (or `IDF_PATH` /
+`IDF_TOOLS_PATH`). Managed components (LVGL 9.4.0, `esp_lvgl_port` 2.9.0,
+`esp_lcd_st77922` 2.0.2, `esp_lcd_touch_st7123` 1.0.2, `led_strip` 3.0.3) are
+pinned in `firmware/components/osm_board/idf_component.yml`.
 
 ```bash
-. ~/opt/esp-idf-v5.5.5/export.sh
-cd firmware
-idf.py set-target esp32s3
-idf.py build
-idf.py -p /dev/ttyACM0 flash monitor
+./dev setup udev             # one-time Linux permissions for USB-C serial + JTAG
+./dev firmware doctor        # ESP-IDF / OpenOCD / GDB / QEMU / board readiness
+./dev firmware build
+./dev firmware flash --monitor
+./dev firmware gdb           # built-in USB-C JTAG: OpenOCD + GDB at app_main
+./dev firmware qemu-test     # firmware boot/storage/lock/protocol tests in ESP32-S3 QEMU
 ```
 
-See [`firmware/README.md`](firmware/README.md) for pinout, partitions,
-encrypted storage/SD, pairing/host storage, diagnostics, touch notes and
-hardware bring-up checks (including the mandatory **power-cycle** after the
-first flash because the LCD reset line is tied to CHIP_PU). Development
-builds burn no fuses; factory/customer production provisioning (eFuse
-HMAC_UP root key, Secure Boot v2, flash encryption, debug lockdown) is in
-[`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md).
+The board's USB-C port exposes the ESP32-S3 native USB-Serial/JTAG controller
+(`303a:1001`), so the same cable handles flashing, serial monitor and JTAG
+debugging without an external probe. Development builds permit JTAG and burn
+no fuses. See [`firmware/README.md`](firmware/README.md) for pinout, partitions,
+encrypted storage/SD, diagnostics, touch notes, hardware bring-up checks
+(including the mandatory power-cycle after the first flash because the LCD
+reset line is tied to CHIP_PU) and the QEMU profile details. Factory/customer
+provisioning (eFuse HMAC_UP root, Secure Boot v2, flash encryption, debug
+lockdown) is in [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md).
 
 ### GitHub Pages
 
@@ -272,6 +294,20 @@ Actions**. The repository contains firmware, simulator, tests and web app; only
 the staged web files are served.
 
 ## Tests
+
+```bash
+./dev test                 # standard: tooling + node + bridge + builtin + touch + e2e + webui
+./dev test quick           # fast pass: tooling + node + bridge + builtin
+./dev test ui              # built-in + touch UI + browser UI
+./dev test asan            # ASan/UBSan build: built-in + touch + critical E2E subset
+./dev test qemu            # ESP-IDF firmware tests on ESP32-S3 QEMU
+./dev test all             # standard + asan + qemu + ble
+./dev test --list          # list suites/groups
+```
+
+Test logs and screenshots are written under
+`/tmp/osm-dev-$UID/test-runs/latest/` so a normal run does not dirty tracked
+files. The underlying commands remain available for focused debugging:
 
 ```bash
 # 1. Built-in simulator tests (95 checks, 33 screenshots)
@@ -286,7 +322,7 @@ SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
 # 3. Touch-driven device UI E2E tests (16 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
-# Screenshots land in tests/screenshots/*.png
+# Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
 
 # 4. Companion web protocol unit tests (Node, no deps)
 node --test companion-app/tests/protocol.test.mjs
@@ -367,9 +403,10 @@ diagnostics snapshot). No plaintext is stored.
 |---|---|---|
 | GCC or Clang | C11 | OSM simulator build |
 | CMake | ≥ 3.16 | OSM simulator build |
-| SDL2 | ≥ 2.0 | `libsdl2-dev` on Debian/Ubuntu |
-| ESP-IDF | v5.5.x | Firmware build (includes Xtensa toolchain) |
+| SDL2 | ≥ 2.0 | `libsdl2-dev` on Debian/Ubuntu (a local `~/opt/sdl2` prefix is auto-detected too) |
+| ESP-IDF | v5.5.x | Firmware build (includes Xtensa toolchain, OpenOCD, GDB; install `qemu-xtensa` for QEMU tests) |
 | Python | ≥ 3.10 | Test suites, `run_local.py`, bridge |
+| uv | recent | Isolated pytest/Playwright/PyNaCl environments |
 | Node.js | ≥ 18 | `node --test` for protocol unit tests; Playwright via `uv` |
 | libdbus-1 | any | `libdbus-1-dev` — only for simulator BLE build |
 | Chrome or Edge | recent | Web Bluetooth (real device / GitHub Pages) |
@@ -377,7 +414,11 @@ diagnostics snapshot). No plaintext is stored.
 ```bash
 sudo apt-get install build-essential cmake libsdl2-dev pkg-config git python3
 sudo apt-get install libdbus-1-dev          # optional simulator BLE build
+./dev setup udev                            # Linux: USB-C serial + JTAG permissions (one sudo)
 ```
+
+`./dev doctor` checks all of the above, including OpenOCD/GDB/QEMU and the
+USB-JTAG udev rule, and prints exact fixes for anything missing.
 
 ## License
 
