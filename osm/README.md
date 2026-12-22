@@ -190,7 +190,7 @@ rm -f osm_data.img
 SDL_VIDEODRIVER=dummy ./secure_communicator --test
 ```
 
-Runs 93 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
+Runs 95 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests

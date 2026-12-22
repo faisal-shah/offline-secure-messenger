@@ -211,7 +211,13 @@ function parseDataEnvelope(payload, prefix, kind) {
  * Accepts OSM:MSG:/OSM:KEY: envelopes as-is; wraps bare ciphertext.
  */
 export function normalizeOutboundPaste(text) {
-  const trimmed = (text || "").trim();
+  if (typeof text !== "string") text = text == null ? "" : String(text);
+  /* Reject obviously oversized clipboard contents before trim/UTF-8 encoding
+   * so a multi-megabyte paste cannot freeze the page. */
+  if (text.length > MAX_MSG_SIZE * 2 + 1024) {
+    return { ok: false, error: "Envelope is too long." };
+  }
+  const trimmed = text.trim();
   if (!trimmed) return { ok: false, error: "Paste a ciphertext or key envelope first." };
   if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
     return { ok: false, error: "Envelope must not contain whitespace or control characters." };

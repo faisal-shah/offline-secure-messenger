@@ -14,11 +14,13 @@ bool contact_valid_name(const char *name)
     if (!name) return false;
     size_t len = strlen(name);
     if (len == 0 || len >= MAX_NAME_LEN) return false;
+    bool visible = false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)name[i];
         if (c < 0x20 || c == 0x7F || c == '"' || c == '\\') return false;
+        if (c != ' ') visible = true;
     }
-    return true;
+    return visible;
 }
 
 void contacts_load(void)

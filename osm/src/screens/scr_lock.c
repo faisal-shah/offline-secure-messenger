@@ -17,6 +17,7 @@ static lv_obj_t *waiting_lbl;
 static lv_obj_t *pin_ta;
 static lv_obj_t *error_lbl;
 static lv_obj_t *unlock_btn;
+static bool     s_cooldown_msg;
 
 static const char *const WEEKDAYS[] =
     { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -29,6 +30,20 @@ static void set_error(const char *msg)
     lv_label_set_text(error_lbl, msg ? msg : "");
 }
 
+static void set_cooldown_error(uint32_t wait)
+{
+    if (!error_lbl) return;
+    if (wait > 0) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "Too many attempts. Wait %us", (unsigned)wait);
+        lv_label_set_text(error_lbl, buf);
+        s_cooldown_msg = true;
+    } else {
+        lv_label_set_text(error_lbl, "Too many attempts. Try again");
+        s_cooldown_msg = false;
+    }
+}
+
 static void clear_pin_entry(void)
 {
     if (!pin_ta) return;
@@ -39,27 +54,42 @@ static void clear_pin_entry(void)
     lv_textarea_set_text(pin_ta, "");
 }
 
+static void pin_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_cooldown_msg) {
+        s_cooldown_msg = false;
+        set_error("");
+    }
+}
+
 static void unlock_attempt_cb(lv_event_t *e)
 {
     (void)e;
     const char *pin = lv_textarea_get_text(pin_ta);
     lock_result_t res = app_unlock_device(pin);
     if (res == LOCK_OK) {
+        s_cooldown_msg = false;
         clear_pin_entry();
         set_error("");
         return;
     }
     clear_pin_entry();
     if (res == LOCK_WRONG_PIN) {
-        set_error("Incorrect PIN");
-    } else if (res == LOCK_COOLDOWN) {
-        char buf[64];
         uint32_t wait = lock_cooldown_remaining_s();
-        snprintf(buf, sizeof(buf), "Too many attempts. Wait %us", (unsigned)wait);
-        set_error(buf);
+        if (wait > 0) {
+            set_cooldown_error(wait);
+        } else {
+            s_cooldown_msg = false;
+            set_error("Incorrect PIN");
+        }
+    } else if (res == LOCK_COOLDOWN) {
+        set_cooldown_error(lock_cooldown_remaining_s());
     } else if (lock_is_corrupt()) {
+        s_cooldown_msg = false;
         set_error("Lock data invalid");
     } else {
+        s_cooldown_msg = false;
         set_error("Unable to unlock");
     }
     scr_lock_refresh();
@@ -112,7 +142,9 @@ void scr_lock_create(void)
     lv_textarea_set_max_length(pin_ta, LOCK_PIN_MAX_LEN);
     lv_obj_align(pin_ta, LV_ALIGN_TOP_MID, 0, 132);
     ui_textarea_set_numeric(pin_ta, true);
+    lv_textarea_set_accepted_chars(pin_ta, "0123456789");
     ui_textarea_attach(pin_ta);
+    lv_obj_add_event_cb(pin_ta, pin_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(pin_ta, unlock_attempt_cb, LV_EVENT_READY, NULL);
 
     error_lbl = lv_label_create(scr);
@@ -151,6 +183,9 @@ void scr_lock_refresh(void)
         lv_label_set_text(date_lbl, "Clock not set");
     }
 
+    if (s_cooldown_msg)
+        set_cooldown_error(lock_cooldown_remaining_s());
+
     uint32_t n = g_app.locked_inbox_count;
     if (n == 0) {
         lv_label_set_text(waiting_lbl, "No encrypted messages waiting");
@@ -166,11 +201,19 @@ void scr_lock_refresh(void)
 
 void scr_lock_clear_input(void)
 {
+    s_cooldown_msg = false;
     clear_pin_entry();
     if (error_lbl) lv_label_set_text(error_lbl, "");
 }
 
 void scr_lock_tick(void)
 {
-    if (g_app.locked) scr_lock_refresh();
+    if (!g_app.locked) return;
+    /* The lock screen shows minute-resolution clock/date; refresh at 1 Hz
+     * instead of redrawing all labels on every 20 ms transport poll. */
+    static uint32_t last_ms;
+    uint32_t now = hal_get_ms();
+    if (now - last_ms < 1000u) return;
+    last_ms = now;
+    scr_lock_refresh();
 }

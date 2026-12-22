@@ -222,6 +222,8 @@ void scr_time_create(void)
     ui_textarea_attach(time_ta);
     lv_obj_add_event_cb(time_ta, ta_cursor_end_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(time_ta, ta_cursor_end_cb, LV_EVENT_FOCUSED, NULL);
+    lv_textarea_set_max_length(time_ta, 5);
+    lv_textarea_set_accepted_chars(time_ta, "0123456789:");
     ui_textarea_set_numeric(time_ta, true);
 
     date_ta = ui_textarea_create(scr, 156, 52, "YYYY-MM-DD", "date_input");
@@ -232,6 +234,8 @@ void scr_time_create(void)
     ui_textarea_attach(date_ta);
     lv_obj_add_event_cb(date_ta, ta_cursor_end_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(date_ta, ta_cursor_end_cb, LV_EVENT_FOCUSED, NULL);
+    lv_textarea_set_max_length(date_ta, 10);
+    lv_textarea_set_accepted_chars(date_ta, "0123456789-");
     ui_textarea_set_numeric(date_ta, true);
 
     save_btn = ui_button_create(scr, LV_SYMBOL_OK " Save", 296, 54,

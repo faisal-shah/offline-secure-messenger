@@ -29,10 +29,12 @@ static lv_obj_t *name_ta;
 static lv_obj_t *add_btn_hdr;
 static lv_obj_t *settings_btn_hdr;
 static lv_obj_t *ok_btn_dialog;
+static lv_obj_t *name_error_lbl;
 
 /* Rename dialog */
 static lv_obj_t *rename_modal;
 static lv_obj_t *rename_ta;
+static lv_obj_t *rename_error_lbl;
 static uint32_t  rename_contact_id;
 
 /* Row gesture state */
@@ -41,13 +43,26 @@ static int32_t  press_start_y;
 static uint32_t press_idx;
 static bool     swipe_consumed;
 
+static void modal_text_changed_cb(lv_event_t *e)
+{
+    lv_obj_t *err = (lv_obj_t *)lv_event_get_user_data(e);
+    if (err) lv_label_set_text(err, "");
+}
+
 static void add_contact_confirm_cb(lv_event_t *e)
 {
     (void)e;
     const char *name = lv_textarea_get_text(name_ta);
-    if (!contact_valid_name(name)) return;
+    if (!contact_valid_name(name)) {
+        lv_label_set_text(name_error_lbl,
+                          "Use 1-63 chars without quotes or \\");
+        return;
+    }
     contact_t *c = contacts_add(name);
-    if (!c) return;
+    if (!c) {
+        lv_label_set_text(name_error_lbl, "Contact list is full (32)");
+        return;
+    }
     crypto_pubkey_to_b64(g_app.identity.pubkey,
                          c->public_key, MAX_KEY_LEN);
     c->status = CONTACT_PENDING_SENT;
@@ -74,6 +89,7 @@ static void settings_open_cb(lv_event_t *e)
 static void add_contact_cb(lv_event_t *e)
 {
     (void)e;
+    if (name_error_lbl) lv_label_set_text(name_error_lbl, "");
     lv_textarea_set_text(name_ta, "");
     ui_modal_open(name_modal);
 }
@@ -90,6 +106,7 @@ static void rename_ask(uint32_t idx)
 {
     if (idx >= g_app.contact_count) return;
     rename_contact_id = g_app.contacts[idx].id;
+    if (rename_error_lbl) lv_label_set_text(rename_error_lbl, "");
     lv_textarea_set_text(rename_ta, g_app.contacts[idx].name);
     ui_modal_open(rename_modal);
 }
@@ -98,8 +115,15 @@ static void rename_confirm_cb(lv_event_t *e)
 {
     (void)e;
     const char *new_name = lv_textarea_get_text(rename_ta);
-    if (!contact_valid_name(new_name)) return;
-    if (!contacts_rename(rename_contact_id, new_name)) return;
+    if (!contact_valid_name(new_name)) {
+        lv_label_set_text(rename_error_lbl,
+                          "Use 1-63 chars without quotes or \\");
+        return;
+    }
+    if (!contacts_rename(rename_contact_id, new_name)) {
+        lv_label_set_text(rename_error_lbl, "Contact no longer exists");
+        return;
+    }
     contacts_save();
     ui_keyboard_hide();
     ui_modal_close(rename_modal);
@@ -241,10 +265,11 @@ static lv_obj_t *build_text_modal(lv_obj_t *scr, const char *title,
                                   const char *ta_name,
                                   const char *cancel_name,
                                   lv_obj_t **out_ta, lv_obj_t **out_ok,
+                                  lv_obj_t **out_err,
                                   lv_event_cb_t ok_cb, lv_event_cb_t cancel_cb)
 {
     lv_obj_t *modal = ui_modal_create(scr);
-    lv_obj_t *card = ui_modal_card(modal, 300, 166, 60);
+    lv_obj_t *card = ui_modal_card(modal, 300, 188, 56);
 
     lv_obj_t *prompt = lv_label_create(card);
     lv_label_set_text(prompt, title);
@@ -259,18 +284,32 @@ static lv_obj_t *build_text_modal(lv_obj_t *scr, const char *title,
     lv_textarea_set_max_length(ta, MAX_NAME_LEN - 1);
     ui_textarea_attach(ta);
 
+    lv_obj_t *err = lv_label_create(card);
+    lv_label_set_text(err, "");
+    lv_obj_set_style_text_color(err, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(err, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(err, 272);
+    lv_obj_set_height(err, 16);
+    lv_label_set_long_mode(err, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(err, 14, 98);
+    ui_set_name(err, "contact_name_error");
+    lv_obj_add_event_cb(ta, modal_text_changed_cb, LV_EVENT_VALUE_CHANGED, err);
+    lv_obj_add_event_cb(ta, modal_text_changed_cb, LV_EVENT_CLICKED, err);
+    lv_obj_add_event_cb(ta, modal_text_changed_cb, LV_EVENT_FOCUSED, err);
+
     lv_obj_t *cancel = ui_icon_button_create(card, LV_SYMBOL_CLOSE, 64, 44,
                                              0x424242, cancel_cb, NULL,
                                              cancel_name);
-    lv_obj_set_pos(cancel, 14, 108);
+    lv_obj_set_pos(cancel, 14, 132);
 
     lv_obj_t *ok = ui_icon_button_create(card, LV_SYMBOL_OK, 64, 44,
                                          UI_COL_GREEN, ok_cb, NULL,
                                          "modal_ok_btn");
-    lv_obj_set_pos(ok, 222, 108);
+    lv_obj_set_pos(ok, 222, 132);
 
     *out_ta = ta;
     *out_ok = ok;
+    *out_err = err;
     return modal;
 }
 
@@ -318,14 +357,15 @@ void scr_contacts_create(void)
 
     name_modal = build_text_modal(scr, "New Contact", "contact_name_input",
                                   "modal_cancel_btn",
-                                  &name_ta, &ok_btn_dialog,
+                                  &name_ta, &ok_btn_dialog, &name_error_lbl,
                                   add_contact_confirm_cb, cancel_add_cb);
 
     lv_obj_t *ren_ok = NULL;
     rename_modal = build_text_modal(scr, "Rename Contact", "rename_name_input",
                                     "rename_cancel_btn",
-                                    &rename_ta, &ren_ok,
+                                    &rename_ta, &ren_ok, &rename_error_lbl,
                                     rename_confirm_cb, rename_cancel_cb);
+    if (rename_error_lbl) ui_set_name(rename_error_lbl, "contact_rename_error");
 }
 
 void scr_contacts_refresh(void)

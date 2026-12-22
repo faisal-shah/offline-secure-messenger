@@ -139,7 +139,9 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `salt || chunk idx LE`; every chunk authenticates total length so
   truncation/reorder/tamper fails closed. Header exposes no plaintext length;
   writes use temp file + rename; plaintext/cipher buffers are zeroed before
-  free. Max file 2 MB. LittleFS auto-formats only an erased/blank partition;
+  free. Max file 2 MB. Message history JSON carries an authenticated revision;
+  load chooses the newest authenticated internal/SD copy (internal on ties,
+  one decrypted buffer in RAM at a time). LittleFS auto-formats only an erased/blank partition;
   a corrupt non-blank image fails closed. Device root read failures never fall
   back to a freshly generated key (production eFuse HMAC failure, corrupt NVS
   dev root, or malformed `device_root.bin` all fail closed).
@@ -287,7 +289,7 @@ cmake .. && make -j$(nproc)
 ./secure_communicator                       # 320x480, port 19200
 ./secure_communicator --zoom 2              # 640x960
 ./secure_communicator --name Bob --port 19201
-./secure_communicator --test                # 93 built-in checks + 33 screenshots
+./secure_communicator --test                # 95 built-in checks + 33 screenshots
 ```
 
 ### Web Companion
@@ -332,7 +334,7 @@ LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
 
 ```bash
 cd osm/build && rm -f osm_data.img
-SDL_VIDEODRIVER=dummy ./secure_communicator --test   # exit 0, 93 passed
+SDL_VIDEODRIVER=dummy ./secure_communicator --test   # exit 0, 95 passed
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 ```
 
@@ -624,20 +626,21 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` needed for task diagnostics;
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`; NimBLE host stack 6144; LVGL fonts
   10/12/14/16/20/24/40.
-- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,260,928 B
-  (`0x133d80`, 70% free of 4 MB app partition); DIRAM 126,319 / 341,760 B
-  (36.96%, ~215 KB free); static `.ext_ram.bss` 966,908 B in PSRAM (~944 KB
-  incl. lock inbox), leaving ~1,130,244 B (~1.08 MiB) PSRAM heap. Largest
-  transient `messages_save` buffer 557,312 B; peak ~1.53 MB / 2 MB PSRAM
-  (~0.54 MB headroom). Update this line if changing config.
+- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,266,624 B
+  (`0x1353c0`, 70% free of 4 MB app partition); DIRAM 126,351 / 341,760 B
+  (36.97%, ~215 KB free); static `.ext_ram.bss` 966,924 B in PSRAM (~944 KB
+  incl. lock inbox), leaving ~1,130,228 B (~1.08 MiB) PSRAM heap. Largest
+  transient `messages_save` buffer 557,312 B; `messages_load` parses internal
+  and SD copies one at a time (same one-buffer peak ~1.53 MB / 2 MB PSRAM,
+  ~0.54 MB headroom). Update this line if changing config.
 - Hardware-only checks in `firmware/README.md`: power-cycle after flash,
   touch orientation/edges, real BLE/MTU with Chrome/Android Web Bluetooth,
   diagnostics values/reset reason, pairing persistence across reboot.
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
   Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
-  1,260,928 B (`0x133d80`, 836,224 B free in 2 MB app slot), signed production
+  1,266,624 B (`0x1353c0`, 830,528 B free in 2 MB app slot), signed production
   image 1,314,816 B (`0x141000`, 782,336 B free) with production partition
   table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
-  966,908 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
+  966,924 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
   migration section and `docs/PRODUCTION_PROVISIONING.md`.

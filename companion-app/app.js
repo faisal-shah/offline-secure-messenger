@@ -71,6 +71,12 @@ function randomId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function validDeviceName(value, fallback) {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  return isValidHostName(trimmed) ? trimmed : fallback;
+}
+
 function createDeviceRecord(id) {
   return {
     id,
@@ -248,6 +254,8 @@ function updateCompatibilityUI() {
 let toastTimer = null;
 function showToast(message, kind = "info") {
   el.toast.textContent = message;
+  el.toast.setAttribute("role", kind === "error" ? "alert" : "status");
+  el.toast.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
   el.toast.classList.toggle("error", kind === "error");
   el.toast.classList.remove("hidden");
   clearTimeout(toastTimer);
@@ -256,6 +264,7 @@ function showToast(message, kind = "info") {
 
 /* ---- Modal helpers ---- */
 let activeModal = null;
+let modalSeq = 0;
 
 function openModal({ title, icon = "i-info", narrow = false, dismissible = true, onClose = null, build }) {
   const overlay = document.createElement("div");
@@ -275,8 +284,10 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
   iconSvg.appendChild(use);
   titleEl.appendChild(iconSvg);
   const titleSpan = document.createElement("span");
+  titleSpan.id = `modal-title-${++modalSeq}`;
   titleSpan.textContent = title;
   titleEl.appendChild(titleSpan);
+  card.setAttribute("aria-labelledby", titleSpan.id);
   card.appendChild(titleEl);
 
   const body = document.createElement("div");
@@ -287,6 +298,8 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
   actions.className = "modal-actions";
   card.appendChild(actions);
 
+  const previousFocus = document.activeElement instanceof HTMLElement
+    ? document.activeElement : null;
   let closed = false;
   const close = (triggerOnClose = true) => {
     if (closed) return;
@@ -294,10 +307,35 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
     overlay.remove();
     window.removeEventListener("keydown", onKey);
     if (activeModal?.overlay === overlay) activeModal = null;
+    if (previousFocus && previousFocus.isConnected) {
+      try { previousFocus.focus(); } catch { /* trigger removed */ }
+    }
     if (triggerOnClose && onClose) onClose();
   };
+  const focusableInCard = () => Array.from(card.querySelectorAll(
+    'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter((node) => !node.disabled && node.tabIndex >= 0 &&
+    node.getClientRects().length > 0);
   const onKey = (e) => {
-    if (e.key === "Escape" && dismissible) close();
+    if (e.key === "Escape" && dismissible) {
+      close();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const nodes = focusableInCard();
+    if (!nodes.length) {
+      e.preventDefault();
+      return;
+    }
+    const first = nodes[0], last = nodes[nodes.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || !card.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !card.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
   };
   window.addEventListener("keydown", onKey);
   overlay.addEventListener("mousedown", (e) => {
@@ -309,7 +347,11 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
   build?.({ body, actions, close, modal });
   el.modalRoot.appendChild(overlay);
   const focusTarget = card.querySelector("input, textarea, button.primary, button");
-  if (focusTarget) setTimeout(() => focusTarget.focus(), 0);
+  if (focusTarget) {
+    setTimeout(() => {
+      if (!closed && card.isConnected) focusTarget.focus();
+    }, 0);
+  }
   return modal;
 }
 
@@ -321,7 +363,10 @@ function makeButton(label, { kind = "", icon = null, small = false, onClick = nu
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = `btn${small ? " small" : ""}${kind ? ` ${kind}` : ""}`;
-  if (title) btn.title = title;
+  if (title) {
+    btn.title = title;
+    if (!label) btn.setAttribute("aria-label", title);
+  }
   if (icon) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("class", "icon");
@@ -523,7 +568,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       if (existing && dev.id !== existing.id) {
         return fail("Connected to a different OSM device.");
       }
-      dev.name = msg.deviceName || dev.name;
+      dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
       dev.fw = msg.version || dev.fw || "";
       dev.build = msg.buildId || dev.build || "";
       dev.paired = true;
@@ -601,14 +646,13 @@ async function pairNewBluetooth() {
   }
 }
 
-async function pairSimulator(port, existing = null) {
+async function pairSimulator(port) {
   if (currentHandshake) return;
   const label = `OSM simulator :${port}`;
   try {
     const dev = await performPairing({
       link: new LocalBridgeLink(port, label),
-      mode: existing ? "pair" : "pair",
-      existing: null,
+      mode: "pair",
       label,
       bridgePort: port,
     });
@@ -709,6 +753,9 @@ function handleConnectionClosed(deviceId, conn) {
   const r = runtime.get(deviceId);
   if (!r) return;
   if (conn && r.conn && r.conn !== conn) return;
+  if (conn) {
+    try { conn.close(); } catch { /* already closed */ }
+  }
   r.conn = null;
   r.link = null;
   r.status = "disconnected";
@@ -746,14 +793,17 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       }
       break;
     }
-    case "device_name":
-      dev.name = msg.name;
+    case "device_name": {
+      const nextName = validDeviceName(msg.name, dev.name);
+      if (nextName === dev.name && msg.name !== nextName) break;
+      dev.name = nextName;
       saveState();
       renderAll();
-      showToast(`Device renamed to ${msg.name}.`);
+      showToast(`Device renamed to ${dev.name}.`);
       break;
+    }
     case "hello_ok":
-      if (msg.deviceName) dev.name = msg.deviceName;
+      dev.name = validDeviceName(msg.deviceName, dev.name);
       if (msg.version) dev.fw = msg.version;
       if (msg.buildId) dev.build = msg.buildId;
       dev.paired = true;
@@ -761,12 +811,16 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       renderAll();
       break;
     case "diag":
+      if (!msg.data || typeof msg.data !== "object" || Array.isArray(msg.data)) break;
       dev.diag = msg.data;
       dev.diagUpdated = Date.now();
       saveState();
       if (selectedDeviceId === deviceId) renderDeviceTab();
       break;
     case "unpaired":
+      /* "ok" confirms this browser's own unpair request; unpairDevice()
+       * removes the local record and reports success itself. */
+      if (msg.reason === "ok") break;
       markUnpaired(deviceId, msg.reason);
       break;
     case "pair_denied":
@@ -820,8 +874,11 @@ async function flushOutbox(deviceId) {
     r.sent.add(item.id);
     try {
       await r.conn.sendEnvelope(item.envelope);
-    } catch {
+    } catch (err) {
       r.sent.delete(item.id);
+      const conn = r.conn;
+      if (conn) handleConnectionClosed(dev.id, conn);
+      showToast(`Send failed: ${err?.message || "connection lost"}. Queued until reconnect.`, "error");
       break;
     }
   }
@@ -861,11 +918,14 @@ async function unpairDevice(deviceId) {
   const dev = findDevice(deviceId);
   if (!dev) return;
   const r = runtime.get(deviceId);
-  if (r?.conn && dev.paired && dev.token) {
+  const canNotify = r?.status === "connected" && r.conn && dev.paired && dev.token;
+  let notified = false;
+  if (canNotify) {
     try {
       await r.conn.sendEnvelope(buildUnpairEnvelope(state.host.id, dev.token));
       await new Promise((resolve) => setTimeout(resolve, 140));
-    } catch {}
+      notified = true;
+    } catch { /* device offline or link failed */ }
   }
   if (r?.conn) {
     try { r.conn.close(); } catch {}
@@ -877,14 +937,20 @@ async function unpairDevice(deviceId) {
   }
   saveState();
   renderAll();
-  showToast("Device unpaired.");
+  showToast(notified
+    ? "Unpair request sent to the OSM device."
+    : "Removed locally. Unpair this host on the OSM device too.");
 }
 
 function confirmUnpairDevice(dev) {
   if (!dev) return;
+  const r = runtime.get(dev.id);
+  const connected = r?.status === "connected" && r.conn && dev.paired && dev.token;
   showConfirm({
     title: `Unpair ${dev.name}?`,
-    message: "This removes the pairing from this browser and asks the OSM device to forget this host. Queued ciphertext on this browser will be deleted.",
+    message: connected
+      ? "This removes the pairing from this browser and asks the OSM device to forget this host. Queued ciphertext on this browser will be deleted."
+      : "The device is offline, so this removes the pairing from this browser only. The OSM device will keep this host until you unpair it on the device. Queued ciphertext on this browser will be deleted.",
     confirmLabel: "Unpair device",
     danger: true,
     onConfirm: async () => {
@@ -938,7 +1004,9 @@ function openHostSettings() {
 
       const error = document.createElement("div");
       error.className = "modal-error";
+      error.setAttribute("role", "alert");
       body.appendChild(error);
+      input.addEventListener("input", () => { error.textContent = ""; });
 
       const idRow = document.createElement("div");
       idRow.className = "host-id-row";
@@ -1364,7 +1432,8 @@ function renderDeviceTab() {
   );
 
   el.diagTasks.replaceChildren();
-  const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+  const tasks = (Array.isArray(d.tasks) ? d.tasks : [])
+    .filter((t) => t && typeof t === "object" && !Array.isArray(t));
   if (tasks.length === 0) {
     const empty = document.createElement("div");
     empty.className = "task-empty";

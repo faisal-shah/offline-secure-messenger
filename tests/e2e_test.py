@@ -5444,6 +5444,8 @@ def test_sd_encrypted_mirror_and_fallback():
     osm = None
     osm2 = None
     osm3 = None
+    osm_new = None
+    osm_stale = None
     ca = None
     try:
         osm = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
@@ -5505,6 +5507,26 @@ def test_sd_encrypted_mirror_and_fallback():
         osm.stop()
         osm = None
 
+        # A stale but valid SD mirror must not override newer internal history.
+        sd_stale = open(sd_file, "rb").read()
+        osm_stale = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                               env_overrides={"OSM_SD_DISABLE": "1"})
+        assert osm_stale.start(clean=False)
+        assert "CMD:OK:send:SDContact:" in osm_stale.send_cmd(
+            "CMD:SEND:SDContact:newer-internal-only")
+        assert "newer-internal-only" in osm_stale.send_cmd("CMD:STATE")
+        osm_stale.stop()
+        assert open(sd_file, "rb").read() == sd_stale, "SD mirror changed while disabled"
+        osm_stale = None
+        osm_new = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                             env_overrides={"OSM_SD_DISABLE": "0"})
+        assert osm_new.start(clean=False)
+        state_new = osm_new.send_cmd("CMD:STATE")
+        assert secret in state_new and "newer-internal-only" in state_new, (
+            "stale SD mirror overrode newer internal history")
+        osm_new.stop()
+        osm_new = None
+
         # Corrupt the SD copy: restart must reject it and fall back to internal.
         with open(sd_file, "r+b") as f:
             f.seek(64)
@@ -5535,6 +5557,8 @@ def test_sd_encrypted_mirror_and_fallback():
     finally:
         if ca: ca.disconnect()
         if osm: osm.stop()
+        if osm_stale: osm_stale.stop()
+        if osm_new: osm_new.stop()
         if osm2: osm2.stop()
         if osm3: osm3.stop()
         shutil.rmtree(work_dir, ignore_errors=True)

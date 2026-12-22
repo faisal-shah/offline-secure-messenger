@@ -14,6 +14,16 @@ A secure offline messaging system with two components:
 The browser/phone/PC is treated as a compromised communications pipe — it only
 ever sees ciphertext envelopes and pairing metadata.
 
+## Product demo video
+
+[![Watch the annotated Offline Secure Messenger product demo](docs/media/osm_product_demo_poster.png)](docs/media/osm_product_demo.mp4)
+
+**3:19 narrated walkthrough** ([MP4, 1080p, captions](docs/media/osm_product_demo.mp4))
+covering setup and the PIN vault, pairing approval, encrypted messaging via
+ciphertext copy/paste, locked inbox, microSD mirror, hardware-root storage,
+diagnostics, and the verification suite. The walkthrough mixes live simulator
+and web-app captures with annotated architecture slides and voice-over.
+
 ## Target Hardware
 
 The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
@@ -195,7 +205,7 @@ cd offline-secure-messenger
 cd osm && mkdir -p build && cd build
 cmake .. && make -j$(nproc)
 ./secure_communicator              # interactive (port 19200, --zoom 2 for 2x)
-./secure_communicator --test       # 93 built-in tests + 33 screenshots
+./secure_communicator --test       # 95 built-in tests + 33 screenshots
 ./secure_communicator --port 19201 --name Bob
 
 # Terminal 2: serve the static web Companion App + simulator bridge
@@ -264,7 +274,7 @@ the staged web files are served.
 ## Tests
 
 ```bash
-# 1. Built-in simulator tests (93 checks, 33 screenshots)
+# 1. Built-in simulator tests (95 checks, 33 screenshots)
 cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 
@@ -329,7 +339,10 @@ random and wrapped by PIN (PBKDF2-HMAC-SHA512) + device root.
 
 On the microSD card `/sdcard/osm_messages.dat` is the same encrypted format
 for the message-history mirror (encrypted with `K_vault`); there is no
-identity or host data on the card. The device root key on firmware is the
+identity or host data on the card. Each history save carries an authenticated
+revision: boot chooses the newest authenticated copy (internal on ties), so a
+stale valid SD mirror can never override newer internal messages, and load
+keeps only one decrypted history buffer in RAM at a time. The device root key on firmware is the
 eFuse HMAC_UP key in production or a development NVS key (`osmdev/root`);
 desktop emulates it with `device_root.bin` in the working directory and SD with
 `./sdcard/` (`OSM_SD_DISABLE=1` to disable). Firmware stores LittleFS in the

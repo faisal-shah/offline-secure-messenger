@@ -23,6 +23,7 @@ static lv_obj_t *reply_ta;
 static lv_obj_t *send_btn;
 static lv_obj_t *confirm_del_thread;
 static lv_obj_t *confirm_del_msg;
+static lv_obj_t *feedback_lbl;
 static uint32_t  pending_del_msg_id;
 
 #define REPLY_BAR_H 60
@@ -36,17 +37,36 @@ static uint32_t msg_window_contact_id;
 static void layout_for_keyboard(bool visible)
 {
     if (!msg_list || !reply_bar) return;
+    int32_t bar_y;
     if (visible) {
-        int32_t bar_y = DEVICE_VER_RES - UI_KB_H - REPLY_BAR_H;
-        lv_obj_set_pos(reply_bar, 0, bar_y);
-        lv_obj_set_height(msg_list, bar_y - (UI_STATUS_H + UI_HEADER_H));
+        bar_y = DEVICE_VER_RES - UI_KB_H - REPLY_BAR_H;
     } else {
-        int32_t bar_y = DEVICE_VER_RES - REPLY_BAR_H;
-        lv_obj_set_pos(reply_bar, 0, bar_y);
-        lv_obj_set_height(msg_list, bar_y - (UI_STATUS_H + UI_HEADER_H));
+        bar_y = DEVICE_VER_RES - REPLY_BAR_H;
     }
+    lv_obj_set_pos(reply_bar, 0, bar_y);
+    lv_obj_set_height(msg_list, bar_y - (UI_STATUS_H + UI_HEADER_H));
+    if (feedback_lbl) lv_obj_set_y(feedback_lbl, bar_y - 26);
     lv_obj_update_layout(msg_list);
     lv_obj_scroll_to_y(msg_list, LV_COORD_MAX, LV_ANIM_OFF);
+}
+
+static void show_feedback(const char *text)
+{
+    if (!feedback_lbl) return;
+    lv_label_set_text(feedback_lbl, text ? text : "");
+    lv_obj_clear_flag(feedback_lbl, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(feedback_lbl);
+}
+
+static void hide_feedback(void)
+{
+    if (feedback_lbl) lv_obj_add_flag(feedback_lbl, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void reply_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    hide_feedback();
 }
 
 static void back_cb(lv_event_t *e)
@@ -65,11 +85,20 @@ static void send_reply_cb(lv_event_t *e)
     const char *text = lv_textarea_get_text(reply_ta);
     if (!text || strlen(text) == 0) return;
 
-    message_t *msg = messages_add(g_app.selected_contact_id, MSG_SENT, text);
-    if (!msg) return;  /* keep draft when message could not be stored/encrypted */
     contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
-    app_send_encrypted_msg(c ? c->name : "", msg->ciphertext);
-    if (c) {
+    if (!c) {
+        show_feedback("Contact no longer exists");
+        return;
+    }
+    message_t *msg = messages_add(c->id, MSG_SENT, text);
+    if (!msg) {
+        show_feedback(g_app.message_count >= MAX_MESSAGES
+                      ? "Message list is full (256)"
+                      : "Could not encrypt message");
+        return;  /* keep draft so the user does not lose it */
+    }
+    app_send_encrypted_msg(c->name, msg->ciphertext);
+    {
         char ctx[128];
         snprintf(ctx, sizeof(ctx), "Encrypted Msg -> %s", c->name);
         app_log(ctx, msg->ciphertext);
@@ -197,6 +226,7 @@ void scr_conversation_create(void)
     lv_obj_set_pos(reply_ta, 8, 7);
     lv_obj_set_style_text_font(reply_ta, &lv_font_montserrat_16, 0);
     lv_obj_add_event_cb(reply_ta, send_reply_cb, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(reply_ta, reply_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     ui_textarea_attach(reply_ta);
 
     send_btn = ui_button_create(reply_bar, "Send", 64, 46, UI_COL_GREEN,
@@ -205,6 +235,22 @@ void scr_conversation_create(void)
     lv_obj_set_x(send_btn, 248);
     lv_obj_set_y(send_btn, 7);
     ui_set_name(send_btn, "send_btn");
+
+    feedback_lbl = lv_label_create(scr);
+    lv_obj_set_width(feedback_lbl, DEVICE_HOR_RES - 16);
+    lv_obj_set_height(feedback_lbl, 22);
+    lv_obj_set_pos(feedback_lbl, 8, DEVICE_VER_RES - REPLY_BAR_H - 26);
+    lv_label_set_text(feedback_lbl, "");
+    lv_obj_set_style_bg_color(feedback_lbl, lv_color_hex(0x3A1824), 0);
+    lv_obj_set_style_bg_opa(feedback_lbl, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(feedback_lbl, 8, 0);
+    lv_obj_set_style_pad_top(feedback_lbl, 3, 0);
+    lv_obj_set_style_text_color(feedback_lbl, lv_color_hex(0xFFB0C0), 0);
+    lv_obj_set_style_text_font(feedback_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_align(feedback_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(feedback_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_add_flag(feedback_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(feedback_lbl, "conversation_feedback");
 
     /* --- Delete thread confirmation dialog (compact) --- */
     confirm_del_thread = ui_modal_create(scr);
@@ -251,6 +297,7 @@ void scr_conversation_create(void)
 void scr_conversation_refresh(void)
 {
     ui_status_bar_refresh(status_bar);
+    hide_feedback();
 
     contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
     if (c) {

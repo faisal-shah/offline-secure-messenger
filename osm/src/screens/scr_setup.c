@@ -176,6 +176,7 @@ void scr_setup_create(void)
     lv_obj_set_style_pad_ver(pin_ta, 6, 0);
     lv_textarea_set_password_mode(pin_ta, true);
     lv_textarea_set_max_length(pin_ta, LOCK_PIN_MAX_LEN);
+    lv_textarea_set_accepted_chars(pin_ta, "0123456789");
     ui_textarea_set_numeric(pin_ta, true);
     ui_textarea_attach(pin_ta);
 
@@ -186,6 +187,7 @@ void scr_setup_create(void)
     lv_obj_set_style_pad_ver(pin_confirm_ta, 6, 0);
     lv_textarea_set_password_mode(pin_confirm_ta, true);
     lv_textarea_set_max_length(pin_confirm_ta, LOCK_PIN_MAX_LEN);
+    lv_textarea_set_accepted_chars(pin_confirm_ta, "0123456789");
     ui_textarea_set_numeric(pin_confirm_ta, true);
     ui_textarea_attach(pin_confirm_ta);
 
