@@ -57,4 +57,18 @@ void crypto_pubkey_to_b64(const uint8_t pubkey[CRYPTO_PUBKEY_BYTES],
 bool crypto_b64_to_pubkey(const char *b64,
                           uint8_t pubkey[CRYPTO_PUBKEY_BYTES]);
 
+/* Secret-key authenticated encryption (XSalsa20-Poly1305).
+ * Sealed output is MAC(16) || ciphertext(mlen); opened output is mlen bytes. */
+bool crypto_sealedbox_seal(const uint8_t *msg, size_t msg_len,
+                           const uint8_t key[32], const uint8_t nonce[24],
+                           uint8_t *out);
+bool crypto_sealedbox_open(const uint8_t *cipher, size_t cipher_len,
+                           const uint8_t key[32], const uint8_t nonce[24],
+                           uint8_t *out);
+
+/* PBKDF2-HMAC-SHA512 (single 32-byte output block). */
+bool crypto_pbkdf2_sha512(const char *password,
+                          const uint8_t *salt, size_t salt_len,
+                          uint32_t iterations, uint8_t out[32]);
+
 #endif /* CRYPTO_H */

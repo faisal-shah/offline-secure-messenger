@@ -25,9 +25,10 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | USB | Native USB-Serial/JTAG (USB-C), GPIO 19/20 |
 | BOOT button | GPIO 0 |
 | Battery sense | GPIO 8 (ADC1_CH7) |
+| microSD | 4-bit SDMMC slot 1: CLK GPIO5, CMD GPIO4, D0 GPIO6, D1 GPIO7, D2 GPIO2, D3 GPIO3; FAT32 at `/sdcard` (encrypted message mirror, no auto-format) |
 | Unique ID | ESP32-S3 eFuse base MAC → `OSM-<12 hex>` via `hal_id_esp.c` |
 | Clock | Internal RTC + NVS `osmclock` (no battery-backed RTC) |
-| Unused by firmware | ES8311 audio (I2C `0x18`), speaker amp GPIO 1 (active LOW), microSD SDIO, WiFi |
+| Unused by firmware | ES8311 audio (I2C `0x18`), speaker amp GPIO 1 (active LOW), WiFi |
 
 The UI runs **portrait 320x480** (native orientation, no rotation), with
 capacitive touch and the shared on-screen keyboard.
@@ -37,9 +38,12 @@ capacitive touch and the shared on-screen keyboard.
 ```
 firmware/
 ├── CMakeLists.txt
-├── sdkconfig.defaults          # target, PSRAM octal, partition table, LVGL, NimBLE, FreeRTOS trace
-├── partitions.csv              # ES3C35P 16 MB layout: 4 MB app + 2 MB LittleFS
-├── partitions_4mb.csv          # reference 4 MB layout for ESP32-S3FH4R2
+├── sdkconfig.defaults          # target, PSRAM octal, partition table, LVGL, NimBLE, FreeRTOS trace (dev: no fuse burn)
+├── sdkconfig.production.defaults # production overlay: eFuse root + Secure Boot v2 + flash encryption + debug lockdown
+├── partitions.csv              # ES3C35P 16 MB dev layout: 4 MB app + 2 MB LittleFS
+├── partitions_production.csv   # ES3C35P production layout (partition table at 0x10000 for secure bootloader)
+├── partitions_4mb.csv          # reference 4 MB dev layout for ESP32-S3FH4R2
+├── partitions_4mb_production.csv # 4 MB production layout (Secure Boot v2 + flash encryption)
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
 └── main/
@@ -49,12 +53,17 @@ firmware/
     ├── hal_log_esp.c           # ESP_LOGI over USB serial
     ├── hal_time_esp.c          # esp_timer ticks, internal RTC, NVS osmclock, tz
     ├── hal_id_esp.c            # eFuse base MAC → 6-byte device UID
+    ├── hal_secret_esp.c        # device root: eFuse HMAC_UP (prod) or NVS random fallback (dev)
+    ├── hal_sd_esp.c            # SDMMC slot 1 4-bit mount + FATFS usage, no auto-format
+    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT guard
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
 ```
 
-Shared sources compiled into main include `data/device.c`, `version.c`,
-`hal/hal_time_util.c`, screens `scr_time.c`, `scr_hosts.c`, `scr_diag.c` in
-addition to the common app/UI/crypto/transport files.
+Shared sources compiled into main include `data/device.c`,
+`data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
+`version.c`, `hal/hal_time_util.c`, screens `scr_time.c`, `scr_hosts.c`,
+`scr_lock.c`, `scr_diag.c` in addition to the common app/UI/crypto/transport
+files.
 
 ### Display and touch drivers
 
@@ -101,17 +110,54 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
 - App-level pairing/auth: new hosts send `OSM:PAIR`, device shows top-layer
   approval modal; token stored; reconnects use `OSM:HELLO`. Only authenticated
   hosts can send messages/keys/clock/diag; outbound envelopes route only to
-  active host.
+  active host. While locked, pairing is denied with `OSM:PAIR_DENIED:locked`,
+  `OSM:TIME`/`OSM:DIAG_REQ` still work, and `OSM:MSG`/`OSM:KEY` are buffered
+  in the encrypted device-tier locked inbox (max 32) for processing after PIN
+  unlock.
 - Status LED: blue = idle, green = authenticated/connected host, amber =
-  pending keys, orange = storage error, red = storage full.
+  pending keys, purple = locked, orange = storage error, red = storage full.
 
-### Storage
+### Storage, PIN lock and encrypted microSD
 
-LittleFS on 2 MB `storage` partition (`0x420000`, 4 KB blocks) via
-`esp_partition_read/write/erase_range`: `data_identity.json`,
-`data_contacts.json`, `data_messages.json`, `data_outbox.json` (includes target
-host), `data_pending_keys.json`, `data_device.json` (unique ID, name, active
-host), `data_hosts.json` (paired hosts + tokens). Auto-formatted first boot.
+LittleFS on the 2 MB `storage` partition (`0x420000`, 4 KB blocks) via
+`esp_partition_read/write/erase_range`; auto-formatted first boot. Every file
+is an authenticated chunked XSalsa20-Poly1305 `OSM2` blob (32-byte header,
+4096-byte plaintext chunks sealed with `salt || chunk index` nonces, total
+length authenticated in every chunk, temp+rename writes, zeroed buffers):
+
+| File | Tier | Contents |
+|---|---|---|
+| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json` | Vault (`K_vault`) | Identity keypair, contacts, messages, outbound queue (host target), pending keys |
+| `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
+
+- **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
+  PIN-derived PBKDF2-HMAC-SHA512 key (16-byte salt, 12,000 iterations, 6–12
+  numeric digits) combined with device root wraps a random 32-byte `K_vault`
+  via XSalsa20-Poly1305 (`data_lock.json`). Locking wipes vault data/keys from
+  RAM, clears UI text, and shows the lock screen. Unlock reloads vault files
+  and processes the locked inbox. Five wrong PINs start a 30 s cooldown
+  doubling up to 5 min. Auto-lock defaults to 5 min (cycle 5/15/1 min/Off and
+  Lock now in Device & Hosts). Firmware boots locked once a PIN exists.
+- **Device root on firmware:** production builds use an eFuse key block with
+  purpose `HMAC_UP` and `esp_hmac_calculate()` over `osm-device-root-v1`.
+  Development/default builds burn **no fuses** and store a random root key in
+  NVS namespace `osmdev` key `root`. `CONFIG_OSM_REQUIRE_EFUSE_ROOT` makes the
+  production build reject the NVS fallback and fail closed when no HMAC_UP
+  block exists (see `main/Kconfig.projbuild`,
+  `sdkconfig.production.defaults`).
+- **microSD (`hal_sd_esp.c`):** mounts an existing FAT32 card on SDMMC slot 1
+  (4-bit, pins in `osm_board_pins.h`) at `/sdcard` with
+  `format_if_mount_failed=false`. `messages_save()` maintains the encrypted
+  internal copy and writes an encrypted mirror `/sdcard/osm_messages.dat`
+  under `K_vault`; `messages_load()` prefers a valid SD copy and falls back to
+  internal if the card is absent, foreign or fails authentication. No
+  identity/keys/host data are stored on SD; card removal/swap does not unlock
+  anything.
+- **Production provisioning:** see
+  [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md)
+  for eFuse block planning, HMAC_UP burn, Secure Boot v2, flash-encryption
+  release mode, debug/download lockdown and acceptance tests. Never burn
+  fuses on development boards.
 
 ### Clock
 
@@ -148,13 +194,15 @@ offset, no `TZ` dependency.
 
 ### Memory
 
-- `g_app` (~890 KB) in PSRAM with `EXT_RAM_BSS_ATTR`
-  (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
+- `g_app` (~944 KB including the 32-entry locked inbox) in PSRAM with
+  `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
+  Static `.ext_ram.bss` measures 966,908 B, leaving ~1,130,244 B (~1.08 MiB)
+  PSRAM heap; worst-case `messages_save` 557,312 B peaks at ~1.53 MB of 2 MB.
 - LVGL uses C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`) on PSRAM-aware
   heap; internal DMA RAM holds display buffers/stacks.
-- Measured image/build (ESP-IDF v5.5.5): ~1.17 MB app binary (`0x11ef00`, 72%
-  free in 4 MB app partition); DIRAM ~125 KB / 342 KB (37%, ~216 KB remain);
-  flash image total ~1.18 MB.
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,260,928 B app binary
+  (`0x133d80`, 70% free in 4 MB app partition); DIRAM 126,319 / 341,760 B
+  (36.96%, ~215 KB remain); flash image total ~1.26 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build and Flash
@@ -173,7 +221,10 @@ idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 Flash over USB-Serial/JTAG (`/dev/ttyACM0` or `/dev/cu.usbmodem*`). Hold BOOT
-(GPIO0) while tapping RESET if not in download mode.
+(GPIO0) while tapping RESET if not in download mode. Default builds are
+development builds (no eFuse burn, NVS device root); production flashing uses
+`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` with Secure Boot v2 and flash encryption as
+described in [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
 
 **After first flash over other firmware, physically unplug USB-C and replug.**
 LCD reset is tied to CHIP_PU; USB reset does not reset panel and it can stay
@@ -184,11 +235,17 @@ Factory layout from `idf.py flash`:
 
 | Offset | Contents |
 |---|---|
-| `0x0` | bootloader |
-| `0x8000` | partition table |
-| `0xf000` | OTA data |
-| `0x20000` | OSM app (4 MB slot) |
+| `0x0` | bootloader (dev 0x5710; production Secure Boot v2 + flash encryption 0xb000, fits below 0x10000) |
+| `0x8000` (dev) / `0x10000` (prod) | partition table (`partitions.csv` / `partitions_production.csv`) |
+| `0xf000` (dev) / `0x17000` (prod) | OTA data |
+| `0x20000` | OSM app (4 MB slot dev, 2 MB FH4R2 layout) |
 | `0x420000` | LittleFS storage (2 MB) |
+
+Production layout (`partitions_production.csv` + `sdkconfig.production.defaults`)
+moves `nvs` to `0x11000`, `otadata` to `0x17000` and `phy_init` to `0x19000`
+because the secure bootloader exceeds the dev `0x8000` offset (0x9f40
+unsigned / 0xb000 signed); `partitions_4mb_production.csv` is the matching
+FH4R2 layout. See [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
 
 ## Migration to ESP32-S3FH4R2 (4 MB flash / 2 MB PSRAM)
 
@@ -206,32 +263,36 @@ separate code path:
 | PSRAM type/speed | `AUTO`, 80 MHz | `AUTO`, 40 or 80 MHz (quad PSRAM max 80 MHz) |
 | Partition table | `partitions.csv` (4 MB app + 2 MB LittleFS) | `partitions_4mb.csv` (2 MB app + 1.875 MB LittleFS) |
 
-`partitions_4mb.csv` is a reference layout only and is not selected by the
-current build. Flash maths (4,194,304 bytes total):
+`partitions_4mb.csv` is the dev reference layout and `partitions_4mb_production.csv`
+is its production counterpart (partition table at `0x10000`); neither is
+selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x11ef00` (1,175,808 B); 921,344 B (~900 KiB, 44%) free |
-| `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB; ~3x headroom |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x133d80` (1,260,928 B); 836,224 B (~817 KiB, 40%) free |
+| `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + BLE bss) = **891,628 B** (`g_app` alone
-  891,456 B), leaving **~1,205,500 B (~1.15 MiB)** PSRAM heap after mapping.
+- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **966,908 B**,
+  leaving **~1,130,244 B (~1.08 MiB)** PSRAM heap after mapping.
 - Largest transient heap use: `messages_save()` buffer at 256 messages =
   `256 + 256 * (1024*2 + 128)` = **557,312 B**; `app_outbox_save()` max
-  **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.45 MB
-  of 2 MB PSRAM, leaving ~650 KB headroom. Typical queues use far less.
-- Internal SRAM/DIRAM is identical across ESP32-S3 variants (~125 KB static of
-  342 KB DIRAM, ~216 KB free before heap allocations).
+  **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.53 MB
+  of 2 MB PSRAM, leaving ~540 KB headroom. Typical queues use far less.
+- Internal SRAM/DIRAM is identical across ESP32-S3 variants (126,319 B static
+  of 341,760 B DIRAM, ~215 KB free before heap allocations).
 - Keep `CONFIG_LV_USE_CLIB_MALLOC=y`, `LV_CACHE_DEF_SIZE=0`,
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`; LVGL widget/string allocations
   stay in internal RAM and fonts stay in flash rodata. Do not enable
   `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
 - Current partition is factory-only (no OTA staging); 4 MB flash cannot hold
-  two ~1.2 MB OTA slots plus storage. If OTA is required later, plan smaller
-  app slots/LittleFS or use a larger-flash part.
+  two ~1.26 MB OTA slots plus storage. If OTA is required later, plan smaller
+  app slots/LittleFS or use a larger-flash part. Production Secure Boot flash
+  encryption adds bootloader/partition metadata overhead; rebuild and verify
+  the signed production binary fits the 2 MB app slot before committing a
+  custom PCB batch.
 
 Custom-PCB constraints for this package:
 
@@ -271,6 +332,19 @@ physical items remaining:
 7. Diagnostics screen and web Device tab: verify firmware version/build ID,
    reset reason (e.g. power-on vs software reset after flashing), heap, PSRAM,
    app/storage flash usage, task stack high-water marks.
-8. Check RGB status LED states while connecting/pairing/disconnecting.
-9. Verify microSD/audio stay untouched and USB serial logs heap free
-   internal/PSRAM every 30 s.
+8. Check RGB status LED states while connecting/pairing/disconnecting and
+   locked (purple).
+9. PIN lock: setup/confirm PIN on first boot, lock via Device & Hosts,
+   power-cycle (must boot locked), wrong PIN error/backoff, unlock restores
+   vault; locked host ciphertext queues and processes on unlock; pairing while
+   locked returns `PAIR_DENIED:locked`.
+10. microSD: insert a FAT32 card, send/receive a message, confirm
+    `/sdcard/osm_messages.dat` exists and is encrypted (no plaintext); corrupt
+    or remove the card and confirm boot falls back to the internal encrypted
+    copy. A card without FAT32 must fail mount without being formatted.
+11. Production sample (separate unit, fuses burned): verify eFuse summary
+    shows HMAC_UP root, Secure Boot v2 and flash encryption; confirm dev
+    firmware logs no NVS root fallback; run acceptance tests in
+    [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
+12. Audio stays untouched; USB serial logs heap free internal/PSRAM every
+    30 s.

@@ -1,0 +1,10 @@
+# Production layout for ESP32-S3FH4R2 (4 MB flash) with Secure Boot v2 +
+# flash encryption. Layer after partitions_production.csv settings and override
+# CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb_production.csv" plus
+# the 4 MB flash / Quad PSRAM settings from firmware/README.md.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x11000,  0x6000
+otadata,  data, ota,      0x17000,  0x2000
+phy_init, data, phy,      0x19000,  0x1000
+factory,  app,  factory,  0x20000,  0x200000
+storage,  data, littlefs, 0x220000,  0x1e0000

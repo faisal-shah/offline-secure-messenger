@@ -1,5 +1,6 @@
 #include "contacts.h"
-#include "../hal/hal_storage_util.h"
+#include "../security/secure_storage.h"
+#include "../hal/hal_storage.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
 #include <stdio.h>
@@ -11,7 +12,7 @@
 void contacts_load(void)
 {
     size_t len = 0;
-    char *buf = hal_storage_read_file(CONTACTS_FILE, &len);
+    char *buf = secure_storage_read(SEC_TIER_VAULT, CONTACTS_FILE, &len);
     if (!buf) return;
 
     /* Simple JSON-ish parser — one contact per line block */
@@ -64,7 +65,7 @@ void contacts_load(void)
         p = id_str + 5;
     }
 
-    free(buf);
+    secure_storage_free(buf, len);
 
     if (g_app.contact_count == 0 && len > 2)
         hal_log("Contacts", "WARNING: file has data but 0 contacts parsed");
@@ -86,10 +87,9 @@ void contacts_save(void)
                 (i < g_app.contact_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    int err = hal_storage_write_file(CONTACTS_FILE, buf, (size_t)pos);
-    if (err) {
+    if (!secure_storage_write(SEC_TIER_VAULT, CONTACTS_FILE, buf, (size_t)pos)) {
         g_app.storage_error = true;
-        if (err == LFS_ERR_NOSPC) g_app.storage_full = true;
+        if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
 }
 

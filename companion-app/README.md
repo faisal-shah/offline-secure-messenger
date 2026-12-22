@@ -42,14 +42,21 @@ for approval on the OSM hardware, regardless of transport.
 - **Paste & send:** paste ciphertext from any channel into Send. `OSM:MSG:` and
   `OSM:KEY:` envelopes are sent as-is; bare ciphertext is wrapped as
   `OSM:MSG:`. Items queue locally while the device is offline and clear on
-  transport ACK.
+  transport ACK. Connected paired hosts can send ciphertext while the OSM is
+  locked; the device buffers it encrypted until PIN unlock and ACKs the
+  transport normally.
+- **Locked device:** pairing a new host while the OSM is locked is rejected
+  with `OSM:PAIR_DENIED:locked`; the app shows "The OSM device is locked.
+  Unlock it on the device and try again." An already-paired host can still
+  query diagnostics and sync the clock while locked.
 - **Clock sync:** on every authenticated connection the app sends
   `OSM:TIME:<utc_epoch>:<tz_offset_minutes>` using host time; the OSM updates
   its status-bar clock and timezone offset.
 - **Diagnostics:** after authentication the app sends `OSM:DIAG_REQ` and renders
   firmware version, build ID, build time, reset reason, uptime, internal heap,
-  PSRAM, app/storage flash usage and per-task minimum free stack (`OSM:DIAG`).
-  The Refresh button re-queries the connected device.
+  PSRAM, app/storage flash usage, device lock state, microSD mount/usage and
+  per-task minimum free stack (`OSM:DIAG`). The Refresh button re-queries the
+  connected device.
 - **Unpairing:**
   - Unpairing on the web app sends `OSM:UNPAIR` when connected, then deletes
     the local record and queues. If offline, the device keeps its host entry
@@ -98,8 +105,9 @@ SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
 `ui_test.py` covers pairing approval, host rename sync, device rename
 broadcast, recipient-tagged queue, clipboard copy, localStorage persistence,
 token reconnect, paste/send validation, diagnostics, multiple devices,
-multiple hosts routing, device-side unpair/re-pair, host-side unpair and the
-unsupported-browser banner.
+multiple hosts routing, device-side unpair/re-pair, host-side unpair, locked
+device pairing denial (with unlock guidance) and the unsupported-browser
+banner.
 
 ## Wire protocol additions
 
@@ -111,7 +119,7 @@ this app:
 |---|---|---|
 | `OSM:PAIR:<host_id>:<name_b64url>` | host → device | Request pairing |
 | `OSM:PAIR_OK:<device_id>:<device_name_b64>:<token>:<host_id>:<fw>:<build>` | device → host | Pairing approved |
-| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected / 8-host limit |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`) / 8-host limit |
 | `OSM:HELLO:<host_id>:<token>:<name_b64url>` | host → device | Authenticated reconnect / host rename |
 | `OSM:HELLO_OK:<device_id>:<device_name_b64>:<fw>:<build>` | device → host | Session authenticated |
 | `OSM:UNPAIR:<host_id>:<token>` | host → device | Host removes pairing |

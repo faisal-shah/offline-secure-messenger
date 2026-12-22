@@ -35,15 +35,18 @@ import uuid
 # Test-only simulator hook: auto-approve pairing requests (the web/UI tests
 # exercise manual approval separately).
 os.environ["OSM_AUTO_PAIR"] = "1"
+# Test-only simulator hook: create/unlock the vault with a fixed PIN so tests
+# exercise encrypted storage without UI PIN entry. SD emulation is disabled by
+# default; SD-specific tests override OSM_SD_DISABLE.
+os.environ["OSM_AUTO_UNLOCK_PIN"] = "123456"
+os.environ.setdefault("OSM_SD_DISABLE", "1")
 
 BINARY = os.path.join(os.path.dirname(__file__), "..", "osm", "build", "secure_communicator")
 PORT_A = 19210
 PORT_B = 19211
 
 # Data files that OSM persists (relative to cwd)
-DATA_FILES = ["data_contacts.json", "data_messages.json", "data_identity.json",
-              "data_pending_keys.json", "data_outbox.json", "data_device.json",
-              "data_hosts.json", "osm_data.img"]
+DATA_FILES = ["device_root.bin", "osm_data.img"]
 
 
 def b64url_encode(data) -> str:
@@ -332,12 +335,13 @@ class OsmProcess:
     """Manages an OSM simulator instance."""
 
     def __init__(self, port: int, name: str = "OSM", work_dir: str = None,
-                 auto_pair: bool = True):
+                 auto_pair: bool = True, env_overrides: dict | None = None):
         self.port = port
         self.name = name
         self.auto_pair = auto_pair
         self.proc: subprocess.Popen | None = None
         self.work_dir = work_dir  # if set, run OSM in this directory
+        self.env_overrides = env_overrides or {}
 
     @staticmethod
     def cleanup_data_files(directory: str = None):
@@ -346,6 +350,10 @@ class OsmProcess:
             path = os.path.join(directory, f) if directory else f
             if os.path.exists(path):
                 os.remove(path)
+        sd_path = os.path.join(directory, "sdcard") if directory else "sdcard"
+        if os.path.isdir(sd_path):
+            import shutil as _shutil
+            _shutil.rmtree(sd_path, ignore_errors=True)
 
     def start(self, clean: bool = True) -> bool:
         if clean:
@@ -353,6 +361,7 @@ class OsmProcess:
         env = os.environ.copy()
         env["SDL_VIDEODRIVER"] = "dummy"
         env["OSM_AUTO_PAIR"] = "1" if self.auto_pair else "0"
+        env.update(self.env_overrides)
         binary = os.path.abspath(BINARY) if self.work_dir else BINARY
         try:
             self.proc = subprocess.Popen(
@@ -1017,6 +1026,8 @@ def test_full_kex_and_multi_message():
         time.sleep(0.3)
 
         # -- Verify --
+        alice_state = osm_alice.send_cmd("CMD:STATE")
+        bob_state = osm_bob.send_cmd("CMD:STATE")
         # Stop both and check logs
         osm_alice.proc.terminate()
         osm_alice.proc.wait(timeout=3)
@@ -1043,13 +1054,18 @@ def test_full_kex_and_multi_message():
             f"Bob should have decrypted ≥3 msgs, got {bob_decrypted}.\nLogs: {stderr_bob}"
         print(f"  PASS: Bob decrypted {bob_decrypted} messages")
 
-        # Verify specific plaintexts in logs
-        assert "Hello Bob, first msg!" in stderr_bob, "First msg not decrypted"
-        assert "Second message to Bob" in stderr_bob, "Third msg not decrypted"
-        assert "Hi Alice, replying!" in stderr_alice, "Reply not decrypted"
-        assert "Bob's second reply" in stderr_alice, "Second reply not decrypted"
-        assert "Whitespace test" in stderr_bob, "Whitespace-trimmed msg not decrypted"
-        print("  PASS: All plaintexts verified in logs")
+        # Verify specific plaintexts in decrypted device state
+        assert "CMD:MSG:" in bob_state and "Hello Bob, first msg!" in bob_state, \
+            "First msg not decrypted"
+        assert "Second message to Bob" in bob_state, "Third msg not decrypted"
+        assert "Hi Alice, replying!" in alice_state, "Reply not decrypted"
+        assert "Bob's second reply" in alice_state, "Second reply not decrypted"
+        assert "Whitespace test" in bob_state, "Whitespace-trimmed msg not decrypted"
+        # Plaintext must not leak to logs
+        for txt in ("Hello Bob, first msg!", "Hi Alice, replying!", "Whitespace test"):
+            assert txt not in stderr_bob and txt not in stderr_alice, \
+                f"Plaintext leaked to logs: {txt}"
+        print("  PASS: All plaintexts verified in device state (not logs)")
         print("  PASS: Trailing whitespace handled correctly")
 
     finally:
@@ -1445,6 +1461,10 @@ def test_full_kex_and_messaging_isolated():
         ca_bob.send_message(CHAR_UUID_RX, f"OSM:MSG:{cipher}\n\r ".encode())
         time.sleep(0.3)
 
+        # Capture decrypted state before stopping
+        alice_state = send_cmd(alice_proc, "CMD:STATE")
+        bob_state = send_cmd(bob_proc, "CMD:STATE")
+
         # Stop and read logs
         ca_alice.disconnect()
         ca_bob.disconnect()
@@ -1457,23 +1477,26 @@ def test_full_kex_and_messaging_isolated():
         bob_proc.wait(timeout=3)
         stderr_bob = bob_proc.stderr.read().decode()
 
-        # Verify Alice decrypted Bob's messages
-        assert "Hi Alice from Bob!" in stderr_alice, \
-            f"Alice didn't decrypt Bob's msg.\nLogs: {stderr_alice}"
-        assert "Bob's reply #2" in stderr_alice, \
-            f"Alice didn't decrypt Bob's second msg.\nLogs: {stderr_alice}"
+        # Verify Alice decrypted Bob's messages (state dump, not logs)
+        assert "Hi Alice from Bob!" in alice_state, \
+            f"Alice didn't decrypt Bob's msg.\nState: {alice_state}"
+        assert "Bob's reply #2" in alice_state, \
+            f"Alice didn't decrypt Bob's second msg.\nState: {alice_state}"
         alice_dec = stderr_alice.count("Decrypted from")
         print(f"  PASS: Alice decrypted {alice_dec} messages")
 
         # Verify Bob decrypted Alice's messages
-        assert "Hello Bob from Alice!" in stderr_bob, \
-            f"Bob didn't decrypt Alice's msg.\nLogs: {stderr_bob}"
-        assert "Second msg to Bob" in stderr_bob, \
-            f"Bob didn't decrypt Alice's second msg.\nLogs: {stderr_bob}"
-        assert "Whitespace OK" in stderr_bob, \
-            f"Bob didn't decrypt whitespace msg.\nLogs: {stderr_bob}"
+        assert "Hello Bob from Alice!" in bob_state, \
+            f"Bob didn't decrypt Alice's msg.\nState: {bob_state}"
+        assert "Second msg to Bob" in bob_state, \
+            f"Bob didn't decrypt Alice's second msg.\nState: {bob_state}"
+        assert "Whitespace OK" in bob_state, \
+            f"Bob didn't decrypt whitespace msg.\nState: {bob_state}"
         bob_dec = stderr_bob.count("Decrypted from")
         print(f"  PASS: Bob decrypted {bob_dec} messages")
+        for txt in ("Hi Alice from Bob!", "Whitespace OK", "Hello Bob from Alice!"):
+            assert txt not in stderr_alice and txt not in stderr_bob, \
+                f"Plaintext leaked to logs: {txt}"
         print("  PASS: Full KEX + encrypted messaging verified")
 
     finally:
@@ -1732,7 +1755,10 @@ def test_ui_driven_kex_and_messaging():
         assert alice_recv == 12, f"Alice should have 12 msgs from Bob, got {alice_recv}"
         print(f"  PASS: Alice received all {alice_recv} messages from Bob")
 
-        # === STEP 9: Verify message content via stderr logs ===
+        # === STEP 9: Verify message content via device state ===
+        alice_state = send_cmd(alice_proc, "CMD:STATE")
+        bob_state = send_cmd(bob_proc, "CMD:STATE")
+
         ca_alice.disconnect()
         ca_bob.disconnect()
         ca_alice = None
@@ -1750,14 +1776,16 @@ def test_ui_driven_kex_and_messaging():
 
         # Verify Alice decrypted Bob's messages
         for msg in bob_messages:
-            assert msg in stderr_alice, f"Alice missing: {msg}\nLogs: {stderr_alice[-500:]}"
+            assert msg in alice_state, f"Alice missing: {msg}\nState: {alice_state[-800:]}"
+            assert msg not in stderr_alice, f"Plaintext leaked to Alice logs: {msg}"
         alice_dec = stderr_alice.count("Decrypted from")
         print(f"  PASS: Alice decrypted {alice_dec} messages (expected {len(bob_messages)})")
         assert alice_dec == len(bob_messages), f"Expected {len(bob_messages)}, got {alice_dec}"
 
         # Verify Bob decrypted Alice's messages
         for msg in alice_messages:
-            assert msg in stderr_bob, f"Bob missing: {msg}\nLogs: {stderr_bob[-500:]}"
+            assert msg in bob_state, f"Bob missing: {msg}\nState: {bob_state[-800:]}"
+            assert msg not in stderr_bob, f"Plaintext leaked to Bob logs: {msg}"
         bob_dec = stderr_bob.count("Decrypted from")
         print(f"  PASS: Bob decrypted {bob_dec} messages (expected {len(alice_messages)})")
         assert bob_dec == len(alice_messages), f"Expected {len(alice_messages)}, got {bob_dec}"
@@ -5217,3 +5245,292 @@ def test_manual_pair_approval_and_deny():
     ca.disconnect()
     denied.disconnect()
     osm.stop()
+
+
+def _pubkey_from_identity_response(resp: str) -> bytes:
+    for line in resp.splitlines():
+        if line.startswith("CMD:IDENTITY:"):
+            return base64.b64decode(line.split("CMD:IDENTITY:", 1)[1].strip())
+    raise AssertionError(f"no CMD:IDENTITY line in {resp!r}")
+
+
+def test_lock_vault_at_rest_locked_inbox_and_boot_lock():
+    """Lock clears vault from RAM, encrypts all storage, queues ciphertext
+    while locked, denies pairing while locked, and boots locked."""
+    print("\n[Test] Lock vault, at-rest encryption, locked inbox, boot lock")
+    import tempfile, shutil
+    try:
+        import nacl.bindings
+    except ImportError:
+        print("  SKIP: PyNaCl not installed")
+        return
+
+    work_dir = tempfile.mkdtemp(prefix="osm_lock_")
+    osm = None
+    osm2 = None
+    ca = None
+    rogue = None
+    try:
+        osm = OsmProcess(PORT_A, "OSM-Lock", work_dir=work_dir)
+        assert osm.start(), "OSM failed to start"
+        assert "locked=0" in osm.send_cmd("CMD:LOCK_STATE")
+        assert "pin=1" in osm.send_cmd("CMD:LOCK_STATE")
+        resp = osm.send_cmd("CMD:KEYGEN")
+        assert "CMD:OK:keygen" in resp, resp
+        dev_pub = _pubkey_from_identity_response(osm.send_cmd("CMD:IDENTITY"))
+
+        ca = TcpClient(PORT_A, "Laptop")
+        assert ca.connect(), "host pairing failed"
+        peer_sk = nacl.bindings.randombytes(32)
+        peer_pk = nacl.bindings.crypto_scalarmult_base(peer_sk)
+        peer_pk_b64 = base64.b64encode(peer_pk).decode()
+        assert "CMD:OK:add:Confidant" in osm.send_cmd("CMD:ADD:Confidant")
+        ca.poll_until(lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms),
+                      timeout=2)
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer_pk_b64}".encode())
+        time.sleep(0.4)
+        assert "ESTABLISHED" in osm.send_cmd("CMD:ASSIGN:Confidant")
+
+        import uuid as uuid_mod
+        secret1 = f"ATREST-SECRET-{uuid_mod.uuid4().hex}"
+        nonce = nacl.bindings.randombytes(24)
+        ct1 = nacl.bindings.crypto_box(secret1.encode(), nonce, dev_pub, peer_sk)
+        cipher1 = base64.b64encode(nonce + ct1).decode()
+        # Send from host to device so it goes through decrypt/store, then also
+        # compose an outbound message with CMD:SEND.
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{cipher1}".encode())
+        time.sleep(0.4)
+        state = osm.send_cmd("CMD:STATE")
+        assert secret1 in state, state
+        out_secret = f"OUTBOUND-SECRET-{uuid_mod.uuid4().hex}"
+        resp = osm.send_cmd(f"CMD:SEND:Confidant:{out_secret}")
+        assert "CMD:OK:send" in resp, resp
+
+        # Plaintext exists in RAM while unlocked but not in storage image.
+        state = osm.send_cmd("CMD:STATE")
+        assert secret1 in state and out_secret in state
+        img = open(os.path.join(work_dir, "osm_data.img"), "rb").read()
+        assert secret1.encode() not in img, "plaintext secret on internal storage"
+        assert out_secret.encode() not in img, "outbound plaintext on storage"
+        assert b"Confidant" not in img, "contact name leaked to storage image"
+
+        # Lock: vault is wiped from app state/RAM, UI returns to lock screen.
+        assert "CMD:OK:lock" in osm.send_cmd("CMD:LOCK")
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=1" in ls and "inbox=0" in ls, ls
+        state = osm.send_cmd("CMD:STATE")
+        assert "contacts=0" in state and "messages" not in state
+        assert secret1 not in state and out_secret not in state
+        assert "screen=LOCK" in state
+        assert "CMD:ERR:no_identity" in osm.send_cmd("CMD:PRIVKEY")
+        # Device-tier metadata (paired hosts, device name) stays usable.
+        assert "CMD:HOST:" in state
+
+        # Pairing is denied with reason "locked" while locked.
+        rogue = TcpClient(PORT_A, "Intruder")
+        assert rogue.connect(pair=False)
+        rogue.pair_request("Intruder")
+        denied = rogue.poll_until(
+            lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:locked")
+                           for _, d in ms), timeout=2)
+        assert denied, "locked pairing denial missing"
+        assert osm.send_cmd("CMD:STATE").count("CMD:HOST:") == 1
+
+        # Authenticated host may still send ciphertext, TIME and DIAG while locked.
+        secret2 = f"LOCKED-QUEUE-{uuid_mod.uuid4().hex}"
+        nonce2 = nacl.bindings.randombytes(24)
+        ct2 = nacl.bindings.crypto_box(secret2.encode(), nonce2, dev_pub, peer_sk)
+        cipher2 = base64.b64encode(nonce2 + ct2).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{cipher2}".encode())
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            st = osm.send_cmd("CMD:STATE")
+            if "inbox=1" in st:
+                break
+            time.sleep(0.1)
+        assert "inbox=1" in st and "locked=1" in st, st
+        assert secret2 not in st and "screen=LOCK" in st
+        assert "messages" not in st
+
+        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+        diag_msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=2)
+        diag = [d for _, d in diag_msgs if d.startswith(b"OSM:DIAG:")][0]
+        import json as json_mod
+        dj = json_mod.loads(diag.decode()[len("OSM:DIAG:"):])
+        assert dj["locked"] == 1 and dj["sd_mounted"] == 0, dj
+        assert secret1 not in diag.decode() and secret2 not in diag.decode()
+        ca.send_message(CHAR_UUID_RX, b"OSM:TIME:1966632000:0")
+        time.sleep(0.3)
+        time_line = osm.send_cmd("CMD:TIME")
+        time_epoch = int(time_line.split("CMD:TIME:", 1)[1].split(":", 1)[0])
+        assert 1966632000 <= time_epoch <= 1966632010, time_line
+
+        # Wrong PIN fails, keeps locked; correct PIN unlocks and drains inbox.
+        assert "CMD:ERR:wrong_pin" in osm.send_cmd("CMD:UNLOCK:000000")
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=1" in ls and "failed=1" in ls, ls
+        assert "CMD:OK:unlock" in osm.send_cmd("CMD:UNLOCK:123456")
+        assert "locked=0" in osm.send_cmd("CMD:LOCK_STATE")
+        state = osm.send_cmd("CMD:STATE")
+        assert secret1 in state and out_secret in state and secret2 in state, state
+        assert "inbox=0" in state and "screen=CONTACTS" in state
+
+        osm.proc.terminate()
+        osm.proc.wait(timeout=3)
+        err = osm.proc.stderr.read().decode()
+        osm.proc = None
+        for sec in (secret1, secret2, out_secret):
+            assert sec not in err, f"plaintext leaked to logs: {sec}"
+        assert "Buffered while locked" in err
+        osm.stop()
+        osm = None
+
+        img = open(os.path.join(work_dir, "osm_data.img"), "rb").read()
+        for sec in (secret1, secret2, out_secret):
+            assert sec.encode() not in img, f"plaintext persisted: {sec}"
+        assert b"Confidant" not in img, "contact name persisted in plaintext"
+        root = open(os.path.join(work_dir, "device_root.bin"), "rb").read()
+        assert len(root) == 32
+
+        # Restart with no auto-unlock PIN: device boots locked; vault loads only
+        # after unlock.
+        osm2 = OsmProcess(PORT_A, "OSM-Lock", work_dir=work_dir,
+                          env_overrides={"OSM_AUTO_UNLOCK_PIN": ""})
+        assert osm2.start(clean=False), "OSM restart failed"
+        ls = osm2.send_cmd("CMD:LOCK_STATE")
+        assert "locked=1" in ls and "pin=1" in ls, ls
+        state = osm2.send_cmd("CMD:STATE")
+        assert "contacts=0" in state and "screen=LOCK" in state
+        assert secret1 not in state and secret2 not in state
+        assert "CMD:OK:unlock" in osm2.send_cmd("CMD:UNLOCK:123456")
+        state = osm2.send_cmd("CMD:STATE")
+        assert secret1 in state and secret2 in state and out_secret in state
+
+        # Cooldown after five wrong PINs rejects even the correct PIN.
+        assert "CMD:OK:lock" in osm2.send_cmd("CMD:LOCK")
+        for _ in range(5):
+            assert "CMD:ERR:wrong_pin" in osm2.send_cmd("CMD:UNLOCK:111111")
+        resp = osm2.send_cmd("CMD:UNLOCK:123456")
+        assert "CMD:ERR:cooldown:" in resp, resp
+        ls = osm2.send_cmd("CMD:LOCK_STATE")
+        assert "cooldown=" in ls and "cooldown=0" not in ls, ls
+        osm2.stop()
+        osm2 = None
+    finally:
+        if ca: ca.disconnect()
+        if rogue: rogue.disconnect()
+        if osm: osm.stop()
+        if osm2: osm2.stop()
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def test_sd_encrypted_mirror_and_fallback():
+    """microSD stores encrypted message mirror; corrupt/absent SD falls back
+    to the encrypted internal copy; SD exposes no plaintext or file length."""
+    print("\n[Test] microSD encrypted mirror + fail-closed fallback")
+    import tempfile, shutil
+    try:
+        import nacl.bindings
+    except ImportError:
+        print("  SKIP: PyNaCl not installed")
+        return
+
+    work_dir = tempfile.mkdtemp(prefix="osm_sd_")
+    osm = None
+    osm2 = None
+    osm3 = None
+    ca = None
+    try:
+        osm = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                         env_overrides={"OSM_SD_DISABLE": "0"})
+        assert osm.start(), "OSM failed to start"
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "sd=1" in ls, ls
+        assert "sd_total=0" not in ls, ls
+        assert "sd_free=0" not in ls, ls
+        assert "CMD:OK:keygen" in osm.send_cmd("CMD:KEYGEN")
+        dev_pub = _pubkey_from_identity_response(osm.send_cmd("CMD:IDENTITY"))
+
+        ca = TcpClient(PORT_A, "Laptop")
+        assert ca.connect()
+        peer_sk = nacl.bindings.randombytes(32)
+        peer_pk = nacl.bindings.crypto_scalarmult_base(peer_sk)
+        peer_pk_b64 = base64.b64encode(peer_pk).decode()
+        assert "CMD:OK:add:SDContact" in osm.send_cmd("CMD:ADD:SDContact")
+        ca.poll_until(lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms),
+                      timeout=2)
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer_pk_b64}".encode())
+        time.sleep(0.4)
+        assert "ESTABLISHED" in osm.send_cmd("CMD:ASSIGN:SDContact")
+
+        import uuid as uuid_mod
+        secret = f"SD-SECRET-{uuid_mod.uuid4().hex}"
+        nonce = nacl.bindings.randombytes(24)
+        ct = nacl.bindings.crypto_box(secret.encode(), nonce, dev_pub, peer_sk)
+        cipher = base64.b64encode(nonce + ct).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{cipher}".encode())
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if secret in osm.send_cmd("CMD:STATE"):
+                break
+            time.sleep(0.1)
+        assert secret in osm.send_cmd("CMD:STATE")
+
+        sd_file = os.path.join(work_dir, "sdcard", "osm_messages.dat")
+        assert os.path.exists(sd_file), "SD encrypted archive missing"
+        sd_raw = open(sd_file, "rb").read()
+        assert sd_raw.startswith(b"OSM2"), sd_raw[:8]
+        assert secret.encode() not in sd_raw
+        assert b"SDContact" not in sd_raw
+        assert (len(sd_raw) - 32) % 4112 == 0, len(sd_raw)
+        img = open(os.path.join(work_dir, "osm_data.img"), "rb").read()
+        assert secret.encode() not in img
+
+        # Diagnostics reports SD mounted with non-zero usage
+        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+        diag_msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=2)
+        diag = [d for _, d in diag_msgs if d.startswith(b"OSM:DIAG:")][0]
+        import json as json_mod
+        dj = json_mod.loads(diag.decode()[len("OSM:DIAG:"):])
+        assert dj["sd_mounted"] == 1 and dj["sd_total"] > 0, dj
+
+        ca.disconnect()
+        ca = None
+        osm.stop()
+        osm = None
+
+        # Corrupt the SD copy: restart must reject it and fall back to internal.
+        with open(sd_file, "r+b") as f:
+            f.seek(64)
+            b0 = f.read(1)
+            f.seek(64)
+            f.write(bytes([b0[0] ^ 0xFF]))
+        osm2 = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                          env_overrides={"OSM_SD_DISABLE": "0"})
+        assert osm2.start(clean=False)
+        state = osm2.send_cmd("CMD:STATE")
+        assert secret in state, "internal fallback did not restore messages"
+        osm2.proc.terminate()
+        osm2.proc.wait(timeout=3)
+        err2 = osm2.proc.stderr.read().decode()
+        osm2.proc = None
+        assert "integrity check" in err2, err2
+        osm2.stop()
+        osm2 = None
+
+        # SD absent: internal encrypted copy still loads.
+        osm3 = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                          env_overrides={"OSM_SD_DISABLE": "1"})
+        assert osm3.start(clean=False)
+        assert "sd=0" in osm3.send_cmd("CMD:LOCK_STATE")
+        assert secret in osm3.send_cmd("CMD:STATE")
+        osm3.stop()
+        osm3 = None
+    finally:
+        if ca: ca.disconnect()
+        if osm: osm.stop()
+        if osm2: osm2.stop()
+        if osm3: osm3.stop()
+        shutil.rmtree(work_dir, ignore_errors=True)

@@ -260,6 +260,7 @@ void scr_conversation_refresh(void)
         lv_label_set_text(header_name, "Conversation");
     }
 
+    ui_wipe_text_tree(msg_list);
     lv_obj_clean(msg_list);
 
     if (msg_window_contact_id != g_app.selected_contact_id) {

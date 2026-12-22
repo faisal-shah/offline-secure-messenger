@@ -3,6 +3,7 @@
 #include "hal/hal_rng.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* ---- randombytes (required by TweetNaCl) — delegates to HAL ---- */
 void randombytes(unsigned char *buf, unsigned long long len)
@@ -264,5 +265,111 @@ bool crypto_b64url_decode(const char *src,
         if (i + 3 < slen) dst[j++] = (uint8_t)n;
     }
     if (out_len) *out_len = j;
+    return true;
+}
+
+/* ---- Secretbox convenience ---- */
+bool crypto_sealedbox_seal(const uint8_t *msg, size_t msg_len,
+                           const uint8_t key[32], const uint8_t nonce[24],
+                           uint8_t *out)
+{
+    if (msg_len > 65536) return false;
+    size_t padded = msg_len + 32;
+    uint8_t *mpad = calloc(1, padded);
+    uint8_t *cpad = malloc(padded);
+    if (!mpad || !cpad) { free(mpad); free(cpad); return false; }
+    memcpy(mpad + 32, msg, msg_len);
+    bool ok = crypto_secretbox(cpad, mpad, (unsigned long long)padded,
+                               nonce, key) == 0;
+    if (ok) memcpy(out, cpad + 16, msg_len + 16);
+    memset(mpad, 0, padded);
+    memset(cpad, 0, padded);
+    free(mpad);
+    free(cpad);
+    return ok;
+}
+
+bool crypto_sealedbox_open(const uint8_t *cipher, size_t cipher_len,
+                           const uint8_t key[32], const uint8_t nonce[24],
+                           uint8_t *out)
+{
+    if (cipher_len < 16 || cipher_len > 65536 + 16) return false;
+    size_t msg_len = cipher_len - 16;
+    size_t padded = msg_len + 32;
+    uint8_t *cpad = calloc(1, padded);
+    uint8_t *mpad = malloc(padded);
+    if (!mpad || !cpad) { free(mpad); free(cpad); return false; }
+    memcpy(cpad + 16, cipher, cipher_len);
+    bool ok = crypto_secretbox_open(mpad, cpad, (unsigned long long)padded,
+                                    nonce, key) == 0;
+    if (ok) memcpy(out, mpad + 32, msg_len);
+    memset(mpad, 0, padded);
+    memset(cpad, 0, padded);
+    free(mpad);
+    free(cpad);
+    return ok;
+}
+
+/* ---- PBKDF2-HMAC-SHA512 ---- */
+static void hmac_sha512(const uint8_t *key, size_t key_len,
+                        const uint8_t *msg, size_t msg_len,
+                        uint8_t out[64])
+{
+    uint8_t kpad[128];
+    memset(kpad, 0, sizeof(kpad));
+    if (key_len > 128) {
+        crypto_hash_sha512(kpad, key, (unsigned long long)key_len);
+    } else {
+        memcpy(kpad, key, key_len);
+    }
+    uint8_t inner_in[128 + 128]; /* inner message is <= 128 bytes in PBKDF2 */
+    uint8_t inner_hash[64];
+    uint8_t ipad[128], opad[128];
+    for (int i = 0; i < 128; i++) {
+        ipad[i] = kpad[i] ^ 0x36;
+        opad[i] = kpad[i] ^ 0x5c;
+    }
+    /* Inner hash: ipad || msg (msg length max 64+4 or 64 for U) */
+    if (msg_len > 128) return;
+    memcpy(inner_in, ipad, 128);
+    memcpy(inner_in + 128, msg, msg_len);
+    crypto_hash_sha512(inner_hash, inner_in,
+                       (unsigned long long)(128 + msg_len));
+    uint8_t outer_in[192];
+    memcpy(outer_in, opad, 128);
+    memcpy(outer_in + 128, inner_hash, 64);
+    crypto_hash_sha512(out, outer_in, sizeof(outer_in));
+    memset(kpad, 0, sizeof(kpad));
+    memset(ipad, 0, sizeof(ipad));
+    memset(opad, 0, sizeof(opad));
+    memset(inner_in, 0, sizeof(inner_in));
+    memset(outer_in, 0, sizeof(outer_in));
+    memset(inner_hash, 0, sizeof(inner_hash));
+}
+
+bool crypto_pbkdf2_sha512(const char *password,
+                          const uint8_t *salt, size_t salt_len,
+                          uint32_t iterations, uint8_t out[32])
+{
+    if (!password || !salt || !out || iterations == 0) return false;
+    uint8_t msg[64 + 4];
+    if (salt_len > 64) return false;
+    memcpy(msg, salt, salt_len);
+    msg[salt_len + 0] = 0;
+    msg[salt_len + 1] = 0;
+    msg[salt_len + 2] = 0;
+    msg[salt_len + 3] = 1;
+    uint8_t u[64], t[64];
+    hmac_sha512((const uint8_t *)password, strlen(password),
+                msg, salt_len + 4, u);
+    memcpy(t, u, 64);
+    for (uint32_t i = 1; i < iterations; i++) {
+        hmac_sha512((const uint8_t *)password, strlen(password), u, 64, u);
+        for (int j = 0; j < 64; j++) t[j] ^= u[j];
+    }
+    memcpy(out, t, 32);
+    memset(u, 0, sizeof(u));
+    memset(t, 0, sizeof(t));
+    memset(msg, 0, sizeof(msg));
     return true;
 }

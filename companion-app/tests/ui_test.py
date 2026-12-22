@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from osm_touch_helpers import (  # noqa: E402
     encrypt_from_peer, free_port, make_peer_keys, osm_pubkey, start_ready,
+    unlock_via_ui,
 )
 from playwright.sync_api import sync_playwright  # noqa: E402
 
@@ -322,6 +323,19 @@ def main():
                 "document.querySelectorAll('.device-item').length === 0", timeout=4000)
             sim_a.wait_for(lambda: sim_a.state()["hosts"] == [],
                            desc="all hosts unpaired")
+
+            # Locked device rejects pairing with a clear "unlock" message
+            assert "CMD:OK:lock" in sim_a.cmd("CMD:LOCK")
+            page.locator(f".sim-row:has-text(':{port_a}') button").click()
+            page.wait_for_function(
+                "document.getElementById('toast').textContent.toLowerCase().includes('locked')",
+                timeout=4000)
+            toast_text = page.locator("#toast").inner_text()
+            assert "unlock" in toast_text.lower(), toast_text
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            screenshot(page, "web_11_locked_pair_denied.png")
+            unlock_via_ui(sim_a)
+            print("PASS: locked pairing denial message")
 
             # Unsupported browser + no bridge displays guidance
             ctx3 = browser.new_context(viewport={"width": 900, "height": 700})

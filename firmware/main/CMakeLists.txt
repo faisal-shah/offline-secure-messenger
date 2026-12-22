@@ -11,6 +11,9 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/data/identity.c"
     "${OSM_SRC}/data/device.c"
     "${OSM_SRC}/data/messages.c"
+    "${OSM_SRC}/data/locked_inbox.c"
+    "${OSM_SRC}/security/lock.c"
+    "${OSM_SRC}/security/secure_storage.c"
     "${OSM_SRC}/screens/scr_assign_key.c"
     "${OSM_SRC}/screens/scr_contacts.c"
     "${OSM_SRC}/screens/scr_conversation.c"
@@ -20,6 +23,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_time.c"
     "${OSM_SRC}/screens/scr_hosts.c"
     "${OSM_SRC}/screens/scr_diag.c"
+    "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/ui_common.c"
     "${OSM_SRC}/transport/transport_common.c"
     "${OSM_SRC}/transport/transport_ble_nimble.c"
@@ -35,12 +39,14 @@ idf_component_register(
          "hal_time_esp.c"
          "hal_id_esp.c"
          "hal_diag_esp.c"
+         "hal_secret_esp.c"
+         "hal_sd_esp.c"
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"
          "${OSM_LFS}/lfs_util.c"
     INCLUDE_DIRS "."
-    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support
-    PRIV_REQUIRES esp_hw_support esp_common app_update
+    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc
+    PRIV_REQUIRES esp_hw_support esp_common app_update efuse
 )
 
 execute_process(

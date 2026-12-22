@@ -208,10 +208,12 @@ void scr_assign_key_create(void)
 void scr_assign_key_refresh(void)
 {
     ui_status_bar_refresh(ak_status_bar);
+    ui_wipe_text_tree(contact_list);
     lv_obj_clean(contact_list);
 
     if (g_app.pending_key_count == 0) {
         lv_label_set_text(info_lbl, "No pending keys.");
+        ui_wipe_text_tree(key_display);
         lv_label_set_text(key_display, "");
         lv_label_set_text(badge_lbl, "");
         new_contact_btn = NULL;

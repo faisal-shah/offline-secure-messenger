@@ -1,0 +1,176 @@
+/**
+ * Lock screen — shown at boot when a PIN is configured and whenever the
+ * device is locked. Only the clock, date, waiting-ciphertext count and PIN
+ * entry are shown; vault plaintext is not in RAM while locked.
+ */
+#include "scr_lock.h"
+#include "ui_common.h"
+#include "../security/lock.h"
+#include "../hal/hal_time.h"
+#include <stdio.h>
+#include <string.h>
+
+static lv_obj_t *scr;
+static lv_obj_t *clock_lbl;
+static lv_obj_t *date_lbl;
+static lv_obj_t *waiting_lbl;
+static lv_obj_t *pin_ta;
+static lv_obj_t *error_lbl;
+static lv_obj_t *unlock_btn;
+
+static const char *const WEEKDAYS[] =
+    { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+static const char *const MONTHS[] =
+    { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
+static void set_error(const char *msg)
+{
+    lv_label_set_text(error_lbl, msg ? msg : "");
+}
+
+static void clear_pin_entry(void)
+{
+    if (!pin_ta) return;
+    char *txt = (char *)lv_textarea_get_text(pin_ta);
+    if (txt) {
+        for (size_t i = 0; txt[i]; i++) txt[i] = '*';
+    }
+    lv_textarea_set_text(pin_ta, "");
+}
+
+static void unlock_attempt_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *pin = lv_textarea_get_text(pin_ta);
+    lock_result_t res = app_unlock_device(pin);
+    if (res == LOCK_OK) {
+        clear_pin_entry();
+        set_error("");
+        return;
+    }
+    clear_pin_entry();
+    if (res == LOCK_WRONG_PIN) {
+        set_error("Incorrect PIN");
+    } else if (res == LOCK_COOLDOWN) {
+        char buf[64];
+        uint32_t wait = lock_cooldown_remaining_s();
+        snprintf(buf, sizeof(buf), "Too many attempts. Wait %us", (unsigned)wait);
+        set_error(buf);
+    } else if (lock_is_corrupt()) {
+        set_error("Lock data invalid");
+    } else {
+        set_error("Unable to unlock");
+    }
+    scr_lock_refresh();
+}
+
+void scr_lock_create(void)
+{
+    scr = lv_obj_create(NULL);
+    g_app.screens[SCR_LOCK] = scr;
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(scr, 0, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(scr, "screen_lock");
+
+    lv_obj_t *title = lv_label_create(scr);
+    lv_label_set_text(title, "Device Locked");
+    lv_obj_set_style_text_color(title, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 14);
+    ui_set_name(title, "lock_title");
+
+    clock_lbl = lv_label_create(scr);
+    lv_label_set_text(clock_lbl, "09:45");
+    lv_obj_set_style_text_color(clock_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(clock_lbl, &lv_font_montserrat_40, 0);
+    lv_obj_align(clock_lbl, LV_ALIGN_TOP_MID, 0, 36);
+    ui_set_name(clock_lbl, "lock_clock");
+
+    date_lbl = lv_label_create(scr);
+    lv_label_set_text(date_lbl, "");
+    lv_obj_set_style_text_color(date_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(date_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_align(date_lbl, LV_ALIGN_TOP_MID, 0, 88);
+    ui_set_name(date_lbl, "lock_date");
+
+    waiting_lbl = lv_label_create(scr);
+    lv_label_set_text(waiting_lbl, "");
+    lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_AMBER), 0);
+    lv_obj_set_style_text_font(waiting_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(waiting_lbl, DEVICE_HOR_RES - 24);
+    lv_obj_set_style_text_align(waiting_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(waiting_lbl, LV_ALIGN_TOP_MID, 0, 110);
+    ui_set_name(waiting_lbl, "lock_inbox_count");
+
+    pin_ta = ui_textarea_create(scr, 220, 46, "PIN", "lock_pin_input");
+    lv_obj_set_style_text_font(pin_ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_align(pin_ta, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_ver(pin_ta, 8, 0);
+    lv_textarea_set_password_mode(pin_ta, true);
+    lv_textarea_set_max_length(pin_ta, LOCK_PIN_MAX_LEN);
+    lv_obj_align(pin_ta, LV_ALIGN_TOP_MID, 0, 132);
+    ui_textarea_set_numeric(pin_ta, true);
+    ui_textarea_attach(pin_ta);
+    lv_obj_add_event_cb(pin_ta, unlock_attempt_cb, LV_EVENT_READY, NULL);
+
+    error_lbl = lv_label_create(scr);
+    lv_label_set_text(error_lbl, "");
+    lv_obj_set_style_text_color(error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(error_lbl, DEVICE_HOR_RES - 24);
+    lv_obj_set_style_text_align(error_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_height(error_lbl, 18);
+    lv_label_set_long_mode(error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_align(error_lbl, LV_ALIGN_TOP_MID, 0, 184);
+    ui_set_name(error_lbl, "lock_error");
+
+    unlock_btn = ui_button_create(scr, LV_SYMBOL_OK " Unlock", 200, 44,
+                                  UI_COL_GREEN, unlock_attempt_cb, NULL);
+    ui_button_set_font(unlock_btn, &lv_font_montserrat_16);
+    lv_obj_align(unlock_btn, LV_ALIGN_TOP_MID, 0, 210);
+    ui_set_name(unlock_btn, "unlock_btn");
+}
+
+void scr_lock_refresh(void)
+{
+    if (!clock_lbl) return;
+    if (hal_time_is_set()) {
+        struct tm lt;
+        hal_time_localtime(hal_time_now(), &lt);
+        char tbuf[8], dbuf[32];
+        snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+        snprintf(dbuf, sizeof(dbuf), "%s %d %s %04d",
+                 WEEKDAYS[lt.tm_wday % 7], lt.tm_mday,
+                 MONTHS[lt.tm_mon % 12], lt.tm_year + 1900);
+        lv_label_set_text(clock_lbl, tbuf);
+        lv_label_set_text(date_lbl, dbuf);
+    } else {
+        lv_label_set_text(clock_lbl, "--:--");
+        lv_label_set_text(date_lbl, "Clock not set");
+    }
+
+    uint32_t n = g_app.locked_inbox_count;
+    if (n == 0) {
+        lv_label_set_text(waiting_lbl, "No encrypted messages waiting");
+        lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    } else {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%u encrypted message%s waiting",
+                 (unsigned)n, n == 1 ? "" : "s");
+        lv_label_set_text(waiting_lbl, buf);
+        lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_AMBER), 0);
+    }
+}
+
+void scr_lock_clear_input(void)
+{
+    clear_pin_entry();
+    if (error_lbl) lv_label_set_text(error_lbl, "");
+}
+
+void scr_lock_tick(void)
+{
+    if (g_app.locked) scr_lock_refresh();
+}

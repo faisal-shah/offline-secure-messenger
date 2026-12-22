@@ -1,0 +1,313 @@
+/* PIN-based lock config and vault-key wrapping.
+ * Vault key is random 256-bit; wrapped with secretbox under
+ * SHA512("osm-pin-wrap-v1" || device_root_key || PBKDF2(PIN, salt)). */
+#include "lock.h"
+#include "secure_storage.h"
+#include "../crypto.h"
+#include "../tweetnacl.h"
+#include "../hal/hal_rng.h"
+#include "../hal/hal_time.h"
+#include "../hal/hal_log.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define LOCK_FILE "data_lock.json"
+#define LOCK_MAX_FAILED 1000000u
+
+static bool s_has_pin;
+static bool s_corrupt;
+static uint32_t s_failed;
+static int s_auto_lock_min = 5;
+static uint8_t s_salt[16];
+static uint32_t s_iterations = LOCK_KDF_ITERATIONS;
+static uint8_t s_nonce[24];
+static uint8_t s_wrapped[64]; /* 48 bytes used */
+static uint32_t s_cooldown_until_ms;
+static bool s_cooldown_active;
+
+static void hex_encode(const uint8_t *in, size_t len, char *out)
+{
+    static const char *h = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++) {
+        out[i * 2] = h[in[i] >> 4];
+        out[i * 2 + 1] = h[in[i] & 0x0f];
+    }
+    out[len * 2] = '\0';
+}
+
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool hex_decode(const char *hex, uint8_t *out, size_t len)
+{
+    if (!hex || strlen(hex) != len * 2) return false;
+    for (size_t i = 0; i < len; i++) {
+        int hi = hex_val(hex[i * 2]);
+        int lo = hex_val(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return true;
+}
+
+static bool json_get_str(const char *json, const char *key,
+                         char *out, size_t out_len)
+{
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    const char *end = strchr(p, '"');
+    if (!end) return false;
+    size_t len = (size_t)(end - p);
+    if (len >= out_len) return false;
+    memcpy(out, p, len);
+    out[len] = '\0';
+    return true;
+}
+
+static bool json_get_u32(const char *json, const char *key, uint32_t *out)
+{
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    char *end = NULL;
+    unsigned long v = strtoul(p, &end, 10);
+    if (end == p) return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
+static bool save_config(void)
+{
+    char salt_hex[33], nonce_hex[49], wrap_hex[97];
+    hex_encode(s_salt, sizeof(s_salt), salt_hex);
+    hex_encode(s_nonce, sizeof(s_nonce), nonce_hex);
+    hex_encode(s_wrapped, 48, wrap_hex);
+    char buf[512];
+    int len = snprintf(buf, sizeof(buf),
+        "{\"version\":1,\"iter\":%u,\"salt\":\"%s\",\"nonce\":\"%s\","
+        "\"wrapped\":\"%s\",\"auto_lock_min\":%d,\"failed\":%u}\n",
+        (unsigned)s_iterations, salt_hex, nonce_hex, wrap_hex,
+        s_auto_lock_min, (unsigned)s_failed);
+    bool ok = secure_storage_write(SEC_TIER_DEVICE, LOCK_FILE, buf,
+                                   (size_t)len);
+    if (!ok) hal_log("Lock", "Failed to save lock config");
+    return ok;
+}
+
+static void derive_wrap_key(const char *pin, const uint8_t salt[16],
+                            uint32_t iterations, uint8_t out[32])
+{
+    uint8_t pin_key[32];
+    crypto_pbkdf2_sha512(pin, salt, 16, iterations, pin_key);
+    uint8_t base[32];
+    secure_storage_derive_device_key("osm-pin-wrap-v1", base);
+    uint8_t buf[16 + 32 + 32];
+    memcpy(buf, "osm-pin-wrap-v1", 15);
+    memcpy(buf + 15, base, 32);
+    memcpy(buf + 47, pin_key, 32);
+    uint8_t hash[64];
+    crypto_hash_sha512(hash, buf, 15 + 32 + 32);
+    memcpy(out, hash, 32);
+    memset(pin_key, 0, sizeof(pin_key));
+    memset(base, 0, sizeof(base));
+    memset(buf, 0, sizeof(buf));
+    memset(hash, 0, sizeof(hash));
+}
+
+bool lock_pin_valid_format(const char *pin)
+{
+    if (!pin) return false;
+    size_t len = strlen(pin);
+    if (len < LOCK_PIN_MIN_LEN || len > LOCK_PIN_MAX_LEN) return false;
+    for (size_t i = 0; i < len; i++) {
+        if (pin[i] < '0' || pin[i] > '9') return false;
+    }
+    return true;
+}
+
+bool lock_init(void)
+{
+    s_has_pin = false;
+    s_corrupt = false;
+    s_failed = 0;
+    s_auto_lock_min = 5;
+    s_iterations = LOCK_KDF_ITERATIONS;
+    s_cooldown_active = false;
+
+    if (!secure_storage_exists(SEC_TIER_DEVICE, LOCK_FILE)) return true;
+    s_has_pin = true; /* file presence fails closed even if corrupt */
+
+    size_t len = 0;
+    char *buf = secure_storage_read(SEC_TIER_DEVICE, LOCK_FILE, &len);
+    if (!buf) {
+        s_corrupt = true;
+        hal_log("Lock", "Lock config unreadable — failing closed");
+        return false;
+    }
+    char salt_hex[40] = "", nonce_hex[60] = "", wrap_hex[120] = "";
+    uint32_t iter = 0, failed = 0, auto_min = 5;
+    bool ok = json_get_str(buf, "salt", salt_hex, sizeof(salt_hex)) &&
+              json_get_str(buf, "nonce", nonce_hex, sizeof(nonce_hex)) &&
+              json_get_str(buf, "wrapped", wrap_hex, sizeof(wrap_hex)) &&
+              json_get_u32(buf, "iter", &iter) &&
+              json_get_u32(buf, "failed", &failed);
+    if (json_get_u32(buf, "auto_lock_min", &auto_min)) {
+        if (auto_min > 60) auto_min = 60;
+        s_auto_lock_min = (int)auto_min;
+    }
+    secure_storage_free(buf, len);
+    if (!ok || iter < 1000 || iter > 1000000 ||
+        !hex_decode(salt_hex, s_salt, sizeof(s_salt)) ||
+        !hex_decode(nonce_hex, s_nonce, sizeof(s_nonce)) ||
+        !hex_decode(wrap_hex, s_wrapped, 48)) {
+        s_corrupt = true;
+        hal_log("Lock", "Corrupt lock config — failing closed");
+        return false;
+    }
+    s_iterations = iter;
+    s_failed = failed;
+    if (failed >= 5) {
+        s_cooldown_active = true;
+        s_cooldown_until_ms = hal_get_ms() + 30000;
+    }
+    return true;
+}
+
+bool lock_has_pin(void) { return s_has_pin; }
+bool lock_is_corrupt(void) { return s_corrupt; }
+uint32_t lock_failed_attempts(void) { return s_failed; }
+int lock_auto_lock_minutes(void) { return s_auto_lock_min; }
+
+bool lock_set_auto_lock_minutes(int minutes)
+{
+    if (minutes < 0 || minutes > 60) return false;
+    s_auto_lock_min = minutes;
+    return save_config();
+}
+
+uint32_t lock_cooldown_remaining_s(void)
+{
+    if (!s_cooldown_active) return 0;
+    uint32_t now = hal_get_ms();
+    if ((int32_t)(s_cooldown_until_ms - now) <= 0) {
+        s_cooldown_active = false;
+        return 0;
+    }
+    return (s_cooldown_until_ms - now + 999) / 1000;
+}
+
+static void register_failure(void)
+{
+    if (s_failed < LOCK_MAX_FAILED) s_failed++;
+    if (s_failed >= 5) {
+        uint32_t shift = s_failed - 5;
+        if (shift > 4) shift = 4;
+        uint32_t delay_ms = 30000u << shift;
+        if (delay_ms > 300000u) delay_ms = 300000u;
+        s_cooldown_active = true;
+        s_cooldown_until_ms = hal_get_ms() + delay_ms;
+    }
+    save_config();
+}
+
+bool lock_create_vault(const char *pin)
+{
+    if (!lock_pin_valid_format(pin)) return false;
+    uint8_t vault_key[32];
+    hal_random_bytes(vault_key, sizeof(vault_key));
+    hal_random_bytes(s_salt, sizeof(s_salt));
+    hal_random_bytes(s_nonce, sizeof(s_nonce));
+    s_iterations = LOCK_KDF_ITERATIONS;
+    s_failed = 0;
+    s_auto_lock_min = 5;
+    uint8_t wrap[32];
+    derive_wrap_key(pin, s_salt, s_iterations, wrap);
+    bool ok = crypto_sealedbox_seal(vault_key, 32, wrap, s_nonce, s_wrapped);
+    memset(wrap, 0, sizeof(wrap));
+    if (ok) ok = secure_storage_set_vault_key(vault_key);
+    memset(vault_key, 0, sizeof(vault_key));
+    if (!ok) return false;
+    s_has_pin = true;
+    s_corrupt = false;
+    return save_config();
+}
+
+lock_result_t lock_unlock(const char *pin)
+{
+    if (!s_has_pin) return LOCK_ERROR;
+    if (s_corrupt) return LOCK_ERROR;
+    uint32_t wait = lock_cooldown_remaining_s();
+    if (wait > 0) return LOCK_COOLDOWN;
+    if (!pin || !*pin) {
+        register_failure();
+        return LOCK_WRONG_PIN;
+    }
+    uint8_t wrap[32];
+    derive_wrap_key(pin, s_salt, s_iterations, wrap);
+    uint8_t vault_key[32];
+    bool ok = crypto_sealedbox_open(s_wrapped, 48, wrap, s_nonce, vault_key);
+    memset(wrap, 0, sizeof(wrap));
+    if (!ok) {
+        memset(vault_key, 0, sizeof(vault_key));
+        register_failure();
+        return LOCK_WRONG_PIN;
+    }
+    if (!secure_storage_set_vault_key(vault_key)) {
+        memset(vault_key, 0, sizeof(vault_key));
+        return LOCK_ERROR;
+    }
+    memset(vault_key, 0, sizeof(vault_key));
+    s_failed = 0;
+    s_cooldown_active = false;
+    save_config();
+    return LOCK_OK;
+}
+
+void lock_lock(void)
+{
+    secure_storage_lock();
+}
+
+lock_result_t lock_change_pin(const char *old_pin, const char *new_pin)
+{
+    if (!lock_pin_valid_format(new_pin)) return LOCK_ERROR;
+    if (!secure_storage_vault_ready()) return LOCK_ERROR;
+    /* Verify old PIN by unwrapping, then rewrap the existing vault key. */
+    if (!s_has_pin || s_corrupt) return LOCK_ERROR;
+    uint8_t wrap[32];
+    derive_wrap_key(old_pin, s_salt, s_iterations, wrap);
+    uint8_t vault_key[32];
+    if (!crypto_sealedbox_open(s_wrapped, 48, wrap, s_nonce, vault_key)) {
+        memset(wrap, 0, sizeof(wrap));
+        register_failure();
+        return LOCK_WRONG_PIN;
+    }
+    memset(wrap, 0, sizeof(wrap));
+    uint8_t salt[16], nonce[24], wrapped[64];
+    hal_random_bytes(salt, sizeof(salt));
+    hal_random_bytes(nonce, sizeof(nonce));
+    derive_wrap_key(new_pin, salt, LOCK_KDF_ITERATIONS, wrap);
+    bool ok = crypto_sealedbox_seal(vault_key, 32, wrap, nonce, wrapped);
+    memset(wrap, 0, sizeof(wrap));
+    memset(vault_key, 0, sizeof(vault_key));
+    if (!ok) return LOCK_ERROR;
+    memcpy(s_salt, salt, 16);
+    memcpy(s_nonce, nonce, 24);
+    memcpy(s_wrapped, wrapped, 48);
+    s_iterations = LOCK_KDF_ITERATIONS;
+    s_failed = 0;
+    s_cooldown_active = false;
+    if (!save_config()) return LOCK_ERROR;
+    return LOCK_OK;
+}
