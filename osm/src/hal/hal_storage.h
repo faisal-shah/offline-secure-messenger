@@ -15,4 +15,7 @@ void hal_storage_deinit(void);
 /* Get the mounted LittleFS handle for direct lfs_file_* calls. */
 lfs_t *hal_storage_get(void);
 
+/* Report filesystem usage in bytes (blocks allocated vs total blocks). */
+bool hal_storage_get_usage(uint32_t *used_bytes, uint32_t *total_bytes);
+
 #endif /* HAL_STORAGE_H */

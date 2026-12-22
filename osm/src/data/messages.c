@@ -2,6 +2,7 @@
 #include "../crypto.h"
 #include "../data/contacts.h"
 #include "../hal/hal_storage_util.h"
+#include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
 #include <stdio.h>
 #include <string.h>
@@ -150,7 +151,7 @@ message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *pl
         snprintf(m->ciphertext, MAX_CIPHER_LEN, "(unencrypted)");
     }
 
-    m->timestamp = time(NULL);
+    m->timestamp = hal_time_now();
     g_app.message_count++;
     return m;
 }

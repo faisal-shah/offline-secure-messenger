@@ -1,7 +1,7 @@
 /**
  * @file lv_conf.h
  * Configuration for Secure Communicator UI Prototype
- * LVGL 9.4.0 — SDL2, 320×240, 16-bit color
+ * LVGL 9.4.0 — SDL2, 320×480 portrait touch, 16-bit color
  */
 
 #if 1
@@ -29,7 +29,7 @@
 #define LV_STDARG_INCLUDE       <stdarg.h>
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
-    #define LV_MEM_SIZE (128 * 1024U)
+    #define LV_MEM_SIZE (512 * 1024U)
     #define LV_MEM_POOL_EXPAND_SIZE 0
     #define LV_MEM_ADR 0
 #endif
@@ -77,6 +77,8 @@
    FEATURES
 ====================*/
 #define LV_USE_LOG 0
+#define LV_ASSERT_HANDLER_INCLUDE <stdlib.h>
+#define LV_ASSERT_HANDLER abort();
 #define LV_USE_ASSERT_NULL      1
 #define LV_USE_ASSERT_MALLOC    1
 #define LV_USE_ASSERT_STYLE     0
@@ -89,6 +91,7 @@
 #define LV_GRADIENT_MAX_STOPS   2
 #define LV_USE_OBJ_ID          0
 #define LV_USE_OBJ_PROPERTY    0
+#define LV_USE_OBJ_NAME        1
 
 /*====================
    SNAPSHOT
@@ -102,8 +105,11 @@
 #define LV_FONT_MONTSERRAT_12 1
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_MONTSERRAT_16 1
+#define LV_FONT_MONTSERRAT_20 1
+#define LV_FONT_MONTSERRAT_24 1
+#define LV_FONT_MONTSERRAT_40 1
 
-#define LV_FONT_DEFAULT &lv_font_montserrat_12
+#define LV_FONT_DEFAULT &lv_font_montserrat_14
 #define LV_FONT_FMT_TXT_LARGE 0
 #define LV_USE_FONT_COMPRESSED 0
 #define LV_USE_FONT_PLACEHOLDER 1
@@ -169,7 +175,7 @@
     #define LV_SDL_INCLUDE_PATH     <SDL2/SDL.h>
     #define LV_SDL_RENDER_MODE      LV_DISPLAY_RENDER_MODE_DIRECT
     #define LV_SDL_BUF_COUNT        1
-    #define LV_SDL_ACCELERATED      1
+    #define LV_SDL_ACCELERATED      0
     #define LV_SDL_FULLSCREEN       0
     #define LV_SDL_DIRECT_EXIT      1
     #define LV_SDL_MOUSEWHEEL_MODE  LV_SDL_MOUSEWHEEL_MODE_ENCODER

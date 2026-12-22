@@ -398,9 +398,8 @@ void transport_init(transport_t *t, uint16_t port)
     g_app_registered = false;
     g_adv_registered = false;
 
-    /* Set device name from port (for identification in multi-instance setups) */
-    snprintf(g_device_name, sizeof(g_device_name), "OSM-%u", (unsigned)port);
-    fprintf(stderr, "%s init (device name: %s)\n", TAG, g_device_name);
+    snprintf(g_device_name, sizeof(g_device_name), "OSM");
+    fprintf(stderr, "%s init\n", TAG);
 }
 
 /*===========================================================================
@@ -410,6 +409,10 @@ bool transport_start(transport_t *t)
 {
     DBusError err;
     dbus_error_init(&err);
+
+    if (t->device_name[0]) {
+        snprintf(g_device_name, sizeof(g_device_name), "%s", t->device_name);
+    }
 
     g_dbus = dbus_bus_get(DBUS_BUS_SYSTEM, &err);
     if (!g_dbus || dbus_error_is_set(&err)) {

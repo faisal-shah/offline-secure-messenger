@@ -1,0 +1,100 @@
+/*
+ * Offline Secure Messenger — ESP32-S3 firmware entry point for the
+ * LCDwiki ES3C35P / Hosyond ESP32-S3 3.5" 320x480 touch board.
+ *
+ * The shared application (osm/src) runs on top of the board support package
+ * (ST77922 QSPI + ST7123 touch, portrait 320x480), LittleFS on the flash
+ * storage partition, and a NimBLE GATT server compatible with the Companion
+ * App.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_lvgl_port.h"
+#include "nvs_flash.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "osm_board.h"
+#include "app.h"
+#include "hal/hal_log.h"
+#include "version.h"
+#include "app.h"
+
+static const char *TAG = "osm_main";
+
+static void update_status_led(void)
+{
+    if (g_app.storage_full) {
+        osm_board_led_set(180, 0, 0);
+    } else if (g_app.storage_error) {
+        osm_board_led_set(180, 80, 0);
+    } else if (g_app.pending_key_count > 0) {
+        osm_board_led_set(180, 110, 0);
+    } else if (transport_connected_count(&g_app.transport) > 0) {
+        osm_board_led_set(0, 160, 40);
+    } else {
+        osm_board_led_set(0, 40, 140);
+    }
+}
+
+/* Runs inside the esp_lvgl_port task: all app/LVGL access stays on one task. */
+static void app_tick_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    app_transport_poll();
+    static uint32_t tick_count;
+    if ((tick_count++ % 25) == 0) update_status_led();
+}
+
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    i2c_master_bus_handle_t i2c = osm_board_i2c_init();
+    lv_display_t *disp = osm_board_display_init();
+    if (!disp) {
+        ESP_LOGE(TAG, "Display init failed");
+        return;
+    }
+
+    lv_indev_t *touch = osm_board_touch_init(disp, i2c);
+    if (!touch) {
+        ESP_LOGE(TAG, "Touch init failed — UI will have no pointer input");
+    }
+
+    if (osm_board_led_init() != ESP_OK) {
+        ESP_LOGW(TAG, "Status LED init failed");
+    } else {
+        osm_board_led_set(0, 40, 140);
+    }
+
+    if (!lvgl_port_lock(0)) {
+        ESP_LOGE(TAG, "Could not lock LVGL");
+        return;
+    }
+    lv_group_t *group = lv_group_create();
+    /* Empty override name -> device_load() restores the user-set name or
+     * derives the default from the unique device ID (eFuse base MAC). */
+    app_init(disp, touch, NULL, group, false, 0, "");
+    lv_timer_create(app_tick_cb, 20, NULL);
+    osm_board_set_brightness(80);
+    lvgl_port_unlock();
+
+    ESP_LOGI(TAG, "OSM firmware ready: %s (%s, build %s)",
+             g_app.device_id, g_app.device_name, osm_get_build_id());
+
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        ESP_LOGI(TAG, "heap: internal free=%u, psram free=%u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    }
+}

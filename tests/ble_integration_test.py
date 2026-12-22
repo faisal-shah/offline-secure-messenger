@@ -37,7 +37,7 @@ import pytest_asyncio
 from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakDBusError, BleakError
 
-# GATT UUIDs (must match transport_ble.c / transport.h)
+# GATT UUIDs (must match transport_ble_bluez.c / transport_ble_nimble.c / transport.h)
 SERVICE_UUID = "0000fe00-0000-1000-8000-00805f9b34fb"
 TX_CHAR_UUID = "0000fe02-0000-1000-8000-00805f9b34fb"
 RX_CHAR_UUID = "0000fe03-0000-1000-8000-00805f9b34fb"

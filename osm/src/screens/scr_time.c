@@ -1,0 +1,261 @@
+/**
+ * Date & Time screen — view and manually set the OSM device clock when no
+ * Companion App is available (the CA can also sync date/time over BLE/TCP).
+ * The clock is displayed live in the status bar; tapping it opens this screen.
+ */
+#include "scr_time.h"
+#include "scr_contacts.h"
+#include "scr_inbox.h"
+#include "scr_conversation.h"
+#include "scr_key_exchange.h"
+#include "scr_assign_key.h"
+#include "scr_setup.h"
+#include "ui_common.h"
+#include "../hal/hal_time.h"
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static lv_obj_t *status_bar;
+static lv_obj_t *display_lbl;
+static lv_obj_t *message_lbl;
+static lv_obj_t *time_ta;
+static lv_obj_t *date_ta;
+static lv_obj_t *save_btn;
+static screen_id_t back_screen = SCR_CONTACTS;
+
+static const char *const WEEKDAYS[] =
+    { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+static const char *const MONTHS[] =
+    { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
+static void set_message(const char *text, uint32_t color)
+{
+    lv_label_set_text(message_lbl, text);
+    lv_obj_set_style_text_color(message_lbl, lv_color_hex(color), 0);
+}
+
+static bool parse_digits(const char *s, int pos, int len, int *out)
+{
+    int v = 0;
+    for (int i = 0; i < len; i++) {
+        char c = s[pos + i];
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + (c - '0');
+    }
+    *out = v;
+    return true;
+}
+
+static bool is_leap_year(int y)
+{
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+static int days_in_month(int y, int m)
+{
+    static const int dm[] = { 31, 28, 31, 30, 31, 30,
+                              31, 31, 30, 31, 30, 31 };
+    if (m < 1 || m > 12) return 0;
+    if (m == 2 && is_leap_year(y)) return 29;
+    return dm[m - 1];
+}
+
+static bool parse_time_and_date(const char *ts, const char *ds,
+                                int *hh, int *mm, int *y, int *mo, int *d)
+{
+    if (!ts || !ds) return false;
+    if (strlen(ts) != 5 || ts[2] != ':') return false;
+    if (!parse_digits(ts, 0, 2, hh) || !parse_digits(ts, 3, 2, mm))
+        return false;
+    if (*hh < 0 || *hh > 23 || *mm < 0 || *mm > 59) return false;
+
+    if (strlen(ds) != 10 || ds[4] != '-' || ds[7] != '-') return false;
+    if (!parse_digits(ds, 0, 4, y) || !parse_digits(ds, 5, 2, mo) ||
+        !parse_digits(ds, 8, 2, d))
+        return false;
+    if (*y < 2000 || *y > 2099) return false;
+    if (*mo < 1 || *mo > 12) return false;
+    if (*d < 1 || *d > days_in_month(*y, *mo)) return false;
+    return true;
+}
+
+static void update_display(void)
+{
+    if (!hal_time_is_set()) {
+        lv_label_set_text(display_lbl, "Clock not set");
+        return;
+    }
+    struct tm lt;
+    hal_time_localtime(hal_time_now(), &lt);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s %d %s %04d   %02d:%02d",
+             WEEKDAYS[lt.tm_wday % 7], lt.tm_mday, MONTHS[lt.tm_mon % 12],
+             lt.tm_year + 1900, lt.tm_hour, lt.tm_min);
+    lv_label_set_text(display_lbl, buf);
+}
+
+static void fill_inputs(void)
+{
+    if (!hal_time_is_set()) {
+        lv_textarea_set_text(time_ta, "");
+        lv_textarea_set_text(date_ta, "");
+        return;
+    }
+    struct tm lt;
+    hal_time_localtime(hal_time_now(), &lt);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+    lv_textarea_set_text(time_ta, buf);
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    lv_textarea_set_text(date_ta, buf);
+}
+
+static void back_cb(lv_event_t *e)
+{
+    (void)e;
+    screen_id_t target = back_screen;
+    app_navigate_to(target);
+    switch (target) {
+    case SCR_CONTACTS: scr_contacts_refresh(); break;
+    case SCR_INBOX: scr_inbox_refresh(); break;
+    case SCR_CONVERSATION: scr_conversation_refresh(); break;
+    case SCR_KEY_EXCHANGE: scr_key_exchange_refresh(); break;
+    case SCR_ASSIGN_KEY: scr_assign_key_refresh(); break;
+    case SCR_SETUP: scr_setup_refresh(); break;
+    default: break;
+    }
+}
+
+static void ta_cursor_end_cb(lv_event_t *e)
+{
+    lv_obj_t *ta = lv_event_get_target(e);
+    lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
+}
+
+static void save_cb(lv_event_t *e)
+{
+    (void)e;
+    int hh, mm, y, mo, d;
+    const char *ts = lv_textarea_get_text(time_ta);
+    const char *ds = lv_textarea_get_text(date_ta);
+    if (!parse_time_and_date(ts, ds, &hh, &mm, &y, &mo, &d)) {
+        set_message("Invalid date or time", UI_COL_RED);
+        return;
+    }
+
+    struct tm t;
+    memset(&t, 0, sizeof(t));
+    t.tm_year = y - 1900;
+    t.tm_mon = mo - 1;
+    t.tm_mday = d;
+    t.tm_hour = hh;
+    t.tm_min = mm;
+    t.tm_sec = 0;
+
+    time_t epoch = hal_time_mktime_local(&t);
+    if (!hal_time_set_epoch(epoch)) {
+        set_message("Invalid date or time", UI_COL_RED);
+        return;
+    }
+
+    ui_keyboard_hide();
+    update_display();
+    fill_inputs();
+    ui_status_bar_refresh_all();
+    set_message("Clock updated", UI_COL_GREEN_TXT);
+}
+
+void scr_time_create(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+    g_app.screens[SCR_TIME] = scr;
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(scr, 0, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(scr, "screen_time");
+
+    status_bar = ui_status_bar_create(scr);
+
+    lv_obj_t *header = ui_header_create(scr, "Date & Time");
+    ui_back_button_create(header, back_cb);
+
+    display_lbl = lv_label_create(scr);
+    lv_label_set_text(display_lbl, "");
+    lv_obj_set_style_text_color(display_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(display_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(display_lbl, DEVICE_HOR_RES - 24);
+    lv_obj_set_style_text_align(display_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(display_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(display_lbl, 22);
+    lv_obj_align(display_lbl, LV_ALIGN_TOP_MID, 0, 88);
+    ui_set_name(display_lbl, "time_display");
+
+    message_lbl = lv_label_create(scr);
+    lv_label_set_text(message_lbl, "");
+    lv_obj_set_style_text_color(message_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(message_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(message_lbl, DEVICE_HOR_RES - 24);
+    lv_obj_set_style_text_align(message_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(message_lbl, LV_ALIGN_TOP_MID, 0, 112);
+    ui_set_name(message_lbl, "time_message");
+
+    lv_obj_t *tcap = lv_label_create(scr);
+    lv_label_set_text(tcap, "Time (HH:MM)");
+    lv_obj_set_style_text_color(tcap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(tcap, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(tcap, 14, 134);
+
+    lv_obj_t *dcap = lv_label_create(scr);
+    lv_label_set_text(dcap, "Date (YYYY-MM-DD)");
+    lv_obj_set_style_text_color(dcap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(dcap, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(dcap, 152, 134);
+
+    time_ta = ui_textarea_create(scr, 132, 52, "HH:MM", "time_input");
+    lv_obj_set_pos(time_ta, 12, 152);
+    lv_obj_set_style_text_font(time_ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(time_ta, 8, 0);
+    lv_obj_set_style_text_align(time_ta, LV_TEXT_ALIGN_CENTER, 0);
+    ui_textarea_attach(time_ta);
+    lv_obj_add_event_cb(time_ta, ta_cursor_end_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(time_ta, ta_cursor_end_cb, LV_EVENT_FOCUSED, NULL);
+    ui_textarea_set_numeric(time_ta, true);
+
+    date_ta = ui_textarea_create(scr, 156, 52, "YYYY-MM-DD", "date_input");
+    lv_obj_set_pos(date_ta, 152, 152);
+    lv_obj_set_style_text_font(date_ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(date_ta, 8, 0);
+    lv_obj_set_style_text_align(date_ta, LV_TEXT_ALIGN_CENTER, 0);
+    ui_textarea_attach(date_ta);
+    lv_obj_add_event_cb(date_ta, ta_cursor_end_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(date_ta, ta_cursor_end_cb, LV_EVENT_FOCUSED, NULL);
+    ui_textarea_set_numeric(date_ta, true);
+
+    save_btn = ui_button_create(scr, LV_SYMBOL_OK " Save", 296, 54,
+                                UI_COL_GREEN, save_cb, NULL);
+    ui_button_set_font(save_btn, &lv_font_montserrat_16);
+    lv_obj_set_pos(save_btn, 12, 214);
+    ui_set_name(save_btn, "time_save_btn");
+}
+
+void scr_time_refresh(void)
+{
+    update_display();
+    fill_inputs();
+    if (hal_time_is_set())
+        set_message("Tap a field to edit, then Save", UI_COL_MUTED);
+    else
+        set_message("Set date and time, or sync from Companion App", UI_COL_MUTED);
+    ui_status_bar_refresh_all();
+}
+
+void scr_time_open(screen_id_t back)
+{
+    if (back != SCR_TIME) back_screen = back;
+    scr_time_refresh();
+    app_navigate_to(SCR_TIME);
+    scr_time_refresh();
+}

@@ -1,0 +1,485 @@
+/**
+ * Device & Hosts screen — device name/ID/firmware, paired Companion App
+ * hosts (active host selection, unpair), and Diagnostics entry.
+ * Also owns the compact top-layer "Pair new host?" approval prompt.
+ */
+#include "scr_hosts.h"
+#include "scr_diag.h"
+#include "scr_contacts.h"
+#include "scr_key_exchange.h"
+#include "scr_inbox.h"
+#include "scr_conversation.h"
+#include "scr_assign_key.h"
+#include "scr_setup.h"
+#include "scr_time.h"
+#include "ui_common.h"
+#include "../app.h"
+#include "../version.h"
+#include <stdio.h>
+#include <string.h>
+
+static lv_obj_t *status_bar;
+static lv_obj_t *body;
+static lv_obj_t *device_name_lbl;
+static lv_obj_t *device_id_lbl;
+static lv_obj_t *device_version_lbl;
+static lv_obj_t *hosts_list;
+static lv_obj_t *hint_lbl;
+
+static lv_obj_t *name_modal;
+static lv_obj_t *name_ta;
+
+static lv_obj_t *remove_modal;
+static lv_obj_t *remove_prompt;
+static char remove_host_id[HOST_ID_LEN];
+
+static lv_obj_t *pair_modal;
+static lv_obj_t *pair_name_lbl;
+static lv_obj_t *pair_id_lbl;
+
+static screen_id_t back_screen = SCR_CONTACTS;
+
+static void refresh_other_screen(screen_id_t scr)
+{
+    switch (scr) {
+    case SCR_CONTACTS: scr_contacts_refresh(); break;
+    case SCR_INBOX: scr_inbox_refresh(); break;
+    case SCR_CONVERSATION: scr_conversation_refresh(); break;
+    case SCR_KEY_EXCHANGE: scr_key_exchange_refresh(); break;
+    case SCR_ASSIGN_KEY: scr_assign_key_refresh(); break;
+    case SCR_SETUP: scr_setup_refresh(); break;
+    case SCR_TIME: scr_time_refresh(); break;
+    case SCR_HOSTS: scr_hosts_refresh(); break;
+    default: break;
+    }
+}
+
+static void back_cb(lv_event_t *e)
+{
+    (void)e;
+    screen_id_t target = back_screen;
+    if (target == SCR_HOSTS || target == SCR_DIAG) target = SCR_CONTACTS;
+    app_navigate_to(target);
+    refresh_other_screen(target);
+}
+
+/* ---- Device rename ---- */
+static void open_name_modal_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_textarea_set_text(name_ta, g_app.device_name);
+    ui_modal_open(name_modal);
+}
+
+static void name_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_keyboard_hide();
+    ui_modal_close(name_modal);
+}
+
+static void name_save_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *name = lv_textarea_get_text(name_ta);
+    if (name && device_valid_name(name, sizeof(g_app.device_name) - 1))
+        app_set_device_name(name);
+    ui_keyboard_hide();
+    ui_modal_close(name_modal);
+    scr_hosts_refresh();
+}
+
+/* ---- Unpair host ---- */
+static void remove_ask_cb(lv_event_t *e)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (idx >= g_app.host_count) return;
+    snprintf(remove_host_id, sizeof(remove_host_id), "%s",
+             g_app.hosts[idx].host_id);
+    char text[MAX_NAME_LEN + 16];
+    snprintf(text, sizeof(text), "Unpair %s?", g_app.hosts[idx].host_name);
+    lv_label_set_text(remove_prompt, text);
+    ui_modal_open(remove_modal);
+}
+
+static void remove_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_modal_close(remove_modal);
+}
+
+static void remove_confirm_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_modal_close(remove_modal);
+    app_unpair_host(remove_host_id);
+}
+
+/* ---- Active host selection ---- */
+static void host_select_cb(lv_event_t *e)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (idx >= g_app.host_count) return;
+    app_set_active_host(g_app.hosts[idx].host_id);
+    scr_hosts_refresh();
+}
+
+/* ---- Pairing prompt (top layer) ---- */
+void scr_hosts_show_pair_prompt(void)
+{
+    if (!pair_modal || !app_pairing_has_prompt()) return;
+    lv_label_set_text(pair_name_lbl, app_pairing_host_name());
+    char idbuf[HOST_ID_LEN + 12];
+    const char *hid = app_pairing_host_id();
+    size_t hlen = strlen(hid);
+    if (hlen > 16)
+        snprintf(idbuf, sizeof(idbuf), "ID: %.8s...%s", hid, hid + hlen - 4);
+    else
+        snprintf(idbuf, sizeof(idbuf), "ID: %s", hid);
+    lv_label_set_text(pair_id_lbl, idbuf);
+    ui_modal_open(pair_modal);
+}
+
+void scr_hosts_hide_pair_prompt(void)
+{
+    if (pair_modal) ui_modal_close(pair_modal);
+}
+
+bool scr_hosts_pair_prompt_visible(void)
+{
+    return pair_modal && !lv_obj_has_flag(pair_modal, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void pair_approve_cb(lv_event_t *e)
+{
+    (void)e;
+    app_pairing_approve();
+    scr_hosts_refresh();
+}
+
+static void pair_deny_cb(lv_event_t *e)
+{
+    (void)e;
+    app_pairing_deny();
+    scr_hosts_refresh();
+}
+
+static void diag_open_cb(lv_event_t *e)
+{
+    (void)e;
+    scr_diag_open(SCR_HOSTS);
+}
+
+void scr_hosts_create(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+    g_app.screens[SCR_HOSTS] = scr;
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(scr, 0, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(scr, "screen_hosts");
+
+    status_bar = ui_status_bar_create(scr);
+    lv_obj_t *header = ui_header_create(scr, "Device & Hosts");
+    ui_back_button_create(header, back_cb);
+
+    body = lv_obj_create(scr);
+    lv_obj_set_size(body, DEVICE_HOR_RES, DEVICE_VER_RES - UI_STATUS_H - UI_HEADER_H);
+    lv_obj_set_pos(body, 0, UI_STATUS_H + UI_HEADER_H);
+    lv_obj_set_style_bg_color(body, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(body, 0, 0);
+    lv_obj_set_style_radius(body, 0, 0);
+    lv_obj_set_style_pad_all(body, 10, 0);
+    lv_obj_set_style_pad_row(body, 8, 0);
+    lv_obj_set_layout(body, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    ui_set_name(body, "hosts_body");
+
+    /* Device card */
+    lv_obj_t *card = lv_obj_create(body);
+    lv_obj_set_size(card, 300, 122);
+    lv_obj_set_style_bg_color(card, lv_color_hex(UI_COL_PANEL), 0);
+    lv_obj_set_style_radius(card, 10, 0);
+    lv_obj_set_style_border_width(card, 0, 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(card, "device_card");
+
+    lv_obj_t *cap = lv_label_create(card);
+    lv_label_set_text(cap, "THIS DEVICE");
+    lv_obj_set_style_text_color(cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(cap, &lv_font_montserrat_10, 0);
+    lv_obj_set_pos(cap, 12, 8);
+
+    lv_obj_t *name_btn = lv_button_create(card);
+    lv_obj_set_size(name_btn, 280, 40);
+    lv_obj_set_pos(name_btn, 8, 22);
+    lv_obj_set_style_bg_color(name_btn, lv_color_hex(UI_COL_CARD), 0);
+    lv_obj_set_style_bg_opa(name_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(name_btn, 8, 0);
+    lv_obj_set_style_shadow_width(name_btn, 0, 0);
+    lv_obj_set_style_pad_all(name_btn, 0, 0);
+    lv_obj_add_event_cb(name_btn, open_name_modal_cb, LV_EVENT_CLICKED, NULL);
+    ui_set_name(name_btn, "device_name_btn");
+
+    device_name_lbl = lv_label_create(name_btn);
+    lv_label_set_text(device_name_lbl, g_app.device_name);
+    lv_obj_set_style_text_color(device_name_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(device_name_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(device_name_lbl, 222);
+    lv_label_set_long_mode(device_name_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(device_name_lbl, 22);
+    lv_obj_align(device_name_lbl, LV_ALIGN_LEFT_MID, 10, 0);
+    ui_set_name(device_name_lbl, "device_name_value");
+
+    lv_obj_t *edit_ico = lv_label_create(name_btn);
+    lv_label_set_text(edit_ico, LV_SYMBOL_EDIT);
+    lv_obj_set_style_text_color(edit_ico, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(edit_ico, &lv_font_montserrat_16, 0);
+    lv_obj_align(edit_ico, LV_ALIGN_RIGHT_MID, -10, 0);
+
+    device_id_lbl = lv_label_create(card);
+    lv_label_set_text(device_id_lbl, "");
+    lv_obj_set_style_text_color(device_id_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(device_id_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(device_id_lbl, 12, 70);
+    ui_set_name(device_id_lbl, "device_id_value");
+
+    device_version_lbl = lv_label_create(card);
+    lv_label_set_text(device_version_lbl, "");
+    lv_obj_set_style_text_color(device_version_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(device_version_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(device_version_lbl, 280);
+    lv_label_set_long_mode(device_version_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(device_version_lbl, 16);
+    lv_obj_set_pos(device_version_lbl, 12, 92);
+    ui_set_name(device_version_lbl, "device_version_value");
+
+    /* Diagnostics entry */
+    lv_obj_t *diag_btn = ui_button_create(body, LV_SYMBOL_LIST " Diagnostics",
+                                          300, 44, UI_COL_CARD, diag_open_cb, NULL);
+    ui_button_set_font(diag_btn, &lv_font_montserrat_16);
+    lv_obj_set_style_pad_left(diag_btn, 12, 0);
+    lv_obj_t *dlbl = lv_obj_get_child(diag_btn, 0);
+    lv_obj_align(dlbl, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *dchev = lv_label_create(diag_btn);
+    lv_label_set_text(dchev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(dchev, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(dchev, &lv_font_montserrat_16, 0);
+    lv_obj_align(dchev, LV_ALIGN_RIGHT_MID, -4, 0);
+    ui_set_name(diag_btn, "diag_btn");
+
+    lv_obj_t *hosts_cap = lv_label_create(body);
+    lv_label_set_text(hosts_cap, "PAIRED HOSTS");
+    lv_obj_set_style_text_color(hosts_cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(hosts_cap, &lv_font_montserrat_10, 0);
+    ui_set_name(hosts_cap, "hosts_caption");
+
+    hint_lbl = lv_label_create(body);
+    lv_label_set_text(hint_lbl, "Tap a host to make it active for sending.");
+    lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(hint_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(hint_lbl, 300);
+    ui_set_name(hint_lbl, "hosts_hint");
+
+    hosts_list = lv_obj_create(body);
+    lv_obj_set_width(hosts_list, 300);
+    lv_obj_set_height(hosts_list, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(hosts_list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(hosts_list, 0, 0);
+    lv_obj_set_style_pad_all(hosts_list, 0, 0);
+    lv_obj_set_style_pad_row(hosts_list, 8, 0);
+    lv_obj_set_layout(hosts_list, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(hosts_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(hosts_list, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(hosts_list, "hosts_list");
+
+    /* Rename device modal (compact) */
+    name_modal = ui_modal_create(scr);
+    lv_obj_t *ncard = ui_modal_card(name_modal, 296, 172, 60);
+    lv_obj_t *ntitle = lv_label_create(ncard);
+    lv_label_set_text(ntitle, "Device Name");
+    lv_obj_set_style_text_color(ntitle, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(ntitle, &lv_font_montserrat_20, 0);
+    lv_obj_set_pos(ntitle, 14, 12);
+
+    name_ta = ui_textarea_create(ncard, 268, 50, "Device name", "device_name_input");
+    lv_obj_set_pos(name_ta, 14, 44);
+    lv_obj_set_style_text_font(name_ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(name_ta, 8, 0);
+    lv_textarea_set_max_length(name_ta, 31);
+    ui_textarea_attach(name_ta);
+
+    lv_obj_t *ncancel = ui_icon_button_create(ncard, LV_SYMBOL_CLOSE, 64, 44,
+                                              0x424242, name_cancel_cb, NULL,
+                                              "device_name_cancel_btn");
+    lv_obj_set_pos(ncancel, 14, 110);
+    lv_obj_t *nsave = ui_icon_button_create(ncard, LV_SYMBOL_OK, 64, 44,
+                                            UI_COL_GREEN, name_save_cb, NULL,
+                                            "device_name_save_btn");
+    lv_obj_set_pos(nsave, 218, 110);
+
+    /* Unpair confirmation modal (compact) */
+    remove_modal = ui_modal_create(scr);
+    lv_obj_t *rcard = ui_modal_card(remove_modal, 292, 124, 160);
+    remove_prompt = lv_label_create(rcard);
+    lv_label_set_text(remove_prompt, "Unpair host?");
+    lv_obj_set_style_text_color(remove_prompt, lv_color_white(), 0);
+    lv_obj_set_style_text_font(remove_prompt, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(remove_prompt, 264);
+    lv_label_set_long_mode(remove_prompt, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(remove_prompt, 22);
+    lv_obj_set_pos(remove_prompt, 14, 14);
+    ui_set_name(remove_prompt, "host_remove_prompt");
+
+    lv_obj_t *rcancel = ui_icon_button_create(rcard, LV_SYMBOL_CLOSE, 64, 44,
+                                              0x424242, remove_cancel_cb, NULL,
+                                              "host_remove_cancel_btn");
+    lv_obj_set_pos(rcancel, 14, 66);
+    lv_obj_t *rconfirm = ui_icon_button_create(rcard, LV_SYMBOL_TRASH, 64, 44,
+                                               UI_COL_RED, remove_confirm_cb, NULL,
+                                               "host_remove_confirm_btn");
+    lv_obj_set_pos(rconfirm, 214, 66);
+
+    /* Pairing prompt on top layer so it appears over any screen. */
+    pair_modal = ui_modal_create(lv_layer_top());
+    lv_obj_t *pcard = ui_modal_card(pair_modal, 300, 172, 140);
+    lv_obj_t *ptitle = lv_label_create(pcard);
+    lv_label_set_text(ptitle, "Pair new host?");
+    lv_obj_set_style_text_color(ptitle, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(ptitle, &lv_font_montserrat_20, 0);
+    lv_obj_set_pos(ptitle, 14, 12);
+
+    pair_name_lbl = lv_label_create(pcard);
+    lv_label_set_text(pair_name_lbl, "");
+    lv_obj_set_style_text_color(pair_name_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(pair_name_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(pair_name_lbl, 272);
+    lv_label_set_long_mode(pair_name_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(pair_name_lbl, 22);
+    lv_obj_set_pos(pair_name_lbl, 14, 44);
+    ui_set_name(pair_name_lbl, "pair_host_name");
+
+    pair_id_lbl = lv_label_create(pcard);
+    lv_label_set_text(pair_id_lbl, "");
+    lv_obj_set_style_text_color(pair_id_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(pair_id_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(pair_id_lbl, 272);
+    lv_label_set_long_mode(pair_id_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(pair_id_lbl, 16);
+    lv_obj_set_pos(pair_id_lbl, 14, 68);
+    ui_set_name(pair_id_lbl, "pair_host_id");
+
+    lv_obj_t *warn = lv_label_create(pcard);
+    lv_label_set_text(warn, "Approve only if you started pairing.");
+    lv_obj_set_style_text_color(warn, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(warn, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(warn, 14, 90);
+
+    lv_obj_t *pdeny = ui_icon_button_create(pcard, LV_SYMBOL_CLOSE, 64, 44,
+                                            0x424242, pair_deny_cb, NULL,
+                                            "pair_deny_btn");
+    lv_obj_set_pos(pdeny, 14, 112);
+    lv_obj_t *pok = ui_icon_button_create(pcard, LV_SYMBOL_OK, 64, 44,
+                                          UI_COL_GREEN, pair_approve_cb, NULL,
+                                          "pair_approve_btn");
+    lv_obj_set_pos(pok, 222, 112);
+}
+
+void scr_hosts_refresh(void)
+{
+    ui_status_bar_refresh(status_bar);
+
+    lv_label_set_text(device_name_lbl, g_app.device_name[0] ? g_app.device_name : "OSM");
+    lv_label_set_text_fmt(device_id_lbl, "ID  %s", g_app.device_id);
+    lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
+                          osm_get_version(), osm_get_build_id());
+
+    lv_obj_clean(hosts_list);
+    if (g_app.host_count == 0) {
+        lv_obj_t *empty = lv_label_create(hosts_list);
+        lv_label_set_text(empty,
+            "No hosts paired.\nOpen the web app and choose this device to pair.");
+        lv_obj_set_style_text_color(empty, lv_color_hex(UI_COL_MUTED), 0);
+        lv_obj_set_style_text_font(empty, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_line_space(empty, 4, 0);
+        lv_obj_set_width(empty, 292);
+        lv_obj_set_style_pad_top(empty, 6, 0);
+        ui_set_name(empty, "hosts_empty");
+        return;
+    }
+
+    for (uint32_t i = 0; i < g_app.host_count; i++) {
+        paired_host_t *h = &g_app.hosts[i];
+        bool active = strcmp(h->host_id, g_app.active_host_id) == 0;
+        bool connected = app_host_is_connected(h->host_id);
+
+        lv_obj_t *row = lv_obj_create(hosts_list);
+        lv_obj_set_size(row, 300, 58);
+        lv_obj_set_style_bg_color(row, lv_color_hex(active ? UI_COL_CARD : UI_COL_PANEL), 0);
+        lv_obj_set_style_radius(row, 8, 0);
+        if (active) {
+            lv_obj_set_style_border_color(row, lv_color_hex(UI_COL_PRIMARY), 0);
+            lv_obj_set_style_border_width(row, 1, 0);
+        } else {
+            lv_obj_set_style_border_width(row, 0, 0);
+        }
+        lv_obj_set_style_pad_all(row, 0, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        ui_set_name_fmt(row, "host_row:%s", h->host_id);
+
+        lv_obj_t *sel = lv_button_create(row);
+        lv_obj_set_size(sel, 246, 56);
+        lv_obj_set_pos(sel, 0, 1);
+        lv_obj_set_style_bg_opa(sel, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(sel, 0, 0);
+        lv_obj_set_style_shadow_width(sel, 0, 0);
+        lv_obj_set_style_pad_all(sel, 0, 0);
+        lv_obj_add_event_cb(sel, host_select_cb, LV_EVENT_CLICKED,
+                            (void *)(uintptr_t)i);
+        ui_set_name_fmt(sel, "host_select:%s", h->host_id);
+
+        lv_obj_t *name = lv_label_create(sel);
+        lv_label_set_text(name, h->host_name);
+        lv_obj_set_style_text_color(name, lv_color_white(), 0);
+        lv_obj_set_style_text_font(name, &lv_font_montserrat_16, 0);
+        lv_obj_set_width(name, 228);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(name, 22);
+        lv_obj_set_pos(name, 12, 7);
+        ui_set_name_fmt(name, "host_name:%s", h->host_id);
+
+        lv_obj_t *sub = lv_label_create(sel);
+        lv_label_set_text_fmt(sub, "%s%s", active ? "Active, " : "",
+                              connected ? "Connected" : "Offline");
+        lv_obj_set_style_text_color(sub,
+            lv_color_hex(connected ? UI_COL_GREEN_TXT : UI_COL_MUTED), 0);
+        lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
+        lv_obj_set_width(sub, 228);
+        lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(sub, 16);
+        lv_obj_set_pos(sub, 12, 31);
+        ui_set_name_fmt(sub, "host_status:%s", h->host_id);
+
+        lv_obj_t *del = ui_icon_button_create(row, LV_SYMBOL_TRASH, 44, 44,
+                                              UI_COL_RED, remove_ask_cb,
+                                              (void *)(uintptr_t)i, NULL);
+        lv_obj_set_pos(del, 250, 7);
+        ui_set_name_fmt(del, "host_remove:%s", h->host_id);
+    }
+}
+
+void scr_hosts_refresh_if_active(void)
+{
+    if (g_app.current_screen == SCR_HOSTS) scr_hosts_refresh();
+}
+
+void scr_hosts_open(screen_id_t back)
+{
+    if (back != SCR_HOSTS) back_screen = back;
+    scr_hosts_refresh();
+    app_navigate_to(SCR_HOSTS);
+    scr_hosts_refresh();
+}

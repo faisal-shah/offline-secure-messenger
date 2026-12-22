@@ -12,7 +12,7 @@
    CONSTANTS
 ====================*/
 #define DEVICE_HOR_RES  320
-#define DEVICE_VER_RES  240
+#define DEVICE_VER_RES  480
 #define MAX_CONTACTS    32
 #define MAX_MESSAGES    256
 #define MAX_NAME_LEN    64
@@ -21,6 +21,10 @@
 #define MAX_KEY_LEN     256
 #define MAX_OUTBOX      32
 #define MAX_PENDING_KEYS 8
+#define MAX_PAIRED_HOSTS 8
+#define DEVICE_ID_LEN   24
+#define HOST_ID_LEN     40
+#define HOST_TOKEN_LEN  33
 
 /*====================
    DATA TYPES
@@ -69,6 +73,9 @@ typedef enum {
     SCR_INBOX,
     SCR_CONVERSATION,
     SCR_ASSIGN_KEY,
+    SCR_TIME,
+    SCR_HOSTS,
+    SCR_DIAG,
     SCR_COUNT
 } screen_id_t;
 
@@ -80,8 +87,33 @@ typedef struct {
     uint16_t char_uuid;
     uint8_t  msg_id[8];  /* SHA-512 first 8 bytes for ACK tracking */
     bool     acked;
-    bool     sent;       /* true once sent (reset on CA reconnect) */
+    bool     sent;       /* true once sent (reset on host auth/reconnect) */
+    char     host_id[HOST_ID_LEN]; /* target paired host; empty = active host */
 } outbox_entry_t;
+
+/* A paired Companion App host (browser/device identity). */
+typedef struct {
+    char   host_id[HOST_ID_LEN];     /* globally unique host UUID */
+    char   host_name[MAX_NAME_LEN];  /* user-visible browser/computer name */
+    char   token[HOST_TOKEN_LEN];    /* hex pairing secret */
+    time_t paired_at;
+} paired_host_t;
+
+/* Per-transport-client pairing/authentication state (runtime only). */
+typedef enum {
+    CLIENT_SESS_NONE = 0,
+    CLIENT_SESS_PAIR_QUEUED,
+    CLIENT_SESS_PAIR_PROMPT,
+    CLIENT_SESS_AUTHED,
+    CLIENT_SESS_DENIED,
+} client_session_state_t;
+
+typedef struct {
+    client_session_state_t state;
+    int8_t host_idx;                 /* index into g_app.hosts when AUTHED */
+    char   host_id[HOST_ID_LEN];
+    char   host_name[MAX_NAME_LEN];
+} client_session_t;
 
 /*====================
    APP STATE
@@ -102,8 +134,16 @@ typedef struct {
     uint32_t      selected_contact_id;
     screen_id_t   nav_back_screen;  /* where Back returns to from Conversation */
 
-    /* Device name (from --name CLI arg) */
+    /* Device identity & naming */
+    char              device_id[DEVICE_ID_LEN];   /* OSM-XXXXXXXXXXXX */
     char              device_name[32];
+
+    /* Host pairing (multi-host) */
+    char              active_host_id[HOST_ID_LEN];
+    paired_host_t     hosts[MAX_PAIRED_HOSTS];
+    uint32_t          host_count;
+    client_session_t  client_sessions[TRANSPORT_MAX_CLIENTS];
+    bool              auto_pair;  /* test-only: approve pair requests automatically */
 
     /* Identity (our keypair) */
     crypto_identity_t identity;
@@ -158,11 +198,53 @@ void app_outbox_save(void);
 void app_outbox_load(void);
 void app_transport_poll(void);
 
+/* Device identity / paired hosts persistence */
+void device_load(const char *override_name);
+void device_save(void);
+bool device_valid_name(const char *name, size_t max_len);
+bool device_set_name(const char *name);
+bool device_set_active_host(const char *host_id);
+void hosts_load(void);
+void hosts_save(void);
+paired_host_t *hosts_find_by_id(const char *host_id);
+paired_host_t *hosts_add(const char *host_id, const char *host_name,
+                         char out_token[HOST_TOKEN_LEN]);
+bool hosts_remove(const char *host_id);
+void hosts_generate_token(char out[HOST_TOKEN_LEN]);
+
+/* Host pairing & routing helpers */
+bool app_host_is_connected(const char *host_id);
+int  app_connected_host_count(void);
+const char *app_active_host_id(void);
+void app_set_active_host(const char *host_id);
+bool app_set_device_name(const char *name);
+void app_unpair_host(const char *host_id);
+bool app_pairing_has_prompt(void);
+const char *app_pairing_host_name(void);
+const char *app_pairing_host_id(void);
+void app_pairing_approve(void);
+void app_pairing_deny(void);
+void app_pairing_show_next(void);
+
 /* Message envelope helpers */
-#define MSG_PREFIX_KEY "OSM:KEY:"
-#define MSG_PREFIX_MSG "OSM:MSG:"
-void app_send_key_exchange(const char *pubkey_b64);
-void app_send_encrypted_msg(const char *ciphertext_b64);
+#define MSG_PREFIX_KEY        "OSM:KEY:"
+#define MSG_PREFIX_MSG        "OSM:MSG:"
+#define MSG_PREFIX_TIME       "OSM:TIME:"
+#define MSG_PREFIX_PAIR       "OSM:PAIR:"
+#define MSG_PREFIX_HELLO      "OSM:HELLO:"
+#define MSG_PREFIX_PAIR_OK    "OSM:PAIR_OK:"
+#define MSG_PREFIX_PAIR_DENIED "OSM:PAIR_DENIED:"
+#define MSG_PREFIX_PAIR_FULL  "OSM:PAIR_FULL:"
+#define MSG_PREFIX_HELLO_OK   "OSM:HELLO_OK:"
+#define MSG_PREFIX_UNPAIRED   "OSM:UNPAIRED:"
+#define MSG_PREFIX_UNPAIR     "OSM:UNPAIR:"
+#define MSG_PREFIX_DEV_NAME   "OSM:DEV_NAME:"
+#define MSG_PREFIX_DIAG_REQ   "OSM:DIAG_REQ"
+#define MSG_PREFIX_DIAG       "OSM:DIAG:"
+void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
+void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);
+bool app_send_diag_to_client(int client_idx);
+void app_build_diag_json(char *out, size_t out_len);
 
 /* Pending key queue management */
 bool app_pending_key_add(const char *pubkey_b64);

@@ -8,10 +8,18 @@
 #include "screens/scr_inbox.h"
 #include "screens/scr_conversation.h"
 #include "screens/scr_assign_key.h"
+#include "screens/scr_time.h"
+#include "screens/scr_hosts.h"
+#include "screens/scr_diag.h"
+#include "screens/ui_common.h"
 #include "hal/hal_log.h"
+#include "hal/hal_time.h"
 #include "hal/hal_rng.h"
 #include "hal/hal_storage.h"
 #include "hal/hal_storage_util.h"
+#include "hal/hal_diag.h"
+#include "version.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -26,7 +34,12 @@
 #include <arpa/inet.h>
 #endif
 
+#ifdef OSM_MCU_BUILD
+#include "esp_attr.h"
+EXT_RAM_BSS_ATTR app_state_t g_app;
+#else
 app_state_t g_app;
+#endif
 
 /* Track storage write failures */
 static void storage_check_write(const char *file, int err)
@@ -54,8 +67,10 @@ void app_take_screenshot(const char *name)
     char path[256];
     snprintf(path, sizeof(path), "screenshots/%s.bmp", name);
 
-    /* Force LVGL to render pending changes */
+    /* Force LVGL to finish layout and render pending changes immediately */
     lv_timer_handler();
+    lv_obj_update_layout(g_app.dev_disp ? lv_display_get_screen_active(g_app.dev_disp) : NULL);
+    lv_refr_now(g_app.dev_disp);
 
     SDL_Renderer *renderer = (SDL_Renderer *)lv_sdl_window_get_renderer(g_app.dev_disp);
     if (!renderer) {
@@ -98,33 +113,546 @@ void app_log(const char *context, const char *data)
     hal_log(context, data);
 }
 
+/*---------- Pairing / host session helpers ----------*/
+static bool b64url_encode_text(const char *text, char *out, size_t out_len)
+{
+    if (!text) text = "";
+    return crypto_b64url_encode((const uint8_t *)text, strlen(text),
+                                out, out_len) > 0;
+}
+
+static bool b64url_decode_text(const char *b64, char *out, size_t out_len)
+{
+    if (!b64 || !out || out_len == 0) return false;
+    uint8_t raw[MAX_NAME_LEN * 2];
+    size_t raw_len = 0;
+    if (!crypto_b64url_decode(b64, raw, sizeof(raw), &raw_len)) return false;
+    if (raw_len >= out_len) return false;
+    memcpy(out, raw, raw_len);
+    out[raw_len] = '\0';
+    return true;
+}
+
+static bool valid_host_id_arg(const char *id)
+{
+    if (!id) return false;
+    size_t len = strlen(id);
+    if (len < 8 || len >= HOST_ID_LEN) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)id[i];
+        if (!(isalnum(c) || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
+static bool valid_token_arg(const char *tok)
+{
+    if (!tok || strlen(tok) != HOST_TOKEN_LEN - 1) return false;
+    for (size_t i = 0; tok[i]; i++) {
+        if (!isxdigit((unsigned char)tok[i])) return false;
+    }
+    return true;
+}
+
+static bool session_is_authed(int client_idx)
+{
+    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    if (sess->state != CLIENT_SESS_AUTHED) return false;
+    if (sess->host_idx < 0 || (uint32_t)sess->host_idx >= g_app.host_count)
+        return false;
+    return strcmp(g_app.hosts[sess->host_idx].host_id, sess->host_id) == 0;
+}
+
+static int client_for_host_id(const char *host_id)
+{
+    if (!host_id || !host_id[0]) return -1;
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (session_is_authed(i) &&
+            strcmp(g_app.hosts[g_app.client_sessions[i].host_idx].host_id,
+                   host_id) == 0)
+            return i;
+    }
+    return -1;
+}
+
+static void session_clear(int client_idx)
+{
+    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return;
+    memset(&g_app.client_sessions[client_idx], 0,
+           sizeof(g_app.client_sessions[client_idx]));
+    g_app.client_sessions[client_idx].host_idx = -1;
+}
+
+static void session_kick_host_except(const char *host_id, int keep_idx)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (i == keep_idx) continue;
+        if (session_is_authed(i) &&
+            strcmp(g_app.client_sessions[i].host_id, host_id) == 0) {
+            session_clear(i);
+        }
+    }
+}
+
+static void outbox_reset_for_host(const char *host_id)
+{
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        if (g_app.outbox[i].host_id[0] == '\0' ||
+            strcmp(g_app.outbox[i].host_id, host_id) == 0)
+            g_app.outbox[i].sent = false;
+    }
+}
+
+static void outbox_reassign_removed_host(const char *host_id)
+{
+    bool changed = false;
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        if (strcmp(g_app.outbox[i].host_id, host_id) == 0) {
+            g_app.outbox[i].host_id[0] = '\0';
+            g_app.outbox[i].sent = false;
+            changed = true;
+        }
+    }
+    if (changed) app_outbox_save();
+}
+
+static bool send_envelope_to_client(int client_idx, const char *envelope)
+{
+    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
+    if (g_app.transport.clients[client_idx].state != CLIENT_CONNECTED)
+        return false;
+    return transport_send_message(&g_app.transport, client_idx, CHAR_UUID_TX,
+                                  (const uint8_t *)envelope,
+                                  strlen(envelope));
+}
+
+bool app_host_is_connected(const char *host_id)
+{
+    return client_for_host_id(host_id) >= 0;
+}
+
+int app_connected_host_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (session_is_authed(i)) n++;
+    }
+    return n;
+}
+
+const char *app_active_host_id(void)
+{
+    return g_app.active_host_id;
+}
+
+void app_set_active_host(const char *host_id)
+{
+    if (!device_set_active_host(host_id)) return;
+    if (host_id && host_id[0]) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Active host set: %.64s", host_id);
+        app_log("Hosts", msg);
+    }
+    scr_hosts_refresh_if_active();
+    ui_status_bar_refresh_all();
+    app_outbox_flush();
+}
+
+bool app_set_device_name(const char *name)
+{
+    if (!device_set_name(name)) return false;
+    transport_set_device_name(&g_app.transport, g_app.device_name);
+    char b64[128];
+    if (b64url_encode_text(g_app.device_name, b64, sizeof(b64))) {
+        char envelope[200];
+        snprintf(envelope, sizeof(envelope), "%s%s", MSG_PREFIX_DEV_NAME, b64);
+        for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+            if (session_is_authed(i)) send_envelope_to_client(i, envelope);
+        }
+    }
+    char logbuf[96];
+    snprintf(logbuf, sizeof(logbuf), "Device renamed: %s", g_app.device_name);
+    app_log("Device", logbuf);
+    scr_hosts_refresh_if_active();
+    ui_status_bar_refresh_all();
+    return true;
+}
+
+static void normalize_active_host(void)
+{
+    if (g_app.active_host_id[0] &&
+        hosts_find_by_id(g_app.active_host_id))
+        return;
+    if (g_app.host_count > 0)
+        device_set_active_host(g_app.hosts[0].host_id);
+    else if (g_app.active_host_id[0])
+        device_set_active_host("");
+}
+
+void app_unpair_host(const char *host_id)
+{
+    paired_host_t *h = hosts_find_by_id(host_id);
+    if (!h) return;
+
+    char removed_id[HOST_ID_LEN];
+    snprintf(removed_id, sizeof(removed_id), "%s", h->host_id);
+    int active_client = client_for_host_id(removed_id);
+    if (active_client >= 0) {
+        char env[128];
+        snprintf(env, sizeof(env), "%s%s:removed", MSG_PREFIX_UNPAIRED, removed_id);
+        send_envelope_to_client(active_client, env);
+    }
+
+    hosts_remove(removed_id);
+    hosts_save();
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        client_session_t *sess = &g_app.client_sessions[i];
+        if (sess->state != CLIENT_SESS_NONE &&
+            strcmp(sess->host_id, removed_id) == 0)
+            session_clear(i);
+        else if (sess->state == CLIENT_SESS_AUTHED && sess->host_idx > 0) {
+            /* Re-resolve after array shift; keep host_idx consistent. */
+            paired_host_t *still = hosts_find_by_id(sess->host_id);
+            sess->host_idx = still ? (int8_t)(still - g_app.hosts) : -1;
+            if (!still) session_clear(i);
+        }
+    }
+    if (strcmp(g_app.active_host_id, removed_id) == 0)
+        device_set_active_host(g_app.host_count ? g_app.hosts[0].host_id : "");
+    outbox_reassign_removed_host(removed_id);
+
+    char logbuf[96];
+    snprintf(logbuf, sizeof(logbuf), "Unpaired host %.48s", removed_id);
+    app_log("Hosts", logbuf);
+    scr_hosts_refresh_if_active();
+    ui_status_bar_refresh_all();
+}
+
+static bool pair_approve_session(int client_idx)
+{
+    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    if (sess->state != CLIENT_SESS_PAIR_PROMPT &&
+        sess->state != CLIENT_SESS_PAIR_QUEUED)
+        return false;
+
+    paired_host_t *existing = hosts_find_by_id(sess->host_id);
+    if (!existing && g_app.host_count >= MAX_PAIRED_HOSTS) {
+        char env[64];
+        snprintf(env, sizeof(env), "%s", MSG_PREFIX_PAIR_FULL);
+        send_envelope_to_client(client_idx, env);
+        sess->state = CLIENT_SESS_DENIED;
+        return false;
+    }
+
+    char token[HOST_TOKEN_LEN];
+    paired_host_t *h = hosts_add(sess->host_id, sess->host_name, token);
+    if (!h) {
+        sess->state = CLIENT_SESS_DENIED;
+        return false;
+    }
+    hosts_save();
+    int8_t host_idx = (int8_t)(h - g_app.hosts);
+
+    if (!g_app.active_host_id[0]) {
+        device_set_active_host(h->host_id);
+    }
+
+    session_kick_host_except(h->host_id, client_idx);
+    sess->state = CLIENT_SESS_AUTHED;
+    sess->host_idx = host_idx;
+    snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
+    snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
+
+    char name_b64[128];
+    b64url_encode_text(g_app.device_name, name_b64, sizeof(name_b64));
+    char env[MAX_CIPHER_LEN];
+    snprintf(env, sizeof(env), "%s%s:%s:%s:%s:%s:%s",
+             MSG_PREFIX_PAIR_OK, g_app.device_id, name_b64,
+             h->token, h->host_id, osm_get_version(), osm_get_build_id());
+    send_envelope_to_client(client_idx, env);
+
+    char logbuf[128];
+    snprintf(logbuf, sizeof(logbuf), "Paired host '%s' (%.40s)",
+             h->host_name, h->host_id);
+    app_log("Hosts", logbuf);
+    outbox_reset_for_host(h->host_id);
+    app_outbox_flush();
+    scr_hosts_refresh_if_active();
+    ui_status_bar_refresh_all();
+    return true;
+}
+
+bool app_pairing_has_prompt(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT)
+            return true;
+    }
+    return false;
+}
+
+const char *app_pairing_host_name(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT)
+            return g_app.client_sessions[i].host_name;
+    }
+    return "";
+}
+
+const char *app_pairing_host_id(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT)
+            return g_app.client_sessions[i].host_id;
+    }
+    return "";
+}
+
+void app_pairing_show_next(void)
+{
+    if (app_pairing_has_prompt()) {
+        scr_hosts_show_pair_prompt();
+        return;
+    }
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        client_session_t *sess = &g_app.client_sessions[i];
+        if (sess->state == CLIENT_SESS_PAIR_QUEUED) {
+            sess->state = CLIENT_SESS_PAIR_PROMPT;
+            scr_hosts_show_pair_prompt();
+            return;
+        }
+    }
+    scr_hosts_hide_pair_prompt();
+}
+
+void app_pairing_approve(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT) {
+            pair_approve_session(i);
+            app_pairing_show_next();
+            return;
+        }
+    }
+}
+
+void app_pairing_deny(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT) {
+            char env[64];
+            snprintf(env, sizeof(env), "%sdenied", MSG_PREFIX_PAIR_DENIED);
+            send_envelope_to_client(i, env);
+            g_app.client_sessions[i].state = CLIENT_SESS_DENIED;
+            app_log("Hosts", "Pairing denied");
+            break;
+        }
+    }
+    app_pairing_show_next();
+}
+
+static void handle_pair_request(int client_idx, const char *arg)
+{
+    if (session_is_authed(client_idx)) return;
+    const char *sep = strchr(arg, ':');
+    if (!sep) {
+        app_log("CA->OSM", "Malformed PAIR message");
+        return;
+    }
+    size_t id_len = (size_t)(sep - arg);
+    if (id_len == 0 || id_len >= HOST_ID_LEN) {
+        app_log("CA->OSM", "Malformed PAIR host id");
+        return;
+    }
+    char host_id[HOST_ID_LEN];
+    memcpy(host_id, arg, id_len);
+    host_id[id_len] = '\0';
+    if (!valid_host_id_arg(host_id)) {
+        app_log("CA->OSM", "Invalid PAIR host id");
+        return;
+    }
+    char host_name[MAX_NAME_LEN];
+    if (!b64url_decode_text(sep + 1, host_name, sizeof(host_name)) ||
+        !device_valid_name(host_name, MAX_NAME_LEN - 1)) {
+        app_log("CA->OSM", "Invalid PAIR host name");
+        return;
+    }
+
+    if (!hosts_find_by_id(host_id) && g_app.host_count >= MAX_PAIRED_HOSTS) {
+        send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_FULL);
+        app_log("CA->OSM", "Pairing rejected: host list full");
+        return;
+    }
+
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    sess->state = CLIENT_SESS_PAIR_QUEUED;
+    sess->host_idx = -1;
+    snprintf(sess->host_id, sizeof(sess->host_id), "%s", host_id);
+    snprintf(sess->host_name, sizeof(sess->host_name), "%s", host_name);
+
+    char logbuf[128];
+    snprintf(logbuf, sizeof(logbuf), "Pair request from '%s'", host_name);
+    app_log("CA->OSM", logbuf);
+
+    if (g_app.auto_pair) {
+        sess->state = CLIENT_SESS_PAIR_PROMPT;
+        pair_approve_session(client_idx);
+    } else {
+        app_pairing_show_next();
+    }
+}
+
+static void handle_hello(int client_idx, const char *arg)
+{
+    const char *c1 = strchr(arg, ':');
+    if (!c1) { app_log("CA->OSM", "Malformed HELLO message"); return; }
+    const char *c2 = strchr(c1 + 1, ':');
+    if (!c2) { app_log("CA->OSM", "Malformed HELLO message"); return; }
+
+    char host_id[HOST_ID_LEN];
+    size_t id_len = (size_t)(c1 - arg);
+    if (id_len == 0 || id_len >= sizeof(host_id)) {
+        app_log("CA->OSM", "Invalid HELLO host id");
+        return;
+    }
+    memcpy(host_id, arg, id_len);
+    host_id[id_len] = '\0';
+    if (!valid_host_id_arg(host_id)) {
+        app_log("CA->OSM", "Invalid HELLO host id");
+        return;
+    }
+
+    char token[HOST_TOKEN_LEN];
+    size_t tok_len = (size_t)(c2 - (c1 + 1));
+    if (tok_len == 0 || tok_len >= sizeof(token)) {
+        app_log("CA->OSM", "Invalid HELLO token");
+        return;
+    }
+    memcpy(token, c1 + 1, tok_len);
+    token[tok_len] = '\0';
+    if (!valid_token_arg(token)) {
+        app_log("CA->OSM", "Invalid HELLO token");
+        return;
+    }
+
+    char host_name[MAX_NAME_LEN];
+    if (!b64url_decode_text(c2 + 1, host_name, sizeof(host_name)) ||
+        !device_valid_name(host_name, MAX_NAME_LEN - 1)) {
+        app_log("CA->OSM", "Invalid HELLO host name");
+        return;
+    }
+
+    paired_host_t *h = hosts_find_by_id(host_id);
+    if (!h || strcmp(h->token, token) != 0) {
+        char env[HOST_ID_LEN + 32];
+        snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
+        send_envelope_to_client(client_idx, env);
+        session_clear(client_idx);
+        app_log("CA->OSM", "HELLO rejected: unknown host or token");
+        return;
+    }
+
+    if (strcmp(h->host_name, host_name) != 0) {
+        snprintf(h->host_name, sizeof(h->host_name), "%s", host_name);
+        hosts_save();
+    }
+
+    session_kick_host_except(host_id, client_idx);
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    sess->state = CLIENT_SESS_AUTHED;
+    sess->host_idx = (int8_t)(h - g_app.hosts);
+    snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
+    snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
+
+    if (!g_app.active_host_id[0])
+        device_set_active_host(h->host_id);
+
+    char name_b64[128];
+    b64url_encode_text(g_app.device_name, name_b64, sizeof(name_b64));
+    char env[MAX_CIPHER_LEN];
+    snprintf(env, sizeof(env), "%s%s:%s:%s:%s",
+             MSG_PREFIX_HELLO_OK, g_app.device_id, name_b64,
+             osm_get_version(), osm_get_build_id());
+    send_envelope_to_client(client_idx, env);
+
+    char logbuf[128];
+    snprintf(logbuf, sizeof(logbuf), "Host '%s' connected (%.40s)",
+             h->host_name, h->host_id);
+    app_log("CA->OSM", logbuf);
+    outbox_reset_for_host(h->host_id);
+    app_outbox_flush();
+    scr_hosts_refresh_if_active();
+    ui_status_bar_refresh_all();
+}
+
+static void handle_unpair_request(int client_idx, const char *arg)
+{
+    const char *sep = strchr(arg, ':');
+    if (!sep) { app_log("CA->OSM", "Malformed UNPAIR message"); return; }
+    char host_id[HOST_ID_LEN];
+    size_t id_len = (size_t)(sep - arg);
+    if (id_len == 0 || id_len >= sizeof(host_id)) return;
+    memcpy(host_id, arg, id_len);
+    host_id[id_len] = '\0';
+    const char *token = sep + 1;
+    paired_host_t *h = hosts_find_by_id(host_id);
+    if (!h || strcmp(h->token, token) != 0) {
+        app_log("CA->OSM", "UNPAIR rejected: bad host or token");
+        return;
+    }
+    char env[HOST_ID_LEN + 32];
+    snprintf(env, sizeof(env), "%s%s:ok", MSG_PREFIX_UNPAIRED, host_id);
+    send_envelope_to_client(client_idx, env);
+    app_unpair_host(host_id);
+}
+
 /*---------- Transport callbacks ----------*/
 static void on_ca_connect(int client_idx)
 {
+    if (client_idx >= 0 && client_idx < TRANSPORT_MAX_CLIENTS)
+        session_clear(client_idx);
     char buf[64];
-    snprintf(buf, sizeof(buf), "CA client %d connected", client_idx);
+    snprintf(buf, sizeof(buf), "Client %d connected", client_idx);
     app_log("Transport", buf);
-
-    /* Reset sent flags so queued messages get re-flushed */
-    for (uint32_t i = 0; i < g_app.outbox_count; i++)
-        g_app.outbox[i].sent = false;
 }
 
 static void on_ca_disconnect(int client_idx)
 {
+    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return;
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    bool was_prompt = (sess->state == CLIENT_SESS_PAIR_PROMPT ||
+                       sess->state == CLIENT_SESS_PAIR_QUEUED);
+    char host_id[HOST_ID_LEN] = "";
+    if (session_is_authed(client_idx))
+        snprintf(host_id, sizeof(host_id), "%s", sess->host_id);
+    session_clear(client_idx);
+
     char buf[64];
-    snprintf(buf, sizeof(buf), "CA client %d disconnected", client_idx);
+    snprintf(buf, sizeof(buf), "Client %d disconnected", client_idx);
     app_log("Transport", buf);
+
+    if (host_id[0]) {
+        outbox_reset_for_host(host_id);
+        scr_hosts_refresh_if_active();
+        ui_status_bar_refresh_all();
+    }
+    if (was_prompt) app_pairing_show_next();
 }
 
 static void on_ca_ack(int client_idx,
                       const uint8_t msg_id[TRANSPORT_ACK_ID_LEN])
 {
-    (void)client_idx;
-    /* Mark matching outbox entry as acked and compact */
+    if (!session_is_authed(client_idx)) return;
+    const char *host_id =
+        g_app.hosts[g_app.client_sessions[client_idx].host_idx].host_id;
+    /* Mark matching outbox entry for this host as acked and compact */
     for (uint32_t i = 0; i < g_app.outbox_count; i++) {
-        if (memcmp(g_app.outbox[i].msg_id, msg_id,
-                   TRANSPORT_ACK_ID_LEN) == 0) {
+        outbox_entry_t *e = &g_app.outbox[i];
+        if (e->host_id[0] && strcmp(e->host_id, host_id) != 0) continue;
+        if (memcmp(e->msg_id, msg_id, TRANSPORT_ACK_ID_LEN) == 0) {
             /* Remove entry by shifting */
             for (uint32_t j = i; j < g_app.outbox_count - 1; j++)
                 g_app.outbox[j] = g_app.outbox[j + 1];
@@ -148,7 +676,11 @@ static void on_ca_ack(int client_idx,
 
 static void handle_key_exchange_msg(const char *pubkey_b64)
 {
-    /* Format is now just <pubkey_b64> (no sender name) */
+    /* Device->host envelopes carry a recipient b64url field before the
+     * payload: OSM:KEY:<recipient_b64>:<pubkey_b64>. Host->device may use
+     * either form; split off the metadata field when present. */
+    const char *sep = strchr(pubkey_b64, ':');
+    if (sep) pubkey_b64 = sep + 1;
     uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES];
     if (!crypto_b64_to_pubkey(pubkey_b64, peer_pubkey)) {
         app_log("CA->OSM", "Malformed KEX message (bad pubkey)");
@@ -191,6 +723,9 @@ static void handle_key_exchange_msg(const char *pubkey_b64)
 
 static void handle_encrypted_msg(const char *ciphertext)
 {
+    /* Strip optional recipient metadata: OSM:MSG:<recipient_b64>:<cipher> */
+    const char *sep = strchr(ciphertext, ':');
+    if (sep) ciphertext = sep + 1;
     /* Try to decrypt with each established contact's pubkey */
     for (uint32_t i = 0; i < g_app.contact_count; i++) {
         contact_t *c = &g_app.contacts[i];
@@ -228,6 +763,98 @@ static void handle_encrypted_msg(const char *ciphertext)
     app_log("CA->OSM", "Could not decrypt (unknown sender or bad key)");
 }
 
+static void handle_time_msg(const char *arg)
+{
+    long long epoch_ll = 0;
+    int tz_min = 0;
+    int consumed = 0;
+    if (sscanf(arg, "%lld:%d%n", &epoch_ll, &tz_min, &consumed) != 2 ||
+        arg[consumed] != '\0') {
+        app_log("CA->OSM", "Malformed TIME message");
+        return;
+    }
+    if (epoch_ll < (long long)HAL_TIME_MIN_EPOCH ||
+        epoch_ll >= (long long)HAL_TIME_MAX_EPOCH ||
+        tz_min < -840 || tz_min > 840) {
+        app_log("CA->OSM", "TIME message out of range");
+        return;
+    }
+    hal_time_set_tz_offset_minutes(tz_min);
+    if (!hal_time_set_epoch((time_t)epoch_ll)) {
+        app_log("CA->OSM", "Failed to set clock");
+        return;
+    }
+    struct tm lt;
+    hal_time_localtime((time_t)epoch_ll, &lt);
+    char msg[80];
+    snprintf(msg, sizeof(msg), "Clock set %04d-%02d-%02d %02d:%02d (UTC%+d min)",
+             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+             lt.tm_hour, lt.tm_min, tz_min);
+    app_log("CA->OSM", msg);
+    ui_status_bar_refresh_all();
+    if (g_app.current_screen == SCR_TIME && !ui_keyboard_is_visible())
+        scr_time_refresh();
+}
+
+static void json_safe_copy(const char *in, char *out, size_t out_len)
+{
+    size_t j = 0;
+    if (!in) in = "";
+    for (size_t i = 0; in[i] && j + 1 < out_len; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x20 || c == '"' || c == '\\') c = '?';
+        out[j++] = (char)c;
+    }
+    out[j] = '\0';
+}
+
+void app_build_diag_json(char *out, size_t out_len)
+{
+    if (!out || out_len == 0) return;
+    hal_diag_stats_t d;
+    hal_diag_get(&d);
+    char reset_s[48], fw_s[32], build_s[48], built_s[48];
+    json_safe_copy(d.reset_reason, reset_s, sizeof(reset_s));
+    json_safe_copy(osm_get_version(), fw_s, sizeof(fw_s));
+    json_safe_copy(osm_get_build_id(), build_s, sizeof(build_s));
+    json_safe_copy(osm_get_build_date(), built_s, sizeof(built_s));
+
+    int pos = snprintf(out, out_len,
+        "{\"fw\":\"%s\",\"build\":\"%s\",\"built\":\"%s\",\"reset\":\"%s\","
+        "\"uptime\":%u,\"heap_free\":%u,\"heap_min\":%u,\"heap_total\":%u,"
+        "\"psram_free\":%u,\"psram_total\":%u,"
+        "\"storage_used\":%u,\"storage_total\":%u,"
+        "\"app_used\":%u,\"app_total\":%u,\"tasks\":[",
+        fw_s, build_s, built_s, reset_s,
+        (unsigned)d.uptime_s,
+        (unsigned)d.heap_free, (unsigned)d.heap_min_free, (unsigned)d.heap_total,
+        (unsigned)d.psram_free, (unsigned)d.psram_total,
+        (unsigned)d.storage_used, (unsigned)d.storage_total,
+        (unsigned)d.app_used, (unsigned)d.app_total);
+    if (pos < 0) pos = 0;
+    for (uint32_t i = 0; i < d.task_count && (size_t)pos + 96 < out_len; i++) {
+        char name[24];
+        json_safe_copy(d.tasks[i].name, name, sizeof(name));
+        pos += snprintf(out + pos, out_len - (size_t)pos,
+            "%s{\"name\":\"%s\",\"stack_free\":%u,\"stack_total\":%u,\"prio\":%u}",
+            i ? "," : "", name,
+            (unsigned)d.tasks[i].stack_free,
+            (unsigned)d.tasks[i].stack_total,
+            (unsigned)d.tasks[i].priority);
+    }
+    if ((size_t)pos + 4 < out_len)
+        snprintf(out + pos, out_len - (size_t)pos, "]}");
+}
+
+bool app_send_diag_to_client(int client_idx)
+{
+    if (!session_is_authed(client_idx)) return false;
+    static char env[MAX_CIPHER_LEN];
+    int p = snprintf(env, sizeof(env), "%s", MSG_PREFIX_DIAG);
+    app_build_diag_json(env + p, sizeof(env) - (size_t)p);
+    return send_envelope_to_client(client_idx, env);
+}
+
 static void on_ca_message(int client_idx, uint16_t char_uuid,
                           const uint8_t *data, size_t len)
 {
@@ -248,10 +875,33 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
 
     app_log("CA->OSM", buf);
 
+    /* Pairing / authentication control messages are allowed before auth. */
+    if (strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0) {
+        handle_pair_request(client_idx, buf + strlen(MSG_PREFIX_PAIR));
+        return;
+    }
+    if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0) {
+        handle_hello(client_idx, buf + strlen(MSG_PREFIX_HELLO));
+        return;
+    }
+    if (strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0) {
+        handle_unpair_request(client_idx, buf + strlen(MSG_PREFIX_UNPAIR));
+        return;
+    }
+
+    if (!session_is_authed(client_idx)) {
+        app_log("CA->OSM", "Ignored unauthenticated message");
+        return;
+    }
+
     if (strncmp(buf, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0) {
         handle_key_exchange_msg(buf + strlen(MSG_PREFIX_KEY));
     } else if (strncmp(buf, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
         handle_encrypted_msg(buf + strlen(MSG_PREFIX_MSG));
+    } else if (strncmp(buf, MSG_PREFIX_TIME, strlen(MSG_PREFIX_TIME)) == 0) {
+        handle_time_msg(buf + strlen(MSG_PREFIX_TIME));
+    } else if (strcmp(buf, MSG_PREFIX_DIAG_REQ) == 0) {
+        app_send_diag_to_client(client_idx);
     } else {
         app_log("CA->OSM", "Unknown message format (no OSM: prefix)");
     }
@@ -273,13 +923,25 @@ void app_init(lv_display_t *disp,
     g_app.next_contact_id = 1;
     g_app.next_message_id = 1;
     g_app.transport_port = port;
-    if (name && name[0])
-        strncpy(g_app.device_name, name, sizeof(g_app.device_name) - 1);
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
+        g_app.client_sessions[i].host_idx = -1;
+#ifndef OSM_MCU_BUILD
+    const char *auto_pair = getenv("OSM_AUTO_PAIR");
+    if (auto_pair && atoi(auto_pair) != 0) g_app.auto_pair = true;
+#endif
+
+    /* Initialize wall clock (firmware restores NVS-saved RTC time) */
+    hal_time_init();
 
     /* Initialize storage (LittleFS) */
     if (!hal_storage_init(".")) {
         fprintf(stderr, "FATAL: Could not init storage\n");
     }
+
+    /* Device unique ID/name and paired host records */
+    device_load(name);
+    hosts_load();
+    normalize_active_host();
 
     /* RNG self-test: verify entropy source is functional */
     {
@@ -315,21 +977,31 @@ void app_init(lv_display_t *disp,
         lv_color_hex(0x00B0FF),   /* primary: bright blue */
         lv_color_hex(0xFF6D00),   /* secondary: amber */
         true,                      /* dark mode */
-        &lv_font_montserrat_12
+        &lv_font_montserrat_14
     );
     lv_display_set_theme(disp, th);
 
     /* Create all screens (on device display) */
     lv_display_set_default(disp);
+#ifndef OSM_MCU_BUILD
+    extern void app_test_input_init(void);
+    app_test_input_init();
+#endif
+    ui_keyboard_init();
     scr_setup_create();
     scr_contacts_create();
     scr_key_exchange_create();
     scr_inbox_create();
     scr_conversation_create();
     scr_assign_key_create();
+    scr_time_create();
+    scr_hosts_create();
+    scr_diag_create();
 
     /* Start transport (non-blocking, OK if port unavailable in test mode) */
     transport_init(&g_app.transport, port);
+    transport_set_device_name(&g_app.transport,
+        g_app.device_name[0] ? g_app.device_name : "OSM");
     transport_set_callbacks(&g_app.transport, (transport_callbacks_t){
         .on_connect    = on_ca_connect,
         .on_disconnect = on_ca_disconnect,
@@ -355,12 +1027,15 @@ void app_init(lv_display_t *disp,
         scr_contacts_refresh();
     } else {
         app_navigate_to(SCR_SETUP);
+        scr_setup_refresh();
     }
 
+#ifndef OSM_MCU_BUILD
     if (test_mode) {
         printf("=== SELF-TEST MODE ===\n");
         test_driver_init();
     }
+#endif
 }
 
 /* Volatile memset — compiler cannot optimize away */
@@ -376,6 +1051,8 @@ void app_deinit(void)
     contacts_save();
     messages_save();
     app_outbox_save();
+    device_save();
+    hosts_save();
     hal_storage_deinit();
 
     /* Zero private key material before exit */
@@ -392,6 +1069,7 @@ bool app_should_quit(void)
 void app_navigate_to(screen_id_t scr)
 {
     if (scr >= SCR_COUNT || !g_app.screens[scr]) return;
+    ui_keyboard_hide();
     g_app.current_screen = scr;
     lv_screen_load(g_app.screens[scr]);
 }
@@ -414,6 +1092,8 @@ void app_outbox_enqueue(uint16_t char_uuid, const char *data)
     strncpy(e->data, data, MAX_CIPHER_LEN - 1);
     e->data[MAX_CIPHER_LEN - 1] = '\0';
     e->acked = false;
+    if (g_app.active_host_id[0])
+        snprintf(e->host_id, sizeof(e->host_id), "%s", g_app.active_host_id);
 
     /* Compute message ID for ACK tracking */
     transport_compute_msg_id((const uint8_t *)data, strlen(data), e->msg_id);
@@ -428,18 +1108,29 @@ void app_outbox_enqueue(uint16_t char_uuid, const char *data)
 void app_outbox_flush(void)
 {
     if (g_app.outbox_count == 0) return;
-    if (transport_connected_count(&g_app.transport) == 0) return;
 
     uint32_t sent = 0;
+    bool changed_host = false;
     for (uint32_t i = 0; i < g_app.outbox_count; i++) {
         outbox_entry_t *e = &g_app.outbox[i];
         if (e->sent) continue;  /* Already sent, waiting for ACK */
-        transport_broadcast_message(&g_app.transport, e->char_uuid,
-                                    (const uint8_t *)e->data,
-                                    strlen(e->data));
-        e->sent = true;
-        sent++;
+        if (!e->host_id[0]) {
+            if (!g_app.active_host_id[0]) continue;
+            snprintf(e->host_id, sizeof(e->host_id), "%s",
+                     g_app.active_host_id);
+            changed_host = true;
+        }
+        int client_idx = client_for_host_id(e->host_id);
+        if (client_idx < 0) continue;
+        if (transport_send_message(&g_app.transport, client_idx,
+                                   e->char_uuid,
+                                   (const uint8_t *)e->data,
+                                   strlen(e->data))) {
+            e->sent = true;
+            sent++;
+        }
     }
+    if (changed_host) app_outbox_save();
     if (sent > 0) {
         char buf[48];
         snprintf(buf, sizeof(buf), "Sent %u messages (await ACK)", sent);
@@ -453,6 +1144,31 @@ void app_transport_poll(void)
 
     /* Try to flush outbox on each poll (in case CA just connected) */
     app_outbox_flush();
+
+    hal_time_tick();
+
+    /* Keep the status bar (clock, active host, pending keys, storage) live. */
+    static int last_hosts = -1;
+    static char last_active[HOST_ID_LEN] = "";
+    static uint32_t last_pending = 0xFFFFFFFFu;
+    static uint8_t last_flags = 0xFF;
+    static time_t last_minute = (time_t)-1;
+    int hosts = app_connected_host_count();
+    uint8_t flags = (g_app.storage_error ? 1 : 0) | (g_app.storage_full ? 2 : 0);
+    time_t minute = hal_time_now() / 60;
+    bool active_changed = strcmp(last_active, g_app.active_host_id) != 0;
+    if (hosts != last_hosts || active_changed ||
+        g_app.pending_key_count != last_pending ||
+        flags != last_flags || minute != last_minute) {
+        last_hosts = hosts;
+        snprintf(last_active, sizeof(last_active), "%s", g_app.active_host_id);
+        last_pending = g_app.pending_key_count;
+        last_flags = flags;
+        last_minute = minute;
+        scr_hosts_refresh_if_active();
+        ui_status_bar_refresh_all();
+    }
+    scr_diag_tick();
 }
 
 void app_outbox_save(void)
@@ -470,8 +1186,8 @@ void app_outbox_save(void)
         for (int k = 0; k < TRANSPORT_ACK_ID_LEN; k++)
             snprintf(hex + k * 2, 3, "%02x", e->msg_id[k]);
         pos += snprintf(buf + pos, buf_size - pos,
-                "  {\"uuid\":%u,\"id\":\"%s\",\"data\":\"%s\"}%s\n",
-                e->char_uuid, hex, e->data,
+                "  {\"uuid\":%u,\"id\":\"%s\",\"data\":\"%s\",\"host\":\"%s\"}%s\n",
+                e->char_uuid, hex, e->data, e->host_id,
                 (i < g_app.outbox_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, buf_size - pos, "]\n");
@@ -523,6 +1239,19 @@ void app_outbox_load(void)
             }
         }
 
+        const char *line_end = strchr(uuid_str, '\n');
+        const char *host_str = strstr(uuid_str, "\"host\":\"");
+        if (host_str && (!line_end || host_str < line_end)) {
+            host_str += 8;
+            const char *hend = strchr(host_str, '"');
+            if (hend) {
+                size_t hlen = (size_t)(hend - host_str);
+                if (hlen >= sizeof(e->host_id)) hlen = sizeof(e->host_id) - 1;
+                memcpy(e->host_id, host_str, hlen);
+                e->host_id[hlen] = '\0';
+            }
+        }
+
         g_app.outbox_count++;
         p = uuid_str + 7;
     }
@@ -536,19 +1265,35 @@ void app_outbox_load(void)
 }
 
 /*---------- Message envelope helpers ----------*/
-void app_send_key_exchange(const char *pubkey_b64)
+void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
 {
+    char recipient_b64[128];
+    if (!b64url_encode_text(recipient_name ? recipient_name : "",
+                            recipient_b64, sizeof(recipient_b64)))
+        recipient_b64[0] = '\0';
     char envelope[MAX_CIPHER_LEN];
-    snprintf(envelope, sizeof(envelope), "%s%s",
-             MSG_PREFIX_KEY, pubkey_b64);
+    if (recipient_b64[0])
+        snprintf(envelope, sizeof(envelope), "%s%s:%s",
+                 MSG_PREFIX_KEY, recipient_b64, pubkey_b64);
+    else
+        snprintf(envelope, sizeof(envelope), "%s%s",
+                 MSG_PREFIX_KEY, pubkey_b64);
     app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
-void app_send_encrypted_msg(const char *ciphertext_b64)
+void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
 {
+    char recipient_b64[128];
+    if (!b64url_encode_text(recipient_name ? recipient_name : "",
+                            recipient_b64, sizeof(recipient_b64)))
+        recipient_b64[0] = '\0';
     char envelope[MAX_CIPHER_LEN];
-    snprintf(envelope, sizeof(envelope), "%s%s",
-             MSG_PREFIX_MSG, ciphertext_b64);
+    if (recipient_b64[0])
+        snprintf(envelope, sizeof(envelope), "%s%s:%s",
+                 MSG_PREFIX_MSG, recipient_b64, ciphertext_b64);
+    else
+        snprintf(envelope, sizeof(envelope), "%s%s",
+                 MSG_PREFIX_MSG, ciphertext_b64);
     app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
@@ -561,7 +1306,7 @@ bool app_pending_key_add(const char *pubkey_b64)
     pending_key_t *pk = &g_app.pending_keys[g_app.pending_key_count];
     memset(pk, 0, sizeof(*pk));
     strncpy(pk->pubkey_b64, pubkey_b64, MAX_KEY_LEN - 1);
-    pk->received_at = time(NULL);
+    pk->received_at = hal_time_now();
     g_app.pending_key_count++;
     return true;
 }
@@ -638,6 +1383,199 @@ static void stdin_set_nonblocking(void)
     stdin_nonblock_set = true;
 }
 
+
+/*---------- Touch injection + object-tree queries (desktop test harness) ---------- */
+static lv_indev_t *g_synth_indev;
+static lv_point_t  g_synth_point;
+static bool        g_synth_pressed;
+
+static void synth_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = g_synth_point;
+    data->state = g_synth_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+void app_test_input_init(void)
+{
+    g_synth_indev = lv_indev_create();
+    lv_indev_set_type(g_synth_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(g_synth_indev, synth_read_cb);
+    g_synth_point.x = 0;
+    g_synth_point.y = 0;
+    g_synth_pressed = false;
+}
+
+static void synth_touch_down(int x, int y)
+{
+    if (!g_synth_indev) return;
+    g_synth_point.x = (int16_t)x;
+    g_synth_point.y = (int16_t)y;
+    g_synth_pressed = true;
+    lv_indev_read(g_synth_indev);
+    lv_timer_handler();
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_touch_move(int x, int y)
+{
+    if (!g_synth_indev) return;
+    g_synth_point.x = (int16_t)x;
+    g_synth_point.y = (int16_t)y;
+    lv_indev_read(g_synth_indev);
+    lv_timer_handler();
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_touch_up(void)
+{
+    if (!g_synth_indev) return;
+    g_synth_pressed = false;
+    lv_indev_read(g_synth_indev);
+    lv_timer_handler();
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_tap(int x, int y)
+{
+    if (!g_synth_indev) return;
+    g_synth_point.x = (int16_t)x;
+    g_synth_point.y = (int16_t)y;
+    g_synth_pressed = true;
+    lv_indev_read(g_synth_indev);
+    lv_timer_handler();
+    g_synth_pressed = false;
+    lv_indev_read(g_synth_indev);
+    lv_timer_handler();
+    lv_refr_now(g_app.dev_disp);
+}
+
+static void synth_swipe(int x1, int y1, int x2, int y2, int steps)
+{
+    if (!g_synth_indev) return;
+    if (steps < 2) steps = 2;
+    g_synth_point.x = (int16_t)x1;
+    g_synth_point.y = (int16_t)y1;
+    g_synth_pressed = true;
+    lv_indev_read(g_synth_indev);
+    for (int i = 1; i <= steps; i++) {
+        g_synth_point.x = (int16_t)(x1 + (x2 - x1) * i / steps);
+        g_synth_point.y = (int16_t)(y1 + (y2 - y1) * i / steps);
+        lv_indev_read(g_synth_indev);
+        lv_timer_handler();
+        hal_delay_ms(8);
+    }
+    g_synth_pressed = false;
+    lv_indev_read(g_synth_indev);
+    lv_timer_handler();
+}
+
+static lv_obj_t *find_widget_rec(lv_obj_t *obj, const char *query, bool substring,
+                                 bool names_only)
+{
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return NULL;
+
+    const char *name = lv_obj_get_name(obj);
+    if (name && name[0] &&
+        (substring ? strstr(name, query) != NULL : strcmp(name, query) == 0)) {
+        return obj;
+    }
+    if (!names_only && lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if (t && (substring ? strstr(t, query) != NULL : strcmp(t, query) == 0))
+            return obj;
+    }
+    uint32_t cnt = lv_obj_get_child_count(obj);
+    for (int32_t i = (int32_t)cnt - 1; i >= 0; i--) {
+        lv_obj_t *r = find_widget_rec(lv_obj_get_child(obj, i), query,
+                                      substring, names_only);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *find_widget(const char *query, bool substring, bool names_only)
+{
+    lv_obj_t *top = lv_layer_top();
+    if (top) {
+        lv_obj_update_layout(top);
+        lv_obj_t *r = find_widget_rec(top, query, substring, names_only);
+        if (r) return r;
+    }
+    lv_obj_t *scr = lv_screen_active();
+    if (scr) {
+        lv_obj_update_layout(scr);
+        return find_widget_rec(scr, query, substring, names_only);
+    }
+    return NULL;
+}
+
+static int count_visible_modals_rec(lv_obj_t *obj)
+{
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
+    int count = 0;
+    const char *name = lv_obj_get_name(obj);
+    if (name && strcmp(name, "modal") == 0) count++;
+    uint32_t cnt = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < cnt; i++)
+        count += count_visible_modals_rec(lv_obj_get_child(obj, i));
+    return count;
+}
+
+static bool key_label_matches(const char *key_text, const char *query)
+{
+    if (strcmp(query, "BKSP") == 0) return strcmp(key_text, LV_SYMBOL_BACKSPACE) == 0;
+    if (strcmp(query, "OK") == 0) return strcmp(key_text, LV_SYMBOL_OK) == 0;
+    if (strcmp(query, "ENTER") == 0) return strcmp(key_text, LV_SYMBOL_NEW_LINE) == 0;
+    if (strcmp(query, "CLOSE") == 0)
+        return strcmp(key_text, LV_SYMBOL_KEYBOARD) == 0 ||
+               strcmp(key_text, LV_SYMBOL_CLOSE) == 0;
+    if (strcmp(query, "LEFT") == 0) return strcmp(key_text, LV_SYMBOL_LEFT) == 0;
+    if (strcmp(query, "RIGHT") == 0) return strcmp(key_text, LV_SYMBOL_RIGHT) == 0;
+    if (strcmp(query, "SPACE") == 0 || strcmp(query, " ") == 0)
+        return strcmp(key_text, "Space") == 0;
+    return strcmp(key_text, query) == 0;
+}
+
+/* Include the buttonmatrix private layout to read keyboard key rectangles.
+ * This is only compiled into the desktop test harness. */
+#include "../lvgl/src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
+
+static bool keyboard_key_rect(const char *query, lv_area_t *out)
+{
+    lv_obj_t *kb = ui_keyboard_get();
+    if (!kb || !ui_keyboard_is_visible()) return false;
+    lv_obj_update_layout(kb);
+    lv_buttonmatrix_t *btnm = (lv_buttonmatrix_t *)kb;
+
+    lv_area_t area_obj;
+    lv_obj_get_coords(kb, &area_obj);
+
+    uint32_t btn_i = 0, txt_i = 0;
+    for (; btn_i < btnm->btn_cnt; btn_i++, txt_i++) {
+        while (btnm->map_p[txt_i] && strcmp(btnm->map_p[txt_i], "\n") == 0)
+            txt_i++;
+        if (!btnm->map_p[txt_i]) break;
+        if (!key_label_matches(btnm->map_p[txt_i], query)) continue;
+
+        lv_area_t a;
+        lv_area_copy(&a, &btnm->button_areas[btn_i]);
+        a.x1 += area_obj.x1; a.x2 += area_obj.x1;
+        a.y1 += area_obj.y1; a.y2 += area_obj.y1;
+        *out = a;
+        return true;
+    }
+    return false;
+}
+
+static void print_rect_cmd(const lv_area_t *a)
+{
+    int32_t cx = (a->x1 + a->x2) / 2;
+    int32_t cy = (a->y1 + a->y2) / 2;
+    printf("CMD:RECT:%d:%d:%d:%d:%d:%d\n", cx, cy, a->x1, a->y1, a->x2, a->y2);
+    fflush(stdout);
+}
+
 static void process_stdin_command(char *cmd)
 {
     /* Strip trailing newline */
@@ -654,7 +1592,7 @@ static void process_stdin_command(char *cmd)
         crypto_pubkey_to_b64(g_app.identity.pubkey, c->public_key, MAX_KEY_LEN);
         c->status = CONTACT_PENDING_SENT;
         contacts_save();
-        app_send_key_exchange(c->public_key);
+        app_send_key_exchange(c->name, c->public_key);
         app_outbox_flush();  /* Send immediately so test can capture */
         char ctx[128];
         snprintf(ctx, sizeof(ctx), "DH Key -> %s (initiated)", c->name);
@@ -722,7 +1660,7 @@ static void process_stdin_command(char *cmd)
         }
         char our_b64[CRYPTO_PUBKEY_B64_SIZE];
         crypto_pubkey_to_b64(g_app.identity.pubkey, our_b64, sizeof(our_b64));
-        app_send_key_exchange(our_b64);
+        app_send_key_exchange(c->name, our_b64);
         app_outbox_flush();  /* Send immediately so test can capture */
         c->status = CONTACT_ESTABLISHED;
         contacts_save();
@@ -732,17 +1670,94 @@ static void process_stdin_command(char *cmd)
         snprintf(ctx, sizeof(ctx), "DH Key -> %s (completed)", name);
         app_log(ctx, our_b64);
     }
+    /* ---- Device identity / paired hosts / diagnostics commands ---- */
+    else if (strcmp(cmd, "CMD:DEVICE") == 0) {
+        char nb64[128], ab64[128];
+        b64url_encode_text(g_app.device_name, nb64, sizeof(nb64));
+        b64url_encode_text(g_app.active_host_id, ab64, sizeof(ab64));
+        printf("CMD:DEVICE:%s:%s:%s:%u\n", g_app.device_id, nb64, ab64,
+               g_app.host_count);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SET_NAME:", 13) == 0) {
+        const char *name = cmd + 13;
+        if (app_set_device_name(name)) {
+            printf("CMD:OK:set_name\n");
+        } else {
+            printf("CMD:ERR:invalid_name\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SET_ACTIVE_HOST:", 20) == 0) {
+        const char *hid = cmd + 20;
+        if (device_set_active_host(hid)) {
+            app_set_active_host(hid);
+            printf("CMD:OK:set_active_host\n");
+        } else {
+            printf("CMD:ERR:host_not_found\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:UNPAIR_HOST:", 16) == 0) {
+        const char *hid = cmd + 16;
+        if (hosts_find_by_id(hid)) {
+            app_unpair_host(hid);
+            printf("CMD:OK:unpair_host\n");
+        } else {
+            printf("CMD:ERR:host_not_found\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:AUTO_PAIR:", 14) == 0) {
+        g_app.auto_pair = atoi(cmd + 14) != 0;
+        printf("CMD:OK:auto_pair:%d\n", g_app.auto_pair ? 1 : 0);
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:PAIR_APPROVE") == 0) {
+        if (app_pairing_has_prompt()) {
+            app_pairing_approve();
+            printf("CMD:OK:pair_approve\n");
+        } else {
+            printf("CMD:ERR:no_pair_prompt\n");
+        }
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:PAIR_DENY") == 0) {
+        if (app_pairing_has_prompt()) {
+            app_pairing_deny();
+            printf("CMD:OK:pair_deny\n");
+        } else {
+            printf("CMD:ERR:no_pair_prompt\n");
+        }
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:DIAG") == 0) {
+        static char json[2200];
+        app_build_diag_json(json, sizeof(json));
+        printf("CMD:DIAG:%s\n", json);
+        fflush(stdout);
+    }
     /* CMD:STATE — dump contacts and pending keys */
     else if (strcmp(cmd, "CMD:STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
         fprintf(stdout, "CMD:STATE:contacts=%u,pending=%u,outbox=%u,screen=%s\n",
                g_app.contact_count, g_app.pending_key_count,
                g_app.outbox_count, scr_name);
+        fflush(stdout);
+        fprintf(stdout, "CMD:ACTIVE_HOST:%s\n", g_app.active_host_id);
+        for (uint32_t i = 0; i < g_app.host_count; i++) {
+            char hb64[128];
+            b64url_encode_text(g_app.hosts[i].host_name, hb64, sizeof(hb64));
+            fprintf(stdout, "CMD:HOST:%u:%s:%s:%d:%d\n", i,
+                    g_app.hosts[i].host_id, hb64,
+                    app_host_is_connected(g_app.hosts[i].host_id) ? 1 : 0,
+                    strcmp(g_app.hosts[i].host_id, g_app.active_host_id) == 0 ? 1 : 0);
+        }
         fflush(stdout);
         for (uint32_t i = 0; i < g_app.contact_count; i++) {
             contact_t *c = &g_app.contacts[i];
@@ -751,6 +1766,7 @@ static void process_stdin_command(char *cmd)
                              "PENDING_RECEIVED";
             fprintf(stdout, "CMD:CONTACT:%u:%s:%s:%s\n",
                    c->id, c->name, st, c->public_key);
+            fprintf(stdout, "CMD:UNREAD:%s:%u\n", c->name, c->unread_count);
             fflush(stdout);
         }
         for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
@@ -761,6 +1777,7 @@ static void process_stdin_command(char *cmd)
             message_t *m = &g_app.messages[i];
             fprintf(stdout, "CMD:MSG:%u:%u:%d:%s\n",
                    m->id, m->contact_id, m->direction, m->plaintext);
+            fprintf(stdout, "CMD:MSGTS:%u:%ld\n", m->id, (long)m->timestamp);
             fflush(stdout);
         }
         fprintf(stdout, "CMD:STATE:END\n");
@@ -872,7 +1889,7 @@ static void process_stdin_command(char *cmd)
 
         message_t *msg = messages_add(c->id, MSG_SENT, plaintext);
         if (!msg) { printf("CMD:ERR:send_msg_add_failed\n"); fflush(stdout); return; }
-        app_send_encrypted_msg(msg->ciphertext);
+        app_send_encrypted_msg(c->name, msg->ciphertext);
         messages_save();
         printf("CMD:OK:send:%s:%u\n", name, msg->id);
         fflush(stdout);
@@ -1139,6 +2156,142 @@ static void process_stdin_command(char *cmd)
         } else {
             printf("CMD:OK:ui_complete_kex:%s:%d\n", c->name, c->status);
         }
+        fflush(stdout);
+    }
+    /* ---- Touch / UI introspection test commands ---- */
+    else if (strncmp(cmd, "CMD:TOUCH_DOWN:", 15) == 0) {
+        int x = 0, y = 0;
+        if (sscanf(cmd + 15, "%d:%d", &x, &y) != 2) {
+            printf("CMD:ERR:touch_down_syntax\n");
+        } else {
+            synth_touch_down(x, y);
+            printf("CMD:OK:touch_down:%d:%d\n", x, y);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TOUCH_MOVE:", 15) == 0) {
+        int x = 0, y = 0;
+        if (sscanf(cmd + 15, "%d:%d", &x, &y) != 2) {
+            printf("CMD:ERR:touch_move_syntax\n");
+        } else {
+            synth_touch_move(x, y);
+            printf("CMD:OK:touch_move:%d:%d\n", x, y);
+        }
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:TOUCH_UP") == 0) {
+        synth_touch_up();
+        printf("CMD:OK:touch_up\n");
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TAP:", 8) == 0) {
+        int x = 0, y = 0;
+        if (sscanf(cmd + 8, "%d:%d", &x, &y) != 2) {
+            printf("CMD:ERR:tap_syntax\n");
+        } else {
+            synth_tap(x, y);
+            printf("CMD:OK:tap:%d:%d\n", x, y);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SWIPE:", 10) == 0) {
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0, steps = 8;
+        int n = sscanf(cmd + 10, "%d:%d:%d:%d:%d", &x1, &y1, &x2, &y2, &steps);
+        if (n < 4) {
+            printf("CMD:ERR:swipe_syntax\n");
+        } else {
+            synth_swipe(x1, y1, x2, y2, steps);
+            printf("CMD:OK:swipe\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:FIND_SUB:", 13) == 0) {
+        lv_obj_t *o = find_widget(cmd + 13, true, false);
+        if (!o) { printf("CMD:ERR:not_found\n"); }
+        else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            print_rect_cmd(&a);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:FIND_NAME:", 14) == 0) {
+        lv_obj_t *o = find_widget(cmd + 14, false, true);
+        if (!o) { printf("CMD:ERR:not_found\n"); }
+        else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            print_rect_cmd(&a);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:FIND:", 9) == 0) {
+        lv_obj_t *o = find_widget(cmd + 9, false, false);
+        if (!o) { printf("CMD:ERR:not_found\n"); }
+        else {
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            print_rect_cmd(&a);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:KEYPOS:", 11) == 0) {
+        lv_area_t a;
+        if (!keyboard_key_rect(cmd + 11, &a)) {
+            printf("CMD:ERR:key_not_found\n");
+        } else {
+            print_rect_cmd(&a);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEXT:", 9) == 0) {
+        lv_obj_t *o = find_widget(cmd + 9, false, true);
+        const char *text = "";
+        if (o) {
+            if (lv_obj_check_type(o, &lv_textarea_class))
+                text = lv_textarea_get_text(o);
+            else if (lv_obj_check_type(o, &lv_label_class))
+                text = lv_label_get_text(o);
+            else if (lv_obj_check_type(o, &lv_button_class)) {
+                lv_obj_t *lbl = lv_obj_get_child(o, 0);
+                if (lbl && lv_obj_check_type(lbl, &lv_label_class))
+                    text = lv_label_get_text(lbl);
+            }
+        }
+        printf("CMD:TEXT:%s\n", o ? text : "");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:TIME") == 0) {
+        time_t now = hal_time_now();
+        struct tm lt;
+        hal_time_localtime(now, &lt);
+        printf("CMD:TIME:%ld:%04d-%02d-%02dT%02d:%02d:%02d:%d\n",
+               (long)now, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+               lt.tm_hour, lt.tm_min, lt.tm_sec,
+               hal_time_tz_offset_minutes());
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:UI_STATE") == 0) {
+        static const char *scr_names[] = {
+            "SETUP","CONTACTS","KEY_EXCHANGE",
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG"
+        };
+        const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
+            scr_names[g_app.current_screen] : "UNKNOWN";
+        lv_obj_t *ta = ui_keyboard_get_textarea();
+        const char *ta_name = (ta && lv_obj_get_name(ta)) ? lv_obj_get_name(ta) : "-";
+        const char *ta_text = (ta && lv_obj_check_type(ta, &lv_textarea_class))
+            ? lv_textarea_get_text(ta) : "";
+        lv_obj_t *screen = lv_screen_active();
+        int modals = screen ? count_visible_modals_rec(screen) : 0;
+        printf("CMD:UI:screen=%s,keyboard=%d,ta=%s,text=%s,modals=%d\n",
+               scr_name, ui_keyboard_is_visible() ? 1 : 0,
+               ta_name, ta_text, modals);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SCREENSHOT:", 15) == 0) {
+        app_take_screenshot(cmd + 15);
+        printf("CMD:OK:screenshot:%s\n", cmd + 15);
         fflush(stdout);
     }
     else {
@@ -1471,15 +2624,10 @@ static void test_execute_step(void)
     case 20: { /* Click [+] to open add contact dialog */
         printf("[Step 20] Click [+] add contact button\n");
         lv_obj_t *contacts_scr = g_app.screens[SCR_CONTACTS];
-        /* status_bar is child 0, add button is last child of status_bar */
-        lv_obj_t *status_bar = lv_obj_get_child(contacts_scr, 0);
-        uint32_t hcnt = lv_obj_get_child_count(status_bar);
-        lv_obj_t *add_btn = lv_obj_get_child(status_bar, hcnt - 1);
+        lv_obj_t *add_btn = scr_contacts_get_add_btn();
         lv_obj_send_event(add_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
-        /* Name input overlay (name_input_cont) is child 3 */
-        lv_obj_t *overlay = lv_obj_get_child(contacts_scr, 3);
-        bool visible = !lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+        bool visible = count_visible_modals_rec(contacts_scr) > 0;
         if (visible) test_pass("Add contact dialog opened");
         else test_fail("Dialog not visible");
         break;
@@ -1487,11 +2635,8 @@ static void test_execute_step(void)
 
     case 21: { /* Type contact name and click Create */
         printf("[Step 21] Type name 'Charlie' and click Create\n");
-        lv_obj_t *contacts_scr = g_app.screens[SCR_CONTACTS];
-        lv_obj_t *overlay = lv_obj_get_child(contacts_scr, 3);
-        /* Find textarea in overlay (child 1) and OK button (child 2) */
-        lv_obj_t *ta = lv_obj_get_child(overlay, 1);
-        lv_obj_t *ok_btn = lv_obj_get_child(overlay, 2);
+        lv_obj_t *ta = scr_contacts_get_name_ta();
+        lv_obj_t *ok_btn = scr_contacts_get_name_ok_btn();
         lv_textarea_set_text(ta, "Charlie");
         lv_obj_send_event(ok_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
@@ -1508,10 +2653,8 @@ static void test_execute_step(void)
 
     case 22: { /* Click Back from Key Exchange → Contacts */
         printf("[Step 22] Click Back from Key Exchange\n");
-        lv_obj_t *ke_scr = g_app.screens[SCR_KEY_EXCHANGE];
-        lv_obj_t *header = lv_obj_get_child(ke_scr, 1);
-        lv_obj_t *back_btn = lv_obj_get_child(header, 0);
-        lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *back_btn = find_widget("back_btn", false, true);
+        if (back_btn) lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         if (g_app.current_screen == SCR_CONTACTS) test_pass("Back to Contacts");
         else test_fail("Not on Contacts screen");
@@ -1521,10 +2664,8 @@ static void test_execute_step(void)
 
     case 23: { /* Click on the pending contact row → Key Exchange */
         printf("[Step 23] Click on Charlie contact row\n");
-        lv_obj_t *contacts_scr = g_app.screens[SCR_CONTACTS];
-        lv_obj_t *list = lv_obj_get_child(contacts_scr, 1);
-        if (lv_obj_get_child_count(list) > 0) {
-            lv_obj_t *row = lv_obj_get_child(list, 0);
+        lv_obj_t *row = find_widget("contact_row:Charlie", false, true);
+        if (row) {
             lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
             lv_timer_handler();
             if (g_app.current_screen == SCR_KEY_EXCHANGE) test_pass("Clicked contact → Key Exchange");
@@ -1556,10 +2697,8 @@ static void test_execute_step(void)
     case 25: { /* Click Back from KE, navigate to Conversation */
         printf("[Step 25] Navigate Contacts → Conversation via contact\n");
         /* Back from key exchange */
-        lv_obj_t *ke_scr = g_app.screens[SCR_KEY_EXCHANGE];
-        lv_obj_t *ke_header = lv_obj_get_child(ke_scr, 1);
-        lv_obj_t *back_btn = lv_obj_get_child(ke_header, 0);
-        lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *back_btn = find_widget("back_btn", false, true);
+        if (back_btn) lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         if (g_app.current_screen != SCR_CONTACTS) { test_fail("Not on Contacts"); break; }
         /* Navigate to Conversation with Charlie */
@@ -1592,10 +2731,8 @@ static void test_execute_step(void)
 
     case 27: { /* Click Back to Contacts, then navigate to Inbox */
         printf("[Step 27] Navigate to Inbox via clicks\n");
-        lv_obj_t *convo_scr2 = g_app.screens[SCR_CONVERSATION];
-        lv_obj_t *c_header = lv_obj_get_child(convo_scr2, 1);
-        lv_obj_t *back_btn = lv_obj_get_child(c_header, 0);
-        lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *back_btn = find_widget("back_btn", false, true);
+        if (back_btn) lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         if (g_app.current_screen != SCR_CONTACTS) { test_fail("Not on Contacts"); break; }
         /* Navigate to Inbox */
@@ -1610,10 +2747,9 @@ static void test_execute_step(void)
 
     case 28: { /* Click conversation row → Conversation screen */
         printf("[Step 28] Click conversation row in Inbox\n");
-        lv_obj_t *inbox_scr = g_app.screens[SCR_INBOX];
-        lv_obj_t *list = lv_obj_get_child(inbox_scr, 1);
-        if (lv_obj_get_child_count(list) > 0) {
-            lv_obj_t *row = lv_obj_get_child(list, 0);
+        lv_obj_t *row = find_widget("inbox_row:Charlie", false, true);
+        if (!row) row = find_widget("inbox_row:", true, true);
+        if (row) {
             lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
             lv_timer_handler();
             if (g_app.current_screen == SCR_CONVERSATION) test_pass("Conversation via Inbox click");
@@ -1626,11 +2762,8 @@ static void test_execute_step(void)
 
     case 29: { /* Type reply in conversation and send */
         printf("[Step 29] Type reply in Conversation and send\n");
-        lv_obj_t *convo_scr = g_app.screens[SCR_CONVERSATION];
-        /* reply_bar is child 3, reply_ta is child 0 of reply_bar, send_btn is child 1 */
-        lv_obj_t *reply_bar = lv_obj_get_child(convo_scr, 3);
-        lv_obj_t *ta = lv_obj_get_child(reply_bar, 0);
-        lv_obj_t *send_btn_obj = lv_obj_get_child(reply_bar, 1);
+        lv_obj_t *ta = scr_conversation_get_reply_ta();
+        lv_obj_t *send_btn_obj = scr_conversation_get_send_btn();
         lv_textarea_set_text(ta, "Interactive reply message!");
         uint32_t msg_before = g_app.message_count;
         lv_obj_send_event(send_btn_obj, LV_EVENT_CLICKED, NULL);
@@ -1644,17 +2777,13 @@ static void test_execute_step(void)
     case 30: { /* Click Back from Conversation → Inbox → Contacts (via tab) */
         printf("[Step 30] Navigate back: Conversation → Inbox → Contacts (via tab)\n");
         /* Back from Conversation */
-        lv_obj_t *convo_scr = g_app.screens[SCR_CONVERSATION];
-        lv_obj_t *c_header = lv_obj_get_child(convo_scr, 1);
-        lv_obj_t *back1 = lv_obj_get_child(c_header, 0);
-        lv_obj_send_event(back1, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *back1 = find_widget("back_btn", false, true);
+        if (back1) lv_obj_send_event(back1, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         if (g_app.current_screen != SCR_INBOX) { test_fail("Not on Inbox after back"); break; }
-        /* Inbox → Contacts via tab_bar (child 2), Contacts tab is child 0 */
-        lv_obj_t *inbox_scr = g_app.screens[SCR_INBOX];
-        lv_obj_t *tab_bar = lv_obj_get_child(inbox_scr, 2);
-        lv_obj_t *contacts_tab = lv_obj_get_child(tab_bar, 0);
-        lv_obj_send_event(contacts_tab, LV_EVENT_CLICKED, NULL);
+        /* Inbox → Contacts via tab */
+        lv_obj_t *contacts_tab = find_widget("tab_contacts", false, true);
+        if (contacts_tab) lv_obj_send_event(contacts_tab, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         if (g_app.current_screen == SCR_CONTACTS) test_pass("Full back navigation chain");
         else test_fail("Not on Contacts after tab click");
@@ -1679,6 +2808,7 @@ static void test_execute_step(void)
         lv_obj_t *focused = lv_group_get_focused(g);
         if (focused == ta) test_pass("Can focus conversation textarea");
         else test_fail("Cannot focus conversation textarea");
+        ui_keyboard_hide();
         break;
     }
 
@@ -1710,16 +2840,12 @@ static void test_execute_step(void)
         scr_contacts_refresh();
         lv_timer_handler();
         /* Click [+] */
-        lv_obj_t *contacts_scr = g_app.screens[SCR_CONTACTS];
-        lv_obj_t *status_bar = lv_obj_get_child(contacts_scr, 0);
-        uint32_t hcnt = lv_obj_get_child_count(status_bar);
-        lv_obj_t *add_btn = lv_obj_get_child(status_bar, hcnt - 1);
+        lv_obj_t *add_btn = scr_contacts_get_add_btn();
         lv_obj_send_event(add_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         /* Type name and create */
-        lv_obj_t *overlay = lv_obj_get_child(contacts_scr, 3);
-        lv_obj_t *ta = lv_obj_get_child(overlay, 1);
-        lv_obj_t *ok_btn = lv_obj_get_child(overlay, 2);
+        lv_obj_t *ta = scr_contacts_get_name_ta();
+        lv_obj_t *ok_btn = scr_contacts_get_name_ok_btn();
         lv_textarea_set_text(ta, "Diana");
         lv_obj_send_event(ok_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
@@ -1728,10 +2854,8 @@ static void test_execute_step(void)
         if (d && g_app.current_screen == SCR_KEY_EXCHANGE) test_pass("Diana created via UI");
         else test_fail("Diana creation failed");
         /* Go back to contacts */
-        lv_obj_t *ke_scr = g_app.screens[SCR_KEY_EXCHANGE];
-        lv_obj_t *ke_hdr = lv_obj_get_child(ke_scr, 1);
-        lv_obj_t *back_btn = lv_obj_get_child(ke_hdr, 0);
-        lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *back_btn = find_widget("back_btn", false, true);
+        if (back_btn) lv_obj_send_event(back_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
         /* Verify contacts list shows both */
         if (g_app.contact_count == 2 && g_app.current_screen == SCR_CONTACTS)
@@ -1795,12 +2919,9 @@ static void test_execute_step(void)
         lv_timer_handler();
 
         /* Verify the contact list is populated */
-        lv_obj_t *scr = g_app.screens[SCR_CONTACTS];
-        /* contact_list is child 1 of screen (status_bar, list_cont, ...) */
-        lv_obj_t *clist = lv_obj_get_child(scr, 1);
-        uint32_t children = lv_obj_get_child_count(clist);
-        /* Should have more than just the empty_label (which is hidden) */
-        if (children > 1) test_pass("Contacts screen populated after reload");
+        lv_obj_t *clist = find_widget("contacts_list", false, true);
+        uint32_t children = clist ? lv_obj_get_child_count(clist) : 0;
+        if (children >= 2) test_pass("Contacts screen populated after reload");
         else test_fail("Contacts screen empty after reload");
         app_take_screenshot("29_persistence_contacts_reload");
         break;

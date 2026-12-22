@@ -1,5 +1,6 @@
 #include "contacts.h"
 #include "../hal/hal_storage_util.h"
+#include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
 #include <stdio.h>
 #include <string.h>
@@ -101,7 +102,7 @@ contact_t *contacts_add(const char *name)
     c->id = g_app.next_contact_id++;
     strncpy(c->name, name, MAX_NAME_LEN - 1);
     c->status = CONTACT_PENDING_SENT;
-    c->created_at = time(NULL);
+    c->created_at = hal_time_now();
     g_app.contact_count++;
     return c;
 }

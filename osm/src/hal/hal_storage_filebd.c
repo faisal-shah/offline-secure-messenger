@@ -71,3 +71,13 @@ lfs_t *hal_storage_get(void)
 {
     return mounted ? &lfs : NULL;
 }
+
+bool hal_storage_get_usage(uint32_t *used_bytes, uint32_t *total_bytes)
+{
+    if (!mounted) return false;
+    lfs_ssize_t blocks = lfs_fs_size(&lfs);
+    if (blocks < 0) return false;
+    if (used_bytes) *used_bytes = (uint32_t)blocks * BLOCK_SIZE;
+    if (total_bytes) *total_bytes = (uint32_t)BLOCK_COUNT * BLOCK_SIZE;
+    return true;
+}
