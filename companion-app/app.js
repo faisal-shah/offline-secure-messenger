@@ -584,7 +584,9 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
     };
     modal = showPairingModalUI(mode, label, () => fail("Pairing cancelled."));
     timer = setTimeout(
-      () => fail("Timed out waiting for the OSM device."),
+      () => fail(mode === "pair"
+        ? "Pairing timed out waiting for confirmation from the OSM device. Check its screen and try again."
+        : "Reconnect timed out waiting for the OSM device."),
       mode === "pair" ? 90000 : 15000,
     );
 

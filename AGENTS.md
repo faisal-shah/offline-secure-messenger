@@ -269,6 +269,19 @@ client_idx, ...)`; `transport_broadcast_message()` is no longer used for app
 outbox routing. NimBLE specifics:
 - NimBLE callbacks enqueue events into a 48-entry FreeRTOS queue;
   `transport_poll()` drains on LVGL task.
+- Host callbacks in `transport_ble_nimble.c` can arrive in any order: when a
+  central uses cached GATT handles, MTU/subscribe/RX events may precede
+  `BLE_GAP_EVENT_CONNECT` (which NimBLE delivers after remote version/feature
+  reads). Slots are allocated on first sight of a connection handle; an RX
+  write queues the transport connect event before its fragment, and failed
+  `PAIR_OK` delivery rolls back the in-memory host record and keeps the pair
+  prompt retryable with a red hint.
+- `transports.js` keeps the first TX characteristic listener alive per
+  Bluetooth device and routes notifications to the active `WebBluetoothLink`.
+  Chromium continues delivering `characteristicvaluechanged` to the first
+  characteristic wrapper after a reconnect even though a freshly retrieved
+  wrapper must be used for `startNotifications()`/writes. On disconnect it
+  clears `activeLink` without removing that first listener.
 - Up to 4 concurrent BLE connections (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4`);
   paired hosts up to 8 persisted.
 - Client is accepted after TX subscribe and ATT MTU >= 203 (central OS stack
@@ -419,13 +432,14 @@ idf.py -p /dev/ttyACM0 flash monitor
 **After the first flash over other firmware, physically unplug/replug USB-C.**
 LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
 **Dev debug touch console:** `CONFIG_OSM_DEBUG_UI=y` in dev builds accepts
-`CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY` on the USB-Serial/JTAG console
-for hardware UI automation (`tools/osm_dev/hw_ui.py`,
-`tests/firmware_ui_test.py`); disabled in production and QEMU defaults. See
-`docs/DEVELOPMENT.md`. `tools/osm_dev/ble_tcp_proxy.py` +
-`tests/firmware_webapp_test.py` drive the static companion web app in Chromium
-against real hardware over BLE; `./dev test webui` covers two simulated
-firmware nodes + simulated web app.
+`CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY`, plus `CMD:UNPAIR_ALL` and
+`CMD:RESET` (`esp_restart()`) on the USB-Serial/JTAG console for hardware UI
+automation and reset/persistence checks (`tools/osm_dev/hw_ui.py`,
+`tests/firmware_ui_test.py`, `tests/firmware_storage_test.py`); disabled in
+production and QEMU defaults. See `docs/DEVELOPMENT.md`.
+`tools/osm_dev/ble_tcp_proxy.py` + `tests/firmware_webapp_test.py` drive the
+static companion web app in Chromium against real hardware over BLE;
+`./dev test webui` covers two simulated firmware nodes + simulated web app.
 **JTAG caveat:** USB-C is the native USB-Serial/JTAG controller (`303a:1001`);
 OpenOCD uses `board/esp32s3-builtin.cfg` no external probe. Dev builds allow
 JTAG; production fuses disable it. Wiring `plugdev` + udev rule is required for
@@ -502,7 +516,7 @@ reconnect + host rename + device-name broadcast. Saves PNGs to
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs   # 13 protocol unit tests
+node --test companion-app/tests/protocol.test.mjs   # 15 protocol unit tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 3 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
@@ -771,9 +785,10 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
   transient `messages_save` buffer 557,312 B; `messages_load` parses internal
   and SD copies one at a time (same one-buffer peak ~1.53 MB / 2 MB PSRAM,
   ~0.54 MB headroom). Update this line if changing config.
-- Hardware-only checks in `firmware/README.md`: power-cycle after flash,
-  touch orientation/edges, real BLE/MTU with Chrome/Android Web Bluetooth,
-  diagnostics values/reset reason, pairing persistence across reboot.
+- Hardware-only checks in `firmware/README.md`: power-cycle/`CMD:RESET`
+  persistence, touch orientation/edges, real BLE/MTU with Chrome/Android Web
+  Bluetooth, diagnostics values/reset reason, pairing persistence across
+  reboot.
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
   Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary

@@ -6,7 +6,7 @@ import {
   formatBytes, formatUptime, fragmentMessage, isValidHostName,
   normalizeOutboundPaste, parseEnvelope, sha512Short, utf8Encode,
 } from "../protocol.js";
-import { OsmConnection } from "../transports.js";
+import { OsmConnection, WebBluetoothLink } from "../transports.js";
 
 test("base64url round-trip for unicode names", () => {
   for (const s of ["Laptop", "Work Chrome", "Büro", "Phone 2"]) {
@@ -266,4 +266,119 @@ test("OsmConnection tears down the link and refuses sends after disconnect", asy
   assert.equal(disconnectCallbacks, 1);
   conn.close();
   assert.equal(disconnects, 1);
+});
+
+function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
+  const state = {
+    failFirstStart,
+    startCalls: 0,
+    chars: [],
+    connected: true,
+    disconnectCalls: 0,
+  };
+  function makeChar(uuid) {
+    const char = {
+      uuid,
+      properties: { notify: true },
+      listeners: new Set(),
+      addEventListener(type, fn) {
+        if (type === "characteristicvaluechanged") this.listeners.add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === "characteristicvaluechanged") this.listeners.delete(fn);
+      },
+      async startNotifications() {
+        state.startCalls++;
+        if (state.failFirstStart && state.startCalls === 1) {
+          throw new Error("simulated notification failure");
+        }
+        return char;
+      },
+      async writeValueWithoutResponse() {},
+      async writeValue() {},
+      async readValue() { return new DataView(new TextEncoder().encode("OSM").buffer); },
+      emit(bytes) {
+        const value = new DataView(new Uint8Array(bytes).buffer);
+        for (const fn of [...this.listeners]) fn({ target: { value } });
+      },
+    };
+    state.chars.push(char);
+    return char;
+  }
+  let rx, tx;
+  const server = {
+    async getPrimaryService() {
+      return {
+        async getCharacteristic(uuid) {
+          if (uuid.endsWith("fe03-0000-1000-8000-00805f9b34fb") ||
+              uuid === "0000fe03-0000-1000-8000-00805f9b34fb") return rx;
+          if (uuid === "0000fe02-0000-1000-8000-00805f9b34fb") return tx;
+          throw new Error("unknown characteristic");
+        },
+      };
+    },
+  };
+  const device = {
+    id,
+    name: "OSM-Test",
+    addEventListener() {},
+    removeEventListener() {},
+    gatt: {
+      get connected() { return state.connected; },
+      async connect() {
+        state.connected = true;
+        rx = makeChar("0000fe03-0000-1000-8000-00805f9b34fb");
+        tx = makeChar("0000fe02-0000-1000-8000-00805f9b34fb");
+        return server;
+      },
+      disconnect() {
+        state.disconnectCalls++;
+        state.connected = false;
+      },
+    },
+    state,
+  };
+  return device;
+}
+
+test("WebBluetoothLink routes Chromium notifications to the active reconnect", async () => {
+  const device = fakeBluetoothDevice("bt-reconnect");
+  const link1 = new WebBluetoothLink(device);
+  const seen1 = [];
+  link1.onFragment = (b) => seen1.push(Array.from(b));
+  await link1.connect();
+  const firstTx = device.state.chars[1];
+  assert.ok(firstTx.listeners.size > 0, "first TX wrapper should have a listener");
+  firstTx.emit([1, 2, 3]);
+  assert.deepEqual(seen1, [[1, 2, 3]]);
+
+  link1.disconnect();
+  // Chromium keeps delivering notifications to the first characteristic
+  // wrapper even after reconnecting with a freshly retrieved wrapper.
+  const link2 = new WebBluetoothLink(device);
+  const seen2 = [];
+  link2.onFragment = (b) => seen2.push(Array.from(b));
+  await link2.connect();
+  const secondTx = device.state.chars[device.state.chars.length - 1];
+  assert.notEqual(firstTx, secondTx);
+  assert.equal(secondTx.listeners.size, 0);
+  firstTx.emit([4, 5, 6]);
+  assert.deepEqual(seen1, [[1, 2, 3]]);
+  assert.deepEqual(seen2, [[4, 5, 6]]);
+  link2.disconnect();
+});
+
+test("WebBluetoothLink failed first startNotifications does not poison reconnect", async () => {
+  const device = fakeBluetoothDevice("bt-failed-start", { failFirstStart: true });
+  const bad = new WebBluetoothLink(device);
+  await assert.rejects(() => bad.connect(), /simulated notification failure/);
+  const good = new WebBluetoothLink(device);
+  const seen = [];
+  good.onFragment = (b) => seen.push(Array.from(b));
+  await good.connect();
+  const tx = device.state.chars[device.state.chars.length - 1];
+  assert.ok(tx.listeners.size > 0);
+  tx.emit([9]);
+  assert.deepEqual(seen, [[9]]);
+  good.disconnect();
 });

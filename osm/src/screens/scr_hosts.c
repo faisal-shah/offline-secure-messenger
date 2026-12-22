@@ -40,6 +40,7 @@ static char remove_host_id[HOST_ID_LEN];
 static lv_obj_t *pair_modal;
 static lv_obj_t *pair_name_lbl;
 static lv_obj_t *pair_id_lbl;
+static lv_obj_t *pair_hint_lbl;
 
 static screen_id_t back_screen = SCR_CONTACTS;
 
@@ -162,6 +163,10 @@ void scr_hosts_show_pair_prompt(void)
     else
         snprintf(idbuf, sizeof(idbuf), "ID: %s", hid);
     lv_label_set_text(pair_id_lbl, idbuf);
+    if (pair_hint_lbl) {
+        lv_label_set_text(pair_hint_lbl, "Approve only if you started pairing.");
+        lv_obj_set_style_text_color(pair_hint_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    }
     ui_modal_open(pair_modal);
 }
 
@@ -179,8 +184,12 @@ static void pair_approve_cb(lv_event_t *e)
 {
     (void)e;
     ui_busy_show("Pairing host...");
-    app_pairing_approve();
+    bool ok = app_pairing_approve();
     ui_busy_hide();
+    if (!ok && pair_hint_lbl) {
+        lv_label_set_text(pair_hint_lbl, "Could not reach the app. Try again.");
+        lv_obj_set_style_text_color(pair_hint_lbl, lv_color_hex(UI_COL_RED), 0);
+    }
     scr_hosts_refresh();
 }
 
@@ -466,6 +475,7 @@ void scr_hosts_create(void)
     lv_obj_set_style_text_color(warn, lv_color_hex(UI_COL_MUTED), 0);
     lv_obj_set_style_text_font(warn, &lv_font_montserrat_12, 0);
     lv_obj_set_pos(warn, 14, 90);
+    pair_hint_lbl = warn;
 
     lv_obj_t *pdeny = ui_icon_button_create(pcard, LV_SYMBOL_CLOSE, 64, 44,
                                             0x424242, pair_deny_cb, NULL,

@@ -24,6 +24,7 @@
 #include "version.h"
 
 #include "esp_lvgl_port.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -54,6 +55,7 @@ static size_t s_resp_len;
 static lv_indev_t *s_synth_indev;
 static lv_point_t s_synth_point;
 static bool s_synth_pressed;
+static bool s_reboot_pending;
 
 /* Busy-overlay telemetry exposed via CMD:BUSY (updated on the LVGL task). */
 static bool s_busy_visible;
@@ -326,7 +328,7 @@ static void handle_command(char *cmd)
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
-              "RECV_COUNT,DELETE,LOCK,PING");
+              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -603,6 +605,16 @@ static void handle_command(char *cmd)
             app_lock_device();
             reply("CMD:OK:lock");
         }
+    } else if (strcmp(cmd, "UNPAIR_ALL") == 0) {
+        while (g_app.host_count > 0) {
+            char host_id[HOST_ID_LEN];
+            snprintf(host_id, sizeof(host_id), "%s", g_app.hosts[0].host_id);
+            app_unpair_host(host_id);
+        }
+        reply("CMD:OK:unpair_all");
+    } else if (strcmp(cmd, "RESET") == 0) {
+        reply("CMD:OK:reset");
+        s_reboot_pending = true;
     } else {
         reply("CMD:ERR:unknown_command");
     }
@@ -653,6 +665,11 @@ static void debug_serial_task(void *arg)
                                        portMAX_DELAY) == pdTRUE &&
                             xSemaphoreTake(s_resp_sem, portMAX_DELAY) == pdTRUE) {
                             (void)write(STDOUT_FILENO, s_resp_buf, s_resp_len);
+                            if (s_reboot_pending) {
+                                s_reboot_pending = false;
+                                vTaskDelay(pdMS_TO_TICKS(200));
+                                esp_restart();
+                            }
                         }
                     }
                     line_len = 0;

@@ -46,6 +46,7 @@ class FirmwareUi:
         termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
         self.buf = b""
         self.log: list[bytes] = []
+        self.raw_log = bytearray()
         self.kb_mode = "lower"
         time.sleep(0.15)
         self._drain(0.15)
@@ -73,6 +74,7 @@ class FirmwareUi:
                 data = os.read(self.fd, 65536)
                 if data:
                     self.log.append(data)
+                    self.raw_log.extend(data)
             except BlockingIOError:
                 pass
 
@@ -93,6 +95,7 @@ class FirmwareUi:
                     data = os.read(self.fd, 65536)
                     if data:
                         self.buf += data
+                        self.raw_log.extend(data)
                 except BlockingIOError:
                     pass
         raise TimeoutError(
@@ -359,6 +362,12 @@ class FirmwareUi:
     def lock_device(self) -> str:
         return self.expect_ok("CMD:LOCK")
 
+    def unpair_all(self) -> str:
+        return self.expect_ok("CMD:UNPAIR_ALL")
+
+    def reset(self) -> str:
+        return self.expect_ok("CMD:RESET", 5.0)
+
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Talk to the OSM firmware debug touch console")
@@ -417,6 +426,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_del = sub.add_parser("delete-contact")
     p_del.add_argument("name")
     sub.add_parser("lock")
+    sub.add_parser("unpair-all")
+    sub.add_parser("reset")
     return p
 
 
@@ -479,6 +490,10 @@ def main(argv: list[str] | None = None) -> int:
             print(ui.delete_contact(args.name))
         elif args.command == "lock":
             print(ui.lock_device())
+        elif args.command == "unpair-all":
+            print(ui.unpair_all())
+        elif args.command == "reset":
+            print(ui.reset())
     return 0
 
 

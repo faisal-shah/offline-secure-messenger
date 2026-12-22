@@ -345,19 +345,16 @@ static bool pair_approve_session(int client_idx)
     }
 
     char token[HOST_TOKEN_LEN];
+    bool had_existing = existing != NULL;
+    paired_host_t prev_host;
+    if (had_existing) prev_host = *existing;
     paired_host_t *h = hosts_add(sess->host_id, sess->host_name, token);
     if (!h) {
         sess->state = CLIENT_SESS_DENIED;
         return false;
     }
-    hosts_save();
     int8_t host_idx = (int8_t)(h - g_app.hosts);
 
-    if (!g_app.active_host_id[0]) {
-        device_set_active_host(h->host_id);
-    }
-
-    session_kick_host_except(h->host_id, client_idx);
     sess->state = CLIENT_SESS_AUTHED;
     sess->host_idx = host_idx;
     snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
@@ -369,7 +366,29 @@ static bool pair_approve_session(int client_idx)
     snprintf(env, sizeof(env), "%s%s:%s:%s:%s:%s:%s",
              MSG_PREFIX_PAIR_OK, g_app.device_id, name_b64,
              h->token, h->host_id, osm_get_version(), osm_get_build_id());
-    send_envelope_to_client(client_idx, env);
+    if (!send_envelope_to_client(client_idx, env)) {
+        /* Never persist a pairing the host never received a token for:
+         * roll back the in-memory record and keep the prompt retryable
+         * (or let disconnect hide it). */
+        if (had_existing) {
+            paired_host_t *cur = hosts_find_by_id(prev_host.host_id);
+            if (cur) *cur = prev_host;
+        } else {
+            hosts_remove(h->host_id);
+        }
+        sess->state = CLIENT_SESS_PAIR_PROMPT;
+        sess->host_idx = -1;
+        app_log("Hosts", "Pairing failed: PAIR_OK not delivered");
+        scr_hosts_refresh_if_active();
+        ui_status_bar_refresh_all();
+        return false;
+    }
+
+    session_kick_host_except(h->host_id, client_idx);
+    hosts_save();
+    if (!g_app.active_host_id[0]) {
+        device_set_active_host(h->host_id);
+    }
 
     char logbuf[128];
     snprintf(logbuf, sizeof(logbuf), "Paired host '%s' (%.40s)",
@@ -426,15 +445,16 @@ void app_pairing_show_next(void)
     scr_hosts_hide_pair_prompt();
 }
 
-void app_pairing_approve(void)
+bool app_pairing_approve(void)
 {
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT) {
-            pair_approve_session(i);
-            app_pairing_show_next();
-            return;
+            bool ok = pair_approve_session(i);
+            if (ok) app_pairing_show_next();
+            return ok;
         }
     }
+    return false;
 }
 
 void app_pairing_deny(void)
