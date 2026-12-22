@@ -36,13 +36,25 @@ export class OsmConnection {
     link.onDisconnect = () => this._handleDisconnect();
   }
 
+  _queueTask(task) {
+    const run = this.writeChain.then(task);
+    /* Keep the chain usable after a failed write; callers still see the error. */
+    this.writeChain = run.catch(() => {});
+    return run;
+  }
+
   async sendEnvelope(text) {
+    if (this.closed || this.disconnected) throw new Error("Connection is closed");
     const bytes = utf8Encode(text);
+    if (bytes.length === 0) throw new Error("Empty envelope");
     const msgId = bytesToHex(await sha512Short(bytes));
-    for (const frag of fragmentMessage(bytes)) {
-      this.writeChain = this.writeChain.then(() => this.link.writeFragment(frag));
-      await this.writeChain;
-    }
+    const fragments = fragmentMessage(bytes);
+    /* Serialize the whole message as one queue task so ACKs or another send
+     * cannot interleave fragments mid-reassembly. */
+    await this._queueTask(async () => {
+      if (this.closed || this.disconnected) throw new Error("Connection is closed");
+      for (const frag of fragments) await this.link.writeFragment(frag);
+    });
     return msgId;
   }
 
@@ -68,7 +80,7 @@ export class OsmConnection {
         } catch {
           /* ACK failure is handled by reconnect/resend. */
         }
-        if (id && !this.closed) {
+        if (id && !this.closed && !this.disconnected) {
           this.onEnvelope?.(text, bytesToHex(id));
         }
       })();
@@ -76,20 +88,23 @@ export class OsmConnection {
   }
 
   async sendRawFragment(fragment) {
-    this.writeChain = this.writeChain.then(() => this.link.writeFragment(fragment));
-    return this.writeChain;
+    return this._queueTask(() => this.link.writeFragment(fragment));
   }
 
   _handleDisconnect() {
     if (this.disconnected) return;
     this.disconnected = true;
+    this.closed = true;
+    try { this.link.disconnect(); } catch { /* already torn down */ }
     this.onDisconnect?.();
   }
 
-  close() {
+  close(beacon = false) {
+    if (this.closed) return;
     this.closed = true;
+    this.disconnected = true;
     try {
-      this.link.disconnect();
+      this.link.disconnect({ beacon });
     } catch {
       /* already closed */
     }
@@ -200,11 +215,22 @@ export class LocalBridgeLink {
       throw new Error(msg);
     }
     const data = await res.json();
+    if (!data || typeof data.session !== "string" || !data.session) {
+      throw new Error("Bridge returned no session");
+    }
+    if (this.closed) {
+      /* Handshake was abandoned while /api/connect was in flight. */
+      fetch(`./api/session/${encodeURIComponent(data.session)}/disconnect`, {
+        method: "POST", keepalive: true,
+      }).catch(() => {});
+      return;
+    }
     this.session = data.session;
     this._pollLoop();
   }
 
   async _pollLoop() {
+    let failures = 0;
     while (!this.closed && this.session) {
       try {
         const res = await fetch(
@@ -212,6 +238,8 @@ export class LocalBridgeLink {
           { cache: "no-store" });
         if (!res.ok) break;
         const data = await res.json();
+        failures = 0;
+        if (this.closed) break;
         for (const evt of data.events || []) {
           this.seq = Math.max(this.seq, evt.seq);
           if (evt.data) this.onFragment?.(base64ToBytes(evt.data));
@@ -219,6 +247,8 @@ export class LocalBridgeLink {
         if (data.closed) break;
       } catch {
         if (this.closed) return;
+        failures++;
+        if (failures >= 5) break;
         await new Promise((r) => setTimeout(r, 400));
       }
     }
@@ -240,15 +270,20 @@ export class LocalBridgeLink {
     if (!res.ok) throw new Error("Simulator bridge write failed");
   }
 
-  disconnect() {
+  disconnect({ beacon = false } = {}) {
+    if (this.closed && !this.session) return;
     this.closed = true;
     const session = this.session;
     this.session = null;
     if (session) {
-      fetch(`./api/session/${encodeURIComponent(session)}/disconnect`, {
-        method: "POST",
-        keepalive: true,
-      }).catch(() => {});
+      const url = `./api/session/${encodeURIComponent(session)}/disconnect`;
+      let sent = false;
+      if (beacon && typeof navigator !== "undefined" && navigator.sendBeacon) {
+        try { sent = navigator.sendBeacon(url); } catch { sent = false; }
+      }
+      if (!sent) {
+        fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+      }
     }
   }
 }

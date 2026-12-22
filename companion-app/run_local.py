@@ -10,7 +10,9 @@ in the sidebar. Pairing still asks for approval on the simulated OSM device.
 """
 import argparse
 import base64
+import binascii
 import json
+import math
 import mimetypes
 import os
 import socket
@@ -29,6 +31,7 @@ CHAR_UUID_RX = 0xFE03
 
 _sessions = {}
 _sessions_lock = threading.Lock()
+_SESSION_IDLE_SECONDS = 30.0
 
 
 class BridgeSession:
@@ -40,6 +43,7 @@ class BridgeSession:
         self.closed = False
         self.cond = threading.Condition()
         self.send_lock = threading.Lock()
+        self.last_seen = time.monotonic()
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock.settimeout(None)
@@ -50,6 +54,9 @@ class BridgeSession:
         with self.cond:
             self.events.append({"seq": self.next_seq, "data": base64.b64encode(fragment).decode()})
             self.next_seq += 1
+            # Bound the replay buffer if the browser never polls the session.
+            if len(self.events) > 512:
+                self.events = self.events[-256:]
             self.cond.notify_all()
 
     def _read_loop(self):
@@ -59,7 +66,7 @@ class BridgeSession:
                 if not header:
                     break
                 msg_len, _char_uuid = struct.unpack("!IH", header)
-                if msg_len > 65536:
+                if msg_len == 0 or msg_len > 65536:
                     break
                 payload = self._recv_exact(msg_len)
                 if payload is None:
@@ -80,6 +87,7 @@ class BridgeSession:
         return bytes(buf)
 
     def send_fragment(self, fragment):
+        self.last_seen = time.monotonic()
         frame = struct.pack("!IH", len(fragment), CHAR_UUID_RX) + fragment
         with self.send_lock:
             if self.closed:
@@ -87,6 +95,7 @@ class BridgeSession:
             self.sock.sendall(frame)
 
     def poll(self, after, timeout):
+        self.last_seen = time.monotonic()
         deadline = time.time() + timeout
         with self.cond:
             while True:
@@ -119,6 +128,19 @@ class BridgeSession:
                 self.cond.notify_all()
 
 
+def prune_sessions(now=None):
+    """Drop idle browser sessions so reloads/closes do not leak simulator slots."""
+    now = time.monotonic() if now is None else now
+    stale = []
+    with _sessions_lock:
+        for sid, sess in list(_sessions.items()):
+            if now - sess.last_seen > _SESSION_IDLE_SECONDS:
+                stale.append(sess)
+                _sessions.pop(sid, None)
+    for sess in stale:
+        sess.close(mark_closed=True)
+
+
 def probe_simulators():
     devices = []
     for port in range(SIM_PORT_START, SIM_PORT_END + 1):
@@ -146,7 +168,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _read_json(self, limit=65536):
         try:
@@ -158,10 +183,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b"{}"
         return json.loads(raw.decode("utf-8"))
 
+    def _discard_body(self, limit=65536):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if 0 < length <= limit:
+            self.rfile.read(length)
+        elif length > limit:
+            self.close_connection = True
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/devices":
+            prune_sessions()
             self._send_json(200, {"devices": probe_simulators()})
             return
         if path.startswith("/api/session/") and path.endswith("/poll"):
@@ -177,6 +213,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 timeout = float(qs.get("timeout", ["8"])[0])
             except ValueError:
                 after, timeout = 0, 8.0
+            if not math.isfinite(timeout):
+                timeout = 8.0
             timeout = max(0.0, min(timeout, 15.0))
             events, closed = session.poll(after, timeout)
             self._send_json(200, {"events": events, "closed": closed})
@@ -187,13 +225,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/connect":
+            prune_sessions()
             try:
                 data = self._read_json()
+                if not isinstance(data, dict):
+                    raise ValueError("JSON object required")
                 port = int(data.get("port"))
-                if not (SIM_PORT_START <= port <= SIM_PORT_END):
+                if isinstance(data.get("port"), bool) or not (SIM_PORT_START <= port <= SIM_PORT_END):
                     raise ValueError("simulator port out of range")
                 session = BridgeSession(port)
-            except (OSError, ValueError, json.JSONDecodeError) as e:
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
                 self._send_json(400, {"error": f"Simulator not reachable: {e}"})
                 return
             with _sessions_lock:
@@ -213,21 +254,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 if action == "send":
                     try:
                         data = self._read_json()
-                        fragment = base64.b64decode(data["data"])
+                        if not isinstance(data, dict) or not isinstance(data.get("data"), str):
+                            raise ValueError("data string required")
+                        fragment = base64.b64decode(data["data"], validate=True)
                         if len(fragment) > 512:
                             raise ValueError("fragment too large")
                         session.send_fragment(fragment)
-                    except (OSError, ValueError, KeyError, json.JSONDecodeError) as e:
+                    except (OSError, ValueError, KeyError, TypeError, binascii.Error, json.JSONDecodeError) as e:
                         self._send_json(400, {"error": str(e)})
                         return
                     self._send_json(200, {"ok": True})
                     return
                 if action == "disconnect":
+                    self._discard_body()
                     session.close(mark_closed=True)
                     with _sessions_lock:
                         _sessions.pop(session_id, None)
                     self._send_json(200, {"ok": True})
                     return
+        self._discard_body()
         self._send_json(404, {"error": "not found"})
 
     def _serve_static(self, path):
@@ -257,8 +302,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    def port_number(value):
+        try:
+            port = int(value, 10)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError("port must be an integer") from exc
+        if not 1 <= port <= 65535:
+            raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+        return port
+
     parser = argparse.ArgumentParser(description="Serve OSM Companion web app with simulator bridge")
-    parser.add_argument("--port", type=int, default=8787, help="local web port (default 8787)")
+    parser.add_argument("--port", type=port_number, default=8787, help="local web port (default 8787)")
     parser.add_argument("--no-open", action="store_true", help="do not open a browser")
     args = parser.parse_args()
 

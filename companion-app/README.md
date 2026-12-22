@@ -97,6 +97,9 @@ The bridge binds only `127.0.0.1`; it serves the five static app files plus
 # Protocol helpers (Node built-ins, no dependencies)
 node --test companion-app/tests/protocol.test.mjs
 
+# Local bridge HTTP API boundary tests
+uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
+
 # Browser UI E2E against real simulators through run_local.py
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
