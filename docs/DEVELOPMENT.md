@@ -242,6 +242,78 @@ firmware image should be followed by a physical USB-C unplug/replug: the LCD
 reset is tied to `CHIP_PU`, and a USB reset alone can leave the panel dark.
 Later reflashes work without replugging. Flash `erase` does not touch eFuses.
 
+### Debug touch console (dev builds only)
+
+The same USB-C port exposes the ESP32-S3 USB-Serial/JTAG console (UART-like
+stdin/stdout) on `/dev/ttyACM0`. Dev builds enable `CONFIG_OSM_DEBUG_UI` by
+default; `sdkconfig.production.defaults` and `sdkconfig.qemu.defaults`
+explicitly disable it, and the debug source is compiled only for dev builds.
+It never burns fuses and must not be enabled in production images.
+
+While enabled, `firmware/main/debug_ui.c` creates a synthetic LVGL pointer
+input device and reads line-oriented commands from stdin. Commands are queued
+to an LVGL timer so taps, long-presses, swipes and their UI callbacks execute
+on the LVGL task with the same stack and timing path as real touch input.
+Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
+
+| Command | Effect / response |
+|---|---|
+| `CMD:PING` | `CMD:PONG:debug_ui:<build-id>` |
+| `CMD:HELP` | one-line command list |
+| `CMD:TAP:x:y` | press + release tap at panel coordinates (`0..319`, `0..479`) |
+| `CMD:TOUCH_DOWN:x:y`, `CMD:TOUCH_MOVE:x:y`, `CMD:TOUCH_UP` | raw gesture primitives (callout, slide-to-correct, drag) |
+| `CMD:LONGPRESS:x:y[:ms]` | hold at point for 650 ms by default (100-5000 ms) |
+| `CMD:SWIPE:x1:y1:x2:y2[:steps[:step_ms]]` | interpolated swipe, default 8 steps x 8 ms |
+| `CMD:TAP_OBJ:name`, `CMD:TAP_KEY:key` | resolve a named widget or keyboard key, then tap its centre |
+| `CMD:FIND_NAME:name`, `CMD:FIND_SUB:q`, `CMD:FIND:text` | `CMD:RECT:cx:cy:x1:y1:x2:y2` or `CMD:ERR:not_found` (hidden objects excluded) |
+| `CMD:KEYPOS:key` | keyboard key rectangle by legend (`a`, `1`, `Shift`, `Space`, `BKSP`, `ENTER`, ...) |
+| `CMD:TEXT:name` | textarea/label/button text (`CMD:TEXT:...`) |
+| `CMD:UI_STATE` | `CMD:UI:screen=...,keyboard=...,ta=...,text=...,modals=...,locked=...,busy=...,busy_pct=...` |
+| `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity flags |
+| `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
+
+`ui_busy_show()` / `ui_busy_show_progress()` / `ui_busy_progress()` feed the
+debug telemetry so a host can confirm the progress overlay appeared and moved
+during multi-second PBKDF2 work without looking at the panel (hardware PBKDF2
+for PIN setup/unlock measured ~7.3-7.6 s; the overlay reports 100%). Use
+`./dev firmware monitor` and type `CMD:...` lines directly, or drive the board
+from a script with the stdlib helper:
+
+```bash
+python3 tools/osm_dev/hw_ui.py state
+python3 tools/osm_dev/hw_ui.py tap-obj lock_pin_input
+python3 tools/osm_dev/hw_ui.py type 123456
+python3 tools/osm_dev/hw_ui.py tap-obj unlock_btn
+python3 tools/osm_dev/hw_ui.py busy
+python3 tools/osm_dev/hw_ui.py cmd 'CMD:UI_STATE'
+```
+
+The helper mirrors the simulator's touch helpers (`tap_obj`, `open_textarea`,
+`type_text`, `key_pos`, `find_rect`, `text`, `ui_state`, `touch_down/move/up`,
+`swipe`, `long_press_obj`). Hardware UI tests use it directly:
+
+```bash
+# Queries only (no destructive boot flow)
+OSM_HARDWARE_UI_TEST=1 uv run --with pytest --no-project \
+    pytest tests/firmware_ui_test.py -v
+
+# Full fresh-setup flow: rebuilds dev firmware, erases NVS/LittleFS (no eFuses),
+# flashes, then drives setup/PIN mismatch/PIN progress/keyboard callout/
+# contact long-press+swipe delete/PIN unlock progress, ending on the lock screen
+# with PIN 123456 set.
+OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 \
+    uv run --with pytest --no-project pytest tests/firmware_ui_test.py -v
+```
+
+`OSM_PORT=/dev/ttyACM0` overrides port auto-detection. If the console does not
+answer `CMD:PING`, rebuild with `./dev firmware build --fresh-config` so the new
+Kconfig symbol is applied.
+
+The console reports textarea contents (including PIN entry) and widget state
+over USB and is intended only for development boards; dev builds also leave
+JTAG and the NVS device root available. Production config disables it and
+compiles `debug_ui.c` out entirely.
+
 ### JTAG debugging with GDB
 
 ```bash

@@ -25,3 +25,17 @@ config OSM_QEMU_TEST
         handling under emulation.
 
 endmenu
+
+menu "OSM Debug"
+
+config OSM_DEBUG_UI
+    bool "USB serial touch-injection debug console"
+    depends on !OSM_QEMU_TEST
+    default n
+    help
+        Expose a line-based CMD:... console on the USB-Serial/JTAG console
+        that injects synthetic LVGL pointer input (tap, long press, swipe,
+        touch down/move/up) and reports widget/UI state for hardware UI
+        verification. Disable for production builds.
+
+endmenu

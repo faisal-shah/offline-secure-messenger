@@ -57,3 +57,5 @@ CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 # Development default: no eFuse burning; device root key falls back to NVS.
 # Production builds use sdkconfig.production.defaults (CONFIG_OSM_REQUIRE_EFUSE_ROOT=y).
 # CONFIG_OSM_REQUIRE_EFUSE_ROOT is not set
+
+CONFIG_OSM_DEBUG_UI=y

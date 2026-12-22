@@ -20,3 +20,5 @@ CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
 # Permanently disable UART/USB ROM download mode on first boot.
 # IMPORTANT: one-way; confirm the field update plan (no OTA in current layout).
 CONFIG_SECURE_DISABLE_ROM_DL_MODE=y
+
+# CONFIG_OSM_DEBUG_UI is not set

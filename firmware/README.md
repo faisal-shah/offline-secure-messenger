@@ -49,6 +49,7 @@ firmware/
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
 └── main/
     ├── main.c                  # app_main (dev: NVS/BSP/display/touch/LED; QEMU: headless LVGL + test runner)
+    ├── debug_ui.c/.h           # dev-only USB-Serial/JTAG touch/query console (CONFIG_OSM_DEBUG_UI)
     ├── qemu_test.c/.h          # ESP32-S3 QEMU firmware tests (boot, crypto, lock, inbox, persistence)
     ├── transport_qemu.c/.h     # in-memory loopback transport harness for QEMU
     ├── hal_storage_flash.c     # LittleFS on "storage" partition + usage stats
@@ -274,6 +275,13 @@ encryption as described in [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUC
 LCD reset is tied to CHIP_PU; USB reset does not reset panel and it can stay
 dark with a clean log until real power-on reset. Later reflashes work without
 unplugging.
+
+**Dev debug touch console:** `CONFIG_OSM_DEBUG_UI=y` (dev default; explicitly
+disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
+`CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups and
+`CMD:UI_STATE`/`CMD:BUSY` queries on the USB-Serial/JTAG console. Use
+`tools/osm_dev/hw_ui.py` or `tests/firmware_ui_test.py`; protocol and safety
+notes are in [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
 
 ### ESP32-S3 QEMU firmware tests
 
