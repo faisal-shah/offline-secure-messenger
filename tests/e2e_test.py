@@ -833,43 +833,43 @@ def test_encrypted_msg_delivery():
 
 
 def test_kex_outbound_no_name():
-    """Test 13: Outbound KEX from OSM has no sender name.
-
-    When OSM sends a key exchange, the format should be OSM:KEY:<pubkey>
-    without any device name or sender identity.
-    """
-    print("\n[Test 13] Outbound KEX has no sender name")
+    """Test 13: Outbound KEX carries recipient metadata, not sender identity."""
+    print("\n[Test 13] Outbound KEX metadata carries recipient only")
 
     osm = OsmProcess(PORT_A, "OSM-A")
     assert osm.start(), "OSM failed to start"
 
     ca = TcpClient(PORT_A, "CA-A")
     assert ca.connect(), "CA failed to connect"
-    time.sleep(0.5)
+    ca.poll(timeout=0.5)
+    resp = osm.send_cmd("CMD:ADD_CONTACT:Bob:2:" +
+                        base64.b64encode(nacl_random_pubkey()).decode())
+    assert "CMD:OK:add_contact" in resp, resp
+    resp = osm.send_cmd("CMD:ADD:Charlie")
+    assert "CMD:OK:add:Charlie" in resp, resp
 
-    # The OSM should send any queued outbox messages.
-    # In the test driver, contacts are created with our pubkey stored.
-    # We need to check that the format is OSM:KEY:<base64> with no extra colons.
-    # Poll for any messages (OSM may have sent on connect)
-    msgs = ca.poll(timeout=2.0)
-
-    # Even if no messages are sent (fresh start), we verify no crash.
-    assert osm.proc.poll() is None, "OSM crashed"
-
-    # Verify any KEY messages have the right format
-    for uuid, data in msgs:
-        text = data.decode('utf-8', errors='replace')
-        if text.startswith("OSM:KEY:"):
-            payload = text[len("OSM:KEY:"):]
-            # Should be just base64 (no colon = no embedded name)
-            assert ':' not in payload, \
-                f"KEX still contains name separator: {text}"
-            print(f"  PASS: Outbound KEX is anonymous: {text[:60]}...")
+    msgs = ca.poll_until(
+        lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms), timeout=3)
+    kex = [d.decode() for _, d in msgs if d.startswith(b"OSM:KEY:")]
+    assert kex, "no outbound KEX received"
+    for text in kex:
+        payload = text[len("OSM:KEY:"):]
+        parts = payload.split(":")
+        assert len(parts) == 2, f"KEX metadata format wrong: {text[:80]}"
+        recipient = b64url_decode(parts[0])
+        assert recipient in ("Bob", "Charlie"), recipient
+        assert len(parts[1]) == 44 and "OSM-A" not in text
+        print(f"  PASS: KEX for {recipient}: {text[:60]}...")
 
     print("  PASS: Outbound format verified")
-
     ca.disconnect()
     osm.stop()
+
+
+def nacl_random_pubkey():
+    import nacl.bindings
+    sk = nacl.bindings.randombytes(32)
+    return nacl.bindings.crypto_scalarmult_base(sk)
 
 
 def test_pending_key_persistence():
