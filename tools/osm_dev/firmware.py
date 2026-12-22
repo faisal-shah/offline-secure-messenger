@@ -28,6 +28,7 @@ from .util import (
     run_command,
     state_root,
     tail_file,
+    tcp_listening,
     terminate_process_group,
     warn,
     which,
@@ -582,7 +583,7 @@ def gdb_firmware(
     elf_arg: str | None = None,
     build: bool = True,
 ) -> int:
-    pre = _jtag_prereqs(require_board=not port_open(3333))
+    pre = _jtag_prereqs(require_board=not tcp_listening(3333))
     if not pre["gdb"]:
         raise ToolError(
             "Xtensa GDB not found (xtensa-esp32s3-elf-gdb). "
@@ -602,7 +603,7 @@ def gdb_firmware(
     openocd_proc: subprocess.Popen[bytes] | None = None
     log_path = state_root() / "logs" / "openocd.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    if port_open(3333):
+    if tcp_listening(3333):
         info("Using existing OpenOCD server on localhost:3333")
     else:
         info("Starting OpenOCD for ESP32-S3 built-in USB-JTAG…")
@@ -624,7 +625,7 @@ def gdb_firmware(
             )
         deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
-            if port_open(3333):
+            if tcp_listening(3333):
                 break
             if openocd_proc.poll() is not None:
                 tail = tail_file(log_path, 20)
@@ -633,7 +634,7 @@ def gdb_firmware(
                     f"Log: {log_path}\n{tail}"
                 )
             time.sleep(0.1)
-        if not port_open(3333):
+        if not tcp_listening(3333):
             terminate_process_group(openocd_proc.pid, openocd_proc.pid)
             tail = tail_file(log_path, 20)
             raise ToolError(

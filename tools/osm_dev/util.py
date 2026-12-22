@@ -181,6 +181,31 @@ def format_bytes(size: int) -> str:
     return f"{size / (1024 * 1024):.2f} MiB"
 
 
+def tcp_listening(port: int) -> bool:
+    """Return True if a TCP socket is listening on port without connecting.
+
+    Do not use connect() to probe GDB servers such as OpenOCD: OpenOCD treats
+    every TCP connection as a GDB client and accepts only one at a time, so a
+    probe would lock out the real GDB session.
+    """
+    for proc_file in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(proc_file).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            if len(fields) < 4 or fields[3] != "0A":
+                continue
+            try:
+                _, port_hex = fields[1].rsplit(":", 1)
+                if int(port_hex, 16) == port:
+                    return True
+            except (ValueError, IndexError):
+                continue
+    return False
+
+
 def port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.15) -> bool:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)

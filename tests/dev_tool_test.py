@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -22,7 +23,9 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
-from osm_dev.util import pick_free_port, port_open, proc_alive  # noqa: E402
+from osm_dev.util import (  # noqa: E402
+    pick_free_port, port_open, proc_alive, tcp_listening,
+)
 
 
 def dev_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -106,6 +109,25 @@ def test_simulator_cli_help_version_and_data_dir(tmp_path):
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=3)
+
+
+def test_tcp_listening_checks_listen_state_without_connecting():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    try:
+        assert tcp_listening(port)
+        listener.settimeout(0.1)
+        try:
+            conn, _ = listener.accept()
+            conn.close()
+            raise AssertionError("tcp_listening opened a client connection")
+        except socket.timeout:
+            pass
+    finally:
+        listener.close()
+    assert not tcp_listening(port)
 
 
 def test_udev_rule_looks_valid():
