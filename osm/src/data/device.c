@@ -15,6 +15,7 @@
 static bool json_get_string(const char *json, const char *key,
                             char *out, size_t out_len)
 {
+    if (!json || !key || !out || out_len == 0) return false;
     char pattern[48];
     snprintf(pattern, sizeof(pattern), "\"%s\"", key);
     const char *p = strstr(json, pattern);
@@ -241,8 +242,8 @@ void hosts_save(void)
     for (uint32_t i = 0; i < g_app.host_count; i++) {
         paired_host_t *h = &g_app.hosts[i];
         pos += snprintf(buf + pos, sizeof(buf) - pos,
-                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\",\"paired\":%ld}%s\n",
-                h->host_id, h->host_name, h->token, (long)h->paired_at,
+                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\",\"paired\":%lld}%s\n",
+                h->host_id, h->host_name, h->token, (long long)h->paired_at,
                 (i + 1 < g_app.host_count) ? "," : "");
         if (pos >= (int)sizeof(buf) - 1) break;
     }
@@ -299,7 +300,11 @@ void hosts_load(void)
             snprintf(h->host_name, sizeof(h->host_name), "%s", hname);
             snprintf(h->token, sizeof(h->token), "%s", tok);
             const char *paired_key = strstr(tend, "\"paired\":");
-            if (paired_key) sscanf(paired_key, "\"paired\":%ld", (long *)&h->paired_at);
+            if (paired_key) {
+                long long paired_ll = 0;
+                if (sscanf(paired_key, "\"paired\":%lld", &paired_ll) == 1)
+                    h->paired_at = (time_t)paired_ll;
+            }
         }
         p = id_end + 1;
     }

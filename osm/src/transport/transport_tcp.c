@@ -18,15 +18,8 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
-#include <sys/uio.h>
 
-/* TCP frame header */
-#pragma pack(push, 1)
-typedef struct {
-    uint32_t msg_len;    /* total bytes after this header */
-    uint16_t char_uuid;  /* characteristic UUID */
-} tcp_frame_header_t;
-#pragma pack(pop)
+#define TCP_FRAME_HEADER_SIZE 6
 
 static void set_nonblocking(int fd)
 {
@@ -92,8 +85,13 @@ void transport_stop(transport_t *t)
         if (t->clients[i].fd >= 0) {
             close(t->clients[i].fd);
             t->clients[i].fd = -1;
-            t->clients[i].state = CLIENT_DISCONNECTED;
         }
+        t->clients[i].state = CLIENT_DISCONNECTED;
+        t->clients[i].rx_active = false;
+        t->clients[i].rx_len = 0;
+        t->clients[i].rx_expected_len = 0;
+        t->clients[i].tcp_buf_len = 0;
+        t->clients[i].tx_len = 0;
     }
     if (t->server_fd >= 0) {
         close(t->server_fd);
@@ -109,6 +107,30 @@ static int find_free_slot(transport_t *t)
             return i;
     }
     return -1;
+}
+
+static void disconnect_client(transport_t *t, int idx)
+{
+    if (idx < 0 || idx >= TRANSPORT_MAX_CLIENTS) return;
+    transport_client_t *c = &t->clients[idx];
+    if (c->state == CLIENT_DISCONNECTED) return;
+    if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
+    }
+    c->state = CLIENT_DISCONNECTED;
+    c->rx_active = false;
+    c->rx_len = 0;
+    c->rx_expected_len = 0;
+    c->tcp_buf_len = 0;
+    c->tx_len = 0;
+    {
+        char msg[32];
+        snprintf(msg, sizeof(msg), "Client %d disconnected", idx);
+        hal_log("Transport", msg);
+    }
+    if (t->callbacks.on_disconnect)
+        t->callbacks.on_disconnect(idx);
 }
 
 static void accept_new_clients(transport_t *t)
@@ -130,12 +152,9 @@ static void accept_new_clients(transport_t *t)
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &opt, sizeof(opt));
 
     transport_client_t *c = &t->clients[slot];
+    memset(c, 0, sizeof(*c));
     c->fd = cfd;
     c->state = CLIENT_CONNECTED;
-    c->rx_len = 0;
-    c->rx_expected_seq = 0;
-    c->rx_active = false;
-    c->tcp_buf_len = 0;
     snprintf(c->name, sizeof(c->name), "CA-%d", slot);
 
     {
@@ -147,34 +166,55 @@ static void accept_new_clients(transport_t *t)
         t->callbacks.on_connect(slot);
 }
 
+/* Flush queued outgoing bytes. Returns false if the client was disconnected. */
+static bool flush_tx(transport_t *t, int idx)
+{
+    transport_client_t *c = &t->clients[idx];
+    while (c->tx_len > 0) {
+        ssize_t n = send(c->fd, c->tx_buf, c->tx_len, MSG_NOSIGNAL);
+        if (n > 0) {
+            if ((size_t)n == c->tx_len) {
+                c->tx_len = 0;
+            } else {
+                memmove(c->tx_buf, c->tx_buf + n, c->tx_len - (size_t)n);
+                c->tx_len -= (size_t)n;
+            }
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return true;
+        disconnect_client(t, idx);
+        return false;
+    }
+    return true;
+}
+
+static void flush_all_tx(transport_t *t)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (t->clients[i].state == CLIENT_CONNECTED && t->clients[i].tx_len > 0)
+            flush_tx(t, i);
+    }
+}
+
 /* Read TCP frames from a client (handles partial frames across reads) */
 static void read_client(transport_t *t, int idx)
 {
     transport_client_t *c = &t->clients[idx];
 
-    /* Append new data to the per-client TCP buffer */
     size_t space = sizeof(c->tcp_buf) - c->tcp_buf_len;
     if (space == 0) {
-        c->tcp_buf_len = 0;
+        /* Cannot make progress parsing an oversized/incomplete frame. */
+        disconnect_client(t, idx);
         return;
     }
 
     ssize_t n = recv(c->fd, c->tcp_buf + c->tcp_buf_len, space, 0);
     if (n <= 0) {
+        if (n < 0 && errno == EINTR) return;
         if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-            close(c->fd);
-            c->fd = -1;
-            c->state = CLIENT_DISCONNECTED;
-            c->rx_active = false;
-            c->rx_len = 0;
-            c->tcp_buf_len = 0;
-            {
-                char msg[32];
-                snprintf(msg, sizeof(msg), "Client %d disconnected", idx);
-                hal_log("Transport", msg);
-            }
-            if (t->callbacks.on_disconnect)
-                t->callbacks.on_disconnect(idx);
+            disconnect_client(t, idx);
         }
         return;
     }
@@ -183,19 +223,27 @@ static void read_client(transport_t *t, int idx)
 
     /* Parse complete TCP frames: [4B len][2B uuid][data...] */
     size_t pos = 0;
-    while (pos + sizeof(tcp_frame_header_t) <= c->tcp_buf_len) {
-        tcp_frame_header_t hdr;
-        memcpy(&hdr, c->tcp_buf + pos, sizeof(hdr));
-        hdr.msg_len = ntohl(hdr.msg_len);
-        hdr.char_uuid = ntohs(hdr.char_uuid);
+    while (pos + TCP_FRAME_HEADER_SIZE <= c->tcp_buf_len) {
+        uint32_t msg_len_be;
+        uint16_t uuid_be;
+        memcpy(&msg_len_be, c->tcp_buf + pos, 4);
+        memcpy(&uuid_be, c->tcp_buf + pos + 4, 2);
+        uint32_t msg_len = ntohl(msg_len_be);
+        uint16_t char_uuid = ntohs(uuid_be);
 
-        if (pos + sizeof(tcp_frame_header_t) + hdr.msg_len > c->tcp_buf_len)
+        if (msg_len > TRANSPORT_MAX_MSG_SIZE) {
+            /* Invalid framing: disconnect rather than desynchronise/reset. */
+            disconnect_client(t, idx);
+            return;
+        }
+        if (pos + TCP_FRAME_HEADER_SIZE + (size_t)msg_len > c->tcp_buf_len)
             break;
 
-        pos += sizeof(tcp_frame_header_t);
-        transport_process_fragment(t, idx, hdr.char_uuid,
-                                   c->tcp_buf + pos, hdr.msg_len);
-        pos += hdr.msg_len;
+        pos += TCP_FRAME_HEADER_SIZE;
+        transport_process_fragment(t, idx, char_uuid,
+                                   c->tcp_buf + pos, msg_len);
+        pos += msg_len;
+        if (c->state != CLIENT_CONNECTED) return;
     }
 
     if (pos > 0) {
@@ -209,6 +257,8 @@ static void read_client(transport_t *t, int idx)
 void transport_poll(transport_t *t)
 {
     if (!t->running) return;
+
+    flush_all_tx(t);
 
     /* Use select with zero timeout for non-blocking poll */
     fd_set rfds;
@@ -236,30 +286,45 @@ void transport_poll(transport_t *t)
             read_client(t, i);
         }
     }
+    flush_all_tx(t);
 }
 
-/* Send a raw TCP frame */
+bool transport_can_send(transport_t *t, int client_idx, size_t wire_bytes)
+{
+    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS)
+        return false;
+    transport_client_t *c = &t->clients[client_idx];
+    if (c->state != CLIENT_CONNECTED) return false;
+    if (wire_bytes > sizeof(c->tx_buf)) return false;
+    return c->tx_len + wire_bytes <= sizeof(c->tx_buf);
+}
+
+/* Queue a complete TCP frame and try to flush as much as possible. A frame is
+ * never split across the buffer boundary, so a partial write cannot corrupt
+ * the stream. Returns false only if the frame cannot be queued or the socket
+ * failed (in which case the client is disconnected). */
 bool transport_send_raw(transport_t *t, int client_idx,
                         uint16_t char_uuid,
                         const uint8_t *data, size_t len)
 {
-    if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
+    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
     transport_client_t *c = &t->clients[client_idx];
     if (c->state != CLIENT_CONNECTED) return false;
+    if (!data && len) return false;
+    if (len > TRANSPORT_MAX_MSG_SIZE) return false;
 
-    tcp_frame_header_t hdr = {
-        .msg_len = htonl((uint32_t)len),
-        .char_uuid = htons(char_uuid),
-    };
+    size_t frame_size = TCP_FRAME_HEADER_SIZE + len;
+    if (c->tx_len + frame_size > sizeof(c->tx_buf)) return false;
 
-    /* Send header + data atomically (best-effort for small messages) */
-    struct iovec iov[2] = {
-        { .iov_base = &hdr, .iov_len = sizeof(hdr) },
-        { .iov_base = (void *)data, .iov_len = len },
-    };
-    struct msghdr msg = { .msg_iov = iov, .msg_iovlen = 2 };
-    ssize_t sent = sendmsg(c->fd, &msg, MSG_NOSIGNAL);
-    return sent == (ssize_t)(sizeof(hdr) + len);
+    uint32_t msg_len_be = htonl((uint32_t)len);
+    uint16_t uuid_be = htons(char_uuid);
+    uint8_t *dst = c->tx_buf + c->tx_len;
+    memcpy(dst, &msg_len_be, 4);
+    memcpy(dst + 4, &uuid_be, 2);
+    if (len) memcpy(dst + TCP_FRAME_HEADER_SIZE, data, len);
+    c->tx_len += frame_size;
+
+    return flush_tx(t, client_idx);
 }
 
 /* TCP transport only provides init, start, stop, poll, and send_raw.

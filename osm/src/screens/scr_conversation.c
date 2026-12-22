@@ -66,14 +66,13 @@ static void send_reply_cb(lv_event_t *e)
     if (!text || strlen(text) == 0) return;
 
     message_t *msg = messages_add(g_app.selected_contact_id, MSG_SENT, text);
-    if (msg) {
-        contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
-        app_send_encrypted_msg(c ? c->name : "", msg->ciphertext);
-        if (c) {
-            char ctx[128];
-            snprintf(ctx, sizeof(ctx), "Encrypted Msg -> %s", c->name);
-            app_log(ctx, msg->ciphertext);
-        }
+    if (!msg) return;  /* keep draft when message could not be stored/encrypted */
+    contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
+    app_send_encrypted_msg(c ? c->name : "", msg->ciphertext);
+    if (c) {
+        char ctx[128];
+        snprintf(ctx, sizeof(ctx), "Encrypted Msg -> %s", c->name);
+        app_log(ctx, msg->ciphertext);
     }
     messages_save();
     lv_textarea_set_text(reply_ta, "");
@@ -194,6 +193,7 @@ void scr_conversation_create(void)
     ui_set_name(reply_bar, "reply_bar");
 
     reply_ta = ui_textarea_create(reply_bar, 234, 46, "Message", "reply_input");
+    lv_textarea_set_max_length(reply_ta, MAX_TEXT_LEN - 1);
     lv_obj_set_pos(reply_ta, 8, 7);
     lv_obj_set_style_text_font(reply_ta, &lv_font_montserrat_16, 0);
     lv_obj_add_event_cb(reply_ta, send_reply_cb, LV_EVENT_READY, NULL);

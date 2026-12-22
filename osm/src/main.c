@@ -28,16 +28,41 @@ int main(int argc, char *argv[])
     const char *name = "";
     int zoom = SDL_DEFAULT_ZOOM;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--test") == 0)
+        if (strcmp(argv[i], "--test") == 0) {
             test_mode = true;
-        else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
-            port = (uint16_t)atoi(argv[++i]);
-        else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc)
+        } else if (strcmp(argv[i], "--port") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--port requires a value\n");
+                return 2;
+            }
+            char *end = NULL;
+            long v = strtol(argv[++i], &end, 10);
+            if (!end || end == argv[i] || *end || v < 1 || v > 65535) {
+                fprintf(stderr, "Invalid --port (expected 1-65535): %s\n", argv[i]);
+                return 2;
+            }
+            port = (uint16_t)v;
+        } else if (strcmp(argv[i], "--name") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--name requires a value\n");
+                return 2;
+            }
             name = argv[++i];
-        else if (strcmp(argv[i], "--zoom") == 0 && i + 1 < argc) {
-            zoom = atoi(argv[++i]);
-            if (zoom < 1) zoom = 1;
-            if (zoom > 3) zoom = 3;
+        } else if (strcmp(argv[i], "--zoom") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--zoom requires a value\n");
+                return 2;
+            }
+            char *end = NULL;
+            long v = strtol(argv[++i], &end, 10);
+            if (!end || end == argv[i] || *end || v < 1 || v > 3) {
+                fprintf(stderr, "Invalid --zoom (expected 1-3): %s\n", argv[i]);
+                return 2;
+            }
+            zoom = (int)v;
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 2;
         }
     }
 

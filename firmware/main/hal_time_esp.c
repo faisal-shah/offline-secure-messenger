@@ -97,6 +97,7 @@ bool hal_time_set_epoch(time_t epoch)
 
 int hal_time_tz_offset_minutes(void)
 {
+    if (!s_time_loaded) hal_time_init();
     return s_tz_minutes;
 }
 
@@ -104,9 +105,9 @@ void hal_time_set_tz_offset_minutes(int minutes)
 {
     if (minutes < -840) minutes = -840;
     if (minutes > 840) minutes = 840;
+    if (!s_time_loaded) hal_time_init();
     if (minutes == s_tz_minutes) return;
     s_tz_minutes = minutes;
-    if (!s_time_loaded) hal_time_init();
     time_t now = hal_time_now();
     if (now >= HAL_TIME_MIN_EPOCH) clock_persist(now);
 }

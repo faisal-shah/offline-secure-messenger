@@ -48,6 +48,8 @@ flowchart TD
   plaintext length, so truncation/tampering fails closed. The file header does
   not contain the plaintext length, names are category names only, and writes
   are atomic (`name.tmp` + rename). Payload buffers are zeroed before free.
+  LittleFS is formatted only when the storage partition is blank/erased; a
+  corrupt non-blank partition fails closed rather than wiping device data.
 - **Locked state** wipes vault plaintext, identity/private key, messages,
   contacts, pending keys and outbox from `g_app` RAM, wipes and clears UI text
   fields/lists, and shows only the clock/date/waiting-count lock screen.
@@ -73,14 +75,17 @@ flowchart TD
    whose purpose is `ESP_EFUSE_KEY_PURPOSE_HMAC_UP`, then derive the root via
    `esp_hmac_calculate()` over the fixed label `osm-device-root-v1`. The key
    bytes are not readable through the HMAC peripheral. If no suitable block
-   exists, provisioning fails closed: storage initialization reports an error
-   and vault creation/unlock is impossible.
+   exists, or a present HMAC_UP block fails its HMAC call, provisioning fails
+   closed: storage initialization reports an error and vault creation/unlock
+   is impossible. No new root is generated or substituted in that state.
 2. **Development (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=n`, default)**: random 32-byte
    key created in NVS namespace `osmdev` key `root` on first boot. No fuses are
    burned. NVS is erased by a full flash erase, which destroys the development
-   vault; that is acceptable for dev boards.
+   vault; that is acceptable for dev boards. A present but corrupt or
+   wrong-sized NVS root fails closed instead of silently rotating the key.
 3. **Desktop simulator**: `device_root.bin` (32 random bytes) in the working
-   directory via `hal_secret_posix.c`.
+   directory via `hal_secret_posix.c`; an existing wrong-sized file fails
+   closed and is never overwritten.
 
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT` is defined in `firmware/main/Kconfig.projbuild`.
 Production settings are provided in `firmware/sdkconfig.production.defaults`.

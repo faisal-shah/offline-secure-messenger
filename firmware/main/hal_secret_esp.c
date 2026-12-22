@@ -21,16 +21,21 @@ static bool dev_nvs_root(uint8_t out[32])
     nvs_handle_t h;
     if (nvs_open(DEV_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
     size_t len = 32;
+    esp_err_t err = nvs_get_blob(h, DEV_NVS_KEY, out, &len);
     bool ok = false;
-    if (nvs_get_blob(h, DEV_NVS_KEY, out, &len) == ESP_OK && len == 32) {
+    if (err == ESP_OK && len == 32) {
         ok = true;
-    } else {
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         hal_random_bytes(out, 32);
         if (nvs_set_blob(h, DEV_NVS_KEY, out, 32) == ESP_OK &&
             nvs_commit(h) == ESP_OK) {
             ok = true;
             hal_log("Secret", "Development root key created in NVS (no eFuse burned)");
         }
+    } else {
+        /* A present but unreadable/wrong-sized dev root must fail closed; do
+         * not silently rotate it and orphan encrypted data. */
+        hal_log("Secret", "FATAL: development root key in NVS is corrupt");
     }
     nvs_close(h);
     return ok;
@@ -50,7 +55,11 @@ bool hal_device_root_key(uint8_t out[32])
                                sizeof(label) - 1, out) == ESP_OK) {
             return true;
         }
-        hal_log("Secret", "eFuse HMAC root key present but HMAC call failed");
+        /* A provisioned HMAC_UP block that cannot be used must fail closed;
+         * silently falling back to an NVS key would create a second root and
+         * could mask tampering/wrong eFuse purpose. */
+        hal_log("Secret", "FATAL: eFuse HMAC_UP root key present but HMAC call failed");
+        return false;
     }
 
 #ifdef CONFIG_OSM_REQUIRE_EFUSE_ROOT

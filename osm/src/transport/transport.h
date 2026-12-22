@@ -42,14 +42,18 @@ typedef struct {
     /* Reassembly buffer for incoming fragments (common to all transports) */
     uint8_t         rx_buf[TRANSPORT_MAX_MSG_SIZE];
     size_t          rx_len;
+    size_t          rx_expected_len;
     uint16_t        rx_expected_seq;
     bool            rx_active;
 
 #ifdef TRANSPORT_TCP
     /* TCP-specific */
     int             fd;
-    uint8_t         tcp_buf[TRANSPORT_MAX_MSG_SIZE];
+    uint8_t         tcp_buf[TRANSPORT_MAX_MSG_SIZE + 16];
     size_t          tcp_buf_len;
+#define TRANSPORT_TX_BUF_SIZE (TRANSPORT_MAX_MSG_SIZE + 2 * TRANSPORT_MTU + 64)
+    uint8_t         tx_buf[TRANSPORT_TX_BUF_SIZE];
+    size_t          tx_len;
 #endif
 } transport_client_t;
 
@@ -101,6 +105,10 @@ void transport_poll(transport_t *t);
 bool transport_send_raw(transport_t *t, int client_idx,
                         uint16_t char_uuid,
                         const uint8_t *data, size_t len);
+
+/* Return true if the backend can accept a complete message of wire_bytes
+ * without partial enqueueing (TCP uses a bounded per-client TX buffer). */
+bool transport_can_send(transport_t *t, int client_idx, size_t wire_bytes);
 
 /* Send a message with fragmentation */
 bool transport_send_message(transport_t *t, int client_idx,

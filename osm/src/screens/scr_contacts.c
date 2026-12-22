@@ -45,28 +45,24 @@ static void add_contact_confirm_cb(lv_event_t *e)
 {
     (void)e;
     const char *name = lv_textarea_get_text(name_ta);
-    if (name && strlen(name) > 0) {
-        contact_t *c = contacts_add(name);
-        if (c) {
-            crypto_pubkey_to_b64(g_app.identity.pubkey,
-                                 c->public_key, MAX_KEY_LEN);
-            c->status = CONTACT_PENDING_SENT;
-            contacts_save();
-            app_send_key_exchange(c->name, c->public_key);
-            {
-                char ctx[128];
-                snprintf(ctx, sizeof(ctx), "DH Key -> %s (initiated)", c->name);
-                app_log(ctx, c->public_key);
-            }
-            g_app.selected_contact_id = c->id;
-            ui_modal_close(name_modal);
-            ui_keyboard_hide();
-            app_navigate_to(SCR_KEY_EXCHANGE);
-            scr_key_exchange_refresh();
-        }
+    if (!contact_valid_name(name)) return;
+    contact_t *c = contacts_add(name);
+    if (!c) return;
+    crypto_pubkey_to_b64(g_app.identity.pubkey,
+                         c->public_key, MAX_KEY_LEN);
+    c->status = CONTACT_PENDING_SENT;
+    contacts_save();
+    app_send_key_exchange(c->name, c->public_key);
+    {
+        char ctx[128];
+        snprintf(ctx, sizeof(ctx), "DH Key -> %s (initiated)", c->name);
+        app_log(ctx, c->public_key);
     }
+    g_app.selected_contact_id = c->id;
     ui_modal_close(name_modal);
     ui_keyboard_hide();
+    app_navigate_to(SCR_KEY_EXCHANGE);
+    scr_key_exchange_refresh();
 }
 
 static void settings_open_cb(lv_event_t *e)
@@ -102,14 +98,9 @@ static void rename_confirm_cb(lv_event_t *e)
 {
     (void)e;
     const char *new_name = lv_textarea_get_text(rename_ta);
-    if (new_name && strlen(new_name) > 0) {
-        contact_t *c = contacts_find_by_id(rename_contact_id);
-        if (c) {
-            strncpy(c->name, new_name, MAX_NAME_LEN - 1);
-            c->name[MAX_NAME_LEN - 1] = '\0';
-            contacts_save();
-        }
-    }
+    if (!contact_valid_name(new_name)) return;
+    if (!contacts_rename(rename_contact_id, new_name)) return;
+    contacts_save();
     ui_keyboard_hide();
     ui_modal_close(rename_modal);
     scr_contacts_refresh();

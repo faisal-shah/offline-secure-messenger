@@ -49,25 +49,39 @@ static int b64_val(char c)
 bool crypto_b64_decode(const char *src,
                        uint8_t *dst, size_t dst_len, size_t *out_len)
 {
-    size_t slen = strlen(src);
-    while (slen > 0 && src[slen - 1] == '=') slen--;
+    if (out_len) *out_len = 0;
+    if (!src || !dst) return false;
+    size_t total = strlen(src);
+    if (total == 0) return true;
 
-    size_t max_out = (slen * 3) / 4;
-    if (dst_len < max_out) return false;
+    size_t pad = 0;
+    while (total > 0 && src[total - 1] == '=') {
+        total--;
+        pad++;
+    }
+    if (pad > 2) return false;
+    if (total % 4 == 1) return false;
+    if (pad > 0 && ((total + pad) % 4) != 0) return false;
+
+    size_t full_groups = total / 4;
+    size_t rem = total % 4;
+    size_t out_bytes = full_groups * 3 + (rem == 2 ? 1 : rem == 3 ? 2 : 0);
+    if (out_bytes > dst_len) return false;
 
     size_t j = 0;
-    for (size_t i = 0; i < slen; i += 4) {
-        int a = b64_val(src[i]);
-        int b = (i + 1 < slen) ? b64_val(src[i + 1]) : 0;
-        int c = (i + 2 < slen) ? b64_val(src[i + 2]) : 0;
-        int d = (i + 3 < slen) ? b64_val(src[i + 3]) : 0;
-        if (a < 0 || b < 0) return false;
-
-        uint32_t n = ((uint32_t)a << 18) | ((uint32_t)b << 12) |
-                     ((uint32_t)c << 6) | (uint32_t)d;
+    for (size_t i = 0; i < total; i += 4) {
+        size_t chunk = total - i;
+        if (chunk > 4) chunk = 4;
+        int vals[4] = { 0, 0, 0, 0 };
+        for (size_t k = 0; k < chunk; k++) {
+            vals[k] = b64_val(src[i + k]);
+            if (vals[k] < 0) return false;
+        }
+        uint32_t n = ((uint32_t)vals[0] << 18) | ((uint32_t)vals[1] << 12) |
+                     ((uint32_t)vals[2] << 6) | (uint32_t)vals[3];
         dst[j++] = (uint8_t)(n >> 16);
-        if (i + 2 < slen && c >= 0) dst[j++] = (uint8_t)(n >> 8);
-        if (i + 3 < slen && d >= 0) dst[j++] = (uint8_t)n;
+        if (chunk >= 3) dst[j++] = (uint8_t)(n >> 8);
+        if (chunk >= 4) dst[j++] = (uint8_t)n;
     }
     if (out_len) *out_len = j;
     return true;
@@ -105,7 +119,10 @@ bool crypto_encrypt(const char *plaintext,
                     const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
                     char *out_b64, size_t out_b64_len)
 {
+    if (!plaintext || !peer_pubkey || !my_privkey || !out_b64 || out_b64_len == 0)
+        return false;
     size_t pt_len = strlen(plaintext);
+    if (pt_len > CRYPTO_MAX_PADDED - crypto_box_ZEROBYTES) return false;
     size_t padded_len = pt_len + crypto_box_ZEROBYTES;
 
     if (padded_len > CRYPTO_MAX_PADDED) return false;
@@ -152,15 +169,17 @@ bool crypto_decrypt(const char *cipher_b64,
                     const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
                     char *plaintext, size_t pt_len)
 {
-    /* Decode base64 */
-    size_t b64_len = strlen(cipher_b64);
-    size_t max_raw = (b64_len * 3) / 4 + 4;
-    if (max_raw > CRYPTO_MAX_RAW) return false;
+    if (!cipher_b64 || !peer_pubkey || !my_privkey || !plaintext || pt_len == 0)
+        return false;
 
+    /* Decode base64 into a bounded fixed buffer (rejects malformed input). */
     uint8_t raw[CRYPTO_MAX_RAW];
     size_t raw_len = 0;
-    if (!crypto_b64_decode(cipher_b64, raw, max_raw, &raw_len) ||
-        raw_len < CRYPTO_NONCE_BYTES + CRYPTO_MAC_BYTES + 1) {
+    if (!crypto_b64_decode(cipher_b64, raw, sizeof(raw), &raw_len) ||
+        raw_len < CRYPTO_NONCE_BYTES + CRYPTO_MAC_BYTES ||
+        raw_len > sizeof(raw)) {
+        memset(raw, 0, sizeof(raw));
+        memset(plaintext, 0, pt_len);
         return false;
     }
 
@@ -171,7 +190,11 @@ bool crypto_decrypt(const char *cipher_b64,
     size_t ct_payload = raw_len - CRYPTO_NONCE_BYTES;
     size_t padded_len = ct_payload + crypto_box_BOXZEROBYTES;
 
-    if (padded_len > CRYPTO_MAX_PADDED) return false;
+    if (padded_len > CRYPTO_MAX_PADDED) {
+        memset(raw, 0, raw_len);
+        memset(plaintext, 0, pt_len);
+        return false;
+    }
 
     uint8_t c[CRYPTO_MAX_PADDED];
     uint8_t m[CRYPTO_MAX_PADDED];
@@ -185,12 +208,18 @@ bool crypto_decrypt(const char *cipher_b64,
     if (crypto_box_open(m, c, padded_len, nonce, peer_pubkey, my_privkey) != 0) {
         memset(c, 0, padded_len);
         memset(m, 0, padded_len);
+        memset(plaintext, 0, pt_len);
         return false;
     }
 
-    /* Extract plaintext (after ZEROBYTES padding) */
+    /* Extract plaintext (after ZEROBYTES padding); reject if it cannot fit. */
     size_t actual_pt = padded_len - crypto_box_ZEROBYTES;
-    if (actual_pt >= pt_len) actual_pt = pt_len - 1;
+    if (actual_pt >= pt_len) {
+        memset(c, 0, padded_len);
+        memset(m, 0, padded_len);
+        memset(plaintext, 0, pt_len);
+        return false;
+    }
     memcpy(plaintext, m + crypto_box_ZEROBYTES, actual_pt);
     plaintext[actual_pt] = '\0';
 
@@ -240,6 +269,8 @@ static int b64url_val(char c)
 bool crypto_b64url_decode(const char *src,
                           uint8_t *dst, size_t dst_len, size_t *out_len)
 {
+    if (out_len) *out_len = 0;
+    if (!src || !dst) return false;
     size_t slen = strlen(src);
     if ((slen % 4) == 1) return false;
     size_t max_out = (slen / 4) * 3;
@@ -273,12 +304,12 @@ bool crypto_sealedbox_seal(const uint8_t *msg, size_t msg_len,
                            const uint8_t key[32], const uint8_t nonce[24],
                            uint8_t *out)
 {
-    if (msg_len > 65536) return false;
+    if ((!msg && msg_len) || !key || !nonce || !out || msg_len > 65536) return false;
     size_t padded = msg_len + 32;
     uint8_t *mpad = calloc(1, padded);
     uint8_t *cpad = malloc(padded);
     if (!mpad || !cpad) { free(mpad); free(cpad); return false; }
-    memcpy(mpad + 32, msg, msg_len);
+    if (msg_len) memcpy(mpad + 32, msg, msg_len);
     bool ok = crypto_secretbox(cpad, mpad, (unsigned long long)padded,
                                nonce, key) == 0;
     if (ok) memcpy(out, cpad + 16, msg_len + 16);
@@ -293,7 +324,8 @@ bool crypto_sealedbox_open(const uint8_t *cipher, size_t cipher_len,
                            const uint8_t key[32], const uint8_t nonce[24],
                            uint8_t *out)
 {
-    if (cipher_len < 16 || cipher_len > 65536 + 16) return false;
+    if (!cipher || !key || !nonce || !out ||
+        cipher_len < 16 || cipher_len > 65536 + 16) return false;
     size_t msg_len = cipher_len - 16;
     size_t padded = msg_len + 32;
     uint8_t *cpad = calloc(1, padded);

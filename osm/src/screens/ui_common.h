@@ -28,6 +28,9 @@
 #define UI_COL_INPUT_BG   0x0D1117
 
 /* Assign a stable object name (used by touch-driven test harness). */
+/* Set an object name. The pointer is stored without copying, so name must
+ * point to static storage (string literals). Use ui_set_name_fmt for dynamic
+ * names. */
 void ui_set_name(lv_obj_t *obj, const char *name);
 /* Overwrite label/textarea text buffers in place with mask chars (for
  * clearing sensitive UI state before rebuilding or locking). */

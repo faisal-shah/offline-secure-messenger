@@ -22,7 +22,8 @@ void transport_process_fragment(transport_t *t, int client_idx,
                                 uint16_t char_uuid,
                                 const uint8_t *frag_data, size_t frag_len)
 {
-    if (frag_len < sizeof(frag_header_t)) return;
+    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return;
+    if (!frag_data || frag_len < sizeof(frag_header_t)) return;
 
     transport_client_t *c = &t->clients[client_idx];
     const frag_header_t *fh = (const frag_header_t *)frag_data;
@@ -38,15 +39,15 @@ void transport_process_fragment(transport_t *t, int client_idx,
 
     if (fh->flags & FRAG_FLAG_START) {
         c->rx_len = 0;
+        c->rx_expected_len = 0;
         c->rx_expected_seq = 0;
-        c->rx_active = true;
+        c->rx_active = false;
 
         if (payload_len < 2) return;
         uint16_t total_len = payload[0] | ((uint16_t)payload[1] << 8);
-        if (total_len > TRANSPORT_MAX_MSG_SIZE) {
-            c->rx_active = false;
-            return;
-        }
+        if (total_len > TRANSPORT_MAX_MSG_SIZE) return;
+        c->rx_expected_len = total_len;
+        c->rx_active = true;
         payload += 2;
         payload_len -= 2;
     }
@@ -58,25 +59,34 @@ void transport_process_fragment(transport_t *t, int client_idx,
         return;
     }
 
-    if (c->rx_len + payload_len > TRANSPORT_MAX_MSG_SIZE) {
+    if (c->rx_len + payload_len > c->rx_expected_len ||
+        c->rx_len + payload_len > TRANSPORT_MAX_MSG_SIZE) {
         c->rx_active = false;
         c->rx_len = 0;
         return;
     }
-    memcpy(c->rx_buf + c->rx_len, payload, payload_len);
+    if (payload_len > 0)
+        memcpy(c->rx_buf + c->rx_len, payload, payload_len);
     c->rx_len += payload_len;
     c->rx_expected_seq++;
 
     if (fh->flags & FRAG_FLAG_END) {
-        uint8_t ack_id[TRANSPORT_ACK_ID_LEN];
-        transport_compute_msg_id(c->rx_buf, c->rx_len, ack_id);
-        transport_send_ack(t, client_idx, ack_id);
-
-        if (t->callbacks.on_message)
-            t->callbacks.on_message(client_idx, char_uuid,
-                                    c->rx_buf, c->rx_len);
-        c->rx_active = false;
-        c->rx_len = 0;
+        bool complete = (c->rx_len == c->rx_expected_len);
+        if (complete) {
+            uint8_t ack_id[TRANSPORT_ACK_ID_LEN];
+            transport_compute_msg_id(c->rx_buf, c->rx_len, ack_id);
+            transport_send_ack(t, client_idx, ack_id);
+            size_t msg_len = c->rx_len;
+            c->rx_active = false;
+            if (t->callbacks.on_message)
+                t->callbacks.on_message(client_idx, char_uuid,
+                                        c->rx_buf, msg_len);
+            c->rx_len = 0;
+        } else {
+            c->rx_active = false;
+            c->rx_len = 0;
+        }
+        return;
     }
 }
 
@@ -84,7 +94,23 @@ bool transport_send_message(transport_t *t, int client_idx,
                             uint16_t char_uuid,
                             const uint8_t *data, size_t len)
 {
+    if (!t || !data || len == 0 || len > TRANSPORT_MAX_MSG_SIZE) return false;
     size_t max_payload = TRANSPORT_MTU - 3; /* 3 = sizeof(frag_header_t) */
+    /* Preflight total wire bytes so a message is never partially queued on a
+     * bounded backend (TCP TX ring). */
+    size_t wire_bytes = 0;
+    {
+        size_t off = 0;
+        while (off < len) {
+            size_t chunk = len - off;
+            size_t overhead = (off == 0) ? 2 : 0;
+            if (chunk + overhead > max_payload)
+                chunk = max_payload - overhead;
+            wire_bytes += 6 + 3 + overhead + chunk; /* TCP frame hdr */
+            off += chunk;
+        }
+    }
+    if (!transport_can_send(t, client_idx, wire_bytes)) return false;
     uint16_t seq = 0;
     size_t offset = 0;
 
