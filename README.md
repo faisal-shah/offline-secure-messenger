@@ -2,205 +2,306 @@
 
 A secure offline messaging system with two components:
 
-1. **OSM** (Offline Secure Messenger) — a microcontroller-based device with a
-   320×240 display and BlackBerry-style keyboard. Handles all encryption,
-   decryption, and key management. Plaintext never leaves this device.
-2. **Companion App** (CA) — an Android/desktop app that bridges encrypted
-   ciphertext between the OSM and the user's regular messaging apps via BLE.
+1. **OSM** (Offline Secure Messenger) — a handheld device (or desktop
+   simulator) that handles all encryption, decryption, key management, host
+   pairing, clock and diagnostics. Plaintext never leaves the device.
+2. **OSM Companion** — a static web app (Web Bluetooth + `localStorage`) that
+   bridges ciphertext between OSM devices and the user's regular messaging
+   channels. On a desktop it also runs against OSM simulators through a
+   localhost Python bridge; the same static files are published to GitHub
+   Pages.
 
-The host device (phone/PC) is treated as a compromised communications pipe —
-it only ever sees ciphertext.
+The browser/phone/PC is treated as a compromised communications pipe — it only
+ever sees ciphertext envelopes and pairing metadata.
+
+## Target Hardware
+
+The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
+*"Hosyond ESP32-S3 Touchscreen Module, 3.5" 320x480 IPS LCD ... Capacitive Touch"*
+(ASIN `B0H28X8SQ4`; the listing title's "240x320" is wrong — the panel is
+320x480 RGB565).
+
+| Component | Detail |
+|---|---|
+| MCU | ESP32-S3R8, 240 MHz, 16 MB QSPI flash, 8 MB octal PSRAM |
+| Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 (active HIGH) |
+| Touch | Sitronix ST7123 capacitive TDDI, I2C `0x55`, reset GPIO48 (shared I2C bus SDA 38 / SCL 39); factory calibrated, no user calibration needed |
+| Status LED | WS2812 RGB on GPIO40 |
+| Other onboard | ES8311 audio + speaker/mic, microSD, battery charger (unused by this firmware) |
+| USB | Native USB-Serial/JTAG on USB-C |
+| Identity | Unique device ID `OSM-<12 hex>` from the ESP32-S3 eFuse base MAC |
+| Clock | No battery-backed RTC; ESP32-S3 internal RTC restored from NVS `osmclock`, synced from the web Companion App or set on-device |
+
+The UI is **portrait 320x480** and **touch-only**: every text field uses the
+built-in on-screen keyboard. The desktop simulator reproduces the same
+resolution, layouts, and touch input path (mouse acts as the touch digitizer).
 
 ## Architecture
 
 ```mermaid
 graph LR
     subgraph "Person A"
-        OSM_A[OSM-A Device]
-        CA_A[CA-A Phone]
-        APP_A[Signal / etc.]
+        OSM_A[OSM-A device or simulator]
+        WEB_A[Web Companion A<br/>browser localStorage]
+        APP_A[Signal / SMS / etc.]
     end
     subgraph "Person B"
-        OSM_B[OSM-B Device]
-        CA_B[CA-B Phone]
-        APP_B[Signal / etc.]
+        OSM_B[OSM-B device or simulator]
+        WEB_B[Web Companion B]
+        APP_B[Signal / SMS / etc.]
     end
 
-    OSM_A -->|ciphertext via BLE| CA_A
-    CA_A -->|user copies| APP_A
-    APP_A -.->|internet| APP_B
-    APP_B -->|user pastes| CA_B
-    CA_B -->|ciphertext via BLE| OSM_B
-    OSM_B -->|decrypted plaintext| OSM_B
+    WEB_A <-->|"BLE GATT (Web Bluetooth)<br/>or localhost bridge to TCP sim"| OSM_A
+    WEB_A <-->|"copy / paste ciphertext"| APP_A
+    APP_A -.->|"internet"| APP_B
+    APP_B <-->|"copy / paste ciphertext"| WEB_B
+    WEB_B <-->|"BLE / localhost bridge"| OSM_B
 ```
+
+### Multi-device and multi-host pairing
+
+- Each OSM device derives a globally unique ID (`OSM-<eFuse MAC>`) and has a
+  user-editable name (Device & Hosts screen). Its ID, name, firmware version
+  and build ID are shown on-device and in the web app.
+- A device can be paired with up to **8 hosts** (browsers/computers/phones).
+  Each host has a persistent UUID + editable name; pairing requires approval on
+  the OSM device and issues a random 32-hex token stored on both sides.
+- A browser can be paired with **multiple devices**; each device has its own
+  queue, pending outbound items, diagnostics snapshot and credentials.
+- The OSM routes outbound ciphertext to its **active host** only (selected in
+  Device & Hosts or by tapping the host row); status bar always shows the
+  active host name and connection state. Incoming ciphertext from any paired
+  host is accepted.
+- Unpairing works from either side: device-side unpair notifies the host
+  (`OSM:UNPAIRED`) and the web app marks the device *Unpaired on device* with
+  **Pair again** / **Remove**; host-side unpair sends `OSM:UNPAIR` when online
+  and removes local state. Stale tokens are rejected on reconnect.
+
+### Diagnostics and clock
+
+- Each device exposes firmware version, git build ID/date, reset reason
+  (power-on, watchdog, panic, brownout, ...), uptime, internal heap, PSRAM,
+  app/storage flash usage and per-task minimum free stack in a **Diagnostics**
+  screen and over the protocol (`OSM:DIAG_REQ` / `OSM:DIAG:<json>`), queried
+  automatically by the web app on connect and via **Refresh**.
+- The status bar shows local time (`HH:MM`); tapping it opens **Date & Time**
+  for manual `HH:MM` / `YYYY-MM-DD` entry. The web app automatically sends
+  `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware
+  the last set epoch and UTC offset persist in NVS namespace `osmclock`
+  (restored at boot; no battery-backed RTC).
+
+### Security model
+
+- TweetNaCl X25519 authenticated encryption on the OSM; ciphertext envelopes
+  (`OSM:MSG:`) carry recipient metadata for the web queue and are decrypted
+  only on the OSM.
+- Pairing approval happens physically on the OSM screen; host sessions must
+  authenticate with their issued token before message/key/clock/diagnostic
+  envelopes are accepted. Unauthenticated sockets are ignored.
+- Web Bluetooth uses OS-managed pairing/encryption at the link layer; the
+  application-level pairing token gates host authorization across multiple
+  hosts.
 
 ## Repository Structure
 
-```
+```text
 offline-secure-messenger/
-├── osm/                    # OSM device firmware + desktop simulator
-│   ├── CMakeLists.txt
-│   ├── lv_conf.h
-│   ├── lvgl/               # LVGL 9.4 (git submodule)
-│   ├── littlefs/           # LittleFS library (vendored)
-│   │   └── bd/             # Block device backends (filebd, rambd)
-│   ├── src/                # C source — LVGL UI, data, crypto, transport
-│   │   ├── hal/            # Platform Abstraction Layer (storage, rng, log)
-│   │   ├── data/           # Persistence (contacts, messages, identity)
-│   │   ├── transport/      # TCP / BLE transport backends
-│   │   └── screens/        # LVGL screen implementations
-│   └── tests/
-├── companion-app/          # Companion App (Kotlin Multiplatform + Compose)
-│   ├── shared/             # Common code (model, transport, UI)
-│   └── desktopApp/         # Desktop entry point
-├── tests/                  # Integration tests (51 E2E tests)
-├── AGENTS.md               # AI assistant context (architecture, build, test)
+├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
+│   ├── src/
+│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, device UID, diagnostics
+│   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts
+│   │   ├── transport/      # common + TCP + BlueZ BLE + NimBLE BLE backends
+│   │   └── screens/        # 320x480 touch UI, keyboard, Device & Hosts, Date & Time, Diagnostics
+│   └── tests/smoke_test.py
+├── firmware/               # ESP-IDF v5.5 firmware for the ES3C35P / Hosyond board
+│   ├── components/osm_board/  # ST77922 QSPI display, ST7123 touch, I2C, WS2812
+│   └── main/               # entry point, flash LittleFS, RNG/log/time/ID/diag HALs, NimBLE glue
+├── companion-app/          # Static web app (no build step)
+│   ├── index.html, styles.css, app.js, protocol.js, transports.js
+│   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
+│   └── tests/              # protocol.test.mjs (Node), ui_test.py (Playwright)
+├── .github/workflows/pages.yml  # publishes companion-app static files to GitHub Pages
+├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE tests
+│   ├── e2e_test.py         # 54 protocol / adversarial integration tests
+│   ├── ui_touch_test.py    # 15 touch-driven UI suites (every screen/feature)
+│   ├── osm_touch_helpers.py
+│   ├── ble_integration_test.py
+│   ├── launch_test_session.sh
+│   └── screenshots/        # Rendered device + web UI validation screenshots (PNG)
+├── AGENTS.md
 ├── LICENSE
-└── README.md               # This file
+└── README.md
 ```
 
-## Components
+## Companion Web App
 
-### OSM (Offline Secure Messenger)
+- **GitHub Pages (real hardware):**
+  <https://faisal-shah.github.io/offline-secure-messenger/> — Chrome/Edge on
+  desktop or Android over HTTPS. Web Bluetooth connects directly to the OSM
+  GATT service (`0000fe00-…`).
+- **Local simulator mode:** `./companion-app/run_local.py` serves the same
+  static files on `http://127.0.0.1:8787/` and bridges a browser session to
+  running simulators on TCP 19200–19209. The app auto-detects the bridge and
+  lists simulators in the sidebar; pairing still requires approval on the
+  simulator's touch UI.
+- **Browser support:** Safari/iOS and Firefox lack Web Bluetooth; the app
+  shows a compatibility banner. The local simulator bridge works in any
+  Chromium browser without a Bluetooth adapter.
+- **Storage:** `localStorage` stores only the host identity, paired device
+  records/tokens, received ciphertext queues (with recipient names), pending
+  outbound envelopes and the last diagnostics snapshot.
 
-Desktop simulator built with C + LVGL 9.4 + SDL2. See [`osm/README.md`](osm/README.md)
-for build instructions, screen descriptions, and technical details.
+See [`companion-app/README.md`](companion-app/README.md) for protocol tables
+and detailed usage.
 
-**Target hardware**: LILYGO T-Deck (ESP32-S3, 320×240, BLE 5.0, QWERTY keyboard)
-
-### Companion App
-
-Kotlin Multiplatform + Compose Multiplatform targeting Android and desktop.
-Communicates with the OSM over TCP (desktop simulation) or BLE (Android).
-See [`companion-app/README.md`](companion-app/README.md) for details.
-
-## Build Targets
-
-| Target | Transport | Build Command | Notes |
-|--------|-----------|---------------|-------|
-| **OSM (TCP)** | TCP socket | `cmake .. && make` | Desktop simulator (default) |
-| **OSM (BLE)** | BlueZ GATT | `cmake .. -DTRANSPORT_BLE=ON && make` | Requires `libdbus-1-dev`, root for BlueZ |
-| **Desktop CA** | TCP | `./gradlew :desktopApp:run` | JDK 11+, auto-discovers OSMs |
-| **Android CA** | BLE | `./gradlew :androidApp:assembleDebug` | Android SDK API 34+, JDK 17+ |
-
-### BLE Transport
-
-In BLE mode the OSM runs as a GATT server (peripheral) advertising service
-UUID `0000fe00-0000-1000-8000-00805f9b34fb`. The CA connects as a GATT client
-and exchanges ciphertext fragments via the TX (notify, `0xFE02`) and RX
-(write, `0xFE03`) characteristics. An INFO characteristic (`0xFE05`) provides
-the device name. Messages are fragmented to fit the BLE MTU (200 bytes).
-
-## Quick Start
+## Quick Start — Simulator + Web App
 
 ```bash
 # Clone with submodules
-git clone --recurse-submodules <repo-url>
+git clone --recurse-submodules https://github.com/faisal-shah/offline-secure-messenger.git
 cd offline-secure-messenger
 
-# Build and run OSM simulator (TCP, default)
-cd osm
-mkdir -p build && cd build
+# Build the 320x480 portrait simulator (TCP, default)
+cd osm && mkdir -p build && cd build
 cmake .. && make -j$(nproc)
-./secure_communicator              # Interactive mode (port 19200)
-./secure_communicator --test       # Automated tests (69 built-in + 51 E2E)
+./secure_communicator              # interactive (port 19200, --zoom 2 for 2x)
+./secure_communicator --test       # 69 built-in tests + 33 screenshots
+./secure_communicator --port 19201 --name Bob
 
-# Build OSM with BLE transport (optional)
-mkdir -p ../build_ble && cd ../build_ble
-cmake .. -DTRANSPORT_BLE=ON && make -j$(nproc)
-sudo ./secure_communicator         # Needs root for BlueZ D-Bus
-
-# In another terminal — build and run Companion App
-cd companion-app
-./gradlew :desktopApp:run
+# Terminal 2: serve the static web Companion App + simulator bridge
+./companion-app/run_local.py       # opens http://127.0.0.1:8787/
 ```
 
-### Launch a Full Test Session (Alice + Bob)
-
-A convenience script launches two OSM instances and two Companion Apps for
-manual end-to-end testing:
+Or launch two simulators (Alice/Bob) plus the bridge at once:
 
 ```bash
-# Launch (2 OSM windows + 2 CA windows)
 ./tests/launch_test_session.sh
-
-# Stop all
 ./tests/launch_test_session.sh stop
 ```
 
-This creates OSM-Alice (port 19200) and OSM-Bob (port 19201) in separate
-working directories, then builds and launches matching Companion Apps.
+In the web app, click **Pair** next to a simulator, then approve **Pair new
+host?** on the simulator's touchscreen. The web app receives recipient-tagged
+ciphertext in **Queue** and sends pasted ciphertext from **Send**; **Device**
+shows diagnostics and unpairing.
 
-## E2E Integration Tests
+### Local interfaces
 
-The 51 end-to-end tests exercise the full OSM↔CA protocol over TCP: key
-exchange, encrypted messaging, outbox persistence, reconnection, adversarial
-scenarios, contact rename, screen navigation, and more.
+| Target | Display / Input | Transport | Build / Run |
+|---|---|---|---|
+| **OSM simulator (default)** | SDL2 320x480, mouse = touch + on-screen keyboard | TCP 19200 | `cd osm/build && cmake .. && make && ./secure_communicator` |
+| **OSM simulator (BLE)** | SDL2 320x480 | BlueZ GATT via D-Bus | `cd osm/build_ble && cmake .. -DTRANSPORT_BLE=ON && make && sudo ./secure_communicator` |
+| **OSM firmware (ES3C35P)** | ST77922 QSPI 320x480 + ST7123 touch | NimBLE BLE GATT | `cd firmware && idf.py set-target esp32s3 && idf.py build` |
+| **Web Companion** | Chrome/Edge (desktop & Android) | Web Bluetooth or local bridge | GitHub Pages or `./companion-app/run_local.py` |
+
+## Firmware (ES3C35P / Hosyond)
+
+Requires ESP-IDF v5.5.x (tested v5.5.5) and its `esp32s3` toolchain.
+Managed components (LVGL 9.4.0, `esp_lvgl_port` 2.9.0, `esp_lcd_st77922`
+2.0.2, `esp_lcd_touch_st7123` 1.0.2, `led_strip` 3.0.3) are pinned in
+`firmware/components/osm_board/idf_component.yml` and fetched automatically.
 
 ```bash
-# Build OSM first
-cd osm/build && cmake .. && make -j$(nproc) && cd ../..
-
-# Run all tests (headless)
-SDL_VIDEODRIVER=dummy python3 -m pytest tests/e2e_test.py -v
-
-# Run a single test
-SDL_VIDEODRIVER=dummy python3 -m pytest tests/e2e_test.py::test_full_kex_and_multi_message -v
+. ~/opt/esp-idf-v5.5.5/export.sh
+cd firmware
+idf.py set-target esp32s3
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-**Requirements**: Python 3.10+, `pytest`, `pynacl` (for crypto tests).
+See [`firmware/README.md`](firmware/README.md) for pinout, partitions,
+pairing/host storage, diagnostics, touch notes and hardware bring-up checks
+(including the mandatory **power-cycle** after the first flash because the LCD
+reset line is tied to CHIP_PU).
+
+### GitHub Pages
+
+`.github/workflows/pages.yml` stages only the five static app files from
+`companion-app/` and deploys them with `actions/upload-pages-artifact` +
+`actions/deploy-pages`. Relative asset URLs keep the app working at the
+project-site subpath. In repository settings, Pages Source must be **GitHub
+Actions**. The repository contains firmware, simulator, tests and web app; only
+the staged web files are served.
+
+## Tests
 
 ```bash
-pip install pytest pynacl
+# 1. Built-in simulator tests (69 checks, 33 screenshots)
+cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
+SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
+
+# 2. Protocol / adversarial E2E tests (54 tests, TCP)
+cd ../..
+SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
+    pytest tests/e2e_test.py -v
+
+# 3. Touch-driven device UI E2E tests (15 suites, 320x480)
+SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
+    pytest tests/ui_touch_test.py -v
+# Screenshots land in tests/screenshots/*.png
+
+# 4. Companion web protocol unit tests (Node, no deps)
+node --test companion-app/tests/protocol.test.mjs
+
+# 5. Companion web browser UI test against real simulators via run_local.py
+SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
+    --no-project python companion-app/tests/ui_test.py
+
+# 6. BLE integration tests (real BLE adapter + OSM BLE build or firmware)
+uv run pytest tests/ble_integration_test.py -v
 ```
+
+The device touch tests drive the real LVGL pointer path (`CMD:TAP`,
+`CMD:SWIPE`), locate widgets by rendered rectangle, type through the on-screen
+keyboard, and cover Setup persistence, Contacts UX, icon-only confirmations and
+compact modals, KEX, Assign Key, messaging/crypto, Inbox, delete flows, paging,
+offline outbox, clock set/sync, device naming, diagnostics, pairing
+approval/denial, multi-host routing and bidirectional unpair. The browser UI
+test drives the static web app against two real simulators through
+`run_local.py`, including clipboard copy, localStorage persistence, token
+reconnect, diagnostics, multiple devices/hosts, routing, unpair/re-pair and the
+unsupported-browser banner.
 
 ## Persistent Storage
 
-All OSM data (identity, contacts, messages, outbox, pending keys) is stored
-inside a **LittleFS** filesystem image (`osm_data.img`). On the desktop
-simulator this is backed by a regular file; on the MCU target it maps to SPI
-flash.
+### OSM device (LittleFS)
 
-```bash
-# Clear all persistent data and start fresh
-rm osm_data.img
+| File | Contents |
+|---|---|
+| `data_identity.json` | Public/private keypair |
+| `data_contacts.json` | Contact list with pubkeys and status |
+| `data_messages.json` | Message history + timestamps |
+| `data_outbox.json` | Queued outbound ciphertext with target host ID and ACK ID |
+| `data_pending_keys.json` | Incoming anonymous keys awaiting assignment |
+| `data_device.json` | Unique device ID, user-set name, active host ID |
+| `data_hosts.json` | Paired hosts (host ID, name, token, paired timestamp) |
 
-# The file is auto-created on first run (1 MB, formatted automatically)
-```
+Firmware stores LittleFS in the 2 MB `storage` partition (`0x420000`) and clock
+state (epoch + UTC offset) in NVS namespace `osmclock` (immediate on set and at
+most every 15 minutes). The simulator uses `osm_data.img` (1 MB virtual flash)
+and an in-process clock offset. Delete `osm_data.img` to reset simulator state.
 
-The storage layer is abstracted behind a **Platform Abstraction Layer (HAL)**
-so the same application code runs on both desktop and MCU:
+### Companion web app (`localStorage`)
 
-| HAL Module | Desktop Implementation | MCU Implementation |
-|---|---|---|
-| `hal_storage` | `lfs_filebd` (file-backed) | SPI flash driver |
-| `hal_rng` | `/dev/urandom` | Hardware TRNG |
-| `hal_log` | `fprintf(stderr)` | UART / RTT |
+Key `osm.companion.v1`: host identity (`id`, `name`) and per-device records
+(`id`, `name`, `token`, `paired`, transport binding, firmware/build, queues,
+diagnostics snapshot). No plaintext is stored.
 
 ## Prerequisites
 
 | Dependency | Version | Notes |
 |---|---|---|
-| GCC or Clang | C11 | OSM build |
-| CMake | ≥ 3.16 | OSM build system |
+| GCC or Clang | C11 | OSM simulator build |
+| CMake | ≥ 3.16 | OSM simulator build |
 | SDL2 | ≥ 2.0 | `libsdl2-dev` on Debian/Ubuntu |
-| JDK | ≥ 17 | Companion App (desktop & Android) |
-| pkg-config | any | Used by CMake to find SDL2 |
-| Git | any | For submodules |
-| Python | ≥ 3.10 | E2E / BLE integration tests |
-| libdbus-1 | any | `libdbus-1-dev` — only for BLE transport build |
+| ESP-IDF | v5.5.x | Firmware build (includes Xtensa toolchain) |
+| Python | ≥ 3.10 | Test suites, `run_local.py`, bridge |
+| Node.js | ≥ 18 | `node --test` for protocol unit tests; Playwright via `uv` |
+| libdbus-1 | any | `libdbus-1-dev` — only for simulator BLE build |
+| Chrome or Edge | recent | Web Bluetooth (real device / GitHub Pages) |
 
 ```bash
-# Core (TCP simulator + Companion App + tests)
-sudo apt-get install build-essential cmake libsdl2-dev pkg-config git \
-    openjdk-17-jdk python3 python3-pip
-
-# BLE transport build (optional — requires BlueZ adapter)
-sudo apt-get install libdbus-1-dev
-
-# Python test dependencies
-pip install pytest pynacl                       # E2E tests
-pip install bleak pytest-asyncio                # BLE integration tests (optional)
+sudo apt-get install build-essential cmake libsdl2-dev pkg-config git python3
+sudo apt-get install libdbus-1-dev          # optional simulator BLE build
 ```
 
 ## License

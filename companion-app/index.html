@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#121526">
+<title>OSM Companion</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230F3460'/%3E%3Cpath d='M16 6l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V9l8-3z' fill='%2300B0FF'/%3E%3Cpath d='M12.5 15.5l2.5 2.5 4.5-5' stroke='%23121526' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<svg class="svg-defs" aria-hidden="true">
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></symbol>
+  <symbol id="i-bt" viewBox="0 0 24 24"><path d="M12 3l5 4-5 5 5 5-5 4V3zM7 8l10 8M17 8L7 16"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-2.3-5.6M20 4v5h-5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4 18-7z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V6l8-3z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark"><svg class="icon"><use href="#i-shield"/></svg></div>
+    <div>
+      <h1>OSM Companion</h1>
+      <p>Offline Secure Messenger</p>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <span id="mode-pill" class="mode-pill hidden">Simulator bridge</span>
+    <button id="host-settings-btn" class="host-chip" title="This browser's identity and settings">
+      <span class="host-avatar" id="host-avatar">W</span>
+      <span class="host-chip-text">
+        <span class="host-chip-label">This browser</span>
+        <span id="host-name-chip" class="host-chip-name">Web App</span>
+      </span>
+      <svg class="icon"><use href="#i-settings"/></svg>
+    </button>
+  </div>
+</header>
+
+<div id="unsupported-banner" class="banner error hidden">
+  <svg class="icon"><use href="#i-info"/></svg>
+  <div>
+    <strong>Web Bluetooth is not available in this browser.</strong>
+    Use Chrome or Edge on desktop or Android over HTTPS. To run against the desktop simulator,
+    launch <code>./companion-app/run_local.py</code> from the repository and open the local URL it prints.
+  </div>
+</div>
+
+<main class="layout">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div>
+        <h2>Devices</h2>
+        <p class="muted small">Your paired OSM hardware</p>
+      </div>
+      <button id="pair-btn" class="btn primary">
+        <svg class="icon"><use href="#i-bt"/></svg>
+        Pair device
+      </button>
+    </div>
+    <div id="device-list" class="device-list"></div>
+
+    <div id="sim-panel" class="sim-panel hidden">
+      <div class="sim-header">
+        <h3>Local simulators</h3>
+        <span id="sim-count" class="badge">0</span>
+      </div>
+      <div id="sim-list" class="sim-list"></div>
+      <p class="hint">Detected through <code>run_local.py</code> on TCP 19200-19209.</p>
+    </div>
+
+    <div class="sidebar-footer">
+      <svg class="icon"><use href="#i-lock"/></svg>
+      <span>Plaintext never leaves your OSM device. This app only handles ciphertext.</span>
+    </div>
+  </aside>
+
+  <section class="content">
+    <div id="empty-state" class="empty-state">
+      <div class="empty-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
+      <h2>No device selected</h2>
+      <p>Pair an OSM device to exchange encrypted messages through this browser.</p>
+      <ol class="steps">
+        <li><strong>Pair</strong><span>Choose your device, then approve the request on its screen.</span></li>
+        <li><strong>Copy</strong><span>Ciphertext from the OSM arrives tagged with its recipient.</span></li>
+        <li><strong>Paste</strong><span>Drop ciphertext you receive back into Send to decrypt on the OSM.</span></li>
+      </ol>
+    </div>
+
+    <div id="device-panel" class="device-panel hidden">
+      <header class="device-header">
+        <div class="device-title">
+          <div class="device-name-row">
+            <h2 id="dev-name">—</h2>
+            <span id="dev-state" class="pill">Offline</span>
+          </div>
+          <div class="device-sub">
+            <span id="dev-id" class="mono">—</span>
+            <span id="dev-version" class="muted"></span>
+          </div>
+        </div>
+        <div class="device-actions">
+          <button id="dev-connect-btn" class="btn">Connect</button>
+        </div>
+      </header>
+
+      <div id="unpaired-banner" class="banner warn hidden">
+        <div><strong>Unpaired on device.</strong> This OSM no longer recognizes this browser. Queued items are kept until you decide.</div>
+        <div class="banner-actions">
+          <button id="repair-btn" class="btn small primary">Pair again</button>
+          <button id="remove-unpaired-btn" class="btn small">Remove</button>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Device views">
+        <button class="tab active" data-tab="queue" id="tab-queue" role="tab" aria-selected="true">
+          Queue <span id="queue-count" class="count-badge hidden">0</span>
+        </button>
+        <button class="tab" data-tab="send" id="tab-send" role="tab" aria-selected="false">Send</button>
+        <button class="tab" data-tab="device" id="tab-device" role="tab" aria-selected="false">Device</button>
+      </nav>
+
+      <div class="tab-content">
+        <section id="panel-queue" class="panel active" role="tabpanel">
+          <div class="panel-head">
+            <div>
+              <h3>Received from device</h3>
+              <p class="muted small">Each item is tagged with the contact it is addressed to. Copy it into the channel you use for that person.</p>
+            </div>
+          </div>
+          <div id="queue-list" class="card-list"></div>
+        </section>
+
+        <section id="panel-send" class="panel" role="tabpanel">
+          <div class="panel-head">
+            <div>
+              <h3>Send to device</h3>
+              <p class="muted small">Paste ciphertext received from a contact. <code>OSM:MSG:</code> / <code>OSM:KEY:</code> envelopes are sent as-is; bare ciphertext is wrapped as a message.</p>
+            </div>
+          </div>
+          <div class="composer">
+            <label for="paste-input" class="sr-only">Ciphertext or envelope</label>
+            <textarea id="paste-input" rows="5" spellcheck="false" autocomplete="off" placeholder="Paste encrypted text or OSM:MSG:... / OSM:KEY:... envelope"></textarea>
+            <div class="composer-row">
+              <span id="send-hint" class="muted small"></span>
+              <button id="send-btn" class="btn primary">
+                <svg class="icon"><use href="#i-send"/></svg>
+                Send to device
+              </button>
+            </div>
+          </div>
+          <div id="outbox-section" class="outbox-section hidden">
+            <h4>Pending delivery</h4>
+            <div id="outbox-list" class="card-list compact"></div>
+          </div>
+        </section>
+
+        <section id="panel-device" class="panel" role="tabpanel">
+          <div class="panel-head">
+            <div>
+              <h3>Diagnostics</h3>
+              <p class="muted small">Firmware version, reset cause and live resource usage queried from the OSM.</p>
+            </div>
+            <button id="diag-refresh-btn" class="btn small">
+              <svg class="icon"><use href="#i-refresh"/></svg>
+              Refresh
+            </button>
+          </div>
+          <div id="diag-empty" class="empty-inline hidden">Connect to the device to query diagnostics.</div>
+          <div id="diag-content" class="diag-content hidden">
+            <div id="diag-summary" class="stat-grid"></div>
+            <div class="card diag-tasks-card">
+              <h4>Tasks</h4>
+              <div id="diag-tasks" class="task-list"></div>
+            </div>
+            <p id="diag-updated" class="muted small"></p>
+          </div>
+
+          <div class="danger-card">
+            <div>
+              <h4>Device pairing</h4>
+              <p id="pairing-info" class="muted small"></p>
+            </div>
+            <button id="unpair-btn" class="btn danger">
+              <svg class="icon"><use href="#i-trash"/></svg>
+              Unpair device
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="modal-root"></div>
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,630 +1,299 @@
 # OSM — System Design & Resource Analysis
 
-> Detailed analysis of memory, storage, CPU, and rendering behavior for the
-> Offline Secure Messenger firmware. Intended for hardware planning and
-> MCU migration decisions.
+Current design for the Offline Secure Messenger on the **320x480 portrait
+touch panel** (LCDwiki ES3C35P / Hosyond ESP32-S3 3.5" board on firmware;
+pixel-identical SDL2 simulator on desktop) with the static web Companion App
+(Web Bluetooth or localhost simulator bridge).
 
 ## Table of Contents
 
-- [1. Memory Map](#1-memory-map)
-- [2. Data Structures](#2-data-structures)
-- [3. Data Loading & Persistence](#3-data-loading--persistence)
-- [4. Screen Rendering](#4-screen-rendering)
-- [5. Cryptographic Operations](#5-cryptographic-operations)
-- [6. Transport Layer](#6-transport-layer)
-- [7. Flash Storage (LittleFS)](#7-flash-storage-littlefs)
-- [8. LVGL Graphics Engine](#8-lvgl-graphics-engine)
-- [9. CPU-Intensive Operations](#9-cpu-intensive-operations)
-- [10. MCU Migration Concerns](#10-mcu-migration-concerns)
-- [11. Optimization Roadmap](#11-optimization-roadmap)
+- [1. Hardware Targets](#1-hardware-targets)
+- [2. UI Architecture](#2-ui-architecture)
+- [3. Data Structures & RAM Footprint](#3-data-structures--ram-footprint)
+- [4. Persistence](#4-persistence)
+- [5. Transport Layer & Host Pairing](#5-transport-layer--host-pairing)
+- [6. Crypto](#6-crypto)
+- [7. Firmware Resource Map & Diagnostics](#7-firmware-resource-map--diagnostics)
+- [8. Test Strategy](#8-test-strategy)
 
 ---
 
-## 1. Memory Map
+## 1. Hardware Targets
 
-### Total Static RAM Footprint
+| | Simulator (desktop) | Firmware (ES3C35P / Hosyond) |
+|---|---|---|
+| Display | SDL2 window 320x480 (1x default, `--zoom 2` optional) | ST77922 QSPI 320x480 RGB565, 40 MHz, backlight GPIO41 |
+| Input | Mouse = touch digitizer; optional physical keyboard for convenience | ST7123 capacitive TDDI, I2C 0x55, reset GPIO48; polled; factory-calibrated, no user calibration mode |
+| MCU | host CPU | ESP32-S3R8, 240 MHz, 16 MB flash, 8 MB octal PSRAM |
+| Transport | TCP (default) or BlueZ BLE (optional build); web app via `run_local.py` bridge | NimBLE GATT peripheral (BLE 5.0); Web Bluetooth central |
+| Storage | LittleFS on `osm_data.img` (1 MB) | LittleFS on 2 MB `storage` flash partition |
+| Identity | Random device ID persisted in `data_device.json` | `OSM-<12 hex>` from eFuse base MAC + saved name |
+| Clock | Host wall time + settable in-process offset | ESP32-S3 internal RTC via `settimeofday()`, epoch/offset in NVS `osmclock` (no battery-backed RTC), synced from web or Date & Time screen |
+| RNG | `/dev/urandom` | ESP32-S3 hardware RNG (`esp_fill_random`) |
+| Diagnostics | Process heap (`mallinfo2`), LittleFS usage, simulator reset | Reset reason, heap/PSRAM, app+storage flash usage, task stack high-water marks |
+| LVGL | 9.4.0 submodule, 512 KB builtin pool, software renderer | managed `lvgl/lvgl` 9.4.0 via Kconfig, C library malloc (PSRAM-aware heap) |
 
-| Component | Size | Memory Type | Notes |
-|-----------|------|-------------|-------|
-| `g_app` (app_state_t) | **884 KB** | Static BSS | Single global instance |
-| LVGL memory pool | **128 KB** | Heap (malloc) | `LV_MEM_SIZE` in lv_conf.h |
-| LVGL draw layer buffer | **24 KB** | Heap | `LV_DRAW_LAYER_SIMPLE_BUF_SIZE` |
-| SDL framebuffer | **150 KB** | Heap (SDL-managed) | 320×240×2 bytes RGB565 |
-| LittleFS runtime | **~1 KB** | Stack/heap | Caches + lookahead buffer |
-| Crypto per-operation | **~3.3 KB** | Stack (transient) | Freed after each encrypt/decrypt |
-| **TOTAL** | **~1,190 KB** | | **~1.16 MB** |
+## 2. UI Architecture
 
-### g_app Breakdown
+All screens created once at boot in `g_app.screens[]`; navigation via
+`lv_screen_load()`. Fixed portrait metrics in `src/screens/ui_common.h`:
 
-```mermaid
-pie title g_app Memory Distribution (884 KB)
-    "messages[256] — 773 KB" : 773
-    "outbox[32] — 64 KB" : 64
-    "transport — 33 KB" : 33
-    "contacts[32] — 11 KB" : 11
-    "pending_keys[8] — 2 KB" : 2
-    "other fields — 1 KB" : 1
-```
+| Metric | Value |
+|---|---|
+| Resolution | 320x480 portrait (native orientation, no rotation) |
+| Status bar | 32 px — device name, tappable clock, pending-key badge, tappable active-host pill |
+| Header | 48 px — Back icon (44x44), title, per-screen actions |
+| Tab bar | 56 px — Contacts / Inbox (148x46 buttons) |
+| List row | 68 px (Contacts) / 72 px (Inbox) |
+| On-screen keyboard | custom `lv_buttonmatrix`, 208 px on `lv_layer_top()` (top y=272), 3 full-width key rows + function row |
+| Touch targets | >= 44 px list/icon controls, 52-56 px primary buttons |
 
-The `messages[]` array dominates at **87%** of `g_app`. Each `message_t` is
-3,096 bytes because it stores both plaintext (1,024 B) and ciphertext (2,048 B)
-in-memory simultaneously.
+### Screens
 
-### Data Flow: Flash ↔ RAM ↔ Display
+`SETUP, CONTACTS, KEY_EXCHANGE, ASSIGN_KEY, INBOX, CONVERSATION, TIME, HOSTS,
+DIAG` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) and Diagnostics
+(`scr_diag.c`) are reached from the Contacts gear icon or status-bar host pill;
+Date & Time (`scr_time.c`) from the status-bar clock.
 
-```mermaid
-flowchart TD
-    subgraph FLASH["LittleFS · 1 MB SPI Flash"]
-        F1[identity.json]
-        F2[contacts.json]
-        F3[messages.json]
-        F4[outbox.json]
-        F5[pending_keys.json]
-    end
+### Touch-only interaction model
 
-    subgraph RAM["Internal SRAM / PSRAM"]
-        subgraph GAPP["g_app · 884 KB static"]
-            A1["identity · 65 B"]
-            A2["contacts · 32 × 344 B = 11 KB"]
-            A3["messages · 256 × 3,096 B = 773 KB"]
-            A4["outbox · 32 × 2,060 B = 64 KB"]
-            A5["pending_keys · 8 × 264 B = 2 KB"]
-            A6["transport · 33 KB"]
-        end
-        subgraph LVGL["LVGL Pool · 128 KB heap"]
-            L1["Screen objects"]
-            L2["Widget tree"]
-            L3["Style cache"]
-        end
-        subgraph DISP["Display · 174 KB"]
-            D1["Framebuffer · 150 KB"]
-            D2["Draw layer · 24 KB"]
-        end
-    end
+- `ui_textarea_attach()` adds every textarea to input group, makes it
+  click-focusable and opens shared keyboard on click/focus.
+- Custom keyboard maps (`kb_map_*`, `kb_ctrl_*`) use full-width rows (10/9/7
+  keys ~30/33/43 px), bottom function row `Shift | 123/#+=/ABC | Space |
+  Backspace | Enter`; mode button cycles letters → numbers → symbols; numeric/
+  symbol pages drop Shift and widen Space (~140 px). `CLICK_TRIG` commits on
+  release; `kb_custom_event_cb` tracks hovered key, shows 84x84 magnified
+  callout (40 px glyph, 24 px for multi-char labels) above finger, allows
+  slide-to-correct, hides on release/loss; sliding off cancels.
+- `ui_keyboard_set_visibility_cb()` lets Conversation move reply bar from y=420
+  to y=212 and shrink message list. Numeric fields use
+  `ui_textarea_set_numeric()` to open number page.
+- Modals: full-screen dimmed overlay `ui_modal_create` swallows touches;
+  opening hides keyboard. Confirmation dialogs are **compact icon-only**:
+  delete message card 292x118, delete thread 292x136, unpair host 292x124,
+  rename/add-contact 300x166, pairing prompt 300x172. Cancel `LV_SYMBOL_CLOSE`,
+  confirm green `LV_SYMBOL_OK` or red `LV_SYMBOL_TRASH`.
+- Device & Hosts includes top-layer `lv_layer_top()` pair prompt
+  (`pair_host_name`, shortened `pair_host_id`, approve/deny), device card
+  (editable name, full ID, `v<fw> (build <id>)`), Diagnostics button, and host
+  rows (tap = active host, trash = compact confirm). Host status shows
+  `Active, Connected`/`Connected`/`Offline`.
+- Diagnostics screen refreshes once per second while active
+  (`scr_diag_tick()` from `app_transport_poll`), showing version/build/built,
+  reset reason, uptime, heap min/free/total, PSRAM, app/storage flash usage and
+  per-task minimum free stack rows (`diag_task:0..15`).
+- Status bar (`ui_status_bar_refresh`): `[0]` title (eye icon + device name),
+  `[1]` clock button, `[2]` pending-key badge, `[3]` active-host pill (tap
+  opens Device & Hosts; storage FULL/STOR warnings override). Refreshed when
+  clock minute, connected-host count, active host, pending keys or storage
+  flags change; `hal_time_tick()` and `scr_diag_tick()` run in
+  `app_transport_poll()`.
+- Ellipsis: LVGL 9 `LV_LABEL_LONG_DOT` requires fixed width **and height**
+  (otherwise it wraps/expands); all truncating labels set explicit height.
+- Contacts rows have no buttons: tap navigates, long-press rename, swipe right
+  inline delete confirm (deferred via `lv_async_call`). All Back/header actions
+  are 44x44 icon buttons.
+- Conversation renders newest 20 messages (`MSG_WINDOW_STEP`) + Load earlier.
 
-    F1 -- "load once at boot" --> A1
-    F2 -- "load all at boot" --> A2
-    F3 -- "load all at boot" --> A3
-    F4 -- "load all at boot" --> A4
-    F5 -- "load all at boot" --> A5
+## 3. Data Structures & RAM Footprint
 
-    A2 -- "full rewrite on change" --> F2
-    A3 -- "full rewrite on change" --> F3
-    A4 -- "full rewrite on change" --> F4
-    A5 -- "full rewrite on change" --> F5
+`app_state_t` (`g_app`) in `src/app.h`:
 
-    A3 -- "create ALL bubbles" --> L2
-    A2 -- "create ALL rows" --> L2
-```
+| Field | Size | Notes |
+|---|---|---|
+| `messages[256]` (256 x 3092 B) | ~791 KB | plaintext 1 KB + ciphertext 2 KB |
+| `outbox[32]` (32 x ~2100 B) | ~67 KB | envelope + ACK msg_id + target `host_id` |
+| `contacts[32]` (32 x 340 B) | ~11 KB | name, status, pubkey, unread, created_at |
+| `pending_keys[8]` (8 x 264 B) | ~2 KB | anonymous inbound pubkeys |
+| `hosts[8]` + device fields + `sessions[4]` | ~1.7 KB | paired hosts/tokens, active host, device ID/name, per-client auth state |
+| `transport.clients[4]` buffers | ~33 KB (TCP) / ~16 KB (NimBLE) | reassembly per connection |
+| other fields | ~1 KB | identity, navigation, flags, diagnostics |
+| **Total `g_app`** | **~890 KB** | placed in PSRAM on firmware |
 
----
+Desktop is static BSS; firmware uses `EXT_RAM_BSS_ATTR` in PSRAM.
 
-## 2. Data Structures
+### LVGL memory
 
-### contact_t (344 bytes each, max 32)
+- Desktop: `LV_MEM_SIZE` 512 KB (desktop only); conversation paging bounds
+  widget count.
+- Firmware: `LV_USE_CLIB_MALLOC` with PSRAM-aware heap; display buffers
+  2 x 320x40 RGB565 ~51 KB in internal DMA RAM.
 
-| Field | Type | Size | Purpose |
-|-------|------|------|---------|
-| `id` | `uint32_t` | 4 B | Unique contact identifier |
-| `name` | `char[64]` | 64 B | Display name (user-chosen, local only) |
-| `status` | `contact_status_t` | 4 B | PENDING_SENT / PENDING_RECEIVED / ESTABLISHED |
-| `public_key` | `char[256]` | 256 B | Peer's public key, base64-encoded |
-| `unread_count` | `uint32_t` | 4 B | Unread message badge counter |
-| `created_at` | `time_t` | 8 B | Contact creation timestamp |
-| **padding** | | 4 B | Struct alignment |
-| **Total** | | **344 B** | **× 32 = 11,008 B (10.8 KB)** |
+## 4. Persistence
 
-### message_t (3,096 bytes each, max 256)
+| File (LittleFS) | Contents | Writer |
+|---|---|---|
+| `data_identity.json` | 32-byte X25519 pubkey/privkey (base64) | Setup / import |
+| `data_contacts.json` | contacts with names, status, peer pubkey, unread | CRUD/KEX |
+| `data_messages.json` | message history (id, contact, direction, timestamp, text) | send/receive/delete |
+| `data_outbox.json` | queued envelopes + ACK id + target host id + sent flag | enqueue/ACK/flush |
+| `data_pending_keys.json` | inbound anonymous pubkeys awaiting assignment | KEX/assign |
+| `data_device.json` | device id, user name, active_host | identity/rename/host select |
+| `data_hosts.json` | paired hosts: id, name, token, paired timestamp | pair/rename/unpair |
 
-| Field | Type | Size | Purpose |
-|-------|------|------|---------|
-| `id` | `uint32_t` | 4 B | Unique message identifier |
-| `contact_id` | `uint32_t` | 4 B | Owning contact's ID |
-| `direction` | `msg_direction_t` | 4 B | MSG_SENT / MSG_RECEIVED |
-| `plaintext` | `char[1024]` | 1,024 B | Decrypted message text |
-| `ciphertext` | `char[2048]` | 2,048 B | Encrypted+base64 for outbox/transport |
-| `timestamp` | `time_t` | 8 B | Message timestamp |
-| **padding** | | 4 B | Struct alignment |
-| **Total** | | **3,096 B** | **× 256 = 792,576 B (774 KB)** |
+- Saves rewrite whole files; `messages_save()`/`app_outbox_save()` allocate
+  output buffer on heap (~500 KB / ~70 KB) and zero/free after. Small files use
+  stack buffers.
+- LittleFS NOSPC sets `storage_full` (red `! FULL`); other errors set
+  `storage_error` (amber `! STOR`), surfaced in status bar.
+- Firmware clock epoch+UTC offset in NVS namespace `osmclock` immediately on
+  set and at most every 15 minutes via `hal_time_tick()`, restored at boot.
+- Desktop backing: `osm_data.img` 1 MB (4 KB blocks); firmware 2 MB partition
+  at `0x420000`.
+- Web companion: `localStorage["osm.companion.v1"]` = host identity + per-device
+  records (`name`, `token`, paired flag, transport binding, queues, diagnostics
+  snapshot). No plaintext stored.
 
-> ⚠️ **Key insight**: Each message stores both plaintext AND ciphertext in RAM.
-> On MCU, ciphertext could be stored only on flash (read on demand for
-> retransmission), saving ~512 KB.
-
-### outbox_entry_t (2,060 bytes each, max 32)
-
-| Field | Type | Size | Purpose |
-|-------|------|------|---------|
-| `data` | `char[2048]` | 2,048 B | Ciphertext payload to send |
-| `char_uuid` | `uint16_t` | 2 B | BLE characteristic UUID |
-| `msg_id` | `uint8_t[8]` | 8 B | SHA-512 prefix for ACK matching |
-| `acked` | `bool` | 1 B | ACK received from peer |
-| `sent` | `bool` | 1 B | Transmitted to CA at least once |
-| **Total** | | **2,060 B** | **× 32 = 65,920 B (64 KB)** |
-
-### pending_key_t (264 bytes each, max 8)
-
-| Field | Type | Size | Purpose |
-|-------|------|------|---------|
-| `pubkey_b64` | `char[256]` | 256 B | Anonymous incoming public key |
-| `received_at` | `time_t` | 8 B | Arrival timestamp |
-| **Total** | | **264 B** | **× 8 = 2,112 B (2 KB)** |
-
-### transport_t (33,072 bytes)
-
-| Sub-component | Size | Purpose |
-|---------------|------|---------|
-| `clients[4]` | ~32 KB | 4 client slots, each with 4 KB RX reassembly buffer |
-| Server socket/state | ~1 KB | Listen socket, connection tracking |
-
----
-
-## 3. Data Loading & Persistence
-
-### Loading Strategy: **Eager, All-at-Once**
-
-All data is loaded into RAM during `app_init()` at boot:
-
-```c
-identity_load(&g_app.identity);     // Read identity.json → 65 bytes
-contacts_load();                     // Read contacts.json → up to 11 KB
-messages_load();                     // Read messages.json → up to 773 KB
-app_pending_keys_load();             // Read pending_keys.json → up to 2 KB
-app_outbox_load();                   // Read outbox.json → up to 64 KB
-```
-
-**There is no lazy loading or pagination.** Every contact and every message
-exists in RAM for the entire lifetime of the application.
-
-### Saving Strategy: **Full Rewrite**
-
-Every save operation rewrites the entire JSON file from scratch:
-
-| File | Trigger | Buffer | I/O Pattern |
-|------|---------|--------|-------------|
-| `contacts.json` | Contact add/rename/delete/status change | 8 KB stack | Full file rewrite |
-| `messages.json` | Message send/receive/delete | **malloc(~530 KB)** for 256 msgs | Full file rewrite |
-| `outbox.json` | Enqueue/dequeue/ACK | Stack buffer | Full file rewrite |
-| `pending_keys.json` | Key receive/assign | Stack buffer | Full file rewrite |
-| `identity.json` | Keygen (once) | Stack buffer | Single write |
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant LVGL as LVGL UI
-    participant App as app.c
-    participant Data as messages.c
-    participant LFS as LittleFS
-    participant Flash as SPI Flash
-
-    User->>LVGL: Tap Send
-    LVGL->>App: send_reply_cb()
-    App->>App: crypto_encrypt() — 3.3 KB stack
-    App->>Data: messages_add()
-    Data->>Data: malloc ~530 KB for JSON
-    Data->>LFS: hal_storage_write_file()
-    LFS->>Flash: Erase + write 4 KB blocks
-    Flash-->>LFS: OK
-    LFS-->>Data: 0 success
-    Data->>Data: free(buf)
-    Data-->>App: message_t ptr
-    App->>App: outbox_enqueue()
-    App->>Data: outbox_save full rewrite
-    App->>LVGL: scr_conversation_refresh()
-    LVGL->>LVGL: Destroy all bubbles
-    LVGL->>LVGL: Create N new bubbles
-```
-
-> ⚠️ **messages_save() heap spike**: When 256 messages exist, `messages_save()`
-> calls `malloc()` for a ~530 KB JSON buffer. This is a **transient spike** —
-> the buffer is freed immediately after writing — but on a memory-constrained
-> MCU this may fail. On MCU, a streaming write (serialize one message at a time
-> directly to flash) would eliminate this allocation entirely.
-
-### On-Disk Format
-
-All files use **JSON text** format. Example `contacts.json`:
-
-```json
-[
-  {"id":1, "name":"Alice", "status":2, "unread":0, "pubkey":"base64..."},
-  {"id":2, "name":"Bob", "status":0, "unread":3, "pubkey":""}
-]
-```
-
-Parsing uses `strstr()`-based scanning (no JSON library dependency). This is
-lightweight on CPU but fragile — a binary format would be smaller, faster,
-and more robust for MCU use.
-
----
-
-## 4. Screen Rendering
-
-### Rendering Strategy: **Destroy-and-Recreate All**
-
-Every screen `_refresh()` function calls `lv_obj_clean()` on the list container,
-destroying all child LVGL objects, then recreates them from scratch by iterating
-the full in-memory arrays. **There is no virtual scrolling or lazy widget creation.**
-
-#### Conversation Screen (scr_conversation.c)
-
-For each message belonging to the selected contact:
+## 5. Transport Layer & Host Pairing
 
 ```
-1 × lv_obj (bubble container)    ~180 bytes LVGL overhead
-1 × lv_label (direction "You"/"Them")  ~100 bytes
-1 × lv_label (message text)      ~100 bytes + text length
+src/transport/
+├── transport.h             # API, constants, UUIDs, flags, transport_t
+├── transport_common.c      # fragmentation, reassembly, ACK, broadcast helper
+├── transport_tcp.c         # desktop TCP server
+├── transport_ble_bluez.c   # desktop BlueZ GATT server (D-Bus)
+└── transport_ble_nimble.c  # ESP32-S3 NimBLE GATT server
 ```
 
-**~380+ bytes of LVGL heap per message bubble.**
-
-With 50 messages visible to one contact, that's ~19 KB of LVGL pool consumed
-just for bubbles. With the 128 KB pool also serving the screen structure,
-status bar, tab bar, reply bar, and confirmation dialogs, **practical limit
-is roughly 80–100 messages per conversation** before LVGL runs out of memory.
-
-#### Contacts Screen (scr_contacts.c)
-
-For each contact:
-
-```
-1 × lv_obj (row container)       ~180 bytes
-1 × lv_label (status icon)       ~100 bytes
-1 × lv_label (name)              ~100 bytes
-1-3 × lv_button (message/edit/delete) ~140 bytes each
-1-3 × lv_label (button icons)    ~100 bytes each
-```
-
-**~700–1,000 bytes of LVGL heap per contact row** (established contacts have
-more buttons than pending ones). With 32 contacts, that's ~24–32 KB of LVGL
-pool — manageable but significant.
-
-#### Inbox Screen (scr_inbox.c)
-
-For each conversation entry:
-
-```
-1 × lv_obj (row)                 ~180 bytes
-3-4 × lv_label (name, count, preview, badge)  ~100 bytes each
-```
-
-**~500–600 bytes per inbox row.** Sorts entries by timestamp using O(n²)
-bubble sort on a stack-allocated array of `convo_entry_t[MAX_CONTACTS]`.
-
-### Summary: LVGL Object Counts
-
-| Screen | Objects per item | Max items | Peak LVGL usage |
-|--------|-----------------|-----------|-----------------|
-| Conversation | ~3 per message | 256 | ~97 KB (would exhaust pool) |
-| Contacts | ~7 per contact | 32 | ~32 KB |
-| Inbox | ~4 per entry | 32 | ~19 KB |
-| Key Exchange | Fixed widgets | 1 | ~3 KB |
-| Assign Key | ~3 per contact + fixed | 32 | ~15 KB |
-
----
-
-## 5. Cryptographic Operations
-
-### Algorithm: TweetNaCl (X25519 + XSalsa20-Poly1305)
-
-| Operation | Stack Usage | CPU Cost | When |
-|-----------|-------------|----------|------|
-| `crypto_box()` encrypt | ~3.3 KB | ~1–2 ms (desktop), ~10–50 ms (ESP32) | Every message send |
-| `crypto_box_open()` decrypt | ~3.3 KB | ~1–2 ms (desktop), ~10–50 ms (ESP32) | Every message receive |
-| `crypto_box_keypair()` | ~128 B | ~2–5 ms (ESP32) | Once at setup |
-| `crypto_scalarmult()` DH | ~512 B | ~10–30 ms (ESP32) | Once per key exchange |
-
-### Stack Layout During Encrypt
-
-```
-┌─────────────────────────┐ ← Stack pointer
-│ nonce[24]               │   24 bytes
-│ m[CRYPTO_MAX_PADDED]    │   1,088 bytes (plaintext + NaCl padding)
-│ c[CRYPTO_MAX_PADDED]    │   1,088 bytes (ciphertext output)
-│ raw[CRYPTO_MAX_RAW]     │   1,112 bytes (nonce + ciphertext)
-│ shared_key[32]          │   32 bytes
-│ base64 output buffer    │   ~1,400 bytes
-├─────────────────────────┤
-│ Caller frame            │
-└─────────────────────────┘
-
-Total: ~3.3 KB transient stack usage per encrypt/decrypt call
-```
-
-All crypto buffers are **zeroed after use** (`memset(buf, 0, ...)`) for
-security. The private key never leaves `g_app.identity` except during the
-crypto operation itself.
-
----
-
-## 6. Transport Layer
-
-### Architecture
-
-```
-OSM (GATT Server / TCP Server)
-  └── transport_t
-       ├── server socket/handle
-       └── clients[4]  (TRANSPORT_MAX_CLIENTS)
-            ├── rx_buf[4096]   — reassembly buffer
-            ├── tcp_buf[4096]  — TCP read buffer (desktop only)
-            ├── rx_len, rx_expected_seq
-            └── socket fd / BLE handle
-```
-
-### Fragmentation Protocol
-
-Messages exceeding the MTU (200 bytes) are split into fragments:
-
-| Byte | Field | Description |
-|------|-------|-------------|
-| 0 | `flags` | START (0x01), END (0x02), or both for single-fragment |
-| 1-2 | `seq` | Fragment sequence number (little-endian u16) |
-| 3+ | `payload` | Up to 197 bytes of message data |
-
-**Buffer sizes**:
-
-| Buffer | Size | Scope |
-|--------|------|-------|
-| RX reassembly per client | 4,096 B | Persistent while connected |
-| TCP read buffer per client | 4,096 B | Desktop only |
-| TX fragment (stack) | 200 B | Transient per `transport_send_message()` |
-| Total per client | ~8 KB | Desktop; ~4 KB on BLE MCU |
-| Total for 4 clients | ~33 KB | All transport buffers |
-
-### Outbox Queue
-
-Messages are **fire-and-forget with ACK tracking**:
-
-1. `outbox_enqueue()` adds entry → persists to `outbox.json`
-2. `outbox_flush()` sends all un-sent entries to connected CA(s)
-3. CA delivers to recipient, recipient's OSM sends `ACK:<msg_id>`
-4. ACK removes entry from outbox
-5. If outbox full (32 entries), oldest entry is evicted
-
----
-
-## 7. Flash Storage (LittleFS)
-
-### Configuration
-
-| Parameter | Value | Notes |
-|-----------|-------|-------|
-| **Total size** | 1 MB | 256 blocks × 4 KB |
-| **Block size** | 4,096 B | Erase unit (matches SPI flash sector) |
-| **Read/prog size** | 16 B | Minimum I/O granularity |
-| **Cache size** | 256 B | Read + write cache |
-| **Lookahead** | 16 B | Block allocation lookahead |
-| **Wear leveling** | 500 cycles | Per-block cycle limit before relocation |
-
-### File Sizes (Typical)
-
-| File | Empty | 10 contacts, 50 messages | 32 contacts, 256 messages |
-|------|-------|--------------------------|---------------------------|
-| `identity.json` | ~120 B | ~120 B | ~120 B |
-| `contacts.json` | ~4 B | ~4 KB | ~12 KB |
-| `messages.json` | ~4 B | ~50 KB | ~260 KB |
-| `outbox.json` | ~4 B | ~20 KB | ~66 KB |
-| `pending_keys.json` | ~4 B | ~1 KB | ~2 KB |
-| **Total** | ~136 B | ~75 KB | ~340 KB |
-
-With 1 MB flash, even a full system (32 contacts, 256 messages, 32 outbox)
-uses only ~34% of available storage. The remaining ~660 KB provides ample room
-for wear leveling and future features (e.g., LVGL font assets).
-
-### Write Amplification
-
-Every save rewrites the entire file. For `messages.json` at capacity (256
-messages, ~260 KB), that's **65 flash blocks erased and rewritten** per save.
-At 500 wear cycles per block, a full-capacity message save could be performed
-~500 × 256 / 65 ≈ **~1,969 times** before the blocks used by messages.json
-reach their wear limit. LittleFS wear leveling distributes writes across all
-256 blocks, extending effective lifetime proportionally.
-
----
-
-## 8. LVGL Graphics Engine
-
-### Configuration (lv_conf.h)
-
-| Setting | Value | Impact |
-|---------|-------|--------|
-| `LV_MEM_SIZE` | 128 KB | Heap for all LVGL objects |
-| `LV_DRAW_LAYER_SIMPLE_BUF_SIZE` | 24 KB | Intermediate render buffer |
-| `LV_COLOR_DEPTH` | 16 | RGB565, 2 bytes/pixel |
-| `LV_FONT_MONTSERRAT_10` | enabled | ~8 KB ROM |
-| `LV_FONT_MONTSERRAT_12` | enabled (default) | ~10 KB ROM |
-| `LV_FONT_MONTSERRAT_14` | enabled | ~12 KB ROM |
-| `LV_FONT_MONTSERRAT_16` | enabled | ~14 KB ROM |
-| `LV_FONT_DEFAULT` | Montserrat 12 | Used when no font specified |
-| `LV_USE_DRAW_SW` | 1 | Software renderer |
-| Draw unit count | 1 | Single-threaded |
-
-### Object Lifecycle
-
-```mermaid
-stateDiagram-v2
-    [*] --> Created: scr_xxx_create · once at boot
-    Created --> Refreshed: scr_xxx_refresh
-    Refreshed --> Refreshed: User action or data change
-    state Refreshed {
-        [*] --> CleanList: lv_obj_clean list
-        CleanList --> BuildWidgets: for each item in array
-        BuildWidgets --> Done: all items rendered
-    }
-```
-
-Every `_refresh()` call **destroys and recreates** the entire list content.
-This is simple but means:
-- No widget reuse — every refresh allocates new LVGL objects
-- LVGL's internal allocator fragments over time
-- CPU spends cycles on object creation/destruction each refresh
-
-### Font Storage
-
-Fonts are compiled into the firmware binary (internal flash / code space):
-
-| Font | Approx. ROM Size | Used By |
-|------|-------------------|---------|
-| Montserrat 10 | ~8 KB | Badges, small labels, button icons |
-| Montserrat 12 | ~10 KB | Default body text, message bubbles |
-| Montserrat 14 | ~12 KB | Screen titles, contact names |
-| Montserrat 16 | ~14 KB | Setup screen heading |
-| **Total** | **~44 KB** | In firmware .rodata section |
-
-On MCU, these could optionally be stored on external SPI flash behind LittleFS
-and loaded on demand, freeing ~44 KB of internal flash for code.
-
----
-
-## 9. CPU-Intensive Operations
-
-### Ranked by Cost (ESP32-S3 @ 240 MHz, estimated)
-
-| Operation | Duration | Frequency | Blocking? |
-|-----------|----------|-----------|-----------|
-| **crypto_box (encrypt)** | 10–50 ms | Per message send | Yes — UI freezes |
-| **crypto_box_open (decrypt)** | 10–50 ms | Per message receive | Yes — UI freezes |
-| **messages_save (256 msgs)** | 50–200 ms | Per send/receive/delete | Yes — flash write |
-| **scr_conversation_refresh (100 msgs)** | 5–20 ms | Per screen open/send | Yes — LVGL rebuild |
-| **crypto_scalarmult (DH)** | 10–30 ms | Per key exchange | Yes |
-| **contacts_save** | 1–5 ms | Per contact change | Yes |
-| **lv_timer_handler** | 1–5 ms | Every 33 ms (30 FPS) | Cooperative |
-| **Fragment TX** | <1 ms | Per 200-byte chunk | No (non-blocking) |
-
-### Potential UI Stalls
-
-The **single-threaded cooperative model** means any blocking operation freezes
-the display. The worst case is sending a message at capacity:
-
-```
-encrypt()          → 10–50 ms
-messages_save()    → 50–200 ms
-outbox_save()      → 10–50 ms
-conversation_refresh() → 5–20 ms
-─────────────────────────
-Total:               75–320 ms  (noticeable stutter)
-```
-
-On desktop (x86) this is sub-millisecond. On ESP32-S3 it becomes perceptible.
-
----
-
-## 10. MCU Migration Concerns
-
-### Target: LILYGO T-Deck (ESP32-S3)
-
-| Resource | Available | Current Usage | Status |
-|----------|-----------|---------------|--------|
-| **Internal SRAM** | 320 KB | 884 KB (g_app alone) | ❌ **3× over budget** |
-| **PSRAM** | 8 MB (optional) | 884 KB + 128 KB LVGL | ✅ Fits in PSRAM |
-| **Internal Flash** | 16 MB | ~300 KB firmware + 44 KB fonts | ✅ Ample |
-| **SPI Flash** | 16 MB (shared) | 1 MB LittleFS | ✅ Ample |
-| **Stack** | 8 KB (default task) | 3.3 KB per crypto op | ⚠️ Tight |
-
-### Critical Issue: g_app Cannot Fit in Internal SRAM
-
-The `app_state_t` structure at **884 KB** is nearly 3× the ESP32-S3's usable
-SRAM (~320 KB). This is entirely due to the `messages[256]` array at 773 KB.
-
-**Required mitigations:**
-
-```mermaid
-flowchart LR
-    subgraph Current["Current: All in RAM"]
-        A["messages[256]\n773 KB in SRAM"]
-    end
-    subgraph Option1["Option A: PSRAM"]
-        B["g_app in PSRAM\n884 KB · slower access"]
-    end
-    subgraph Option2["Option B: Restructure"]
-        C["messages on flash\nload 8–16 at a time\n~25–50 KB in SRAM"]
-    end
-    subgraph Option3["Option C: Hybrid"]
-        D["contacts + outbox in SRAM\nmessages in PSRAM"]
-    end
-    Current --> Option1
-    Current --> Option2
-    Current --> Option3
-```
-
-| Approach | RAM Saving | Complexity | Latency Impact |
-|----------|-----------|------------|----------------|
-| **A: All in PSRAM** | None (moves to slower RAM) | Low | ~2× slower access |
-| **B: Paginated flash reads** | ~750 KB | High | Flash read per page scroll |
-| **C: Hybrid** | ~750 KB from SRAM | Medium | Messages via PSRAM cache |
-| **D: Drop ciphertext from RAM** | ~512 KB | Low | Re-read from flash for retransmit |
-
-**Option D** (drop `ciphertext` field from in-memory `message_t`) is the
-lowest-effort change — the ciphertext is only needed for outbox retransmission,
-which already has its own copy in `outbox_entry_t`. This alone reduces
-`message_t` from 3,096 to 1,048 bytes, and the messages array from 773 KB to
-**262 KB**.
-
-### messages_save() Heap Spike
-
-At 256 messages, `messages_save()` calls `malloc()` for a **~530 KB** JSON
-serialization buffer. On MCU, this allocation will fail unless PSRAM is
-available. The fix is a **streaming serializer** that writes one message at a
-time directly to the LittleFS file handle, requiring only ~3 KB of stack.
-
-### Stack Depth
-
-The ESP32-S3 default task stack is 8 KB. The crypto operations alone consume
-3.3 KB. Combined with LVGL's refresh call chain (~1–2 KB), LittleFS file
-operations (~512 B), and normal call overhead, the stack is at ~5–6 KB peak.
-This leaves only ~2 KB margin. **Recommend increasing to 16 KB task stack.**
-
----
-
-## 11. Optimization Roadmap
-
-### Phase 1: Low-Effort (Desktop-Compatible)
-
-| Change | RAM Saved | Effort |
-|--------|-----------|--------|
-| Remove `ciphertext[2048]` from `message_t` | **512 KB** | Low |
-| Reduce `MAX_MESSAGES` from 256 to 64 | **594 KB** | Trivial |
-| Reduce `MAX_TEXT_LEN` from 1024 to 512 | **~96 KB** | Low |
-| Reduce `MAX_CIPHER_LEN` from 2048 to 1024 | **~32 KB outbox** | Low |
-
-Removing ciphertext alone gets `g_app` from 884 KB to **~372 KB**, which
-fits in PSRAM easily and is close to internal SRAM (with further reductions).
-
-### Phase 2: MCU-Specific
-
-| Change | Benefit | Effort |
-|--------|---------|--------|
-| Streaming JSON serializer | Eliminates 530 KB heap spike | Medium |
-| Binary format (CBOR/msgpack or custom) | Faster parse, smaller files | Medium |
-| Paginated message loading (8–16 at a time) | Only ~25–50 KB for messages | High |
-| LVGL virtual scrolling for conversation | Constant LVGL memory per screen | High |
-| Move fonts to SPI flash (LittleFS) | Saves 44 KB internal flash | Medium |
-| Async crypto (FreeRTOS task) | Eliminates UI stall on encrypt | Medium |
-
-### Phase 3: Production Hardening
-
-| Change | Benefit |
-|--------|---------|
-| Wear-leveled append-only message log | Eliminates full-file rewrite |
-| Index file for message pagination | O(1) message lookup |
-| LVGL fragment pool / object recycling | Reduces allocator fragmentation |
-| DMA-based SPI flash reads | CPU free during flash I/O |
-| Hardware crypto acceleration (ESP32 AES) | 10× faster encrypt (but NaCl uses ChaCha) |
-
----
-
-## Appendix: Exact Struct Sizes (x86-64, GCC)
-
-Measured via `sizeof()` on the build host. ARM Cortex-M sizes may differ
-slightly due to alignment rules but will be within a few bytes.
-
-```
-sizeof(contact_t)        =    344 bytes
-sizeof(message_t)        =  3,096 bytes
-sizeof(outbox_entry_t)   =  2,060 bytes
-sizeof(pending_key_t)    =    264 bytes
-sizeof(crypto_identity_t)=     65 bytes
-sizeof(transport_t)      = 33,072 bytes
-sizeof(app_state_t)      = 904,928 bytes  (884 KB)
-```
+Fragment header `[flags:1][seq:2]`, START adds `[total_len:2]` (LE), <=200
+bytes, max reassembled 4096. Reassembly enforces START/seq/total bounds; on END
+computes ACK id = first 8 bytes SHA-512, sends ACK, delivers envelope.
+
+### Host sessions & pairing (app layer, `app.c`)
+
+- Each transport client index has `client_session_t` (`NONE`, `PAIR_QUEUED`,
+  `PAIR_PROMPT`, `AUTHED`, `DENIED`) with pending host id/name or `host_idx`.
+- Incoming `OSM:PAIR:<host_id>:<name_b64url>` validates id/name, checks 8-host
+  limit, queues prompt unless `OSM_AUTO_PAIR=1` (desktop test env) or
+  `CMD:AUTO_PAIR`. Approval generates 32-hex token, upserts host, selects it
+  if no active host, kicks duplicate session, sends
+  `OSM:PAIR_OK:<device>:<name>:<token>:<host>:<fw>:<build>`, resets outbox sent
+  flags for that host, flushes.
+- `OSM:HELLO:<host_id>:<token>:<name_b64url>` validates token; updates host
+  name if changed; sets AUTHED; sends `OSM:HELLO_OK:<device>:<name>:<fw>:<build>`;
+  flushes targeted outbox. Unknown/bad token → `OSM:UNPAIRED:<id>:unknown`.
+- `OSM:UNPAIR:<host_id>:<token>` validated → `OSM:UNPAIRED:<id>:ok` → host
+  removed & sessions cleared. Device-side unpair sends `:removed` first.
+- Only PAIR/HELLO/UNPAIR allowed unauthenticated; all other envelopes from
+  unauthed clients are ignored. ACKs only accepted from authentically matching
+  host session.
+- Outbound envelopes (`OSM:KEY`, `OSM:MSG`) include recipient name via
+  unpadded base64url before payload; device→host always includes recipient,
+  host→device accepts plain or metadata form. `app_outbox_enqueue` stamps
+  target `host_id` from active host; `app_outbox_flush` sends only via that
+  host's connected client (one connection per host; reconnect same host uses
+  HELLO token).
+- `OSM:TIME`, `OSM:DIAG_REQ`, `OSM:DIAG` require auth; DIAG response is sent
+  directly to requesting client, not queued.
+- Device rename persists + updates transport INFO name + broadcasts
+  `OSM:DEV_NAME:<name_b64url>` to all authed clients.
+
+### BLE specifics
+
+NimBLE: service `0xFE00`; TX `0xFE02` notify; RX `0xFE03` write/write-no-rsp;
+STATUS `0xFE04`; INFO `0xFE05` current device name. NimBLE callbacks queue
+events to FreeRTOS queue drained by `transport_poll` on LVGL task. Up to 4
+connections; client accepted after TX subscribe + ATT MTU >= 203 (central OS
+stack negotiates; gattc central role disabled). Advertising includes 128-bit
+service UUID + up to 8-char name (derived from device name); full name scan
+response; advertising continues for free slots. BlueZ desktop backend provides
+same service over D-Bus.
+
+Web Companion transport: `protocol.js` fragments/reassembles and computes
+SHA-512/8 ACKs with Web Crypto; `transports.js` implements `WebBluetoothLink`
+(RX write-without-response, TX notifications) and `LocalBridgeLink` (HTTP
+long-poll + POST fragments to `run_local.py` which wraps frames to TCP RX and
+returns TX fragments). Same `OsmConnection` and UI for both.
+
+## 6. Crypto
+
+- TweetNaCl X25519 (`crypto_box_keypair`, `crypto_box`, `crypto_box_open`),
+  ciphertext = base64(24-byte nonce || box output); bounded stack buffers
+  (~3.3 KB), zeroed after use.
+- Base64url helpers (`crypto_b64url_encode/decode`) for name/recipient metadata
+  (no padding, URL alphabet, colon-delimited fields safe).
+- Private key zeroed on shutdown; RNG self-test at boot.
+- Pairing tokens: 16 bytes from HAL RNG → 32 hex chars; compared as strings.
+- Host must authenticate before data/clock/diag envelopes; device approval
+  physically authenticates new hosts. Plaintext never leaves OSM.
+
+## 7. Firmware Resource Map & Diagnostics
+
+Measured ESP-IDF v5.5.5:
+
+| Resource | Value |
+|---|---|
+| App binary | ~1.17 MB (`0x11ef00`) -> 72% free in 4 MB `factory` partition |
+| Static internal DIRAM | ~125 KB / 342 KB (37%, ~216 KB free before heap allocations) |
+| `g_app` | ~890 KB in PSRAM |
+| Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
+| LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
+| Main task stack | 8 KB (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) |
+| NimBLE host stack | 6 KB, max 4 conns, pref MTU 247 |
+| BLE event queue | 48 x ~268 B (~13 KB internal) |
+| Storage partition | 2 MB LittleFS (`0x420000..0x620000`) |
+
+Boot flow (`firmware/main/main.c`):
+1. NVS init
+2. `osm_board_i2c_init()` — touch reset + I2C
+3. `osm_board_display_init()` — QSPI panel init, backlight, `esp_lvgl_port`
+4. `osm_board_touch_init()` — ST7123 pointer indev
+5. RGB LED init
+6. Under `lvgl_port_lock`: input group, `app_init()` (calls `hal_time_init`,
+   mounts LittleFS, loads identity/contacts/messages/outbox/pending +
+   `device_load()`/`hosts_load()`, creates screens, starts NimBLE), 20 ms timer
+   for `app_transport_poll()` + status LED, backlight 80%
+7. Main task sleeps, logs heap every 30 s
+
+### Clock & Diagnostics
+
+- No battery-backed RTC. `hal_time_esp.c` uses internal RTC (`time()`/
+  `settimeofday()`), restores NVS-saved epoch and UTC offset after reset.
+  Until set, status bar shows `--:--`, Date & Time shows "Clock not set".
+- `hal_time_util.c` pure civil-date/epoch conversion using stored offset (no
+  TZ env dependency), including `tm_yday` for same-day formatting.
+- `hal_diag_esp.c`: `esp_reset_reason()` mapped to strings (Power-on, Software,
+  Panic, Interrupt/Task WDT, Watchdog, Brownout, ...), `esp_timer_get_time()`
+  uptime, `heap_caps_get_*` internal (free/min/total) + PSRAM, LittleFS usage
+  via `hal_storage_get_usage()`, running app image length via
+  `esp_image_get_metadata()`, task list via `uxTaskGetSystemState()`
+  (`CONFIG_FREERTOS_USE_TRACE_FACILITY=y`) with stack high-water mark bytes.
+- Device Diagnostics screen and `OSM:DIAG:<json>` share
+  `hal_diag_get()` + `version.c` (CMake git short hash + `-dirty`, build date).
+
+### Touch calibration finding
+
+ST7123 is a factory-calibrated capacitive TDDI (not resistive); its driver
+reads controller-reported logical coordinates with configured x_max/y_max
+(320x480) and exposes no calibration registers/procedure. No user calibration
+mode is needed; hardware bring-up should verify orientation and edge coverage
+via normal touch interaction.
+
+## 8. Test Strategy
+
+1. **Built-in C tests** (`./secure_communicator --test`): 69 checks covering
+   widgets/navigation/CRUD/crypto/transport; saves 33 screenshots 320x480.
+   `osm/tests/smoke_test.py` validates exit code, results, BMP sizes, LittleFS.
+2. **Protocol E2E** (`tests/e2e_test.py`): 54 tests over TCP — KEX, encryption,
+   fragmentation, outbox/ACK/reconnect using same paired host token,
+   adversarial/corrupt frames, persistence across kills/restart, active-host
+   routing across two paired hosts with recipient metadata, pairing
+   approval/deny, HELLO token rejection, diagnostics JSON, device rename
+   broadcast, TIME sync/validation, host unpair, UI-driven flows.
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 15 suites driving real LVGL
+   pointer events/on-screen keyboard, covering all screens, icon-only compact
+   dialogs, clock manual/sync/timestamps, device ID/rename persistence,
+   diagnostics screen, manual pairing prompt approve/deny, multi-host active
+   routing, wrong-token rejection, device/host unpair, HELLO reconnect/host
+   rename/device-name broadcast. PNGs in `tests/screenshots/`.
+4. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs`
+   (6 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
+   against two real simulators through `run_local.py`: pairing approval,
+   recipient queue/copy, localStorage persistence, token reconnect,
+   paste/send+ACK, diagnostics, multi-device, multi-host routing, unpair/
+   re-pair, unsupported browser; PNGs `web_*.png`).
+5. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
+   client scan/service/INFO/TX/RX/ACK against BlueZ build or firmware.
+6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
+   partition/size verified. Hardware-only checklist in `firmware/README.md`.

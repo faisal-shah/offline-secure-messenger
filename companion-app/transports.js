@@ -1,0 +1,275 @@
+/* Transport links (Web Bluetooth + local simulator bridge) and the shared
+ * fragmentation/ACK connection wrapper. */
+import {
+  RX_CHAR_UUID, SERVICE_UUID, TX_CHAR_UUID, INFO_CHAR_UUID,
+  Reassembler, buildAckFragment, bytesToHex, fragmentMessage, sha512Short,
+  utf8Decode, utf8Encode,
+} from "./protocol.js";
+
+export function bytesToBase64(bytes) {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/* Common connection wrapper: fragments outgoing envelopes, reassembles
+ * incoming fragments, sends ACKs and exposes ACK notifications. */
+export class OsmConnection {
+  constructor(link, { onEnvelope, onAck, onDisconnect } = {}) {
+    this.link = link;
+    this.onEnvelope = onEnvelope;
+    this.onAck = onAck;
+    this.onDisconnect = onDisconnect;
+    this.reassembler = new Reassembler();
+    this.writeChain = Promise.resolve();
+    this.closed = false;
+    this.disconnected = false;
+
+    link.onFragment = (fragment) => this._handleFragment(fragment);
+    link.onDisconnect = () => this._handleDisconnect();
+  }
+
+  async sendEnvelope(text) {
+    const bytes = utf8Encode(text);
+    const msgId = bytesToHex(await sha512Short(bytes));
+    for (const frag of fragmentMessage(bytes)) {
+      this.writeChain = this.writeChain.then(() => this.link.writeFragment(frag));
+      await this.writeChain;
+    }
+    return msgId;
+  }
+
+  async sendRequest(text) {
+    return this.sendEnvelope(text);
+  }
+
+  _handleFragment(fragment) {
+    const result = this.reassembler.push(fragment);
+    if (!result) return;
+    if (result.kind === "ack") {
+      this.onAck?.(bytesToHex(result.id));
+      return;
+    }
+    if (result.kind === "message") {
+      const data = result.data;
+      const text = utf8Decode(data);
+      (async () => {
+        let id = null;
+        try {
+          id = await sha512Short(data);
+          await this.sendRawFragment(buildAckFragment(id));
+        } catch {
+          /* ACK failure is handled by reconnect/resend. */
+        }
+        if (id && !this.closed) {
+          this.onEnvelope?.(text, bytesToHex(id));
+        }
+      })();
+    }
+  }
+
+  async sendRawFragment(fragment) {
+    this.writeChain = this.writeChain.then(() => this.link.writeFragment(fragment));
+    return this.writeChain;
+  }
+
+  _handleDisconnect() {
+    if (this.disconnected) return;
+    this.disconnected = true;
+    this.onDisconnect?.();
+  }
+
+  close() {
+    this.closed = true;
+    try {
+      this.link.disconnect();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/* ---- Web Bluetooth link ---- */
+
+export class WebBluetoothLink {
+  constructor(btDevice) {
+    this.btDevice = btDevice;
+    this.onFragment = null;
+    this.onDisconnect = null;
+    this._notifyBound = false;
+    this._disconnectBound = false;
+  }
+
+  get label() {
+    return this.btDevice?.name || "Bluetooth device";
+  }
+
+  async connect() {
+    if (!this.btDevice?.gatt) throw new Error("Bluetooth device is unavailable");
+    this._onNotify = (event) => {
+      const value = event.target.value;
+      if (!value) return;
+      const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      this.onFragment?.(bytes);
+    };
+    this._onGattDisconnected = () => this.onDisconnect?.();
+    this.btDevice.addEventListener("gattserverdisconnected", this._onGattDisconnected);
+    this._disconnectBound = true;
+
+    const server = await this.btDevice.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    const rx = await service.getCharacteristic(RX_CHAR_UUID);
+    const tx = await service.getCharacteristic(TX_CHAR_UUID);
+    this.rx = rx;
+    this.tx = tx;
+    try {
+      const info = await service.getCharacteristic(INFO_CHAR_UUID);
+      const value = await info.readValue();
+      this.infoName = utf8Decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    } catch {
+      this.infoName = "";
+    }
+    if (!tx.properties?.notify && !tx.properties?.indicate) {
+      /* Some stacks omit properties; startNotifications will validate. */
+    }
+    tx.addEventListener("characteristicvaluechanged", this._onNotify);
+    this._notifyBound = true;
+    await tx.startNotifications();
+  }
+
+  async writeFragment(bytes) {
+    if (!this.rx) throw new Error("RX characteristic not available");
+    if (typeof this.rx.writeValueWithoutResponse === "function") {
+      await this.rx.writeValueWithoutResponse(bytes);
+    } else {
+      await this.rx.writeValue(bytes);
+    }
+  }
+
+  disconnect() {
+    if (this._notifyBound && this.tx) {
+      try { this.tx.removeEventListener("characteristicvaluechanged", this._onNotify); } catch {}
+    }
+    if (this._disconnectBound) {
+      try { this.btDevice.removeEventListener("gattserverdisconnected", this._onGattDisconnected); } catch {}
+    }
+    this._notifyBound = false;
+    this._disconnectBound = false;
+    try {
+      if (this.btDevice?.gatt?.connected) this.btDevice.gatt.disconnect();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/* ---- Local simulator bridge link (companion-app/run_local.py) ---- */
+
+export class LocalBridgeLink {
+  constructor(port, label) {
+    this.port = port;
+    this.bridgeLabel = label || `Simulator :${port}`;
+    this.session = null;
+    this.seq = 0;
+    this.closed = false;
+    this.onFragment = null;
+    this.onDisconnect = null;
+    this._disconnectNotified = false;
+  }
+
+  get label() {
+    return this.bridgeLabel;
+  }
+
+  async connect() {
+    const res = await fetch("./api/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port: this.port }),
+    });
+    if (!res.ok) {
+      let msg = `Could not open simulator on port ${this.port}`;
+      try { msg = (await res.json()).error || msg; } catch {}
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    this.session = data.session;
+    this._pollLoop();
+  }
+
+  async _pollLoop() {
+    while (!this.closed && this.session) {
+      try {
+        const res = await fetch(
+          `./api/session/${encodeURIComponent(this.session)}/poll?after=${this.seq}&timeout=8`,
+          { cache: "no-store" });
+        if (!res.ok) break;
+        const data = await res.json();
+        for (const evt of data.events || []) {
+          this.seq = Math.max(this.seq, evt.seq);
+          if (evt.data) this.onFragment?.(base64ToBytes(evt.data));
+        }
+        if (data.closed) break;
+      } catch {
+        if (this.closed) return;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    if (!this.closed && !this._disconnectNotified) {
+      this._disconnectNotified = true;
+      this.onDisconnect?.();
+    }
+  }
+
+  async writeFragment(bytes) {
+    if (!this.session) throw new Error("Bridge session is not connected");
+    const res = await fetch(
+      `./api/session/${encodeURIComponent(this.session)}/send`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: bytesToBase64(bytes) }),
+      });
+    if (!res.ok) throw new Error("Simulator bridge write failed");
+  }
+
+  disconnect() {
+    this.closed = true;
+    const session = this.session;
+    this.session = null;
+    if (session) {
+      fetch(`./api/session/${encodeURIComponent(session)}/disconnect`, {
+        method: "POST",
+        keepalive: true,
+      }).catch(() => {});
+    }
+  }
+}
+
+export function isWebBluetoothSupported() {
+  return typeof navigator !== "undefined" && !!navigator.bluetooth &&
+    typeof navigator.bluetooth.requestDevice === "function";
+}
+
+export async function requestBluetoothDevice() {
+  return navigator.bluetooth.requestDevice({
+    filters: [{ services: [SERVICE_UUID] }],
+    optionalServices: [SERVICE_UUID],
+  });
+}
+
+export async function getPermittedBluetoothDevices() {
+  if (!navigator.bluetooth?.getDevices) return [];
+  try {
+    return await navigator.bluetooth.getDevices();
+  } catch {
+    return [];
+  }
+}

@@ -1,0 +1,45 @@
+name: Deploy Companion web app to GitHub Pages
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "companion-app/index.html"
+      - "companion-app/styles.css"
+      - "companion-app/app.js"
+      - "companion-app/protocol.js"
+      - "companion-app/transports.js"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage static web app
+        run: |
+          mkdir -p _site
+          cp companion-app/index.html companion-app/styles.css companion-app/app.js companion-app/protocol.js companion-app/transports.js _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

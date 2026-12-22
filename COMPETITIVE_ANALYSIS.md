@@ -15,7 +15,7 @@ The defunct centralized encrypted phone networks (EncroChat, Sky ECC, Phantom Se
 
 ## What OSM Is
 
-The **Offline Secure Messenger** is a dedicated microcontroller-based hardware device (targeting LILYGO T-Deck: ESP32-S3, 320×240 color LCD, QWERTY keyboard) that performs all encryption, decryption, and key management on-device. Plaintext never leaves the hardware. It communicates with a **Companion App (CA)** on Android/Desktop over BLE, which acts as a clipboard bridge — the user's phone only ever sees ciphertext, which they copy/paste into their regular messaging app (Signal, WhatsApp, Telegram, email, SMS, etc.).
+The **Offline Secure Messenger** is a dedicated microcontroller-based hardware device (LCDwiki ES3C35P / Hosyond ESP32-S3 3.5" 320x480 capacitive touch display: ESP32-S3R8, 8 MB PSRAM, touch-only UI with on-screen keyboard) that performs all encryption, decryption, and key management on-device. Plaintext never leaves the hardware. It communicates with a **Companion web app** (static site, Chrome/Edge on desktop or Android over Web Bluetooth, or a localhost bridge to the desktop simulator) that acts as a clipboard bridge — the host only ever sees ciphertext, which the user copies/pastes into their regular messaging app (Signal, WhatsApp, Telegram, email, SMS, etc.).
 
 ### Core Architecture
 
@@ -34,9 +34,9 @@ The **Offline Secure Messenger** is a dedicated microcontroller-based hardware d
 
 - **Air-gapped encryption**: Crypto keys and plaintext never touch the phone or PC
 - **Transport agnostic**: Uses any messaging app as a dumb ciphertext pipe
-- **Dedicated hardware**: Small, cheap microcontroller with physical keyboard
+- **Dedicated hardware**: Small, cheap microcontroller with a touchscreen and on-screen keyboard
 - **Open source**: C + LVGL firmware, TweetNaCl (X25519 + XSalsa20-Poly1305)
-- **BLE bridge**: Companion App bridges ciphertext between OSM and messaging apps
+- **BLE bridge**: Companion web app bridges ciphertext between OSM and messaging apps, with multi-device / multi-host pairing and on-device diagnostics
 - **Text ciphertext**: Base64-encoded output works over any channel including SMS and email
 
 ---
@@ -82,7 +82,7 @@ OSM's text ciphertext is more universally transportable. It works on every commu
 
 #### 2. Companion App vs No App (Attack Surface Analysis)
 
-- **OSM** requires a Companion App installed on the phone
+- **OSM** requires a Chromium browser (static web app; Web Bluetooth) on the phone or computer
 - **qryptr** needs nothing on the phone — any camera + any messenger
 
 Given the threat model (phone is assumed compromised), the CA only handles ciphertext, so a compromised phone cannot leak plaintext in either case. The real concern is **attack surface on the device itself**:
@@ -148,7 +148,7 @@ The CA is not just a clipboard bridge — it's a management and maintenance plat
 | **Firmware updates** | ✅ OTA over BLE | ❌ USB/serial only |
 | **Device management** | ✅ Settings, storage, status | ❌ USB/serial only |
 | **Data export** | ✅ Contacts, history, key backups | ❌ USB/serial only |
-| **Diagnostics** | ✅ Logs, battery, protocol stats | ❌ USB/serial only |
+| **Diagnostics** | ✅ Firmware/build, reset reason, heap/PSRAM/flash, task stacks over BLE | ❌ USB/serial only |
 
 qryptr has no companion app — any device management requires physical USB/serial access to the RP2040. OSM's CA enables a richer device lifecycle when the user chooses to use a trusted machine.
 
@@ -156,10 +156,10 @@ qryptr has no companion app — any device management requires physical USB/seri
 
 | | OSM | qryptr |
 |---|---|---|
-| **Desktop support** | ✅ CA runs on desktop (Kotlin Multiplatform), BLE dongle, text copy/paste | ❌ Webcam QR scanning is awkward |
+| **Desktop support** | ✅ Static web app in Chrome/Edge (Web Bluetooth) or local simulator bridge, text copy/paste | ❌ Webcam QR scanning is awkward |
 | **Laptop support** | ✅ Same as desktop | ❌ Fixed webcam angle, poor for QR |
-| **Tablet support** | ✅ CA on Android tablet | ✅ Tablet camera works for QR |
-| **Phone support** | ✅ CA on Android phone | ✅ Phone camera works for QR |
+| **Tablet support** | ✅ Web app in Android Chrome | ✅ Tablet camera works for QR |
+| **Phone support** | ✅ Web app in Android Chrome (Web Bluetooth) | ✅ Phone camera works for QR |
 
 OSM's BLE + text approach works naturally across all form factors. qryptr's QR approach is designed around phone cameras — desktop/laptop webcams are typically positioned at the top of the screen at a fixed angle, making it difficult to hold a small device at the right distance and angle for reliable QR scanning. This effectively limits qryptr to phone-only use in practice.
 
@@ -167,9 +167,9 @@ OSM's BLE + text approach works naturally across all form factors. qryptr's QR a
 
 | | OSM | qryptr |
 |---|---|---|
-| **Current hardware** | LILYGO T-Deck (~$50, off-the-shelf) | Custom PCB (order from JLCPCB, assemble) |
+| **Current hardware** | Hosyond / LCDwiki ES3C35P ESP32-S3 3.5" touch board (~$24-50, off-the-shelf) | Custom PCB (order from JLCPCB, assemble) |
 | **Setup effort** | Buy device → flash firmware | Order PCBs → order components → solder/assemble |
-| **Display** | 320×240 color LCD | Sharp monochrome memory display |
+| **Display** | 320×480 color IPS touchscreen (portrait) | Sharp monochrome memory display |
 | **Future vision** | Custom slim hardware (phone wallet/case form factor) | RP2350 upgrade, RF shielding |
 
 OSM's use of off-the-shelf hardware dramatically lowers the barrier to entry for new users. qryptr's custom PCB approach gives them hardware optimization (dedicated QR scanner module, power-efficient display) but requires electronics assembly skills.
@@ -186,7 +186,7 @@ OSM's use of off-the-shelf hardware dramatically lowers the barrier to entry for
 | Device-to-device direct (no phone) | ✅ (BLE) | ❌ |
 | Desktop/laptop friendly | ✅ (BLE + text paste) | ❌ (webcam QR awkward) |
 | Device management / firmware update | ✅ (via CA on trusted device) | ❌ (USB/serial only) |
-| Off-the-shelf hardware (low barrier) | ✅ (T-Deck) | ❌ (custom PCB assembly) |
+| Off-the-shelf hardware (low barrier) | ✅ (ESP32-S3 3.5" touch board) | ❌ (custom PCB assembly) |
 | Zero wireless emissions | ❌ (BLE radio) | ✅ (optical only) |
 | No companion app to install | ❌ | ✅ |
 
@@ -323,11 +323,11 @@ These projects run on the same hardware as OSM but solve transport problems, not
 | | Details |
 |---|---|
 | **URL** | [meshtastic.org](https://meshtastic.org) |
-| **Hardware** | LILYGO T-Deck, T-Beam, Heltec, RAK, etc. |
+| **Hardware** | ESP32-S3 boards (ES3C35P, T-Deck, T-Beam, Heltec, RAK, etc.) |
 | **Transport** | LoRa mesh radio (no internet, no phone needed) |
 | **Similarity** | ★★☆☆☆ |
 
-Runs on the same T-Deck hardware but is a completely different product. Meshtastic IS the transport (LoRa radio mesh). OSM is transport-agnostic and relies on existing messengers. Meshtastic doesn't air-gap from the phone — Bluetooth pairing shows plaintext in the companion app. These are complementary, not competing — in theory, one could use Meshtastic as a transport for OSM ciphertext.
+Can run on the same ESP32-S3 hardware but is a completely different product. Meshtastic IS the transport (LoRa radio mesh). OSM is transport-agnostic and relies on existing messengers. Meshtastic doesn't air-gap from the phone — Bluetooth pairing shows plaintext in the companion app. These are complementary, not competing — in theory, one could use Meshtastic as a transport for OSM ciphertext.
 
 #### ezOS
 
@@ -420,9 +420,9 @@ All three centralized encrypted phone networks were taken down because law enfor
 - **Modified phones are still phones** — if the OS is compromised, keys are exposed. OSM's MCU runs bare-metal firmware with no general-purpose OS to exploit
 - **"Bring your own transport" eliminates the network as an attack vector** — there is no OSM network to infiltrate
 
-### 4. The T-Deck Ecosystem Is Complementary, Not Competitive
+### 4. The ESP32-S3 / Mesh Ecosystem Is Complementary, Not Competitive
 
-Meshtastic, ezOS, and Reticulum all target the same T-Deck hardware but solve a different problem: transport (how to get messages across distance without internet). OSM solves endpoint security (how to keep keys off compromised devices). In theory, these are stackable — one could use Meshtastic as a transport for OSM ciphertext.
+Meshtastic, ezOS, and Reticulum all target ESP32-S3 hardware but solve a different problem: transport (how to get messages across distance without internet). OSM solves endpoint security (how to keep keys off compromised devices). In theory, these are stackable — one could use Meshtastic as a transport for OSM ciphertext.
 
 ### 5. OSM and qryptr Make Different but Equally Valid Trade-offs
 
@@ -453,7 +453,7 @@ Neither product is strictly superior. They represent two philosophies applied to
 
 7. **Frame OSM as "hardware wallet for messaging"** — the crypto wallet analogy (Ledger/Trezor) is immediately understandable to security-conscious audiences and accurately describes the architecture.
 
-8. **Off-the-shelf hardware is an advantage** — LILYGO T-Deck can be purchased ready-made for ~$50 and flashed immediately. qryptr requires ordering custom PCBs from JLCPCB and soldering/assembly. This dramatically lowers the barrier to entry.
+8. **Off-the-shelf hardware is an advantage** — the Hosyond / LCDwiki ES3C35P ESP32-S3 3.5" touch board can be purchased ready-made for ~$24-50 and flashed immediately. qryptr requires ordering custom PCBs from JLCPCB and soldering/assembly. This dramatically lowers the barrier to entry.
 
 ### For Funding and Community
 

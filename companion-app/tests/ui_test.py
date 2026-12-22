@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "playwright",
+#     "pynacl",
+#     "pillow",
+# ]
+# ///
+"""Browser UI E2E test for the static Companion web app against real OSM
+simulators through companion-app/run_local.py.
+
+Run:
+    SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \\
+        --no-project python companion-app/tests/ui_test.py
+"""
+import base64
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+
+from osm_touch_helpers import (  # noqa: E402
+    encrypt_from_peer, free_port, make_peer_keys, osm_pubkey, start_ready,
+)
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+SHOTS = ROOT / "tests" / "screenshots"
+BRIDGE = ROOT / "companion-app" / "run_local.py"
+
+
+def pick_sim_ports(count=2):
+    ports = []
+    for p in range(19200, 19210):
+        if len(ports) >= count:
+            break
+        s = socket.socket()
+        s.settimeout(0.05)
+        try:
+            if s.connect_ex(("127.0.0.1", p)) != 0:
+                ports.append(p)
+        finally:
+            s.close()
+    assert len(ports) == count, f"need {count} free simulator ports in 19200-19209"
+    return ports
+
+
+def assert_eq(actual, expected, msg=""):
+    assert actual == expected, f"{msg}: expected {expected!r}, got {actual!r}"
+
+
+def wait_bridge(web_port, want_ports, timeout=8):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{web_port}/api/devices", timeout=1) as r:
+                data = __import__("json").loads(r.read().decode())
+            ports = {d["port"] for d in data.get("devices", [])}
+            if set(want_ports).issubset(ports):
+                return
+        except Exception:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError("local bridge did not see simulators")
+
+
+def main():
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    sim_a_dir = tempfile.mkdtemp(prefix="osm_web_a_")
+    sim_b_dir = tempfile.mkdtemp(prefix="osm_web_b_")
+    port_a, port_b = pick_sim_ports(2)
+    web_port = free_port()
+    sim_a = sim_b = None
+    bridge = None
+    browser = None
+    page_errors = []
+
+    def screenshot(page, name):
+        page.screenshot(path=str(SHOTS / name))
+
+    try:
+        sim_a = start_ready("Alice", work_dir=sim_a_dir, port=port_a, auto_pair=False)
+        sim_b = start_ready("Bob", work_dir=sim_b_dir, port=port_b, auto_pair=False)
+        bridge = subprocess.Popen(
+            [sys.executable, str(BRIDGE), "--port", str(web_port), "--no-open"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        wait_bridge(web_port, [port_a, port_b])
+        url = f"http://127.0.0.1:{web_port}/"
+
+        with sync_playwright() as pw:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            launch_args = {"headless": True}
+            if chrome:
+                launch_args["executable_path"] = chrome
+            browser = pw.chromium.launch(**launch_args)
+            ctx = browser.new_context(viewport={"width": 1280, "height": 840})
+            ctx.grant_permissions(
+                ["clipboard-read", "clipboard-write"], origin=url.rstrip("/"))
+            page = ctx.new_page()
+            page.on("pageerror", lambda e: page_errors.append(str(e)))
+            page.goto(url)
+            page.wait_for_function(
+                "document.querySelectorAll('.sim-row').length >= 2", timeout=6000)
+            assert_eq(page.locator("#mode-pill").inner_text(), "Simulator bridge")
+            assert page.locator("#empty-state").is_visible()
+            assert not page.locator("#unsupported-banner").is_visible()
+            assert_eq(page.locator(".sim-row").count(), 2)
+            screenshot(page, "web_01_initial.png")
+            print("PASS: initial page, bridge detection")
+
+            # Pair simulator A through device UI approval
+            page.locator(f".sim-row:has-text(':{port_a}') button").click()
+            page.wait_for_selector(".modal-overlay .spinner", timeout=3000)
+            assert "Approve the pairing request" in page.locator(".modal-card").inner_text()
+            screenshot(page, "web_02_pairing_waiting.png")
+            sim_a.wait_for(lambda: sim_a.find("pair_approve_btn", name_only=True),
+                           desc="sim A pair prompt")
+            sim_a.tap_obj("pair_approve_btn")
+            page.wait_for_selector(".device-item.selected", timeout=5000)
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            assert_eq(page.locator("#dev-name").inner_text(), "Alice")
+            assert sim_a.device_info()["id"] in page.locator("#dev-id").inner_text()
+            st = sim_a.state()
+            assert_eq(len(st["hosts"]), 1)
+            assert_eq(st["hosts"][0]["name"], "Web App")
+            screenshot(page, "web_03_device_connected.png")
+            print("PASS: local bridge pairing with device approval")
+
+            # Rename the browser host; name propagates to the device
+            page.locator("#host-settings-btn").click()
+            page.wait_for_selector("#host-name-input")
+            page.locator("#host-name-input").fill("Desk Browser")
+            page.locator(".modal-card button:has-text('Save name')").click()
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=2000)
+            sim_a.wait_for(lambda: sim_a.state()["hosts"][0]["name"] == "Desk Browser",
+                           desc="host rename on device")
+            assert_eq(page.locator("#host-name-chip").inner_text(), "Desk Browser")
+
+            # Device rename is broadcast to the web app
+            sim_a.cmd("CMD:SET_NAME:Living Room")
+            page.wait_for_function(
+                "document.getElementById('dev-name').textContent === 'Living Room'",
+                timeout=3000)
+            assert "Living Room" in page.locator(".device-item.selected").inner_text()
+
+            # Device message with recipient metadata appears in queue
+            peer_sk, peer_pk = make_peer_keys()
+            sim_a.cmd(f"CMD:ADD_CONTACT:Bob:2:{base64.b64encode(peer_pk).decode()}")
+            sim_a.cmd("CMD:SEND:Bob:Hello from device")
+            page.wait_for_selector(".queue-card", timeout=4000)
+            assert "For Bob" in page.locator(".queue-card .recipient-pill").inner_text()
+            cipher_text = page.locator(".queue-card .cipher-box").inner_text()
+            assert cipher_text.startswith("OSM:MSG:")
+            assert "Hello from device" not in cipher_text
+            assert_eq(page.locator("#queue-count").inner_text(), "1")
+            assert page.locator(".device-item.selected .queue-badge").is_visible()
+            screenshot(page, "web_04_queue_item.png")
+
+            # Copy to clipboard
+            page.locator(".queue-card button:has-text('Copy')").click()
+            page.wait_for_function(
+                "document.querySelector('.queue-card .btn.primary span').textContent === 'Copied'",
+                timeout=2000)
+            clip = page.evaluate("navigator.clipboard.readText()")
+            assert_eq(clip, cipher_text)
+            print("PASS: queue recipient metadata + clipboard copy")
+
+            # Reload persists devices/queue; Connect uses HELLO token (no new host)
+            page.reload()
+            page.wait_for_selector(".device-item.selected", timeout=4000)
+            assert_eq(page.locator("#dev-name").inner_text(), "Living Room")
+            assert_eq(page.locator(".queue-card .cipher-box").inner_text(), cipher_text)
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Offline'",
+                timeout=3000)
+            page.locator("#dev-connect-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            st = sim_a.state()
+            assert_eq(len(st["hosts"]), 1)
+            assert st["hosts"][0]["connected"]
+            print("PASS: localStorage persistence + token reconnect")
+
+            # Send tab: bare ciphertext gets wrapped as OSM:MSG and decrypted
+            osm_pub = base64.b64decode(osm_pubkey(sim_a))
+            ct = encrypt_from_peer("web to device", peer_sk, osm_pub)
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill(ct)
+            screenshot(page, "web_05_send_tab.png")
+            page.locator("#send-btn").click()
+            sim_a.wait_for(
+                lambda: any(m["text"] == "web to device" for m in sim_a.state()["messages"]),
+                desc="device decrypted web message")
+            page.wait_for_selector("#outbox-section.hidden", state="attached", timeout=3000)
+            # Invalid paste is rejected with an inline error
+            page.locator("#paste-input").fill("not valid because spaces")
+            page.locator("#send-btn").click()
+            assert "whitespace" in page.locator("#send-hint").inner_text()
+            assert_eq(page.locator("#paste-input").input_value(), "not valid because spaces")
+            print("PASS: paste/send validation and delivery ACK")
+
+            # Diagnostics tab reflects device snapshot
+            page.locator("#tab-device").click()
+            page.wait_for_selector("#diag-content:not(.hidden)", timeout=3000)
+            diag_text = page.locator("#panel-device").inner_text()
+            diag_upper = diag_text.upper()
+            assert "V0.2.0" in diag_upper
+            assert "SIMULATOR" in diag_upper
+            assert "INTERNAL HEAP" in diag_upper
+            assert "FLASH — STORAGE" in diag_upper
+            assert "TASKS" in diag_upper
+            assert "Desk Browser" in diag_text
+            screenshot(page, "web_06_diagnostics.png")
+            print("PASS: diagnostics screen")
+
+            # Pair second simulator; queues are independent per device
+            page.locator(f".sim-row:has-text(':{port_b}') button").click()
+            sim_b.wait_for(lambda: sim_b.find("pair_approve_btn", name_only=True),
+                           desc="sim B pair prompt")
+            sim_b.tap_obj("pair_approve_btn")
+            page.wait_for_function(
+                "document.querySelectorAll('.device-item').length === 2", timeout=5000)
+            page.locator(".device-item", has_text="Bob").click()
+            page.wait_for_function(
+                "document.getElementById('dev-name').textContent === 'Bob'",
+                timeout=3000)
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=4000)
+            sim_b.cmd(f"CMD:ADD_CONTACT:Carol:2:{base64.b64encode(peer_pk).decode()}")
+            sim_b.cmd("CMD:SEND:Carol:for bob device")
+            page.wait_for_selector(".queue-card:has-text('For Carol')", timeout=4000)
+            assert_eq(page.locator("#queue-count").inner_text(), "1")
+            page.locator(".device-item", has_text="Living Room").click()
+            page.wait_for_selector(".queue-card:has-text('For Bob')", timeout=2000)
+            assert "For Carol" not in page.locator("#queue-list").inner_text()
+            page.locator(".device-item", has_text="Bob").click()
+            screenshot(page, "web_07_multi_device.png")
+            print("PASS: multiple devices with independent queues")
+
+            # Second host in a separate browser context pairs with same device
+            ctx2 = browser.new_context(viewport={"width": 430, "height": 900})
+            page2 = ctx2.new_page()
+            page2.on("pageerror", lambda e: page_errors.append(str(e)))
+            page2.goto(url)
+            page2.wait_for_function(
+                "document.querySelectorAll('.sim-row').length >= 2", timeout=6000)
+            page2.locator(f".sim-row:has-text(':{port_a}') button").click()
+            sim_a.wait_for(lambda: sim_a.find("pair_approve_btn", name_only=True),
+                           desc="second host pair prompt")
+            sim_a.tap_obj("pair_approve_btn")
+            page2.wait_for_selector(".device-item.selected", timeout=5000)
+            page2.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            st = sim_a.state()
+            assert_eq(len(st["hosts"]), 2)
+            host1 = [h for h in st["hosts"] if h["name"] == "Desk Browser"][0]
+            host2 = [h for h in st["hosts"] if h["name"] == "Web App"][0]
+            assert host1["id"] != host2["id"]
+
+            # Route device message only to active host (the phone context)
+            sim_a.cmd(f"CMD:SET_ACTIVE_HOST:{host2['id']}")
+            before_page2 = page2.locator(".queue-card").count()
+            sim_a.cmd("CMD:SEND:Bob:to phone")
+            page2.wait_for_function(
+                f"document.querySelectorAll('.queue-card').length === {before_page2 + 1}",
+                timeout=4000)
+            page2.wait_for_selector(".queue-card:has-text('For Bob')", timeout=2000)
+            page2.screenshot(path=str(SHOTS / "web_08_second_host_mobile.png"), full_page=True)
+            shutil.copy(SHOTS / "web_08_second_host_mobile.png", "/tmp/web_mobile.png")
+
+            # Device unpairs the second host -> web app marks unpaired, keeps queue
+            sim_a.cmd(f"CMD:UNPAIR_HOST:{host2['id']}")
+            page2.wait_for_selector("#unpaired-banner:not(.hidden)", timeout=4000)
+            assert_eq(page2.locator("#dev-state").inner_text(), "Unpaired")
+            assert page2.locator(".queue-card").count() >= 1
+            page2.screenshot(path=str(SHOTS / "web_09_unpaired_on_device.png"))
+            # Pair again from the banner
+            page2.locator("#repair-btn").click()
+            sim_a.wait_for(lambda: sim_a.find("pair_approve_btn", name_only=True),
+                           desc="repair pair prompt")
+            sim_a.tap_obj("pair_approve_btn")
+            page2.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            assert_eq(len(sim_a.state()["hosts"]), 2)
+            print("PASS: multi-host routing, device-side unpair and re-pair")
+
+            # Unpair from page1 (Desk Browser); device forgets only that host
+            page.locator(".device-item", has_text="Living Room").click()
+            page.locator("#tab-device").click()
+            page.locator("#unpair-btn").click()
+            page.wait_for_selector(".modal-overlay")
+            assert "Unpair Living Room?" in page.locator(".modal-card").inner_text()
+            page.wait_for_timeout(250)
+            page.screenshot(path=str(SHOTS / "web_10_unpair_confirm.png"))
+            page.locator(".modal-card button:has-text('Unpair device')").click()
+            page.wait_for_function(
+                "document.querySelectorAll('.device-item').length === 1", timeout=4000)
+            st = sim_a.state()
+            assert_eq(len(st["hosts"]), 1)
+            assert_eq(st["hosts"][0]["id"], host2["id"])
+            print("PASS: host-side unpair removes pairing on both sides")
+
+            # Page2 unpaired and removed locally as last step
+            page2.locator("#tab-device").click()
+            page2.locator("#unpair-btn").click()
+            page2.locator(".modal-card button:has-text('Unpair device')").click()
+            page2.wait_for_function(
+                "document.querySelectorAll('.device-item').length === 0", timeout=4000)
+            sim_a.wait_for(lambda: sim_a.state()["hosts"] == [],
+                           desc="all hosts unpaired")
+
+            # Unsupported browser + no bridge displays guidance
+            ctx3 = browser.new_context(viewport={"width": 900, "height": 700})
+            ctx3.add_init_script(
+                "Object.defineProperty(navigator, 'bluetooth', { value: undefined, configurable: true });")
+            ctx3.route("**/api/devices", lambda route: route.abort())
+            page3 = ctx3.new_page()
+            page3.goto(url)
+            page3.wait_for_selector("#unsupported-banner:not(.hidden)", timeout=4000)
+            assert page3.locator("#pair-btn").is_disabled()
+            page3.screenshot(path=str(SHOTS / "web_11_unsupported.png"))
+            ctx3.close()
+            ctx2.close()
+            ctx.close()
+            browser.close()
+            browser = None
+
+        assert not page_errors, f"page errors: {page_errors}"
+        print("WEB UI TEST PASSED")
+    finally:
+        if browser:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        if bridge:
+            bridge.terminate()
+            try:
+                bridge.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                bridge.kill()
+        if sim_a:
+            sim_a.cleanup()
+        if sim_b:
+            sim_b.cleanup()
+        shutil.rmtree(sim_a_dir, ignore_errors=True)
+        shutil.rmtree(sim_b_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,6 @@
 osm/build/
 osm/build_ble/
 *.bmp
-*.apk
 osm/data_contacts.json
 osm/data_messages.json
 osm/data_identity.json
@@ -10,17 +9,15 @@ osm/data_identity.json
 osm_data.img
 osm/osm_data.img
 
-# Companion App
-companion-app/.gradle/
-companion-app/build/
-companion-app/*/build/
-companion-app/local.properties
-
 __pycache__/
+.pytest_cache/
 tests/data_*.json
 data_contacts.json
 data_identity.json
 data_messages.json
 data_pending_keys.json
 data_outbox.json
+data_device.json
+data_hosts.json
+tests/data_*.json
 tags
