@@ -148,10 +148,10 @@ offline-secure-messenger/
 ├── companion-app/          # Static web app (no build step)
 │   ├── index.html, styles.css, app.js, protocol.js, transports.js
 │   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
-│   └── tests/              # protocol.test.mjs (Node), ui_test.py (Playwright)
+│   └── tests/              # protocol.test.mjs (Node), bridge_api_test.py, ui_test.py (Playwright)
 ├── .github/workflows/pages.yml  # publishes companion-app static files to GitHub Pages
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE tests
-│   ├── e2e_test.py         # 56 protocol / adversarial / lock / SD integration tests
+│   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
 │   ├── ui_touch_test.py    # 16 touch-driven UI suites (every screen/feature)
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
@@ -195,7 +195,7 @@ cd offline-secure-messenger
 cd osm && mkdir -p build && cd build
 cmake .. && make -j$(nproc)
 ./secure_communicator              # interactive (port 19200, --zoom 2 for 2x)
-./secure_communicator --test       # 69 built-in tests + 33 screenshots
+./secure_communicator --test       # 93 built-in tests + 33 screenshots
 ./secure_communicator --port 19201 --name Bob
 
 # Terminal 2: serve the static web Companion App + simulator bridge
@@ -264,11 +264,11 @@ the staged web files are served.
 ## Tests
 
 ```bash
-# 1. Built-in simulator tests (69 checks, 33 screenshots)
+# 1. Built-in simulator tests (93 checks, 33 screenshots)
 cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 
-# 2. Protocol / adversarial / lock / SD E2E tests (56 tests, TCP)
+# 2. Protocol / adversarial / lock / SD E2E tests (58 tests, TCP)
 cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
@@ -281,11 +281,14 @@ SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-proj
 # 4. Companion web protocol unit tests (Node, no deps)
 node --test companion-app/tests/protocol.test.mjs
 
-# 5. Companion web browser UI test against real simulators via run_local.py
+# 5. Companion bridge HTTP API boundary tests
+uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
+
+# 6. Companion web browser UI test against real simulators via run_local.py
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 
-# 6. BLE integration tests (real BLE adapter + OSM BLE build or firmware)
+# 7. BLE integration tests (real BLE adapter + OSM BLE build or firmware)
 uv run pytest tests/ble_integration_test.py -v
 ```
 
@@ -334,7 +337,10 @@ desktop emulates it with `device_root.bin` in the working directory and SD with
 NVS namespace `osmclock` (immediate on set and at most every 15 minutes). The
 simulator uses `osm_data.img` (1 MB virtual flash) and an in-process clock
 offset. Delete `osm_data.img` (and `device_root.bin`/`sdcard`) to reset
-simulator state.
+simulator state. A corrupt existing `osm_data.img` or wrong-sized
+`device_root.bin` fails closed instead of being auto-formatted or rotated;
+firmware likewise refuses to format a non-erased corrupt LittleFS partition
+and rejects a corrupt provisioned HMAC_UP/NVS root.
 
 ### Companion web app (`localStorage`)
 
