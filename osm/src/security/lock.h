@@ -1,0 +1,41 @@
+#ifndef OSM_LOCK_H
+#define OSM_LOCK_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum {
+    LOCK_OK = 0,
+    LOCK_WRONG_PIN,
+    LOCK_COOLDOWN,
+    LOCK_ERROR,
+} lock_result_t;
+
+#define LOCK_PIN_MIN_LEN 6
+#define LOCK_PIN_MAX_LEN 12
+#define LOCK_KDF_ITERATIONS 12000
+
+bool lock_init(void);
+bool lock_has_pin(void);
+bool lock_is_corrupt(void);
+uint32_t lock_failed_attempts(void);
+
+/* First-time PIN setup: generates the random vault key, wraps it with the
+ * PIN + device root, stores the lock config and activates the vault key. */
+bool lock_create_vault(const char *pin);
+
+/* Unlock: derives the PIN key, unwraps the vault key and activates it. */
+lock_result_t lock_unlock(const char *pin);
+
+/* Zeroize the in-RAM vault key. */
+void lock_lock(void);
+
+/* Change PIN while unlocked (old PIN verified first). */
+lock_result_t lock_change_pin(const char *old_pin, const char *new_pin);
+
+int  lock_auto_lock_minutes(void);
+bool lock_set_auto_lock_minutes(int minutes);
+uint32_t lock_cooldown_remaining_s(void);
+bool lock_pin_valid_format(const char *pin);
+
+#endif /* OSM_LOCK_H */

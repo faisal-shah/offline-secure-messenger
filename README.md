@@ -26,7 +26,7 @@ The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
 | MCU | ESP32-S3R8, 240 MHz, 16 MB QSPI flash, 8 MB octal PSRAM |
 | Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 (active HIGH) |
 | Touch | Sitronix ST7123 capacitive TDDI, I2C `0x55`, reset GPIO48 (shared I2C bus SDA 38 / SCL 39); factory calibrated, no user calibration needed |
-| Status LED | WS2812 RGB on GPIO40 |
+| Status LED | WS2812 RGB on GPIO40 (blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full) |
 | Other onboard | ES8311 audio + speaker/mic, microSD, battery charger (unused by this firmware) |
 | USB | Native USB-Serial/JTAG on USB-C |
 | Identity | Unique device ID `OSM-<12 hex>` from the ESP32-S3 eFuse base MAC |
@@ -90,7 +90,7 @@ graph LR
   the last set epoch and UTC offset persist in NVS namespace `osmclock`
   (restored at boot; no battery-backed RTC).
 
-### Security model
+### Security model and at-rest encryption
 
 - TweetNaCl X25519 authenticated encryption on the OSM; ciphertext envelopes
   (`OSM:MSG:`) carry recipient metadata for the web queue and are decrypted
@@ -101,6 +101,34 @@ graph LR
 - Web Bluetooth uses OS-managed pairing/encryption at the link layer; the
   application-level pairing token gates host authorization across multiple
   hosts.
+- **PIN lock and encrypted storage:** first-time Setup requires a 6–12 digit
+  PIN and confirmation. The PIN (PBKDF2-HMAC-SHA512, 12,000 iterations,
+  per-vault salt) combined with the device root secret wraps a random 32-byte
+  vault key. Identity/private key, contacts, messages, outbox and pending keys
+  are stored in an authenticated chunked XSalsa20-Poly1305 vault tier; device
+  name, active host, paired-host tokens and lock config live in a separate
+  device tier so the device can still accept encrypted messages while locked.
+  Locking wipes vault plaintext and keys from RAM, clears UI text, and shows a
+  lock screen with clock/date and waiting-ciphertext count. Wrong PINs are
+  counted with doubling cooldown (30 s after 5 failures up to 5 min). The
+  device boots locked once a PIN exists; auto-lock defaults to 5 minutes and
+  can be cycled/disabled or triggered immediately from Device & Hosts.
+- **Asynchronous locked receive:** authenticated hosts keep access to
+  `OSM:HELLO`, `OSM:TIME`, `OSM:DIAG_REQ` while locked; incoming
+  `OSM:MSG`/`OSM:KEY` envelopes are stored in the encrypted device-tier
+  locked inbox (up to 32 entries) and processed after unlock. New pairings are
+  denied with `OSM:PAIR_DENIED:locked` and no prompt.
+- **microSD:** an existing FAT32 card is mounted on the ES3C35P SDMMC slot
+  (no auto-format) and holds an encrypted message-history mirror encrypted
+  with the vault key; the internal LittleFS copy is always maintained. A
+  missing, foreign or corrupted card fails authentication and falls back to
+  internal storage. No identity, private key or host token is written to the
+  card, and it is not an auto-loading identity vault or backup.
+- **Device root key:** production firmware uses a per-device eFuse HMAC_UP key
+  (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`) and works with Secure Boot v2 + flash
+  encryption. Development boards burn no fuses: the default build uses a
+  random root key in NVS namespace `osmdev` (desktop uses `device_root.bin`).
+  See [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md).
 
 ## Repository Structure
 
@@ -109,25 +137,27 @@ offline-secure-messenger/
 ├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
 │   ├── src/
 │   │   ├── hal/            # Platform HAL: storage, RNG, log, time, device UID, diagnostics
-│   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts
+│   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts, locked inbox
+│   │   ├── security/       # PIN lock/key wrapping + chunked authenticated encrypted storage
 │   │   ├── transport/      # common + TCP + BlueZ BLE + NimBLE BLE backends
-│   │   └── screens/        # 320x480 touch UI, keyboard, Device & Hosts, Date & Time, Diagnostics
+│   │   └── screens/        # 320x480 touch UI, keyboard, Lock, Setup PIN, Device & Hosts, Date & Time, Diagnostics
 │   └── tests/smoke_test.py
 ├── firmware/               # ESP-IDF v5.5 firmware for the ES3C35P / Hosyond board
 │   ├── components/osm_board/  # ST77922 QSPI display, ST7123 touch, I2C, WS2812
-│   └── main/               # entry point, flash LittleFS, RNG/log/time/ID/diag HALs, NimBLE glue
+│   └── main/               # entry point, flash LittleFS/SD, eFuse/NVS root key, RNG/log/time/ID/diag HALs, NimBLE glue
 ├── companion-app/          # Static web app (no build step)
 │   ├── index.html, styles.css, app.js, protocol.js, transports.js
 │   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
 │   └── tests/              # protocol.test.mjs (Node), ui_test.py (Playwright)
 ├── .github/workflows/pages.yml  # publishes companion-app static files to GitHub Pages
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE tests
-│   ├── e2e_test.py         # 54 protocol / adversarial integration tests
-│   ├── ui_touch_test.py    # 15 touch-driven UI suites (every screen/feature)
+│   ├── e2e_test.py         # 56 protocol / adversarial / lock / SD integration tests
+│   ├── ui_touch_test.py    # 16 touch-driven UI suites (every screen/feature)
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
 │   ├── launch_test_session.sh
 │   └── screenshots/        # Rendered device + web UI validation screenshots (PNG)
+├── docs/PRODUCTION_PROVISIONING.md  # Factory/customer board eFuse + Secure Boot/flash-encryption guide
 ├── AGENTS.md
 ├── LICENSE
 └── README.md
@@ -179,10 +209,16 @@ Or launch two simulators (Alice/Bob) plus the bridge at once:
 ./tests/launch_test_session.sh stop
 ```
 
-In the web app, click **Pair** next to a simulator, then approve **Pair new
-host?** on the simulator's touchscreen. The web app receives recipient-tagged
-ciphertext in **Queue** and sends pasted ciphertext from **Send**; **Device**
-shows diagnostics and unpairing.
+On first run the simulator starts in Setup: tap **Generate Keypair**, then
+**Continue**, and set/confirm a 6–12 digit PIN (the simulator/desktop device
+root key is emulated in `device_root.bin`; nothing is written to eFuses).
+Later boots start on the lock screen until the PIN is entered. In the web app,
+click **Pair** next to a simulator, then approve **Pair new host?** on the
+simulator's touchscreen. The web app receives recipient-tagged ciphertext in
+**Queue** and sends pasted ciphertext from **Send**; **Device** shows
+diagnostics and unpairing. Locked devices reject new pairings and keep
+accepting encrypted messages from already-paired hosts for processing after
+unlock.
 
 ### Local interfaces
 
@@ -209,9 +245,12 @@ idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 See [`firmware/README.md`](firmware/README.md) for pinout, partitions,
-pairing/host storage, diagnostics, touch notes and hardware bring-up checks
-(including the mandatory **power-cycle** after the first flash because the LCD
-reset line is tied to CHIP_PU).
+encrypted storage/SD, pairing/host storage, diagnostics, touch notes and
+hardware bring-up checks (including the mandatory **power-cycle** after the
+first flash because the LCD reset line is tied to CHIP_PU). Development
+builds burn no fuses; factory/customer production provisioning (eFuse
+HMAC_UP root key, Secure Boot v2, flash encryption, debug lockdown) is in
+[`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md).
 
 ### GitHub Pages
 
@@ -229,12 +268,12 @@ the staged web files are served.
 cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 
-# 2. Protocol / adversarial E2E tests (54 tests, TCP)
+# 2. Protocol / adversarial / lock / SD E2E tests (56 tests, TCP)
 cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (15 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (16 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Screenshots land in tests/screenshots/*.png
@@ -252,10 +291,13 @@ uv run pytest tests/ble_integration_test.py -v
 
 The device touch tests drive the real LVGL pointer path (`CMD:TAP`,
 `CMD:SWIPE`), locate widgets by rendered rectangle, type through the on-screen
-keyboard, and cover Setup persistence, Contacts UX, icon-only confirmations and
-compact modals, KEX, Assign Key, messaging/crypto, Inbox, delete flows, paging,
-offline outbox, clock set/sync, device naming, diagnostics, pairing
-approval/denial, multi-host routing and bidirectional unpair. The browser UI
+keyboard, and cover Setup + PIN setup, lock screen/wrong PIN/unlock, Contacts
+UX, icon-only confirmations and compact modals, KEX, Assign Key,
+messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync,
+device naming, diagnostics, pairing approval/denial, locked pairing denial,
+multi-host routing and bidirectional unpair. Protocol tests additionally cover
+at-rest encryption, locked ciphertext queueing, boot locked, cooldown, and
+microSD mirror/fallback. The browser UI
 test drives the static web app against two real simulators through
 `run_local.py`, including clipboard copy, localStorage persistence, token
 reconnect, diagnostics, multiple devices/hosts, routing, unpair/re-pair and the
@@ -263,22 +305,36 @@ unsupported-browser banner.
 
 ## Persistent Storage
 
-### OSM device (LittleFS)
+### OSM device (LittleFS encrypted tiers + microSD)
 
-| File | Contents |
-|---|---|
-| `data_identity.json` | Public/private keypair |
-| `data_contacts.json` | Contact list with pubkeys and status |
-| `data_messages.json` | Message history + timestamps |
-| `data_outbox.json` | Queued outbound ciphertext with target host ID and ACK ID |
-| `data_pending_keys.json` | Incoming anonymous keys awaiting assignment |
-| `data_device.json` | Unique device ID, user-set name, active host ID |
-| `data_hosts.json` | Paired hosts (host ID, name, token, paired timestamp) |
+All files are authenticated chunked XSalsa20-Poly1305 `OSM2` blobs (header:
+magic/version/random salt; no plaintext metadata or plaintext length; atomic
+temp+rename writes). `K_device` comes from the device root key; `K_vault` is
+random and wrapped by PIN (PBKDF2-HMAC-SHA512) + device root.
 
-Firmware stores LittleFS in the 2 MB `storage` partition (`0x420000`) and clock
-state (epoch + UTC offset) in NVS namespace `osmclock` (immediate on set and at
-most every 15 minutes). The simulator uses `osm_data.img` (1 MB virtual flash)
-and an in-process clock offset. Delete `osm_data.img` to reset simulator state.
+| File | Tier | Contents |
+|---|---|---|
+| `data_identity.json` | Vault | Public/private keypair |
+| `data_contacts.json` | Vault | Contact list with pubkeys and status |
+| `data_messages.json` | Vault | Message history + timestamps (internal mirror) |
+| `data_outbox.json` | Vault | Queued outbound ciphertext with target host ID and ACK ID |
+| `data_pending_keys.json` | Vault | Incoming anonymous keys awaiting assignment |
+| `data_device.json` | Device | Unique device ID, user-set name, active host ID |
+| `data_hosts.json` | Device | Paired hosts (host ID, name, token, paired timestamp) |
+| `data_lock.json` | Device | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, failed-attempt counter |
+| `data_locked_inbox.json` | Device | Encrypted `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) |
+
+On the microSD card `/sdcard/osm_messages.dat` is the same encrypted format
+for the message-history mirror (encrypted with `K_vault`); there is no
+identity or host data on the card. The device root key on firmware is the
+eFuse HMAC_UP key in production or a development NVS key (`osmdev/root`);
+desktop emulates it with `device_root.bin` in the working directory and SD with
+`./sdcard/` (`OSM_SD_DISABLE=1` to disable). Firmware stores LittleFS in the
+2 MB `storage` partition (`0x420000`) and clock state (epoch + UTC offset) in
+NVS namespace `osmclock` (immediate on set and at most every 15 minutes). The
+simulator uses `osm_data.img` (1 MB virtual flash) and an in-process clock
+offset. Delete `osm_data.img` (and `device_root.bin`/`sdcard`) to reset
+simulator state.
 
 ### Companion web app (`localStorage`)
 

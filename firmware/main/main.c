@@ -27,7 +27,9 @@ static const char *TAG = "osm_main";
 
 static void update_status_led(void)
 {
-    if (g_app.storage_full) {
+    if (g_app.locked) {
+        osm_board_led_set(120, 0, 160);
+    } else if (g_app.storage_full) {
         osm_board_led_set(180, 0, 0);
     } else if (g_app.storage_error) {
         osm_board_led_set(180, 80, 0);

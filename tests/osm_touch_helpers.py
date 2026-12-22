@@ -306,9 +306,13 @@ class OsmProc:
             self._owns_dir = False
         self.work_dir = work_dir
         if clean:
-            img = os.path.join(self.work_dir, "osm_data.img")
-            if os.path.exists(img):
-                os.remove(img)
+            for f in ("osm_data.img", "device_root.bin"):
+                path = os.path.join(self.work_dir, f)
+                if os.path.exists(path):
+                    os.remove(path)
+            sd = os.path.join(self.work_dir, "sdcard")
+            if os.path.isdir(sd):
+                shutil.rmtree(sd, ignore_errors=True)
         self.p = None
         self.buf = b""
         self.kb_mode = "lower"
@@ -695,13 +699,38 @@ class OsmProc:
             shutil.rmtree(self.work_dir, ignore_errors=True)
 
 
+PIN_SETUP = "123456"
+
+def complete_pin_setup(o, pin=PIN_SETUP):
+    """Enter and confirm a PIN in the Setup wizard's PIN modal."""
+    o.open_textarea("setup_pin_input")
+    o.type_text(pin)
+    o.open_textarea("setup_pin_confirm")
+    o.type_text(pin)
+    o.tap_obj("setup_pin_save_btn")
+    o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+               desc="contacts after PIN setup")
+
+
+def unlock_via_ui(o, pin=PIN_SETUP):
+    """Unlock the lock screen through the touch keyboard."""
+    assert o.ui_state().get("screen") == "LOCK", o.ui_state()
+    o.open_textarea("lock_pin_input")
+    o.type_text(pin)
+    o.tap_obj("unlock_btn")
+    o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+               desc="contacts after PIN unlock")
+    assert o.ui_state().get("keyboard") == "0"
+
+
 def start_ready(name="Alice", work_dir=None, port=None, auto_pair=True):
-    """Launch a fresh OSM and go through the touch Setup wizard."""
+    """Launch a fresh OSM and go through the touch Setup wizard + PIN setup."""
     o = OsmProc(name=name, work_dir=work_dir, port=port, auto_pair=auto_pair)
     o.start()
     if o.ui_state().get("screen") == "SETUP":
         o.tap_obj("generate_keypair_btn")
         o.tap_obj("setup_continue_btn")
+        complete_pin_setup(o)
     assert o.ui_state().get("screen") == "CONTACTS", o.ui_state()
     return o
 

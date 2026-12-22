@@ -142,7 +142,13 @@ void scr_key_exchange_refresh(void)
     ui_status_bar_refresh(kex_status_bar);
 
     contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
-    if (!c) return;
+    if (!c) {
+        ui_wipe_text_tree(contact_name_lbl);
+        ui_wipe_text_tree(key_display);
+        lv_label_set_text(contact_name_lbl, "Key Exchange");
+        lv_label_set_text(key_display, "");
+        return;
+    }
 
     lv_label_set_text_fmt(contact_name_lbl, "Contact: %s", c->name);
 

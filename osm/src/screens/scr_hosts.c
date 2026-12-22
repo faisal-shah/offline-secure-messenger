@@ -15,6 +15,7 @@
 #include "ui_common.h"
 #include "../app.h"
 #include "../version.h"
+#include "../security/lock.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +26,7 @@ static lv_obj_t *device_id_lbl;
 static lv_obj_t *device_version_lbl;
 static lv_obj_t *hosts_list;
 static lv_obj_t *hint_lbl;
+static lv_obj_t *auto_lock_lbl;
 
 static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
@@ -170,6 +172,25 @@ static void diag_open_cb(lv_event_t *e)
     scr_diag_open(SCR_HOSTS);
 }
 
+static void lock_now_cb(lv_event_t *e)
+{
+    (void)e;
+    app_lock_device();
+}
+
+static void auto_lock_cycle_cb(lv_event_t *e)
+{
+    (void)e;
+    int cur = lock_auto_lock_minutes();
+    int next = 5;
+    if (cur == 5) next = 15;
+    else if (cur == 15) next = 0;
+    else if (cur == 0) next = 1;
+    else next = 5;
+    lock_set_auto_lock_minutes(next);
+    scr_hosts_refresh();
+}
+
 void scr_hosts_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -256,6 +277,32 @@ void scr_hosts_create(void)
     lv_obj_set_height(device_version_lbl, 16);
     lv_obj_set_pos(device_version_lbl, 12, 92);
     ui_set_name(device_version_lbl, "device_version_value");
+
+    /* Lock / auto-lock actions */
+    lv_obj_t *lock_row = lv_obj_create(body);
+    lv_obj_set_size(lock_row, 300, 44);
+    lv_obj_set_style_bg_opa(lock_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(lock_row, 0, 0);
+    lv_obj_set_style_pad_all(lock_row, 0, 0);
+    lv_obj_remove_flag(lock_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(lock_row, 0, 0);
+    lv_obj_t *auto_btn = ui_button_create(lock_row, LV_SYMBOL_SETTINGS " Auto-lock: 5 min",
+                                          164, 44, UI_COL_CARD,
+                                          auto_lock_cycle_cb, NULL);
+    ui_button_set_font(auto_btn, &lv_font_montserrat_14);
+    lv_obj_set_width(auto_btn, 164);
+    lv_obj_set_pos(auto_btn, 136, 0);
+    auto_lock_lbl = lv_obj_get_child(auto_btn, 0);
+    lv_obj_set_width(auto_lock_lbl, 148);
+    lv_label_set_long_mode(auto_lock_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(auto_lock_lbl, 20);
+    ui_set_name(auto_btn, "auto_lock_btn");
+
+    lv_obj_t *lock_now = ui_button_create(lock_row, "Lock now", 128, 44,
+                                          UI_COL_RED, lock_now_cb, NULL);
+    ui_button_set_font(lock_now, &lv_font_montserrat_14);
+    lv_obj_set_pos(lock_now, 0, 0);
+    ui_set_name(lock_now, "lock_now_btn");
 
     /* Diagnostics entry */
     lv_obj_t *diag_btn = ui_button_create(body, LV_SYMBOL_LIST " Diagnostics",
@@ -396,6 +443,14 @@ void scr_hosts_refresh(void)
     lv_label_set_text_fmt(device_id_lbl, "ID  %s", g_app.device_id);
     lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
                           osm_get_version(), osm_get_build_id());
+    if (auto_lock_lbl) {
+        int m = lock_auto_lock_minutes();
+        char abuf[48];
+        if (m <= 0) snprintf(abuf, sizeof(abuf), LV_SYMBOL_SETTINGS " Auto-lock: Off");
+        else if (m < 60) snprintf(abuf, sizeof(abuf), LV_SYMBOL_SETTINGS " Auto-lock: %d min", m);
+        else snprintf(abuf, sizeof(abuf), LV_SYMBOL_SETTINGS " Auto-lock: %d h", m / 60);
+        lv_label_set_text(auto_lock_lbl, abuf);
+    }
 
     lv_obj_clean(hosts_list);
     if (g_app.host_count == 0) {

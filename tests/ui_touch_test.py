@@ -34,8 +34,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osm_touch_helpers import (  # noqa: E402
     CHAR_UUID_RX, UI_KB_TOP, OsmProc, TcpClient, b64url_decode, b64url_encode,
-    encrypt_from_peer, establish_pair_via_ui, free_port, make_peer_keys,
-    osm_pubkey, pair_host_via_ui, start_ready,
+    complete_pin_setup, encrypt_from_peer, establish_pair_via_ui, free_port,
+    make_peer_keys, osm_pubkey, pair_host_via_ui, start_ready, unlock_via_ui,
 )
 
 SYM_OK = "\uf00c"
@@ -80,6 +80,11 @@ def test_setup_wizard_and_persistence():
         o.screenshot("02_setup_keypair_ready")
 
         o.tap_obj("setup_continue_btn")
+        st = o.ui_state()
+        assert st["screen"] == "SETUP" and st["modals"] == "1", st
+        assert o.find("setup_pin_input")
+        o.screenshot("02b_setup_pin_modal")
+        complete_pin_setup(o)
         assert o.ui_state()["screen"] == "CONTACTS"
         assert o.state()["contacts"] == []
         o.screenshot("03_contacts_empty")
@@ -87,7 +92,11 @@ def test_setup_wizard_and_persistence():
         o.stop()
         o = None
         o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
-        assert o2.ui_state()["screen"] == "CONTACTS"  # skips setup
+        assert o2.ui_state()["screen"] == "LOCK"  # boot starts locked
+        assert o2.state()["contacts"] == []
+        assert o2.text("lock_title") == "Device Locked"
+        o2.screenshot("04_lock_screen")
+        unlock_via_ui(o2)
         assert osm_pubkey(o2) == pub
         assert "Alice" in (o2.text("status_title") or "")
         o2.screenshot("04_contacts_after_restart")
@@ -216,6 +225,8 @@ def test_contacts_crud_touch_keyboard():
         # Persistence across restart
         o.stop()
         o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        assert o2.ui_state()["screen"] == "LOCK"
+        unlock_via_ui(o2)
         assert o2.ui_state()["screen"] == "CONTACTS"
         assert [c["name"] for c in o2.state()["contacts"]] == ["Alicia"]
         o2.screenshot("12_contacts_after_restart")
@@ -987,6 +998,8 @@ def test_device_identity_settings_diagnostics():
         o.stop()
         o = None
         o2 = OsmProc(name="", work_dir=work, clean=False, auto_pair=False).start()
+        assert o2.ui_state()["screen"] == "LOCK"
+        unlock_via_ui(o2)
         assert o2.ui_state()["screen"] == "CONTACTS"
         assert o2.device_info()["id"] == info["id"]
         assert o2.device_info()["name"] == "Living Room"
@@ -1181,4 +1194,115 @@ def test_host_reconnect_rename_and_device_broadcast():
             ca.disconnect()
         if o:
             o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Lock screen, locked receive, PIN retry, and Device & Hosts lock controls
+# ---------------------------------------------------------------------------
+
+def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
+    work = tempfile.mkdtemp(prefix="osm_ui_lock_")
+    o = ca = ca2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        pub = base64.b64decode(osm_pubkey(o))
+
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=False)
+        assert pair_host_via_ui(o, ca, name="Laptop")
+
+        peer_sk, peer_pk = make_peer_keys()
+        o.cmd("CMD:ADD:Bob")
+        ca.poll_until(lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms),
+                      timeout=2)
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + base64.b64encode(peer_pk))
+        o.wait_for(lambda: o.state().get("pending") == 1, desc="pending peer key")
+        assert o.ui_state().get("screen") == "ASSIGN_KEY"
+        o.tap_obj("assign:Bob")
+        assert o.ui_state().get("screen") == "CONTACTS"
+
+        ct = encrypt_from_peer("LockedSecret42", peer_sk, pub)
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
+        o.wait_for(lambda: any(m["text"] == "LockedSecret42"
+                               for m in o.state()["messages"]),
+                   desc="secret message received")
+        o.screenshot("lock_00_before_lock")
+
+        # Device & Hosts: auto-lock cycle and Lock now
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.find("lock_now_btn")
+        assert "5 min" in (o.text("auto_lock_btn") or "")
+        o.tap_obj("auto_lock_btn")
+        assert "15 min" in (o.text("auto_lock_btn") or "")
+        o.tap_obj("auto_lock_btn")
+        assert "Off" in (o.text("auto_lock_btn") or "")
+        o.tap_obj("auto_lock_btn")
+        assert "1 min" in (o.text("auto_lock_btn") or "")
+        o.tap_obj("auto_lock_btn")
+        assert "5 min" in (o.text("auto_lock_btn") or "")
+        o.screenshot("lock_02_hosts_lock_controls")
+        o.tap_obj("lock_now_btn")
+
+        assert o.ui_state()["screen"] == "LOCK"
+        st = o.state()
+        assert st["locked"] == 1 and st["inbox"] == 0
+        assert st["contacts"] == [] and st["messages"] == []
+        assert o.text("lock_title") == "Device Locked"
+        assert "No encrypted messages" in o.text("lock_inbox_count")
+        o.screenshot("lock_03_lock_screen")
+
+        # Pairing is denied while locked, without a prompt
+        ca2 = TcpClient(o.port, "Intruder")
+        assert ca2.connect(pair=False)
+        ca2.pair_request("Intruder")
+        denied = ca2.poll_until(
+            lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:locked")
+                           for _, d in ms), timeout=2)
+        assert denied
+        assert o.find("pair_approve_btn", name_only=True) is None
+
+        # Ciphertext arriving while locked is queued, not decrypted
+        ct2 = encrypt_from_peer("Queued while locked", peer_sk, pub)
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{ct2}".encode())
+        o.wait_for(lambda: o.state().get("inbox") == 1, desc="locked inbox count")
+        st = o.state()
+        assert st["locked"] == 1 and st["messages"] == []
+        assert "1 encrypted message waiting" in o.text("lock_inbox_count")
+        o.screenshot("lock_04_locked_message_waiting")
+
+        # Diagnostics remain available to authenticated hosts while locked
+        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+        diag = ca.poll_until(lambda ms: any(d.startswith(b"OSM:DIAG:")
+                                            for _, d in ms), timeout=2)
+        assert diag
+
+        # Wrong PIN keeps the vault locked; correct PIN unlocks and processes queue
+        o.open_textarea("lock_pin_input")
+        o.type_text("000000")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
+                   desc="wrong PIN error")
+        assert o.ui_state()["screen"] == "LOCK"
+        o.screenshot("lock_05_wrong_pin")
+
+        o.open_textarea("lock_pin_input")
+        o.type_text("123456")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+                   desc="contacts after unlock")
+        assert o.ui_state()["keyboard"] == "0"
+        o.wait_for(lambda: len(o.state()["messages"]) == 2,
+                   desc="locked message processed")
+        st = o.state()
+        assert st["locked"] == 0 and st["inbox"] == 0
+        assert {m["text"] for m in st["messages"]} >= {
+            "LockedSecret42", "Queued while locked"}
+        o.screenshot("lock_06_unlocked_contacts")
+    finally:
+        for c in (ca, ca2):
+            if c:
+                c.disconnect()
+        _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)

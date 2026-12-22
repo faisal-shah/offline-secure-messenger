@@ -26,7 +26,7 @@ pixel-identical SDL2 simulator on desktop) with the static web Companion App
 | Input | Mouse = touch digitizer; optional physical keyboard for convenience | ST7123 capacitive TDDI, I2C 0x55, reset GPIO48; polled; factory-calibrated, no user calibration mode |
 | MCU | host CPU | ESP32-S3R8, 240 MHz, 16 MB flash, 8 MB octal PSRAM |
 | Transport | TCP (default) or BlueZ BLE (optional build); web app via `run_local.py` bridge | NimBLE GATT peripheral (BLE 5.0); Web Bluetooth central |
-| Storage | LittleFS on `osm_data.img` (1 MB) | LittleFS on 2 MB `storage` flash partition |
+| Storage | LittleFS on `osm_data.img` (1 MB), encrypted `OSM2` files; `./sdcard/` emulated SD | LittleFS on 2 MB `storage` flash partition + 4-bit SDMMC FAT32 `/sdcard` (encrypted mirror) |
 | Identity | Random device ID persisted in `data_device.json` | `OSM-<12 hex>` from eFuse base MAC + saved name |
 | Clock | Host wall time + settable in-process offset | ESP32-S3 internal RTC via `settimeofday()`, epoch/offset in NVS `osmclock` (no battery-backed RTC), synced from web or Date & Time screen |
 | RNG | `/dev/urandom` | ESP32-S3 hardware RNG (`esp_fill_random`) |
@@ -51,9 +51,11 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 ### Screens
 
 `SETUP, CONTACTS, KEY_EXCHANGE, ASSIGN_KEY, INBOX, CONVERSATION, TIME, HOSTS,
-DIAG` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) and Diagnostics
+DIAG, LOCK` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) and Diagnostics
 (`scr_diag.c`) are reached from the Contacts gear icon or status-bar host pill;
-Date & Time (`scr_time.c`) from the status-bar clock.
+Date & Time (`scr_time.c`) from the status-bar clock. Lock (`scr_lock.c`)
+appears at boot when a PIN exists and after Lock now/auto-lock; Setup opens a
+PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
 
 ### Touch-only interaction model
 
@@ -76,9 +78,14 @@ Date & Time (`scr_time.c`) from the status-bar clock.
   confirm green `LV_SYMBOL_OK` or red `LV_SYMBOL_TRASH`.
 - Device & Hosts includes top-layer `lv_layer_top()` pair prompt
   (`pair_host_name`, shortened `pair_host_id`, approve/deny), device card
-  (editable name, full ID, `v<fw> (build <id>)`), Diagnostics button, and host
-  rows (tap = active host, trash = compact confirm). Host status shows
+  (editable name, full ID, `v<fw> (build <id>)`), lock row (red Lock now +
+  Auto-lock: 5/15/1 min/Off cycle), Diagnostics button, and host rows (tap =
+  active host, trash = compact confirm). Host status shows
   `Active, Connected`/`Connected`/`Offline`.
+- Lock screen shows title, large clock, date/"Clock not set", waiting
+  ciphertext count, numeric password PIN field, error line and green Unlock
+  button; fits above keyboard (y<=254). Setup PIN modal is 300x228 at y=14
+  with two numeric password fields and icon Cancel/Save.
 - Diagnostics screen refreshes once per second while active
   (`scr_diag_tick()` from `app_transport_poll`), showing version/build/built,
   reset reason, uptime, heap min/free/total, PSRAM, app/storage flash usage and
@@ -106,10 +113,11 @@ Date & Time (`scr_time.c`) from the status-bar clock.
 | `outbox[32]` (32 x ~2100 B) | ~67 KB | envelope + ACK msg_id + target `host_id` |
 | `contacts[32]` (32 x 340 B) | ~11 KB | name, status, pubkey, unread, created_at |
 | `pending_keys[8]` (8 x 264 B) | ~2 KB | anonymous inbound pubkeys |
+| `locked_inbox[32]` (32 x ~2324 B) | ~74 KB | encrypted envelopes queued while locked + host id + ts |
 | `hosts[8]` + device fields + `sessions[4]` | ~1.7 KB | paired hosts/tokens, active host, device ID/name, per-client auth state |
 | `transport.clients[4]` buffers | ~33 KB (TCP) / ~16 KB (NimBLE) | reassembly per connection |
 | other fields | ~1 KB | identity, navigation, flags, diagnostics |
-| **Total `g_app`** | **~890 KB** | placed in PSRAM on firmware |
+| **Total `g_app`** | **~944 KB** | placed in PSRAM on firmware |
 
 Desktop is static BSS; firmware uses `EXT_RAM_BSS_ATTR` in PSRAM.
 
@@ -120,27 +128,50 @@ Desktop is static BSS; firmware uses `EXT_RAM_BSS_ATTR` in PSRAM.
 - Firmware: `LV_USE_CLIB_MALLOC` with PSRAM-aware heap; display buffers
   2 x 320x40 RGB565 ~51 KB in internal DMA RAM.
 
-## 4. Persistence
+## 4. Persistence & Encrypted Tiers
 
-| File (LittleFS) | Contents | Writer |
-|---|---|---|
-| `data_identity.json` | 32-byte X25519 pubkey/privkey (base64) | Setup / import |
-| `data_contacts.json` | contacts with names, status, peer pubkey, unread | CRUD/KEX |
-| `data_messages.json` | message history (id, contact, direction, timestamp, text) | send/receive/delete |
-| `data_outbox.json` | queued envelopes + ACK id + target host id + sent flag | enqueue/ACK/flush |
-| `data_pending_keys.json` | inbound anonymous pubkeys awaiting assignment | KEX/assign |
-| `data_device.json` | device id, user name, active_host | identity/rename/host select |
-| `data_hosts.json` | paired hosts: id, name, token, paired timestamp | pair/rename/unpair |
+All LittleFS files and the microSD archive use the `OSM2` authenticated
+encrypted format (`xsalsa20-poly1305` 4096-byte chunks, random file salt,
+nonce `salt || chunk index`, authenticated total length per chunk, 32-byte
+header with no plaintext length, atomic temp+rename, zeroed buffers). Tiers:
 
+| File | Tier / key | Contents | Writer |
+|---|---|---|---|
+| `data_identity.json` | Vault `K_vault` | 32-byte X25519 pubkey/privkey (base64) | Setup / import |
+| `data_contacts.json` | Vault `K_vault` | contacts: names, status, peer pubkey, unread | CRUD/KEX |
+| `data_messages.json` | Vault `K_vault` | message history (id, contact, direction, timestamp, text, ciphertext) | send/receive/delete |
+| `data_outbox.json` | Vault `K_vault` | queued envelopes + ACK id + target host id + sent flag | enqueue/ACK/flush |
+| `data_pending_keys.json` | Vault `K_vault` | inbound anonymous pubkeys awaiting assignment | KEX/assign |
+| `data_device.json` | Device `K_device` | device id, user name, active_host | identity/rename/host select |
+| `data_hosts.json` | Device `K_device` | paired hosts: id, name, token, paired timestamp | pair/rename/unpair |
+| `data_lock.json` | Device `K_device` | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, failed counter | lock setup/unlock/auto-lock |
+| `data_locked_inbox.json` | Device `K_device` | `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) | locked receive |
+| `/sdcard/osm_messages.dat` | Vault `K_vault` | encrypted mirror of messages history | `messages_save()` / SD |
+
+- **Device root:** `hal_device_root_key()` returns eFuse HMAC_UP-derived root
+  in production (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`), or dev random NVS root
+  `osmdev/root`; desktop `device_root.bin`. `K_device` = `SHA-512` label
+  derive; `K_wrap` = PBKDF2-HMAC-SHA512(PIN, salt, 12000) + device root;
+  random `K_vault` wrapped by XSalsa20-Poly1305 in `data_lock.json`.
+- **Lock lifecycle:** `app_lock_device()` wipes vault structs with volatile
+  writes, masks/clears text buffers/UI lists/modals, zeroes `K_vault`, shows
+  `SCR_LOCK`. `app_unlock_device()` unwraps `K_vault`, loads vault files,
+  processes locked inbox, navigates Contacts/Assign Key. Five wrong PINs
+  trigger 30 s cooldown doubling to 5 min max (persisted). Auto-lock checks
+  `last_activity_ms` in `app_transport_poll()`, default 5 min.
+- **microSD:** existing FAT32 only (no auto-format); missing/foreign/corrupt
+  card fails auth -> internal fallback; SD holds no identity/host data and is
+  not a backup/import mechanism. Device-tier root is per-device, vault key
+  requires PIN.
 - Saves rewrite whole files; `messages_save()`/`app_outbox_save()` allocate
-  output buffer on heap (~500 KB / ~70 KB) and zero/free after. Small files use
-  stack buffers.
-- LittleFS NOSPC sets `storage_full` (red `! FULL`); other errors set
-  `storage_error` (amber `! STOR`), surfaced in status bar.
+  output buffer on heap (~557 KB / ~70 KB) and zero/free after. Small files use
+  stack buffers. LittleFS NOSPC sets `storage_full` (red `! FULL`); other
+  errors set `storage_error` (amber `! STOR`), surfaced in status bar.
 - Firmware clock epoch+UTC offset in NVS namespace `osmclock` immediately on
   set and at most every 15 minutes via `hal_time_tick()`, restored at boot.
-- Desktop backing: `osm_data.img` 1 MB (4 KB blocks); firmware 2 MB partition
-  at `0x420000`.
+- Desktop backing: `osm_data.img` 1 MB (4 KB blocks), `device_root.bin`,
+  emulated `./sdcard/` (`OSM_SD_DISABLE`/`OSM_SD_ROOT`); firmware 2 MB partition
+  at `0x420000` + SDMMC `/sdcard`.
 - Web companion: `localStorage["osm.companion.v1"]` = host identity + per-device
   records (`name`, `token`, paired flag, transport binding, queues, diagnostics
   snapshot). No plaintext stored.
@@ -217,6 +248,13 @@ returns TX fragments). Same `OsmConnection` and UI for both.
 - Pairing tokens: 16 bytes from HAL RNG → 32 hex chars; compared as strings.
 - Host must authenticate before data/clock/diag envelopes; device approval
   physically authenticates new hosts. Plaintext never leaves OSM.
+- At-rest security: `crypto_sealedbox_seal/open` (XSalsa20-Poly1305 with
+  zero-padded TweetNaCl secretbox API), `crypto_pbkdf2_sha512` (HMAC-SHA512
+  PBKDF2), per-file salts, chunk nonces, zeroized plaintext/key buffers. PIN
+  numeric 6–12 digits; wrapped random vault key in device tier. Plaintext log
+  lines are redacted. Locked pairing denied (`OSM:PAIR_DENIED:locked`).
+  Production uses eFuse HMAC_UP device root, Secure Boot v2 and flash
+  encryption (`docs/PRODUCTION_PROVISIONING.md`); dev builds burn no fuses.
 
 ## 7. Firmware Resource Map & Diagnostics
 
@@ -224,9 +262,9 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | ~1.17 MB (`0x11ef00`) -> 72% free in 4 MB `factory` partition |
-| Static internal DIRAM | ~125 KB / 342 KB (37%, ~216 KB free before heap allocations) |
-| `g_app` | ~890 KB in PSRAM |
+| App binary | 1,260,928 B (`0x133d80`) -> 70% free in 4 MB `factory` partition |
+| Static internal DIRAM | 126,319 / 341,760 B (36.96%, ~215 KB free before heap allocations) |
+| `g_app` + static PSRAM | 966,908 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
 | LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
 | Main task stack | 8 KB (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) |
@@ -240,10 +278,11 @@ Boot flow (`firmware/main/main.c`):
 3. `osm_board_display_init()` — QSPI panel init, backlight, `esp_lvgl_port`
 4. `osm_board_touch_init()` — ST7123 pointer indev
 5. RGB LED init
-6. Under `lvgl_port_lock`: input group, `app_init()` (calls `hal_time_init`,
-   mounts LittleFS, loads identity/contacts/messages/outbox/pending +
-   `device_load()`/`hosts_load()`, creates screens, starts NimBLE), 20 ms timer
-   for `app_transport_poll()` + status LED, backlight 80%
+6. Under `lvgl_port_lock`: input group, `app_init()` (`hal_time_init`, mounts
+   LittleFS + microSD, initializes root key/encrypted storage, loads device/
+   hosts/lock config/locked inbox, unlocks vault if PIN configured/dev hook,
+   loads vault, creates screens including `scr_lock`, starts NimBLE), 20 ms
+   timer for `app_transport_poll()` + status LED, backlight 80%
 7. Main task sleeps, logs heap every 30 s
 
 ### Clock & Diagnostics
@@ -275,24 +314,28 @@ via normal touch interaction.
 1. **Built-in C tests** (`./secure_communicator --test`): 69 checks covering
    widgets/navigation/CRUD/crypto/transport; saves 33 screenshots 320x480.
    `osm/tests/smoke_test.py` validates exit code, results, BMP sizes, LittleFS.
-2. **Protocol E2E** (`tests/e2e_test.py`): 54 tests over TCP — KEX, encryption,
+2. **Protocol E2E** (`tests/e2e_test.py`): 56 tests over TCP — KEX, encryption,
    fragmentation, outbox/ACK/reconnect using same paired host token,
    adversarial/corrupt frames, persistence across kills/restart, active-host
    routing across two paired hosts with recipient metadata, pairing
    approval/deny, HELLO token rejection, diagnostics JSON, device rename
-   broadcast, TIME sync/validation, host unpair, UI-driven flows.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 15 suites driving real LVGL
-   pointer events/on-screen keyboard, covering all screens, icon-only compact
-   dialogs, clock manual/sync/timestamps, device ID/rename persistence,
-   diagnostics screen, manual pairing prompt approve/deny, multi-host active
-   routing, wrong-token rejection, device/host unpair, HELLO reconnect/host
-   rename/device-name broadcast. PNGs in `tests/screenshots/`.
+   broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
+   at-rest storage/log redaction, locked inbox, denied locked pairing,
+   wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 16 suites driving real LVGL
+   pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
+   wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now,
+   all screens, icon-only compact dialogs, clock manual/sync/timestamps,
+   device ID/rename persistence, diagnostics screen (incl. lock/SD), manual pairing prompt
+   approve/deny, locked pairing denial, multi-host active routing,
+   wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
+   device-name broadcast. PNGs in `tests/screenshots/`.
 4. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs`
    (6 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
    against two real simulators through `run_local.py`: pairing approval,
    recipient queue/copy, localStorage persistence, token reconnect,
    paste/send+ACK, diagnostics, multi-device, multi-host routing, unpair/
-   re-pair, unsupported browser; PNGs `web_*.png`).
+   re-pair, locked pairing denial, unsupported browser; PNGs `web_*.png`).
 5. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
    client scan/service/INFO/TX/RX/ACK against BlueZ build or firmware.
 6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;

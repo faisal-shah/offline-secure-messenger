@@ -51,7 +51,10 @@ fi
 
 mkdir -p "$LOGDIR" "$REPO_DIR/osm/build/alice" "$REPO_DIR/osm/build/bob"
 rm -f "$REPO_DIR/osm/build/alice/osm_data.img" \
-      "$REPO_DIR/osm/build/bob/osm_data.img"
+      "$REPO_DIR/osm/build/alice/device_root.bin" \
+      "$REPO_DIR/osm/build/bob/osm_data.img" \
+      "$REPO_DIR/osm/build/bob/device_root.bin"
+rm -rf "$REPO_DIR/osm/build/alice/sdcard" "$REPO_DIR/osm/build/bob/sdcard"
 
 : > "$PIDFILE"
 
@@ -94,10 +97,11 @@ cat <<INFO
   Simulators: localhost TCP $PORT_ALICE (Alice), $PORT_BOB (Bob)
 
   Workflow:
-    1. In the web app, Pair the simulator from the sidebar.
-    2. Approve "Pair new host?" on the simulator's touch UI.
-    3. Complete key exchange / send messages on the OSM devices.
-    4. Copy recipient-tagged ciphertext from the web queue; paste incoming
+    1. On each simulator: generate keypair, Continue, and set a 6-12 digit PIN.
+    2. In the web app, Pair the simulator from the sidebar.
+    3. Approve "Pair new host?" on the simulator's touch UI.
+    4. Complete key exchange / send messages on the OSM devices.
+    5. Copy recipient-tagged ciphertext from the web queue; paste incoming
        ciphertext into Send to deliver it to the selected OSM.
 
   Logs:

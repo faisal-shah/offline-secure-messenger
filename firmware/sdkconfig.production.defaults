@@ -1,0 +1,22 @@
+# Production overrides, layered after sdkconfig.defaults:
+#   idf.py -DSDKCONFIG_DEFAULTS="$PWD/sdkconfig.defaults;$PWD/sdkconfig.production.defaults;/path/to/local-overlay" build
+# Generate a real signing key offline and point CONFIG_SECURE_BOOT_SIGNING_KEY at it;
+# see ../docs/PRODUCTION_PROVISIONING.md. Never commit private keys.
+
+# Refuse to boot/use storage without a factory-burned eFuse HMAC_UP root key.
+CONFIG_OSM_REQUIRE_EFUSE_ROOT=y
+
+# Secure Boot v2 + flash encryption enlarge the bootloader beyond the default
+# 0x8000 offset (measured 0x9f40). Move the partition table to 0x10000 and use
+# partitions_production.csv (shifted nvs/otadata/phy partitions).
+CONFIG_PARTITION_TABLE_OFFSET=0x10000
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_production.csv"
+
+# Hardware Secure Boot v2 + encrypted flash in release mode (one-way eFuse bits).
+CONFIG_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_V2_ENABLED=y
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
+# Permanently disable UART/USB ROM download mode on first boot.
+# IMPORTANT: one-way; confirm the field update plan (no OTA in current layout).
+CONFIG_SECURE_DISABLE_ROM_DL_MODE=y

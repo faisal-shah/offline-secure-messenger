@@ -29,6 +29,9 @@
 
 /* Assign a stable object name (used by touch-driven test harness). */
 void ui_set_name(lv_obj_t *obj, const char *name);
+/* Overwrite label/textarea text buffers in place with mask chars (for
+ * clearing sensitive UI state before rebuilding or locking). */
+void ui_wipe_text_tree(lv_obj_t *root);
 void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...);
 
 /* Convenience widget factories */

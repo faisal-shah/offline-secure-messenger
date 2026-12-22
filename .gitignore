@@ -21,3 +21,9 @@ data_device.json
 data_hosts.json
 tests/data_*.json
 tags
+
+# Device root key + encrypted microSD emulation (desktop runtime)
+device_root.bin
+sdcard/
+# Local simulator screenshots outside tracked tests/screenshots/
+/screenshots/

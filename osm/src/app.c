@@ -11,13 +11,17 @@
 #include "screens/scr_time.h"
 #include "screens/scr_hosts.h"
 #include "screens/scr_diag.h"
+#include "screens/scr_lock.h"
 #include "screens/ui_common.h"
+#include "security/secure_storage.h"
+#include "security/lock.h"
+#include "data/locked_inbox.h"
 #include "hal/hal_log.h"
 #include "hal/hal_time.h"
 #include "hal/hal_rng.h"
 #include "hal/hal_storage.h"
-#include "hal/hal_storage_util.h"
 #include "hal/hal_diag.h"
+#include "hal/hal_sd.h"
 #include "version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -41,19 +45,7 @@ EXT_RAM_BSS_ATTR app_state_t g_app;
 app_state_t g_app;
 #endif
 
-/* Track storage write failures */
-static void storage_check_write(const char *file, int err)
-{
-    if (err != 0) {
-        g_app.storage_error = true;
-        if (err == LFS_ERR_NOSPC) {
-            g_app.storage_full = true;
-            app_log("Storage", "FULL — no space left");
-        } else {
-            app_log("Storage", "WRITE FAILED");
-        }
-    }
-}
+static void secure_zero(void *p, size_t n);
 
 /* Forward declarations for test driver */
 #ifndef OSM_MCU_BUILD
@@ -456,6 +448,12 @@ void app_pairing_deny(void)
 
 static void handle_pair_request(int client_idx, const char *arg)
 {
+    if (g_app.locked) {
+        send_envelope_to_client(client_idx,
+                                MSG_PREFIX_PAIR_DENIED "locked");
+        app_log("CA->OSM", "Pairing denied: device locked");
+        return;
+    }
     if (session_is_authed(client_idx)) return;
     const char *sep = strchr(arg, ':');
     if (!sep) {
@@ -609,6 +607,169 @@ static void handle_unpair_request(int client_idx, const char *arg)
     app_unpair_host(host_id);
 }
 
+/*---------- Lock / vault lifecycle ----------*/
+static void handle_key_exchange_msg(const char *pubkey_b64);
+static void handle_encrypted_msg(const char *ciphertext);
+static void wipe_mem(void *p, size_t n)
+{
+    volatile unsigned char *v = (volatile unsigned char *)p;
+    while (n--) *v++ = 0;
+}
+
+void app_note_activity(void)
+{
+    g_app.last_activity_ms = hal_get_ms();
+}
+
+static void activity_event_cb(lv_event_t *e)
+{
+    (void)e;
+    app_note_activity();
+}
+
+bool app_is_locked(void) { return g_app.locked; }
+
+void app_clear_vault(void)
+{
+    wipe_mem(&g_app.identity, sizeof(g_app.identity));
+    wipe_mem(g_app.contacts, sizeof(g_app.contacts));
+    g_app.contact_count = 0;
+    g_app.next_contact_id = 1;
+    wipe_mem(g_app.messages, sizeof(g_app.messages));
+    g_app.message_count = 0;
+    g_app.next_message_id = 1;
+    wipe_mem(g_app.pending_keys, sizeof(g_app.pending_keys));
+    g_app.pending_key_count = 0;
+    wipe_mem(g_app.outbox, sizeof(g_app.outbox));
+    g_app.outbox_count = 0;
+    g_app.selected_contact_id = 0;
+    g_app.nav_back_screen = SCR_CONTACTS;
+}
+
+void app_load_vault(void)
+{
+    if (!secure_storage_vault_ready()) return;
+    identity_load(&g_app.identity);
+    contacts_load();
+    messages_load();
+    app_pending_keys_load();
+    app_outbox_load();
+}
+
+static void wipe_text_rec(lv_obj_t *obj, bool in_keyboard)
+{
+    if (!obj) return;
+    const char *oname = lv_obj_get_name(obj);
+    if (oname && strcmp(oname, "keyboard") == 0) in_keyboard = true;
+    if (!in_keyboard) {
+        if (lv_obj_check_type(obj, &lv_textarea_class)) {
+            char *t = (char *)lv_textarea_get_text(obj);
+            if (t && t[0]) {
+                for (size_t i = 0; t[i]; i++) t[i] = '*';
+            }
+            lv_textarea_set_text(obj, "");
+        }
+    }
+    uint32_t n = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < n; i++)
+        wipe_text_rec(lv_obj_get_child(obj, i), in_keyboard);
+}
+
+static void hide_modals_rec(lv_obj_t *obj)
+{
+    if (!obj) return;
+    const char *name = lv_obj_get_name(obj);
+    if (name && strcmp(name, "modal") == 0)
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    uint32_t n = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < n; i++)
+        hide_modals_rec(lv_obj_get_child(obj, i));
+}
+
+static void app_clear_ui_sensitive(void)
+{
+    ui_keyboard_hide();
+    for (int i = 0; i < SCR_COUNT; i++) {
+        if (g_app.screens[i]) {
+            wipe_text_rec(g_app.screens[i], false);
+            hide_modals_rec(g_app.screens[i]);
+        }
+    }
+    lv_obj_t *top = lv_layer_top();
+    if (top) {
+        wipe_text_rec(top, false);
+        hide_modals_rec(top);
+    }
+    scr_contacts_refresh();
+    scr_inbox_refresh();
+    scr_conversation_refresh();
+    scr_assign_key_refresh();
+    scr_setup_refresh();
+    scr_key_exchange_refresh();
+}
+
+void app_lock_device(void)
+{
+    if (g_app.locked || !lock_has_pin()) return;
+    app_clear_vault();
+    lock_lock();
+    g_app.locked = true;
+    app_clear_ui_sensitive();
+    scr_lock_clear_input();
+    scr_lock_refresh();
+    app_navigate_to(SCR_LOCK);
+    scr_lock_refresh();
+    app_log("Lock", "Device locked");
+}
+
+bool app_setup_device_pin(const char *pin)
+{
+    if (!lock_create_vault(pin)) return false;
+    if (g_app.identity.valid) identity_save(&g_app.identity);
+    g_app.locked = false;
+    app_note_activity();
+    return true;
+}
+
+void app_process_locked_inbox(void)
+{
+    if (g_app.locked_inbox_count == 0) return;
+    if (!secure_storage_vault_ready()) return;
+    uint32_t n = g_app.locked_inbox_count;
+    app_log("Lock", "Processing locked inbox");
+    for (uint32_t i = 0; i < n; i++) {
+        const char *env = g_app.locked_inbox[i].envelope;
+        if (strncmp(env, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
+            handle_encrypted_msg(env + strlen(MSG_PREFIX_MSG));
+        } else if (strncmp(env, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0) {
+            handle_key_exchange_msg(env + strlen(MSG_PREFIX_KEY));
+        }
+    }
+    locked_inbox_clear();
+    scr_contacts_refresh();
+    scr_inbox_refresh();
+}
+
+lock_result_t app_unlock_device(const char *pin)
+{
+    lock_result_t res = lock_unlock(pin);
+    if (res != LOCK_OK) return res;
+    ui_keyboard_hide();
+    scr_lock_clear_input();
+    app_clear_vault();
+    app_load_vault();
+    g_app.locked = false;
+    app_note_activity();
+    app_process_locked_inbox();
+    if (g_app.current_screen != SCR_ASSIGN_KEY) {
+        app_navigate_to(SCR_CONTACTS);
+        scr_contacts_refresh();
+    }
+    ui_status_bar_refresh_all();
+    app_log("Lock", "Device unlocked");
+    return LOCK_OK;
+}
+
 /*---------- Transport callbacks ----------*/
 static void on_ca_connect(int client_idx)
 {
@@ -747,7 +908,7 @@ static void handle_encrypted_msg(const char *ciphertext)
                 contacts_save();
                 char ctx[128];
                 snprintf(ctx, sizeof(ctx), "Decrypted from %s", c->name);
-                app_log(ctx, plaintext);
+                app_log(ctx, "[plaintext redacted]");
 
                 /* Refresh UI if on relevant screen */
                 if (g_app.current_screen == SCR_CONTACTS)
@@ -757,8 +918,10 @@ static void handle_encrypted_msg(const char *ciphertext)
                 else if (g_app.current_screen == SCR_CONVERSATION)
                     scr_conversation_refresh();
             }
+            secure_zero(plaintext, sizeof(plaintext));
             return;
         }
+        secure_zero(plaintext, sizeof(plaintext));
     }
     app_log("CA->OSM", "Could not decrypt (unknown sender or bad key)");
 }
@@ -818,19 +981,26 @@ void app_build_diag_json(char *out, size_t out_len)
     json_safe_copy(osm_get_version(), fw_s, sizeof(fw_s));
     json_safe_copy(osm_get_build_id(), build_s, sizeof(build_s));
     json_safe_copy(osm_get_build_date(), built_s, sizeof(built_s));
+    uint64_t diag_sd_total = 0, diag_sd_free = 0;
+    if (hal_sd_is_mounted())
+        hal_sd_get_usage(&diag_sd_total, &diag_sd_free);
 
     int pos = snprintf(out, out_len,
         "{\"fw\":\"%s\",\"build\":\"%s\",\"built\":\"%s\",\"reset\":\"%s\","
         "\"uptime\":%u,\"heap_free\":%u,\"heap_min\":%u,\"heap_total\":%u,"
         "\"psram_free\":%u,\"psram_total\":%u,"
         "\"storage_used\":%u,\"storage_total\":%u,"
-        "\"app_used\":%u,\"app_total\":%u,\"tasks\":[",
+        "\"app_used\":%u,\"app_total\":%u,"
+        "\"locked\":%d,\"sd_mounted\":%d,\"sd_total\":%llu,\"sd_free\":%llu,"
+        "\"tasks\":[",
         fw_s, build_s, built_s, reset_s,
         (unsigned)d.uptime_s,
         (unsigned)d.heap_free, (unsigned)d.heap_min_free, (unsigned)d.heap_total,
         (unsigned)d.psram_free, (unsigned)d.psram_total,
         (unsigned)d.storage_used, (unsigned)d.storage_total,
-        (unsigned)d.app_used, (unsigned)d.app_total);
+        (unsigned)d.app_used, (unsigned)d.app_total,
+        g_app.locked ? 1 : 0, hal_sd_is_mounted() ? 1 : 0,
+        (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free);
     if (pos < 0) pos = 0;
     for (uint32_t i = 0; i < d.task_count && (size_t)pos + 96 < out_len; i++) {
         char name[24];
@@ -873,7 +1043,13 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
     }
     if (len == 0) return;
 
-    app_log("CA->OSM", buf);
+    if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0 ||
+        strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0 ||
+        strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0) {
+        app_log("CA->OSM", "[control envelope]");
+    } else {
+        app_log("CA->OSM", buf);
+    }
 
     /* Pairing / authentication control messages are allowed before auth. */
     if (strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0) {
@@ -891,6 +1067,37 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
 
     if (!session_is_authed(client_idx)) {
         app_log("CA->OSM", "Ignored unauthenticated message");
+        return;
+    }
+
+    if (g_app.locked) {
+        /* Ciphertext/keys are accepted into the encrypted device-tier inbox
+         * while locked and only decrypted after PIN unlock. */
+        if (strncmp(buf, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0 ||
+            strncmp(buf, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
+            const char *host_id =
+                g_app.hosts[g_app.client_sessions[client_idx].host_idx].host_id;
+            if (locked_inbox_add(host_id, buf)) {
+                locked_inbox_save();
+                char logbuf[48];
+                snprintf(logbuf, sizeof(logbuf), "Buffered while locked (%u waiting)",
+                         (unsigned)g_app.locked_inbox_count);
+                app_log("Lock", logbuf);
+                if (g_app.current_screen == SCR_LOCK) scr_lock_refresh();
+            } else {
+                app_log("Lock", "Locked inbox full — dropping encrypted item");
+            }
+            return;
+        }
+        if (strncmp(buf, MSG_PREFIX_TIME, strlen(MSG_PREFIX_TIME)) == 0) {
+            handle_time_msg(buf + strlen(MSG_PREFIX_TIME));
+            return;
+        }
+        if (strcmp(buf, MSG_PREFIX_DIAG_REQ) == 0) {
+            app_send_diag_to_client(client_idx);
+            return;
+        }
+        app_log("CA->OSM", "Message ignored while locked");
         return;
     }
 
@@ -933,15 +1140,45 @@ void app_init(lv_display_t *disp,
     /* Initialize wall clock (firmware restores NVS-saved RTC time) */
     hal_time_init();
 
-    /* Initialize storage (LittleFS) */
+    /* Initialize storage (LittleFS) + encrypted storage tiers */
     if (!hal_storage_init(".")) {
         fprintf(stderr, "FATAL: Could not init storage\n");
     }
+    hal_sd_mount();
+    if (!secure_storage_init()) {
+        fprintf(stderr, "FATAL: Could not initialize device root key\n");
+        g_app.storage_error = true;
+    }
 
-    /* Device unique ID/name and paired host records */
+    /* Device unique ID/name, paired host records, lock config, locked inbox */
     device_load(name);
     hosts_load();
     normalize_active_host();
+    lock_init();
+    locked_inbox_load();
+
+#ifndef OSM_MCU_BUILD
+    const char *auto_pin = getenv("OSM_AUTO_UNLOCK_PIN");
+    bool auto_unlock = (auto_pin && auto_pin[0]);
+    if (test_mode) {
+        if (!lock_has_pin()) lock_create_vault("000000");
+        g_app.locked = !secure_storage_vault_ready();
+    } else if (auto_unlock) {
+        if (!lock_has_pin()) {
+            lock_create_vault(auto_pin);
+            g_app.locked = !secure_storage_vault_ready();
+        } else {
+            g_app.locked = (lock_unlock(auto_pin) != LOCK_OK);
+        }
+    } else {
+        g_app.locked = lock_has_pin();
+    }
+#else
+    g_app.locked = lock_has_pin();
+#endif
+    if (!g_app.locked && secure_storage_vault_ready()) {
+        app_load_vault();
+    }
 
     /* RNG self-test: verify entropy source is functional */
     {
@@ -963,13 +1200,6 @@ void app_init(lv_display_t *disp,
 #ifndef OSM_MCU_BUILD
     mkdir("screenshots", 0755);
 #endif
-
-    /* Load persisted data */
-    identity_load(&g_app.identity);
-    contacts_load();
-    messages_load();
-    app_pending_keys_load();
-    app_outbox_load();
 
     /* Apply dark theme */
     lv_theme_t *th = lv_theme_default_init(
@@ -997,6 +1227,15 @@ void app_init(lv_display_t *disp,
     scr_time_create();
     scr_hosts_create();
     scr_diag_create();
+    scr_lock_create();
+
+    if (g_app.mouse)
+        lv_indev_add_event_cb(g_app.mouse, activity_event_cb,
+                              LV_EVENT_PRESSED, NULL);
+    if (g_app.keyboard)
+        lv_indev_add_event_cb(g_app.keyboard, activity_event_cb,
+                              LV_EVENT_PRESSED, NULL);
+    app_note_activity();
 
     /* Start transport (non-blocking, OK if port unavailable in test mode) */
     transport_init(&g_app.transport, port);
@@ -1015,8 +1254,12 @@ void app_init(lv_display_t *disp,
             app_log("Transport", "Failed to start (port in use?)");
     }
 
-    /* Start on setup or home depending on identity */
-    if (g_app.identity.valid) {
+    /* Start on lock, setup or home */
+    if (g_app.locked) {
+        scr_lock_refresh();
+        app_navigate_to(SCR_LOCK);
+        scr_lock_refresh();
+    } else if (g_app.identity.valid) {
         app_navigate_to(SCR_CONTACTS);
         scr_contacts_refresh();
     } else if (test_mode) {
@@ -1048,12 +1291,19 @@ static void secure_zero(void *p, size_t n)
 void app_deinit(void)
 {
     transport_stop(&g_app.transport);
-    contacts_save();
-    messages_save();
-    app_outbox_save();
+    if (!g_app.locked && secure_storage_vault_ready()) {
+        contacts_save();
+        messages_save();
+        app_outbox_save();
+        app_pending_keys_save();
+    }
     device_save();
     hosts_save();
+    locked_inbox_save();
     hal_storage_deinit();
+    hal_sd_unmount();
+    lock_lock();
+    app_clear_vault();
 
     /* Zero private key material before exit */
     secure_zero(g_app.identity.privkey, sizeof(g_app.identity.privkey));
@@ -1079,6 +1329,7 @@ void app_navigate_to(screen_id_t scr)
 
 void app_outbox_enqueue(uint16_t char_uuid, const char *data)
 {
+    if (g_app.locked || !secure_storage_vault_ready()) return;
     if (g_app.outbox_count >= MAX_OUTBOX) {
         app_log("Outbox", "FULL — dropping oldest");
         /* FIFO eviction: drop oldest */
@@ -1169,10 +1420,21 @@ void app_transport_poll(void)
         ui_status_bar_refresh_all();
     }
     scr_diag_tick();
+    if (g_app.locked) {
+        scr_lock_tick();
+    } else if (lock_has_pin()) {
+        int mins = lock_auto_lock_minutes();
+        if (mins > 0) {
+            uint32_t elapsed = hal_get_ms() - g_app.last_activity_ms;
+            if (elapsed >= (uint32_t)mins * 60000u)
+                app_lock_device();
+        }
+    }
 }
 
 void app_outbox_save(void)
 {
+    if (!secure_storage_vault_ready()) return;
     /* Each entry can be ~2KB (MAX_CIPHER_LEN), use heap */
     size_t buf_size = 64 + g_app.outbox_count * (MAX_CIPHER_LEN + 128);
     char *buf = malloc(buf_size);
@@ -1191,15 +1453,18 @@ void app_outbox_save(void)
                 (i < g_app.outbox_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, buf_size - pos, "]\n");
-    storage_check_write(OUTBOX_FILE,
-                        hal_storage_write_file(OUTBOX_FILE, buf, (size_t)pos));
-    free(buf);
+    if (!secure_storage_write(SEC_TIER_VAULT, OUTBOX_FILE, buf, (size_t)pos)) {
+        g_app.storage_error = true;
+        if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
+    }
+    secure_storage_free(buf, buf_size);
 }
 
 void app_outbox_load(void)
 {
+    if (!secure_storage_vault_ready()) return;
     size_t len = 0;
-    char *buf = hal_storage_read_file(OUTBOX_FILE, &len);
+    char *buf = secure_storage_read(SEC_TIER_VAULT, OUTBOX_FILE, &len);
     if (!buf) return;
 
     g_app.outbox_count = 0;
@@ -1256,7 +1521,7 @@ void app_outbox_load(void)
         p = uuid_str + 7;
     }
 
-    free(buf);
+    secure_storage_free(buf, len);
     if (g_app.outbox_count == 0 && len > 2)
         app_log("Outbox", "WARNING: file has data but 0 entries parsed");
     char logbuf[48];
@@ -1322,6 +1587,7 @@ void app_pending_key_remove(uint32_t index)
 
 void app_pending_keys_save(void)
 {
+    if (!secure_storage_vault_ready()) return;
     char buf[4096];
     int pos = 0;
     pos += snprintf(buf + pos, sizeof(buf) - pos, "[\n");
@@ -1333,14 +1599,17 @@ void app_pending_keys_save(void)
                 (i < g_app.pending_key_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    storage_check_write(PENDING_KEYS_FILE,
-                        hal_storage_write_file(PENDING_KEYS_FILE, buf, (size_t)pos));
+    if (!secure_storage_write(SEC_TIER_VAULT, PENDING_KEYS_FILE, buf, (size_t)pos)) {
+        g_app.storage_error = true;
+        if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
+    }
 }
 
 void app_pending_keys_load(void)
 {
+    if (!secure_storage_vault_ready()) return;
     size_t len = 0;
-    char *buf = hal_storage_read_file(PENDING_KEYS_FILE, &len);
+    char *buf = secure_storage_read(SEC_TIER_VAULT, PENDING_KEYS_FILE, &len);
     if (!buf) return;
 
     g_app.pending_key_count = 0;
@@ -1364,7 +1633,7 @@ void app_pending_keys_load(void)
         g_app.pending_key_count++;
         p = end + 1;
     }
-    free(buf);
+    secure_storage_free(buf, len);
     if (g_app.pending_key_count == 0 && len > 2)
         app_log("PendingKeys", "WARNING: file has data but 0 keys parsed");
 }
@@ -1408,6 +1677,7 @@ void app_test_input_init(void)
 
 static void synth_touch_down(int x, int y)
 {
+    app_note_activity();
     if (!g_synth_indev) return;
     g_synth_point.x = (int16_t)x;
     g_synth_point.y = (int16_t)y;
@@ -1438,6 +1708,7 @@ static void synth_touch_up(void)
 
 static void synth_tap(int x, int y)
 {
+    app_note_activity();
     if (!g_synth_indev) return;
     g_synth_point.x = (int16_t)x;
     g_synth_point.y = (int16_t)y;
@@ -1452,6 +1723,7 @@ static void synth_tap(int x, int y)
 
 static void synth_swipe(int x1, int y1, int x2, int y2, int steps)
 {
+    app_note_activity();
     if (!g_synth_indev) return;
     if (steps < 2) steps = 2;
     g_synth_point.x = (int16_t)x1;
@@ -1737,17 +2009,65 @@ static void process_stdin_command(char *cmd)
         printf("CMD:DIAG:%s\n", json);
         fflush(stdout);
     }
+    else if (strcmp(cmd, "CMD:LOCK") == 0) {
+        if (lock_has_pin()) {
+            app_lock_device();
+            printf("CMD:OK:lock\n");
+        } else {
+            printf("CMD:ERR:no_pin\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:UNLOCK:", 11) == 0) {
+        lock_result_t res = app_unlock_device(cmd + 11);
+        if (res == LOCK_OK) {
+            printf("CMD:OK:unlock\n");
+        } else if (res == LOCK_COOLDOWN) {
+            printf("CMD:ERR:cooldown:%u\n",
+                   (unsigned)lock_cooldown_remaining_s());
+        } else if (res == LOCK_WRONG_PIN) {
+            printf("CMD:ERR:wrong_pin\n");
+        } else {
+            printf("CMD:ERR:unlock_failed\n");
+        }
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:LOCK_STATE") == 0) {
+        uint64_t sd_total = 0, sd_free = 0;
+        if (hal_sd_is_mounted())
+            hal_sd_get_usage(&sd_total, &sd_free);
+        printf("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,"
+               "failed=%u,cooldown=%u,auto_lock=%d,sd=%d,"
+               "sd_total=%llu,sd_free=%llu\n",
+               g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
+               lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
+               (unsigned)lock_failed_attempts(),
+               (unsigned)lock_cooldown_remaining_s(),
+               lock_auto_lock_minutes(),
+               hal_sd_is_mounted() ? 1 : 0,
+               (unsigned long long)sd_total, (unsigned long long)sd_free);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SET_AUTO_LOCK:", 18) == 0) {
+        int mins = atoi(cmd + 18);
+        if (lock_set_auto_lock_minutes(mins))
+            printf("CMD:OK:auto_lock:%d\n", lock_auto_lock_minutes());
+        else
+            printf("CMD:ERR:invalid_minutes\n");
+        fflush(stdout);
+    }
     /* CMD:STATE — dump contacts and pending keys */
     else if (strcmp(cmd, "CMD:STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
-        fprintf(stdout, "CMD:STATE:contacts=%u,pending=%u,outbox=%u,screen=%s\n",
+        fprintf(stdout, "CMD:STATE:contacts=%u,pending=%u,outbox=%u,screen=%s,locked=%d,inbox=%u\n",
                g_app.contact_count, g_app.pending_key_count,
-               g_app.outbox_count, scr_name);
+               g_app.outbox_count, scr_name, g_app.locked ? 1 : 0,
+               (unsigned)g_app.locked_inbox_count);
         fflush(stdout);
         fprintf(stdout, "CMD:ACTIVE_HOST:%s\n", g_app.active_host_id);
         for (uint32_t i = 0; i < g_app.host_count; i++) {
@@ -1895,7 +2215,7 @@ static void process_stdin_command(char *cmd)
         fflush(stdout);
         char ctx[128];
         snprintf(ctx, sizeof(ctx), "CMD:SEND -> %s", name);
-        app_log(ctx, plaintext);
+        app_log(ctx, "[plaintext redacted]");
     }
     /* CMD:RECV_COUNT:<name> — count received messages for a contact */
     else if (strncmp(cmd, "CMD:RECV_COUNT:", 15) == 0) {
@@ -2274,7 +2594,7 @@ static void process_stdin_command(char *cmd)
     else if (strcmp(cmd, "CMD:UI_STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";

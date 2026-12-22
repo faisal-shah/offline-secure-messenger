@@ -7,25 +7,83 @@
 #include "../data/identity.h"
 #include "scr_contacts.h"
 #include "ui_common.h"
+#include "../security/lock.h"
+#include "../security/secure_storage.h"
 #include <stdio.h>
+#include <string.h>
 
 static lv_obj_t *status_bar;
 static lv_obj_t *info_lbl;
 static lv_obj_t *pubkey_lbl;
 static lv_obj_t *generate_btn;
 static lv_obj_t *continue_btn;
+static lv_obj_t *pin_modal;
+static lv_obj_t *pin_ta;
+static lv_obj_t *pin_confirm_ta;
+static lv_obj_t *pin_error_lbl;
 
 static void generate_cb(lv_event_t *e)
 {
     (void)e;
     crypto_generate_keypair(&g_app.identity);
-    identity_save(&g_app.identity);
+    if (secure_storage_vault_ready()) identity_save(&g_app.identity);
     scr_setup_refresh();
+}
+
+static void pin_modal_close(void)
+{
+    ui_keyboard_hide();
+    ui_modal_close(pin_modal);
+}
+
+static void clear_pin_fields(void)
+{
+    ui_wipe_text_tree(pin_ta);
+    ui_wipe_text_tree(pin_confirm_ta);
+    lv_textarea_set_text(pin_ta, "");
+    lv_textarea_set_text(pin_confirm_ta, "");
+}
+
+static void pin_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    clear_pin_fields();
+    pin_modal_close();
+}
+
+static void pin_save_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *pin = lv_textarea_get_text(pin_ta);
+    const char *confirm = lv_textarea_get_text(pin_confirm_ta);
+    if (!lock_pin_valid_format(pin)) {
+        lv_label_set_text(pin_error_lbl, "Use 6-12 digits");
+        return;
+    }
+    if (strcmp(pin, confirm) != 0) {
+        lv_label_set_text(pin_error_lbl, "PINs do not match");
+        return;
+    }
+    if (!app_setup_device_pin(pin)) {
+        lv_label_set_text(pin_error_lbl, "Could not create vault");
+        return;
+    }
+    clear_pin_fields();
+    lv_label_set_text(pin_error_lbl, "");
+    pin_modal_close();
+    app_navigate_to(SCR_CONTACTS);
+    scr_contacts_refresh();
 }
 
 static void continue_cb(lv_event_t *e)
 {
     (void)e;
+    if (!lock_has_pin() || !secure_storage_vault_ready()) {
+        clear_pin_fields();
+        lv_label_set_text(pin_error_lbl, "");
+        ui_modal_open(pin_modal);
+        return;
+    }
     app_navigate_to(SCR_CONTACTS);
     scr_contacts_refresh();
 }
@@ -96,6 +154,57 @@ void scr_setup_create(void)
     lv_obj_align(continue_btn, LV_ALIGN_BOTTOM_MID, 0, -24);
     lv_obj_add_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(continue_btn, "setup_continue_btn");
+
+    /* PIN setup dialog (shown after Continue; keyboard clears below it) */
+    pin_modal = ui_modal_create(scr);
+    lv_obj_t *card = ui_modal_card(pin_modal, 300, 228, 14);
+    lv_obj_t *ptitle = lv_label_create(card);
+    lv_label_set_text(ptitle, "Set Device PIN");
+    lv_obj_set_style_text_color(ptitle, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(ptitle, &lv_font_montserrat_20, 0);
+    lv_obj_set_pos(ptitle, 14, 10);
+
+    lv_obj_t *cap = lv_label_create(card);
+    lv_label_set_text(cap, "Unlocks encrypted storage on this device");
+    lv_obj_set_style_text_color(cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(cap, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(cap, 14, 36);
+
+    pin_ta = ui_textarea_create(card, 272, 42, "PIN (6-12 digits)", "setup_pin_input");
+    lv_obj_set_pos(pin_ta, 14, 58);
+    lv_obj_set_style_text_font(pin_ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(pin_ta, 6, 0);
+    lv_textarea_set_password_mode(pin_ta, true);
+    lv_textarea_set_max_length(pin_ta, LOCK_PIN_MAX_LEN);
+    ui_textarea_set_numeric(pin_ta, true);
+    ui_textarea_attach(pin_ta);
+
+    pin_confirm_ta = ui_textarea_create(card, 272, 42, "Confirm PIN",
+                                        "setup_pin_confirm");
+    lv_obj_set_pos(pin_confirm_ta, 14, 106);
+    lv_obj_set_style_text_font(pin_confirm_ta, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(pin_confirm_ta, 6, 0);
+    lv_textarea_set_password_mode(pin_confirm_ta, true);
+    lv_textarea_set_max_length(pin_confirm_ta, LOCK_PIN_MAX_LEN);
+    ui_textarea_set_numeric(pin_confirm_ta, true);
+    ui_textarea_attach(pin_confirm_ta);
+
+    pin_error_lbl = lv_label_create(card);
+    lv_label_set_text(pin_error_lbl, "");
+    lv_obj_set_style_text_color(pin_error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(pin_error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(pin_error_lbl, 14, 152);
+    ui_set_name(pin_error_lbl, "setup_pin_error");
+
+    lv_obj_t *cancel = ui_icon_button_create(card, LV_SYMBOL_CLOSE, 64, 42,
+                                             0x424242, pin_cancel_cb, NULL,
+                                             "setup_pin_cancel_btn");
+    lv_obj_set_style_bg_color(cancel, lv_color_hex(0x424242), 0);
+    lv_obj_set_pos(cancel, 14, 174);
+    lv_obj_t *save = ui_icon_button_create(card, LV_SYMBOL_OK, 64, 42,
+                                           UI_COL_GREEN, pin_save_cb, NULL,
+                                           "setup_pin_save_btn");
+    lv_obj_set_pos(save, 222, 174);
 }
 
 void scr_setup_refresh(void)
@@ -118,6 +227,8 @@ void scr_setup_refresh(void)
         lv_obj_add_flag(generate_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
     } else {
+        ui_wipe_text_tree(pubkey_lbl);
+        lv_label_set_text(pubkey_lbl, "");
         lv_obj_add_flag(pubkey_lbl, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(generate_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);

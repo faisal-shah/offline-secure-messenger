@@ -425,7 +425,11 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       if (!settled) {
         if (msg.type === "pair_ok") return finishPair(msg);
         if (msg.type === "hello_ok") return finishHello(msg);
-        if (msg.type === "pair_denied") return fail("Pairing was denied on the OSM device.");
+        if (msg.type === "pair_denied") {
+          return fail(msg.reason === "locked"
+            ? "The OSM device is locked. Unlock it on the device and try again."
+            : "Pairing was denied on the OSM device.");
+        }
         if (msg.type === "pair_full") return fail("The OSM already has the maximum of 8 paired hosts.");
         if (msg.type === "unpaired") {
           return fail(msg.reason === "unknown"
@@ -1310,6 +1314,20 @@ function renderDeviceTab() {
     "Flash — storage",
     d.storage_total ? `${formatBytes(d.storage_used)} / ${formatBytes(d.storage_total)}` : "—",
     d.storage_total ? "LittleFS data partition" : "",
+  );
+  addStat(
+    "Device lock",
+    d.locked === 1 ? "Locked" : d.locked === 0 ? "Unlocked" : "—",
+    "PIN vault / at-rest encryption",
+  );
+  addStat(
+    "microSD",
+    d.sd_mounted === 1
+      ? `${formatBytes(d.sd_free)} free`
+      : d.sd_mounted === 0 ? "Not mounted" : "—",
+    d.sd_mounted === 1
+      ? `of ${formatBytes(d.sd_total)} · encrypted message mirror`
+      : "Internal encrypted mirror in use",
   );
 
   el.diagTasks.replaceChildren();

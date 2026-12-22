@@ -28,6 +28,21 @@ void ui_set_name(lv_obj_t *obj, const char *name)
     lv_obj_set_name_static(obj, name);
 }
 
+void ui_wipe_text_tree(lv_obj_t *root)
+{
+    if (!root) return;
+    if (lv_obj_check_type(root, &lv_label_class)) {
+        char *t = (char *)lv_label_get_text(root);
+        if (t) for (size_t i = 0; t[i]; i++) t[i] = ' ';
+    } else if (lv_obj_check_type(root, &lv_textarea_class)) {
+        char *t = (char *)lv_textarea_get_text(root);
+        if (t) for (size_t i = 0; t[i]; i++) t[i] = '*';
+    }
+    uint32_t n = lv_obj_get_child_count(root);
+    for (uint32_t i = 0; i < n; i++)
+        ui_wipe_text_tree(lv_obj_get_child(root, i));
+}
+
 void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...)
 {
     if (!obj || !fmt) return;
@@ -166,7 +181,7 @@ static void status_host_tap_cb(lv_event_t *e)
         scr_hosts_open(g_app.current_screen);
 }
 
-static lv_obj_t *s_status_bars[8];
+static lv_obj_t *s_status_bars[12];
 static int s_status_bar_count;
 
 void ui_status_bar_refresh_all(void)

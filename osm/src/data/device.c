@@ -2,7 +2,7 @@
 #include "../app.h"
 #include "../hal/hal_id.h"
 #include "../hal/hal_rng.h"
-#include "../hal/hal_storage_util.h"
+#include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -99,7 +99,7 @@ void device_save(void)
     int len = snprintf(buf, sizeof(buf),
             "{\n  \"id\": \"%s\",\n  \"name\": \"%s\",\n  \"active_host\": \"%s\"\n}\n",
             g_app.device_id, g_app.device_name, g_app.active_host_id);
-    if (hal_storage_write_file(DEVICE_FILE, buf, (size_t)len) != 0) {
+    if (!secure_storage_write(SEC_TIER_DEVICE, DEVICE_FILE, buf, (size_t)len)) {
         g_app.storage_error = true;
     }
 }
@@ -115,12 +115,12 @@ void device_load(const char *override_name)
     char saved_active[HOST_ID_LEN] = "";
 
     size_t len = 0;
-    char *buf = hal_storage_read_file(DEVICE_FILE, &len);
+    char *buf = secure_storage_read(SEC_TIER_DEVICE, DEVICE_FILE, &len);
     if (buf) {
         json_get_string(buf, "id", saved_id, sizeof(saved_id));
         json_get_string(buf, "name", saved_name, sizeof(saved_name));
         json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
-        free(buf);
+        secure_storage_free(buf, len);
     }
 
     if (valid_device_id(saved_id)) {
@@ -247,7 +247,7 @@ void hosts_save(void)
         if (pos >= (int)sizeof(buf) - 1) break;
     }
     pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    if (hal_storage_write_file(HOSTS_FILE, buf, (size_t)pos) != 0) {
+    if (!secure_storage_write(SEC_TIER_DEVICE, HOSTS_FILE, buf, (size_t)pos)) {
         g_app.storage_error = true;
     }
 }
@@ -256,7 +256,7 @@ void hosts_load(void)
 {
     g_app.host_count = 0;
     size_t len = 0;
-    char *buf = hal_storage_read_file(HOSTS_FILE, &len);
+    char *buf = secure_storage_read(SEC_TIER_DEVICE, HOSTS_FILE, &len);
     if (!buf) return;
 
     const char *p = buf;
@@ -303,7 +303,7 @@ void hosts_load(void)
         }
         p = id_end + 1;
     }
-    free(buf);
+    secure_storage_free(buf, len);
     if (g_app.host_count == 0 && len > 2)
         app_log("Hosts", "WARNING: hosts file had no valid entries");
 }

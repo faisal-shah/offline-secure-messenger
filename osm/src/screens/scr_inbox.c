@@ -68,6 +68,7 @@ void scr_inbox_refresh(void)
 {
     ui_status_bar_refresh(status_bar);
     ui_tab_bar_refresh(tab_bar);
+    ui_wipe_text_tree(list_cont);
     lv_obj_clean(list_cont);
 
     convo_entry_t entries[MAX_CONTACTS];

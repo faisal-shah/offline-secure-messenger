@@ -1,7 +1,9 @@
 #include "messages.h"
 #include "../crypto.h"
 #include "../data/contacts.h"
-#include "../hal/hal_storage_util.h"
+#include "../security/secure_storage.h"
+#include "../hal/hal_storage.h"
+#include "../hal/hal_sd.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
 #include <stdio.h>
@@ -9,6 +11,7 @@
 #include <stdlib.h>
 
 #define MESSAGES_FILE "data_messages.json"
+#define MESSAGES_SD_FILE "osm_messages.dat"
 
 /* Simple JSON escape: just strip quotes from plaintext for safety */
 static void json_escape(char *dst, const char *src, size_t max)
@@ -43,7 +46,13 @@ static void json_unescape(char *dst, const char *src, size_t max)
 void messages_load(void)
 {
     size_t len = 0;
-    char *buf = hal_storage_read_file(MESSAGES_FILE, &len);
+    char *buf = NULL;
+    if (hal_sd_is_mounted() && secure_storage_sd_exists(MESSAGES_SD_FILE)) {
+        buf = secure_storage_read_sd(MESSAGES_SD_FILE, &len);
+        if (!buf) hal_log("SD", "Messages archive failed integrity check; using internal mirror");
+    }
+    if (!buf)
+        buf = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE, &len);
     if (!buf) return;
 
     g_app.message_count = 0;
@@ -95,7 +104,7 @@ void messages_load(void)
         p = id_str + 5;
     }
 
-    free(buf);
+    secure_storage_free(buf, len);
 
     if (g_app.message_count == 0 && len > 2)
         hal_log("Messages", "WARNING: file has data but 0 messages parsed");
@@ -120,12 +129,15 @@ void messages_save(void)
                 (i < g_app.message_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, buf_size - pos, "]\n");
-    int err = hal_storage_write_file(MESSAGES_FILE, buf, (size_t)pos);
-    if (err) {
+    if (!secure_storage_write(SEC_TIER_VAULT, MESSAGES_FILE, buf, (size_t)pos)) {
         g_app.storage_error = true;
-        if (err == LFS_ERR_NOSPC) g_app.storage_full = true;
+        if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
-    free(buf);
+    if (hal_sd_is_mounted()) {
+        if (!secure_storage_write_sd(MESSAGES_SD_FILE, buf, (size_t)pos))
+            hal_log("SD", "Message archive write failed");
+    }
+    secure_storage_free(buf, buf_size);
 }
 
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext)

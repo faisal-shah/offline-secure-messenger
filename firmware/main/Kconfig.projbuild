@@ -1,0 +1,12 @@
+menu "OSM Security"
+
+config OSM_REQUIRE_EFUSE_ROOT
+    bool "Require factory-provisioned eFuse HMAC root key"
+    default n
+    help
+        Development builds (default n) fall back to a random device root key
+        stored in NVS so no eFuse needs to be burned. Production firmware
+        should enable this flag after burning an HMAC_UP key block; the device
+        will then refuse to use the NVS fallback.
+
+endmenu

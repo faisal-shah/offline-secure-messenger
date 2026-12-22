@@ -4,6 +4,7 @@
 #include "lvgl.h"
 #include "crypto.h"
 #include "transport/transport.h"
+#include "security/lock.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
@@ -25,6 +26,8 @@
 #define DEVICE_ID_LEN   24
 #define HOST_ID_LEN     40
 #define HOST_TOKEN_LEN  33
+#define MAX_LOCKED_INBOX 32
+#define MAX_LOCKED_ENVELOPE_LEN 2300
 
 /*====================
    DATA TYPES
@@ -76,6 +79,7 @@ typedef enum {
     SCR_TIME,
     SCR_HOSTS,
     SCR_DIAG,
+    SCR_LOCK,
     SCR_COUNT
 } screen_id_t;
 
@@ -98,6 +102,13 @@ typedef struct {
     char   token[HOST_TOKEN_LEN];    /* hex pairing secret */
     time_t paired_at;
 } paired_host_t;
+
+/* Encrypted envelope buffered while the device is locked. */
+typedef struct {
+    char   envelope[MAX_LOCKED_ENVELOPE_LEN]; /* full OSM:MSG/OSM:KEY envelope */
+    char   host_id[HOST_ID_LEN];
+    time_t ts;
+} locked_inbox_entry_t;
 
 /* Per-transport-client pairing/authentication state (runtime only). */
 typedef enum {
@@ -125,6 +136,8 @@ typedef struct {
     lv_group_t   *dev_group;   /* Input group for device keyboard */
     bool          test_mode;
     bool          quit;
+    bool          locked;          /* UI + vault locked (ciphertext still accepted) */
+    uint32_t      last_activity_ms;
 
     /* Screens */
     lv_obj_t     *screens[SCR_COUNT];
@@ -167,6 +180,10 @@ typedef struct {
     /* Pending inbound key exchanges (awaiting user assignment) */
     pending_key_t pending_keys[MAX_PENDING_KEYS];
     uint32_t      pending_key_count;
+
+    /* Ciphertext received while locked; processed on unlock */
+    locked_inbox_entry_t locked_inbox[MAX_LOCKED_INBOX];
+    uint32_t      locked_inbox_count;
 
     /* Storage health flags — set on write failure */
     bool          storage_error;
@@ -219,6 +236,16 @@ const char *app_active_host_id(void);
 void app_set_active_host(const char *host_id);
 bool app_set_device_name(const char *name);
 void app_unpair_host(const char *host_id);
+
+/* Lock / vault lifecycle (security/lock.h, security/secure_storage.h) */
+bool app_setup_device_pin(const char *pin);
+void app_lock_device(void);
+lock_result_t app_unlock_device(const char *pin);
+void app_load_vault(void);
+void app_clear_vault(void);
+void app_process_locked_inbox(void);
+bool app_is_locked(void);
+void app_note_activity(void);
 bool app_pairing_has_prompt(void);
 const char *app_pairing_host_name(void);
 const char *app_pairing_host_id(void);

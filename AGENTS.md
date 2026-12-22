@@ -17,7 +17,11 @@ Two-component secure messaging system:
 Plaintext never leaves the OSM. The web app handles only ciphertext envelopes
 plus pairing metadata, clock sync and diagnostics. Its only persistent state
 is `localStorage["osm.companion.v1"]` (host identity + per-device records,
-tokens, queues, diagnostics snapshot).
+tokens, queues, diagnostics snapshot). At-rest storage is encrypted on-device
+and on microSD; access is gated by a device PIN whose wrapped vault key is
+bound to the device root secret. Development builds burn no eFuses;
+factory/customer provisioning is documented in
+`docs/PRODUCTION_PROVISIONING.md`.
 
 ## Target Hardware (ES3C35P / Hosyond ESP32-S3 3.5")
 
@@ -35,7 +39,7 @@ Board reference: <https://github.com/jlmeredith/ES3C35P>.
 | USB | Native USB-Serial/JTAG, USB-C |
 | Identity | Unique `OSM-<12 hex>` from eFuse base MAC (`hal_id_esp.c`); desktop persists random UID in `data_device.json` |
 | Clock | ESP32-S3 internal RTC via `settimeofday()` + NVS `osmclock`; no battery-backed RTC |
-| Other | ES8311 audio I2C 0x18, speaker amp GPIO1 (active LOW), microSD SDIO, battery ADC8 — unused by OSM firmware |
+| Other | ES8311 audio I2C 0x18, speaker amp GPIO1 (active LOW), battery ADC8 — unused by firmware; microSD 4-bit SDMMC CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3 used for encrypted message mirror |
 
 **Orientation is portrait 320x480** on every target (native panel orientation,
 no rotation). UI is **touch-only**: all text entry goes through the custom
@@ -91,7 +95,7 @@ The web app and bridge implement the same framing/ACK logic (`protocol.js`,
 |---|---|---|
 | `OSM:PAIR:<host_id>:<name_b64url>` | host → OSM | New pairing request (device UI prompt); test-only `OSM_AUTO_PAIR=1` auto-approves |
 | `OSM:PAIR_OK:<device_id>:<name_b64>:<token>:<host_id>:<fw>:<build>` | OSM → host | Token is 32 random hex chars |
-| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | OSM → host | Rejection / 8-host limit |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | OSM → host | Rejection (`denied`, `locked`) / 8-host limit; web app shows unlock guidance for `locked` |
 | `OSM:HELLO:<host_id>:<token>:<name_b64url>` | host → OSM | Reconnect + host rename |
 | `OSM:HELLO_OK:<device_id>:<name_b64>:<fw>:<build>` | OSM → host | Authenticated |
 | `OSM:UNPAIR:<host_id>:<token>` / `OSM:UNPAIRED:<host_id>:<reason>` | host ↔ OSM | Host unpair / removal notification or bad-token rejection (reasons `ok`, `removed`, `unknown`) |
@@ -106,9 +110,74 @@ Auth rules in `on_ca_message` (`osm/src/app.c`): `PAIR`, `HELLO`, `UNPAIR`
 allowed before auth; all other envelopes require `session_is_authed()`
 (`CLIENT_SESS_AUTHED` + matching host record). Pair requests queue
 (`CLIENT_SESS_PAIR_QUEUED` → `PROMPT`), prompt via top-layer modal in
-`scr_hosts.c`, and only approve/deny through the UI or test commands. Max 8
-paired hosts; one connection per host (new HELLO kicks old session). Desktop
-simulator tests set `OSM_AUTO_PAIR=1` (or `CMD:AUTO_PAIR:1`).
+`scr_hosts.c`, and only approve/deny through the UI or test commands. While
+locked, new `PAIR` requests are rejected immediately with
+`OSM:PAIR_DENIED:locked` and no prompt appears. Max 8 paired hosts; one
+connection per host (new HELLO kicks old session). Desktop simulator tests set
+`OSM_AUTO_PAIR=1` (or `CMD:AUTO_PAIR:1`).
+
+### Lock, PIN Vault & Encrypted Storage
+
+- Modules: `osm/src/security/lock.c` (PIN config/KDF/wrapping/backoff/
+  auto-lock), `osm/src/security/secure_storage.c` (chunked authenticated
+  encryption over LittleFS + SD), `osm/src/data/locked_inbox.c` (device-tier
+  ciphertext queue), `osm/src/hal/hal_secret*.c` (device root secret),
+  `osm/src/hal/hal_sd*.c` (microSD mount/usage), `osm/src/screens/scr_lock.c`,
+  `scr_setup.c` PIN modal, `scr_hosts.c` lock controls.
+- **Key hierarchy:** device root (eFuse HMAC_UP in production; development
+  random key in NVS `osmdev/root`; desktop `device_root.bin`) →
+  `K_device = SHA-512("osm-device-store-v1"\0 || root)` for device-tier files;
+  `K_wrap` = `SHA-512("osm-pin-wrap-v1" || base || PBKDF2-HMAC-SHA512(PIN, salt,
+  12000))` with 16-byte salt, 6–12 digit numeric PIN; random 32-byte `K_vault`
+  wrapped by XSalsa20-Poly1305 under `K_wrap` in `data_lock.json`. Unlock
+  authenticates the unwrap; five wrong PINs start a 30 s persisted cooldown
+  doubling per extra failure up to 5 min. `lock_change_pin()` supports
+  rewrapping; UI provides setup PIN, unlock, auto-lock cycle and Lock now.
+- **File format (`OSM2`):** 32-byte header `magic|version u32|random salt 16|
+  random 8`, then sealed 4096-byte plaintext chunks (`4112 B` each). Chunk
+  plaintext = `total_len u32 LE || payload (up to 4092 B) || zeros`; nonce =
+  `salt || chunk idx LE`; every chunk authenticates total length so
+  truncation/reorder/tamper fails closed. Header exposes no plaintext length;
+  writes use temp file + rename; plaintext/cipher buffers are zeroed before
+  free. Max file 2 MB.
+- **Tiers:** DEVICE (`K_device`): `data_device.json`, `data_hosts.json`,
+  `data_lock.json`, `data_locked_inbox.json` — readable while locked for host
+  auth/routing and queued messages. VAULT (`K_vault`, only while unlocked):
+  `data_identity.json`, `data_contacts.json`, `data_messages.json`,
+  `data_outbox.json`, `data_pending_keys.json`. Internal files live in
+  LittleFS; `osm_messages.dat` on `/sdcard` is the encrypted vault mirror.
+- **Lifecycle:** `lock_init()` loads config; if a PIN exists the UI boots on
+  `SCR_LOCK`. `app_lock_device()` wipes vault structs (`app_clear_vault`),
+  masks/clears text buffers and UI lists/modals, zeroes `K_vault` via
+  `secure_storage_lock()`, navigates to Lock. `app_unlock_device(pin)` unlocks
+  `K_vault`, loads vault files, navigates Contacts (or Assign Key when inbox
+  delivers a pending key) and processes the locked inbox. Lock screen shows
+  clock/date/waiting-ciphertext count and numeric PIN field only. Auto-lock
+  uses `g_app.last_activity_ms` updated by pointer events/synthetic touch and
+  checked in `app_transport_poll()` (`lock_auto_lock_minutes()`, default 5,
+  `0` = off, selectable 1/5/15/off in Device & Hosts).
+- **Locked async receive:** authenticated hosts keep HELLO/TIME/DIAG_REQ;
+  incoming `OSM:MSG`/`OSM:KEY` are stored in device-tier
+  `data_locked_inbox.json` (up to 32 envelopes) and processed on unlock.
+  Incoming plaintext/secret logs are redacted (`[plaintext redacted]`);
+  diagnostics expose only counts/status.
+- **microSD:** firmware 4-bit SDMMC slot 1 on CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3
+  (`OSM_SD_*`), mounts existing FAT32 at `/sdcard` without auto-format; SD
+  emulation uses `./sdcard/` (`OSM_SD_ROOT`, `OSM_SD_DISABLE=1` disables).
+  `messages_save()` always writes internal vault copy and also writes SD
+  `osm_messages.dat` under `K_vault`. `messages_load()` tries the SD copy when
+  mounted, rejects auth failures with a log, and falls back to internal; SD
+  holds no identity/host data and is not a backup or import vault.
+- **Production vs dev:** production builds set
+  `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` (Kconfig `firmware/main/Kconfig.projbuild`,
+  preset in `firmware/sdkconfig.production.defaults`), requiring eFuse HMAC_UP
+  and failing closed without it. Development/default builds use the NVS
+  fallback with no fuse burn. Full factory/eFuse/Secure Boot v2/flash
+  encryption/debug lockdown procedure: `docs/PRODUCTION_PROVISIONING.md`.
+- **Desktop test hooks:** `OSM_AUTO_UNLOCK_PIN=<pin>` creates/unlocks the
+  vault at boot; with no PIN configured `--test` creates PIN `000000` in test
+  mode. `OSM_SD_DISABLE=1` disables emulated SD; `OSM_SD_ROOT=<dir>` points at
+  a custom directory. `device_root.bin` stores the emulated root key.
 
 ### Device Identity, Names, Host Routing
 
@@ -149,13 +218,14 @@ simulator tests set `OSM_AUTO_PAIR=1` (or `CMD:AUTO_PAIR:1`).
   host, process heap via `mallinfo2`, LittleFS usage and a placeholder task.
 - `app_build_diag_json()` builds the `OSM:DIAG:<json>` object:
   `fw,build,built,reset,uptime,heap_free,heap_min,heap_total,psram_free,
-  psram_total,storage_used,storage_total,app_used,app_total,tasks[{name,
-  stack_free,stack_total,prio}]`. `OSM:DIAG_REQ` responses go directly to the
-  requesting client (not outbox).
+  psram_total,storage_used,storage_total,app_used,app_total,locked,
+  sd_mounted,sd_total,sd_free,tasks[{name,stack_free,stack_total,prio}]`.
+  `OSM:DIAG_REQ` responses go directly to the requesting client (not outbox).
 - `scr_diag.c` (`SCR_DIAG`) shows the same snapshot on device (auto-refresh
   every 1 s via `scr_diag_tick()` in `app_transport_poll`, compact cards).
-- Web app shows v/build/reset/heap/PSRAM/flash/tasks in **Device** tab and
-  stores the last snapshot; Diagnostics refresh button re-requests.
+- Web app shows v/build/reset/heap/PSRAM/flash/lock state/microSD/tasks in
+  **Device** tab and stores the last snapshot; Diagnostics refresh button
+  re-requests.
 
 ### Device Clock
 
@@ -270,34 +340,41 @@ exit code, results, 320x480 BMP sizes and `osm_data.img`.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
-    pytest tests/e2e_test.py -v          # 54 tests (~4.5 min)
+    pytest tests/e2e_test.py -v          # 56 tests (~5.5 min)
 ```
 
 Covers KEX, encryption, fragmentation, offline queue/ACK/reconnect, adversarial
 frames, kill/restart persistence, active-host routing across two paired hosts,
 pairing metadata/approval/denial, diagnostics query, auth gating, clock sync,
-host unpair, recipient metadata and `CMD:UI_*` flows. `TcpClient` performs
-pairing automatically on connect (`OSM_AUTO_PAIR=1` env inherited by spawned
-simulators); reconnect tests reuse the same `TcpClient` (token via HELLO) so
-host identity persists.
+host unpair, recipient metadata, `CMD:UI_*` flows, at-rest encryption (no
+plaintext in image/logs), locked inbox while locked, locked pairing denial,
+PIN wrong/cooldown/boot-locked, encrypted microSD mirror + corrupt/absent
+fallback. `TcpClient` performs pairing automatically on connect
+(`OSM_AUTO_PAIR=1`); e2e processes inherit `OSM_AUTO_UNLOCK_PIN=123456` and
+`OSM_SD_DISABLE=1` unless a test overrides them (lock/SD tests do). Reconnect
+tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ### Touch UI E2E tests (320x480)
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 15 suites (~25 s)
+    pytest tests/ui_touch_test.py -v     # 16 suites (~35 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
 on-screen keyboard via `CMD:KEYPOS`+`CMD:TAP`, callout/slide correction,
-mode cycle). `start_ready(auto_pair=True)` sets `OSM_AUTO_PAIR=1`; pairing tests
-use `auto_pair=False` to exercise the approval modal. Covers setup/persistence,
+mode cycle). `start_ready(auto_pair=True)` completes touch Setup (keygen +
+PIN entry/confirm `123456`); restarts boot on `LOCK` and `unlock_via_ui()`
+types the PIN. Pairing tests use `auto_pair=False` to exercise the approval
+modal. Covers setup + PIN setup/lock screen/boot lock, lock screen wrong PIN
+retry + unlock queue processing, Device & Hosts auto-lock cycling/Lock now,
 contacts CRUD/icons/compact modals, KEX, Assign Key, messaging, Inbox,
 delete/paging, offline outbox+ACK, status bar host indicator, clock manual set
 + timestamps + sync, device ID/rename/diagnostics persistence, manual pairing
-approval/deny, multi-host active routing/recipient metadata, wrong-token
-rejection, device-side and host-side unpair, HELLO reconnect + host rename +
-device-name broadcast. Saves PNGs to `tests/screenshots/`.
+approval/deny, locked pairing denial, multi-host active routing/recipient
+metadata, wrong-token rejection, device-side and host-side unpair, HELLO
+reconnect + host rename + device-name broadcast. Saves PNGs to
+`tests/screenshots/`.
 
 ### Web app tests
 
@@ -313,7 +390,8 @@ recipient-tagged queue, clipboard copy, localStorage reload + token reconnect,
 paste/send validation + ACK, diagnostics, multiple devices/queues, second host
 routing, device unpair + Pair again, host unpair, unsupported-browser banner.
 Saves `tests/screenshots/web_*.png`. Requires `/usr/bin/google-chrome` or
-Playwright Chromium; `uv` provides Playwright/PyNaCl/Pillow.
+Playwright Chromium; `uv` provides Playwright/PyNaCl/Pillow. Covers locked
+device pairing denial message as well as the pairing/queue/diag flow.
 
 ### BLE integration tests
 
@@ -326,9 +404,13 @@ uv run pytest tests/ble_integration_test.py -v -s
 ### Clearing persistent data
 
 ```bash
-rm osm_data.img                    # simulator working dir
-rm /tmp/osm_*/osm_data.img         # tests
+rm -rf osm_data.img device_root.bin sdcard screenshots   # simulator working dir
+rm -rf /tmp/osm_*/osm_data.img /tmp/osm_*/device_root.bin /tmp/osm_*/sdcard
 ```
+
+Protocol E2E tests set `OSM_AUTO_UNLOCK_PIN=123456` (and `OSM_SD_DISABLE=1`
+except SD tests); both suites clean `device_root.bin`, `osm_data.img` and
+`sdcard/` in their temporary working directories.
 
 ## Stdin Command Protocol (Desktop Simulator Only, `!OSM_MCU_BUILD`)
 
@@ -338,7 +420,7 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 
 | Command | Description |
 |---------|-------------|
-| `CMD:STATE` | Dump state line `contacts=,pending=,outbox=,screen=`, plus `CMD:ACTIVE_HOST:<id>`, `CMD:HOST:<idx>:<id>:<name_b64url>:<connected>:<active>`, contacts, unread, pending keys, messages, `CMD:MSGTS:<id>:<epoch>`; ends `CMD:STATE:END` |
+| `CMD:STATE` | Dump state line `contacts=,pending=,outbox=,screen=,locked=,inbox=`, plus `CMD:ACTIVE_HOST:<id>`, `CMD:HOST:<idx>:<id>:<name_b64url>:<connected>:<active>`, contacts, unread, pending keys, messages, `CMD:MSGTS:<id>:<epoch>`; ends `CMD:STATE:END` |
 | `CMD:KEYGEN` / `CMD:IDENTITY` / `CMD:PRIVKEY` / `CMD:SET_IDENTITY:<pub>:<priv>` | Identity |
 | `CMD:ADD:<name>` / `CMD:ADD_CONTACT:<name>:<status>:<pubkey>` / `CMD:ASSIGN:<name>` / `CMD:CREATE:<name>` / `CMD:COMPLETE:<name>` | Contact/KEX setup |
 | `CMD:SEND:<name>:<text>` / `CMD:RECV_COUNT:<name>` / `CMD:DELETE:<name>` / `CMD:DELETE_MSG:<text>` / `CMD:RENAME:<old>:<new>` | Messaging/contact ops |
@@ -346,7 +428,9 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:SET_NAME:<name>` | Rename device (persists, broadcasts) |
 | `CMD:SET_ACTIVE_HOST:<host_id>` | Select active send host |
 | `CMD:UNPAIR_HOST:<host_id>` | Device-side unpair (notifies connected host) |
-| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot |
+| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (includes `locked`, SD mount/usage) |
+| `CMD:LOCK` / `CMD:UNLOCK:<pin>` / `CMD:LOCK_STATE` | Lock, attempt unlock (`CMD:ERR:wrong_pin` / `CMD:ERR:cooldown:<s>`), state `locked=,pin=,corrupt=,inbox=,failed=,cooldown=,auto_lock=,sd=,sd_total=,sd_free=` |
+| `CMD:SET_AUTO_LOCK:<0-60 minutes>` | Set auto-lock delay (`0` = off) |
 | `CMD:AUTO_PAIR:0|1` / `CMD:PAIR_APPROVE` / `CMD:PAIR_DENY` | Pairing test controls |
 
 ### UI-Driven Commands
@@ -368,7 +452,7 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:UI_STATE` | `screen=...,keyboard=0/1,ta=<name>,text=...,modals=<n>` |
 | `CMD:SCREENSHOT:<name>` | Save `screenshots/<name>.bmp` (320x480) |
 
-Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG`.
+Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,LOCK`.
 Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 `status_host_btn`, `status_host`, `settings_btn`, `add_contact_btn`,
 `device_name_btn`, `device_name_value`, `device_id_value`,
@@ -388,7 +472,11 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 `inbox_row:<name>`, `inbox_meta:<name>`, `bubble:<id>`, `bubble_time:<id>`,
 `delete_thread_btn`, `load_earlier_btn`, `modal_cancel_btn`, `modal_ok_btn`,
 `rename_cancel_btn`, `msg_cancel_btn`, `msg_delete_btn`, `thread_cancel_btn`,
-`thread_delete_btn`, `generate_keypair_btn`, `setup_continue_btn`, `kb_popup`,
+`thread_delete_btn`, `generate_keypair_btn`, `setup_continue_btn`,
+`setup_pin_input`, `setup_pin_confirm`, `setup_pin_error`,
+`setup_pin_cancel_btn`, `setup_pin_save_btn`, `lock_title`, `lock_clock`,
+`lock_date`, `lock_inbox_count`, `lock_pin_input`, `lock_error`,
+`unlock_btn`, `lock_now_btn`, `auto_lock_btn`, `kb_popup`,
 `kb_popup_label`. Use `ui_set_name()` / `ui_set_name_fmt()` for new widgets.
 
 ## UI Conventions
@@ -411,10 +499,26 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
   292x124; rename/add-contact 300x166 — size modals tightly around content, no
   large empty vertical gaps.
 - Device & Hosts: header "Device & Hosts" + Back; device card with editable
-  name button, full ID, `v<fw>  (build <id>)`; Diagnostics button 300x44 with
-  chevron; host rows 300x58 with active border/status text and red trash
-  button; pairing prompt is a top-layer modal (`ui_modal_create(lv_layer_top())`)
-  so it works over any screen, hides keyboard.
+  name button, full ID, `v<fw> (build <id>)`; lock row 300x44 with red
+  `Lock now` button and `Auto-lock: 5 min/15 min/1 min/Off` settings button
+  (cycles 5→15→Off→1); Diagnostics button 300x44 with chevron; host rows
+  300x58 with active border/status text and red trash button; pairing prompt
+  is a top-layer modal (`ui_modal_create(lv_layer_top())`) so it works over
+  any screen, hides keyboard.
+- Lock screen (`scr_lock.c`): title "Device Locked", large clock, date or
+  "Clock not set", waiting-ciphertext line (amber when >0), centered numeric
+  password textarea `lock_pin_input` (6–12 digits), `lock_error` line, green
+  `unlock_btn`. Fits above the keyboard (controls at y<=254; keyboard top 272).
+  Setup PIN modal (`scr_setup.c`) is 300x228 at y=14 with two numeric password
+  fields (`setup_pin_input`, `setup_pin_confirm`), error line, icon cancel/save
+  buttons, visible above the keyboard. Locking hides all modals, closes
+  keyboard and wipes text/labels in sensitive lists.
+- `ui_wipe_text_tree()` overwrites label/textarea buffers before rebuilding
+  lists (`scr_contacts`, `scr_inbox`, `scr_conversation`, `scr_assign_key`) and
+  `app_clear_ui_sensitive()` masks textareas/labels on all screens outside the
+  keyboard/static chrome. On lock, `app_navigate_to(SCR_LOCK)`; unlock returns
+  to Contacts unless a queued pending key sends the flow to Assign Key. Setup
+  PIN modal saves via `app_setup_device_pin()` then navigates Contacts.
 - Diagnostics screen: scrollable body with firmware card (version/build/built/
   reset/uptime), memory/flash card (heap, PSRAM, flash), tasks card with fixed
   row labels `diag_task:0..15` toggled visible; `scr_diag_tick()` refreshes once
@@ -444,16 +548,22 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
   `hal_time_*` (clock), `hal_diag_*`, `hal_storage_get_usage`.
 - Python tests: `python3`, `uv run --with ... --no-project`, PEP 723 metadata.
   Desktop tests set `SDL_VIDEODRIVER=dummy`.
-- Persistent storage (LittleFS): `data_identity.json`, `data_contacts.json`,
-  `data_messages.json`, `data_outbox.json` (now includes `"host"`),
-  `data_pending_keys.json`, `data_device.json`, `data_hosts.json`. Clock NVS
-  namespace `osmclock` on firmware only.
+- Persistent storage (LittleFS encrypted tiers): vault = `data_identity.json`,
+  `data_contacts.json`, `data_messages.json`, `data_outbox.json` (includes
+  `"host"`), `data_pending_keys.json`; device = `data_device.json`,
+  `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json`. microSD
+  encrypted mirror: `/sdcard/osm_messages.dat`. Clock NVS namespace `osmclock`
+  and dev root NVS `osmdev/root` on firmware only.
 - Desktop-only code guarded by `#ifndef OSM_MCU_BUILD`. Test-only env
-  `OSM_AUTO_PAIR=1` is read in `app_init()` (desktop only) to auto-approve pair
-  requests; real UI/firmware always prompts.
-- On firmware `g_app` (~890 KB) is in PSRAM via `EXT_RAM_BSS_ATTR`; shared
-  sources use `-Wno-format` because xtensa newlib has 32-bit long/64-bit
-  `time_t`. CMD stdin code excluded on MCU.
+  `OSM_AUTO_PAIR=1` auto-approves pair requests; `OSM_AUTO_UNLOCK_PIN` creates/
+  unlocks vault at boot; `OSM_SD_DISABLE`/`OSM_SD_ROOT` control SD emulation.
+  Real UI/firmware always prompts and requires PIN unlock.
+- On firmware `g_app` (~944 KB including locked inbox) is in PSRAM via
+  `EXT_RAM_BSS_ATTR`; shared sources use `-Wno-format` because xtensa newlib
+  has 32-bit long/64-bit `time_t`. CMD stdin code excluded on MCU.
+- Never burn eFuses on dev boards; production guide covers eFuse HMAC_UP root
+  (`CONFIG_OSM_REQUIRE_EFUSE_ROOT`), Secure Boot v2, flash encryption release
+  mode, debug lockdown and FH4R2/ES3C35P hardware notes.
 - OSM default TCP port 19200 (scan range 19200–19209). Device ID stored
   separately from name; firmware derives ID from eFuse base MAC and persists
   user name active host in LittleFS.
@@ -477,6 +587,8 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 | Time | `hal_time.h` | `hal_time_posix.c` + `hal_time_util.c` | `firmware/main/hal_time_esp.c` (`esp_timer` ticks, internal RTC + NVS `osmclock`) + `hal_time_util.c` |
 | Device UID | `hal_id.h` | `hal_id_posix.c` (random, persisted in `data_device.json`) | `firmware/main/hal_id_esp.c` (eFuse base MAC via `esp_read_mac`) |
 | Diagnostics | `hal_diag.h` | `hal_diag_posix.c` (`mallinfo2`, LittleFS usage, simulator host) | `firmware/main/hal_diag_esp.c` (reset reason, heap/PSRAM, app image via `esp_image_get_metadata`, tasks via `uxTaskGetSystemState`) |
+| Device root secret | `hal_secret.h` | `hal_secret_posix.c` (`device_root.bin` in cwd) | `firmware/main/hal_secret_esp.c` (eFuse HMAC_UP via `esp_hmac_calculate`; dev fallback random NVS `osmdev/root`; fails closed with `CONFIG_OSM_REQUIRE_EFUSE_ROOT`) |
+| microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT32 `/sdcard`, no auto-format, `esp_vfs_fat_info` stats) |
 | Version | `version.h` | `version.c` with CMake `OSM_BUILD_ID` (git short hash + dirty) | same shared `version.c` + firmware CMake definitions |
 
 `hal_storage_util.h` provides inline `hal_storage_read_file()` /
@@ -492,20 +604,36 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
   callbacks run under its lock; 20 ms timer calls `app_transport_poll()` +
   status LED.
 - `firmware/main/CMakeLists.txt` REQUIRES `osm_board lvgl bt nvs_flash
-  esp_partition esp_timer esp_system heap esp_app_format bootloader_support`,
-  PRIV_REQUIRES `esp_hw_support esp_common app_update`; includes shared
-  `data/device.c`, `hal_time_util.c`, `version.c`, screens `scr_hosts.c`,
-  `scr_diag.c`, firmware `hal_id_esp.c`, `hal_diag_esp.c`.
+  esp_partition esp_timer esp_system heap esp_app_format bootloader_support
+  sdmmc fatfs esp_driver_sdmmc`, PRIV_REQUIRES `esp_hw_support esp_common
+  app_update efuse`; includes shared `data/device.c`, `data/locked_inbox.c`,
+  `security/lock.c`, `security/secure_storage.c`, `hal_time_util.c`,
+  `version.c`, screens `scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, firmware
+  `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`, `hal_diag_esp.c`.
+  `Kconfig.projbuild` defines `OSM_REQUIRE_EFUSE_ROOT`;
+  `sdkconfig.production.defaults` layers production security flags,
+  `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
+  `partitions_production.csv` (Secure Boot v2 + flash encryption bootloader is
+  0x9f40 unsigned / 0xb000 signed, exceeding dev offset 0x8000). Desktop
+  `hal_secret_posix.c`/`hal_sd_posix.c` are excluded by ESP-IDF component
+  discovery.
 - `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` needed for task diagnostics;
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`; NimBLE host stack 6144; LVGL fonts
   10/12/14/16/20/24/40.
-- Firmware build sizes (IDF 5.5.5): app binary ~1.17 MB (`0x11ef00`, 72% free
-  of 4 MB); DIRAM ~125 KB / 342 KB (37%, ~216 KB free); `g_app` ~892 KB in
-  PSRAM. Update this line if changing config.
+- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,260,928 B
+  (`0x133d80`, 70% free of 4 MB app partition); DIRAM 126,319 / 341,760 B
+  (36.96%, ~215 KB free); static `.ext_ram.bss` 966,908 B in PSRAM (~944 KB
+  incl. lock inbox), leaving ~1,130,244 B (~1.08 MiB) PSRAM heap. Largest
+  transient `messages_save` buffer 557,312 B; peak ~1.53 MB / 2 MB PSRAM
+  (~0.54 MB headroom). Update this line if changing config.
 - Hardware-only checks in `firmware/README.md`: power-cycle after flash,
   touch orientation/edges, real BLE/MTU with Chrome/Android Web Bluetooth,
   diagnostics values/reset reason, pairing persistence across reboot.
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
-  (`partitions_4mb.csv` reference, Quad mode, 4 MB flash, GPIO26-32 reserved,
-  larger EPAD); current binary 1.176 MB, static PSRAM 892 KB, worst-case PSRAM
-  peak ~1.45 MB. See `firmware/README.md` migration section.
+  (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
+  Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
+  1,260,928 B (`0x133d80`, 836,224 B free in 2 MB app slot), signed production
+  image 1,314,816 B (`0x141000`, 782,336 B free) with production partition
+  table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
+  966,908 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
+  migration section and `docs/PRODUCTION_PROVISIONING.md`.

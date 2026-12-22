@@ -47,6 +47,11 @@ test("parse pairing and metadata envelopes", () => {
   assert.equal(key.recipient, "Living Room");
   assert.equal(key.copyText, "OSM:KEY:UFVCS0VZ");
   assert.equal(parseEnvelope("OSM:UNPAIRED:host-1:removed").reason, "removed");
+  assert.deepEqual(parseEnvelope("OSM:PAIR_DENIED:locked"),
+    { type: "pair_denied", reason: "locked" });
+  assert.deepEqual(parseEnvelope("OSM:PAIR_DENIED:denied"),
+    { type: "pair_denied", reason: "denied" });
+  assert.deepEqual(parseEnvelope("OSM:PAIR_FULL"), { type: "pair_full" });
   assert.equal(parseEnvelope("OSM:DEV_NAME:" + name).name, "Living Room");
   const diag = parseEnvelope(`OSM:DIAG:{"fw":"0.2.0","reset":"Power-on"}`);
   assert.equal(diag.type, "diag");
