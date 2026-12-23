@@ -159,7 +159,8 @@ bool hal_ota_commit(char *err, size_t err_len)
         if (err && err_len) snprintf(err, err_len, "Injected OTA commit failure");
         return false;
     }
-    remove(OTA_DST_FILE);
+    /* POSIX rename atomically replaces an existing slot; never unlink the
+     * previous working slot first or a rename failure destroys both. */
     if (rename(OTA_TMP_FILE, OTA_DST_FILE) != 0) {
         s_phase = OTA_PHASE_IDLE;
         if (err && err_len) snprintf(err, err_len, "Failed committing update slot file");

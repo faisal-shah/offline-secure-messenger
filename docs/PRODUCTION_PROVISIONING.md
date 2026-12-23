@@ -3,7 +3,7 @@
 This guide is for **production devices only**. Development boards (ES3C35P
 bench boards, the simulator, and developer builds) intentionally burn **no
 eFuse bits** and must not be provisioned with this guide; see
-[Development builds vs production](#development-builds-vs-production). For
+[Development builds vs production](#2-development-builds-vs-production). For
 owner-provisioned/self-owned devices using your own update, Secure Boot and
 device-root keys, see [`OWNERSHIP.md`](OWNERSHIP.md).
 
@@ -219,9 +219,10 @@ uv run --with pynacl --no-project python3 tools/osm_dev/fw_pack.py keygen \
 chmod 600 /secure/offline/osm_fw_update_signing_key.hex
 ```
 
-Store the seed offline with escrow; configure the same hex value as the
-GitHub Actions repository secret `OSM_FW_SIGNING_KEY` only on a trusted
-release environment. CI signs production `.osmfw` packages with it, but never
+`keygen` creates the seed with mode 0600 and refuses to overwrite an existing
+file unless `--force` is passed. Store the seed offline with escrow; configure
+the same hex value as the GitHub Actions repository secret
+`OSM_FW_SIGNING_KEY` only on a trusted release environment. CI signs production `.osmfw` packages with it, but never
 commits or prints the seed. The checked-in
 `tools/osm_dev/dev_fw_signing_key.hex` is a development key and is rejected by
 production firmware (which embeds only the production public key).
@@ -261,8 +262,10 @@ the key value is not readable.
   `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_production.csv"`,
 - `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` and
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (must match repo
-  `SECURITY_VERSION`; the build fails with `#error` in `hal_ota_esp.c` if they
-  diverge).
+  `SECURITY_VERSION`; CMake fails a `--prod` configure/build if eFuse root,
+  Secure Boot v2, release flash encryption, anti-rollback or matching secure
+  version are missing, and `hal_ota_esp.c` also has a compile-time `#error`
+  guard if the version diverges).
 
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` also enables `OSM_FW_USE_PROD_KEY` in
 `firmware/main/CMakeLists.txt`, so production builds embed only the production
@@ -368,7 +371,9 @@ features. Keep separate build directories for dev (`build/`) and production
   vault/device/host/outbox state and static keys, and restarts to Setup with
   a new identity/PIN (the eFuse-MAC device ID persists). If flash erase is
   interrupted or fails part-way, the device fails closed and a pending NVS
-  marker makes the next boot finish erasing the storage partition and NVS.
+  marker makes the next boot finish and verify erasing the storage partition
+  and NVS; if recovery itself fails, `main.c` refuses to boot until a later
+  reset succeeds.
   The microSD card is not erased (use the separate **microSD Card**
   format/menu or discard it), and burned eFuse keys (HMAC_UP root, Secure
   Boot, flash encryption) remain one-way. This is the supported way to wipe
@@ -386,7 +391,9 @@ features. Keep separate build directories for dev (`build/`) and production
   `osm_firmware-dev.osmfw`; when `OSM_PRODUCTION_SIGNING_KEY` is set it also
   builds production firmware, and when `OSM_FW_SIGNING_KEY` is also set it
   signs `osm_firmware-prod.osmfw` via `tools/ci/pack_firmware.py`, validating
-  the app descriptor, version and `SECURITY_VERSION`. CI publishes the
+  the app descriptor, version, `SECURITY_VERSION`, shared `0x170000` slot limit
+  and that the signing seed matches the built-in production public key (use
+  `--update-keys-file` for custom owner trust tables). CI publishes the
   packages plus `manifest.json` (with SHA-256) to GitHub Pages for the
   Companion App's **Check latest** flow and attaches signed `.osmfw` files and
   `SHA256SUMS` to releases. Production devices only accept production-key
@@ -476,8 +483,10 @@ Run these checks on a sample from each production batch (and record results):
   losing the PIN makes vault data inaccessible. **Settings → RESET → Erase
   all data** requires unlock, so a forgotten PIN cannot be cleared from the
   lock screen; an unlocked unit can erase its internal data (storage + NVS)
-  before transfer, and a locked production unit needs authorized signed
-  update/rework or reflash to erase it. Erase cannot decrypt old vault data.
+  before transfer, and a locked production unit needs an authorized signed
+  wipe update, authorized encrypted-flash rework or full flash erase
+  (`erase-flash`, not just an app reflash) to erase it. Erase cannot decrypt
+  old vault data.
 - **Lost Secure Boot signing key**: cannot sign physical firmware images
   accepted by existing devices; keep offline backups in escrow.
 - **Lost firmware-update signing key**: cannot sign `.osmfw` packages accepted

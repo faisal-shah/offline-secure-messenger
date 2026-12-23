@@ -154,23 +154,27 @@ static bool erase_pending_get(uint8_t *out)
     return true;
 }
 
-void hal_storage_boot_recover(void)
+bool hal_storage_boot_recover(void)
 {
     uint8_t pending = 0;
-    if (!erase_pending_get(&pending)) return;
+    if (!erase_pending_get(&pending)) return true;
     hal_log("Storage", "Completing interrupted factory erase");
     const esp_partition_t *part = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, PART_LABEL);
     if (!part) {
         hal_log("Storage", "FATAL: storage partition missing during recovery");
-        return;
+        return false;
     }
     esp_err_t rc = esp_partition_erase_range(part, 0, part->size);
     if (rc != ESP_OK) {
         char msg[64];
         snprintf(msg, sizeof(msg), "Recovery storage erase failed (%d)", (int)rc);
         hal_log("Storage", msg);
-        return;
+        return false;
+    }
+    if (!partition_is_erased(part)) {
+        hal_log("Storage", "FATAL: recovery erase verification failed");
+        return false;
     }
     bool nvs_ok = false;
     for (int i = 0; i < 3; i++) {
@@ -181,17 +185,19 @@ void hal_storage_boot_recover(void)
     }
     if (!nvs_ok) {
         hal_log("Storage", "Recovery NVS erase failed; will retry on reboot");
-        return;
+        return false;
     }
     rc = nvs_flash_init();
     if (rc != ESP_OK) {
         (void)nvs_flash_erase();
         rc = nvs_flash_init();
     }
-    if (rc != ESP_OK)
+    if (rc != ESP_OK) {
         hal_log("Storage", "FATAL: NVS reinit failed after factory erase");
-    else
-        hal_log("Storage", "Interrupted factory erase completed");
+        return false;
+    }
+    hal_log("Storage", "Interrupted factory erase completed");
+    return true;
 }
 
 hal_storage_erase_result_t hal_storage_erase_all(void)

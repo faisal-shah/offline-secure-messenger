@@ -39,7 +39,10 @@ static void nvs_init_or_recover(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
-    hal_storage_boot_recover();
+    if (!hal_storage_boot_recover()) {
+        ESP_LOGE(TAG, "Pending factory erase recovery failed; refusing to boot");
+        while (true) vTaskDelay(pdMS_TO_TICKS(1000));
+    }
 }
 
 #if CONFIG_OSM_QEMU_TEST

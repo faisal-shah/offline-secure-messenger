@@ -1195,6 +1195,28 @@ def test_erase_all_device_data_release_flow():
         assert len(o.state()["contacts"]) >= 1
         assert o.device_info()["id"] == old_id
 
+        # A failing precheck/unlink shows an error and keeps storage usable
+        # (directory permissions cannot block root, so skip that case).
+        if os.geteuid() != 0:
+            os.chmod(work, 0o555)
+            try:
+                o.tap_obj("erase_device_btn")
+                o.tap_obj("erase_device_confirm_btn")
+                err = o.wait_for(lambda: o.text("erase_device_error"),
+                                 desc="erase failure error")
+                assert "Could not erase device data" in (err or "")
+                assert o.ui_state()["modals"] == "1"
+                o.tap_obj("erase_device_cancel_btn")
+                assert o.ui_state()["modals"] == "0"
+                assert o.device_info()["id"] == old_id
+                assert len(o.state()["contacts"]) >= 1
+                assert os.path.isfile(os.path.join(work, "osm_data.img"))
+                ca = TcpClient(o.port, "EraseProbe")
+                assert ca.connect(pair=False)
+                ca.disconnect()
+            finally:
+                os.chmod(work, 0o755)
+
         # Confirming erases internal storage, exits cleanly on desktop and
         # restarts into a fresh Setup wizard. microSD is left untouched.
         o.tap_obj("erase_device_btn")

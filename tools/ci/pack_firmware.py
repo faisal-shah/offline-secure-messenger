@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -11,8 +12,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
+sys.path.insert(0, str(REPO_ROOT / "tools" / "ci"))
 
 from osm_dev import fw_pack  # noqa: E402
+import gen_update_keys  # noqa: E402
+
+MAX_IMAGE_SIZE = 0x170000  # smallest OTA slot (4 MB layout)
 
 
 def read_version() -> str:
@@ -56,11 +61,15 @@ def git_build_id() -> str:
     return f"{rev}-dirty" if dirty else rev
 
 
-def validate_image(path: Path, *, version: str, profile: str,
-                   secure_version: int) -> None:
+def load_and_validate_image(path: Path, *, version: str, profile: str,
+                            secure_version: int) -> bytes:
     data = path.read_bytes()
     if len(data) < 288 or data[0] != 0xE9:
         raise SystemExit(f"{path} is not an ESP32-S3 application image")
+    if len(data) > MAX_IMAGE_SIZE:
+        raise SystemExit(
+            f"{path} is {len(data)} bytes, exceeding the "
+            f"{MAX_IMAGE_SIZE}-byte OTA slot limit")
     desc = data[32:32 + 256]
     magic = struct.unpack_from("<I", desc, 0)[0]
     if magic != 0xABCD5432:
@@ -77,6 +86,28 @@ def validate_image(path: Path, *, version: str, profile: str,
         raise SystemExit(
             f"production image secure_version {img_secure} does not match "
             f"SECURITY_VERSION {secure_version} (check CONFIG_BOOTLOADER_APP_SECURE_VERSION)")
+    return data
+
+
+def expected_update_keys(profile: str, update_keys_file: Path | None) -> list[bytes]:
+    if update_keys_file is not None:
+        try:
+            parsed = gen_update_keys.parse_update_keys(
+                update_keys_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"invalid --update-keys-file: {exc}") from exc
+        return [key for _, key in parsed]
+    header = (REPO_ROOT / "osm" / "src" / "fw_update_pubkey.h").read_text()
+    label = "prod" if profile == "prod" else "dev"
+    match = re.search(
+        r'\{\s*"' + re.escape(label) + r'",\s*\{(.*?)\},\s*\}',
+        header, re.S)
+    if not match:
+        raise SystemExit(f"could not read the built-in {label} update key")
+    vals = re.findall(r"0x([0-9a-fA-F]{2})", match.group(1))
+    if len(vals) != 32:
+        raise SystemExit(f"built-in {label} update key is malformed")
+    return [bytes(int(v, 16) for v in vals)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,7 +119,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--build-id", help="defaults to git short hash[-dirty]")
     ap.add_argument("--board", default="es3c35p")
     ap.add_argument("--secure-version", type=int)
-    ap.add_argument("--key-file", type=Path)
+    ap.add_argument("--key-file", type=Path,
+                    help="Ed25519 signing seed file (overrides OSM_FW_SIGNING_KEY)")
+    ap.add_argument("--update-keys-file", type=Path,
+                    help="public update trust table to verify the signing seed "
+                         "against (required for custom-key firmware)")
     args = ap.parse_args(argv)
 
     image = args.image.resolve()
@@ -100,10 +135,15 @@ def main(argv: list[str] | None = None) -> int:
                       else read_security_version())
     if secure_version < 1:
         ap.error("secure version must be >= 1")
-    validate_image(image, version=version, profile=args.profile,
-                   secure_version=secure_version)
+    image_data = load_and_validate_image(
+        image, version=version, profile=args.profile,
+        secure_version=secure_version)
 
     key_file = args.key_file.expanduser().resolve() if args.key_file else None
+    keys_file = (args.update_keys_file.expanduser().resolve()
+                 if args.update_keys_file else None)
+    if keys_file is not None and not keys_file.is_file():
+        ap.error(f"update keys file not found: {keys_file}")
     key_label = args.profile
     try:
         if key_file is not None:
@@ -122,8 +162,15 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         ap.error(str(exc))
 
+    pubkey = fw_pack.public_key_bytes(seed)
+    trusted = expected_update_keys(args.profile, keys_file)
+    if pubkey not in trusted:
+        source = keys_file if keys_file else f"built-in {args.profile} trust table"
+        ap.error("signing key is not present in the firmware update trust table "
+                 f"({source}); pass --update-keys-file for custom-key builds")
+
     blob = fw_pack.build_package(
-        image.read_bytes(), version=version, build=build_id,
+        image_data, version=version, build=build_id,
         board=args.board, seed=seed, secure_version=secure_version)
     out = args.out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)

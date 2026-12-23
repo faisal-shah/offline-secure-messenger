@@ -914,10 +914,7 @@ static void screen_apply_state(hal_screen_state_t new_state)
 void app_screen_wake(void)
 {
     if (!s_screen_inited) return;
-    if (s_screen_state != HAL_SCREEN_ON) {
-        screen_apply_state(HAL_SCREEN_ON);
-        s_screen_activity_ms = hal_get_ms();
-    }
+    app_note_activity();
 }
 
 void app_screen_force_state(hal_screen_state_t state)
@@ -1077,8 +1074,16 @@ void app_lock_device(void)
 
 bool app_setup_device_pin(const char *pin)
 {
+    if (!g_app.identity.valid) return false;
     if (!lock_create_vault(pin)) return false;
-    if (g_app.identity.valid) identity_save(&g_app.identity);
+    if (!identity_save(&g_app.identity)) {
+        if (lock_discard_config())
+            app_log("Lock", "Setup failed: identity not saved; vault rolled back");
+        else
+            app_log("Lock", "Setup failed: identity not saved; rollback failed");
+        g_app.locked = true;
+        return false;
+    }
     g_app.locked = false;
     app_note_activity();
     return true;
@@ -1747,8 +1752,16 @@ bool app_factory_erase(void)
     if (fw_update_is_active() || fw_update_keeps_screen_awake()) return false;
 
     ui_busy_show("Erasing device data...");
+    /* Quiesce the host transports and microSD before touching NVS/flash so
+     * BLE bonds/NVS users and FAT writes cannot race the erase. */
+    bool sd_was_mounted = hal_sd_is_mounted();
+    transport_stop(&g_app.transport);
+    hal_sd_unmount();
     hal_storage_erase_result_t res = hal_storage_erase_all();
     if (res == HAL_STORAGE_ERASE_UNCHANGED) {
+        if (sd_was_mounted) (void)hal_sd_mount();
+        if (!transport_start(&g_app.transport))
+            app_log("Lock", "Transport restart failed after erase refusal");
         ui_busy_hide();
         app_log("Lock", "Factory erase unavailable; storage unchanged");
         return false;
@@ -1760,8 +1773,6 @@ bool app_factory_erase(void)
     if (!complete)
         app_log("Lock", "Factory erase incomplete; restarting for cleanup");
 
-    transport_stop(&g_app.transport);
-    hal_sd_unmount();
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) session_clear(i);
 
     g_app.factory_erased = true;

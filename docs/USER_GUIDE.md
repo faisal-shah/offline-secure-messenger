@@ -49,9 +49,11 @@ unlock.
   Unlocking with the PIN, then using **Device & Hosts → Settings → RESET →
   Erase all data** removes the device's internal identity, vault, contacts,
   messages, hosts, queued envelopes and settings and restarts to Setup.
-  Reflashing also removes internal data. The microSD card is an encrypted
-  mirror, not a backup that can be imported into a new identity; erase or
-  format the card separately if it is being transferred.
+  Flashing an app image alone preserves NVS/LittleFS; a full chip erase
+  (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase
+  removes internal data. The microSD card is an encrypted mirror, not a backup
+  that can be imported into a new identity; erase or format the card
+  separately if it is being transferred.
 - **On-screen keyboard:** every text and numeric field uses the built-in
   keyboard; numbers and symbols have their own pages. Tap a field to open it.
 
@@ -119,7 +121,7 @@ Rules and edge cases:
 ### Add a contact and establish keys
 
 1. On **Contacts**, tap `+`.
-2. Type a name (1–31 printable characters) and tap the green checkmark. The
+2. Type a name (1–63 printable characters) and tap the green checkmark. The
    device creates a **pending sent** contact and queues an `OSM:KEY` envelope
    for your own public key. The Key Exchange screen shows its state:
    **Key queued** / **Sending key...** / **Waiting for key reply**.
@@ -233,8 +235,9 @@ tabs.
     desktop simulator generates a new random ID. Erase or format the microSD
     card separately from the **microSD Card** menu if it is leaving with the
     device. If storage/NVS erase is interrupted part-way, the device fails
-    closed and a pending marker makes the next boot finish the erase (retry
-    cleanup if power/erase fails again).
+    closed and a pending marker makes the next boot finish and verify the
+    erase; if cleanup cannot complete, the device refuses to boot until a
+    later reset succeeds (retry cleanup if power/erase fails again).
 
 ### Hosts tab
 
@@ -364,9 +367,9 @@ keys; use **Choose file** rather than the public catalog for those builds (see
    `SECURITY_VERSION`; packages with a lower security version are rejected.
 
 If the user denies, connection drops, the prompt/receive timeout fires
-(120 s prompt, 30 s chunk wait) or any chunk/flash/verification step fails,
-the open inactive-slot write is aborted and the current firmware remains
-selected. Invalid or test packages can consume flash write cycles in the
+(120 s prompt, 30 s chunk wait, 5 min total transfer limit) or any
+chunk/flash/verification step fails, the open inactive-slot write is aborted
+and the current firmware remains selected. Invalid or test packages can consume flash write cycles in the
 inactive slot only; the running slot is never modified.
 
 ### Update errors and denials
@@ -386,6 +389,7 @@ inactive slot only; the running slot is never modified.
 | `FW_ERROR:bad_image` | Not an ESP app image, descriptor mismatch, or incomplete |
 | `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
 | `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
+| `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
 | `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted; current firmware stays bootable |
 | `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
 
@@ -465,7 +469,7 @@ eFuses on a development board.
 | Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
 | Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
-| Forgot PIN | No recovery from the UI or lock screen: on-device **Erase all data** requires unlock. Reflash/rework erases internal data; the microSD card is not an identity backup |
+| Forgot PIN | No recovery from the UI or lock screen: on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
 | Erase all data missing or fails | The RESET section appears only when a PIN and ready vault exist; unlock the device, exit any active firmware update, then retry **Settings → RESET → Erase all data**. Cancel leaves everything untouched; confirm restarts to Setup (desktop simulator exits). Precheck/remove failures show an error with storage usable; an interrupted flash erase reboots and finishes on next boot via the NVS marker |
 | microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card and retry Format card, or eject and run on internal storage |
 | Firmware update fails | Verify the device is unlocked, board matches, package comes from the signed catalog/release, and the device stays nearby. See the error table in Section 9; the current firmware remains bootable |

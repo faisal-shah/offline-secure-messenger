@@ -70,9 +70,9 @@ bool identity_load(crypto_identity_t *id)
     return true;
 }
 
-void identity_save(const crypto_identity_t *id)
+bool identity_save(const crypto_identity_t *id)
 {
-    if (!id) return;
+    if (!id) return false;
     char pubkey_b64[CRYPTO_PUBKEY_B64_SIZE];
     char privkey_b64[CRYPTO_PUBKEY_B64_SIZE];
     crypto_pubkey_to_b64(id->pubkey, pubkey_b64, sizeof(pubkey_b64));
@@ -83,8 +83,9 @@ void identity_save(const crypto_identity_t *id)
     int len = snprintf(buf, sizeof(buf),
             "{\n  \"pubkey\": \"%s\",\n  \"privkey\": \"%s\"\n}\n",
             pubkey_b64, privkey_b64);
-    if (!secure_storage_write(SEC_TIER_VAULT, IDENTITY_FILE, buf, (size_t)len))
-        g_app.storage_error = true;
+    bool ok = secure_storage_write(SEC_TIER_VAULT, IDENTITY_FILE, buf,
+                                   (size_t)len);
+    if (!ok) g_app.storage_error = true;
 
     /* Zero b64/JSON buffers that held key material */
     volatile unsigned char *vb = (volatile unsigned char *)buf;
@@ -93,4 +94,5 @@ void identity_save(const crypto_identity_t *id)
     for (size_t i = 0; i < sizeof(pubkey_b64); i++) vp[i] = 0;
     volatile unsigned char *vk = (volatile unsigned char *)privkey_b64;
     for (size_t i = 0; i < sizeof(privkey_b64); i++) vk[i] = 0;
+    return ok;
 }

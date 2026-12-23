@@ -77,6 +77,11 @@ bool secure_storage_init(void)
     return true;
 }
 
+bool secure_storage_available(void)
+{
+    return s_inited && hal_storage_get() != NULL;
+}
+
 bool secure_storage_vault_ready(void)
 {
     return s_vault_ready;
@@ -157,6 +162,35 @@ uint32_t secure_storage_chunk_count(size_t len)
 /* ---- Backend helpers ---- */
 static struct lfs *lfs(void) { return hal_storage_get(); }
 
+static bool sd_commit_file(const char *full_tmp, const char *full)
+{
+    /* POSIX rename atomically replaces; FATFS returns FR_EXIST for an
+     * existing destination. Move the old file to .bak first and restore it
+     * if installing the new mirror fails, so the last good copy is never
+     * unlinked before the replacement is in place. */
+    if (rename(full_tmp, full) == 0) return true;
+    size_t n = strlen(full) + 5;
+    char *bak = malloc(n);
+    if (!bak) {
+        remove(full_tmp);
+        return false;
+    }
+    snprintf(bak, n, "%s.bak", full);
+    remove(bak);
+    bool ok = false;
+    if (rename(full, bak) == 0) {
+        if (rename(full_tmp, full) == 0) {
+            remove(bak);
+            ok = true;
+        } else {
+            (void)rename(bak, full);
+        }
+    }
+    if (!ok) remove(full_tmp);
+    free(bak);
+    return ok;
+}
+
 static bool sd_path(const char *name, char *out, size_t out_len)
 {
     if (!hal_sd_is_mounted()) return false;
@@ -235,12 +269,7 @@ static bool write_impl(bool on_sd, sec_tier_t tier, const char *name,
             }
         }
         if (fclose(f) != 0) { remove(full_tmp); goto done; }
-        /* POSIX rename atomically replaces; FATFS returns FR_EXIST for an
-         * existing destination, so remove and retry in that case. */
-        if (rename(full_tmp, full) != 0) {
-            remove(full);
-            if (rename(full_tmp, full) != 0) { remove(full_tmp); goto done; }
-        }
+        if (!sd_commit_file(full_tmp, full)) goto done;
         ok = true;
     } else {
         struct lfs *fs = lfs();

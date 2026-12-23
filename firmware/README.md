@@ -106,7 +106,8 @@ callout near edges).
 - Shared screen manager manages active brightness (5–100%, default 65%,
   persisted as `"brightness"` in `data_device.json` and editable by dragging
   the slider in Device & Hosts), dims after 20 s idle (dim level scales with
-  the selected active brightness: `min(15, max(2, brightness*15/65))`), turns
+  the selected active brightness: `(brightness*15+32)/65` clamped to 2–15 and
+  always below active), turns
   the backlight fully off and sends panel `DISPOFF` after 60 s, and wakes on
   touch. The first touch while off is consumed by the transparent
   `wake_overlay`; a touch while dimmed wakes and activates the widget.
@@ -228,11 +229,17 @@ physical confirmation on its touchscreen.
   The production private seed is kept out of git (local
   `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
   Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
-  `tools/ci/pack_firmware.py` for release builds. Self-owned builds replace
-  the key table at configure time with `OSM_FW_UPDATE_KEYS_FILE` or
-  `./dev firmware build --update-keys-file PATH` (up to 8 `label=64-hex`
-  lines via `tools/ci/gen_update_keys.py`; diagnostics report
-  `update_key: "custom"`); see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md).
+  `tools/ci/pack_firmware.py` for release builds (`pack_firmware.py` reads
+  and validates the image once, enforces the shared `0x170000` OTA slot
+  limit, and verifies the signing seed matches the built-in or
+  `--update-keys-file` trust table). Self-owned builds replace the key table
+  at configure time with `OSM_FW_UPDATE_KEYS_FILE` or `./dev firmware build
+  --update-keys-file PATH` (up to 8 `label=64-hex` lines via
+  `tools/ci/gen_update_keys.py`; diagnostics report `update_key: "custom"`);
+  see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md). Production profile
+  configure/build fails unless the hardened production flags (eFuse root,
+  Secure Boot v2, release flash encryption, anti-rollback and matching secure
+  version) are enabled.
 - **Protocol:** host sends `OSM:FW_BEGIN:<header_b64url>`; device validates
   the header (magic/version/flags/board/image size within OTA slot/security
   version), shows a confirmation prompt with host, version, build, board and
@@ -255,10 +262,12 @@ physical confirmation on its touchscreen.
   can drive a session; other hosts are ignored and same-host concurrent
   requests get `busy`. Pairing is denied with `PAIR_DENIED:busy` while an
   update is active, and firmware messages are ignored while locked. Prompt
-  timeout 120 s, receive timeout 30 s; any failure, timeout, disconnect or lock
-  aborts the open OTA handle without touching boot selection. Startup removes
-  any legacy `/sdcard/osm_fw.part` left by older firmware/firmware-update
-  builds.
+  timeout 120 s, receive timeout 30 s, absolute transfer deadline 5 min;
+  firmware messages while locked are denied with `FW_DENIED:locked`; any
+  failure, timeout, disconnect or lock aborts the open OTA handle without
+  touching boot selection (locking during the installed reboot timer keeps
+  the scheduled restart). Startup removes any legacy `/sdcard/osm_fw.part`
+  left by older firmware/firmware-update builds.
 - **Verification & install (no microSD required):** after the full image is
   received, the device checks SHA-512 against the header, verifies the Ed25519
   signature against every trusted key in `OSM_FW_UPDATE_KEYS`, checks the ESP
@@ -339,8 +348,9 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   unmount LittleFS, erase and verify the entire 2 MB `storage` partition is
   all `0xFF`, then retry `nvs_flash_erase()` last so dev NVS root/clock and
   the marker are removed). A marker left by a failed/interrupted erase makes
-  `hal_storage_boot_recover()` finish the erase on the next boot before
-  LittleFS mounts; partial failures fail closed and restart rather than
+  `hal_storage_boot_recover()` finish and verify the erase on the next boot
+  before LittleFS mounts; if recovery fails, `main.c` refuses to boot until a
+  later reset succeeds. Partial failures fail closed and restart rather than
   leaving the app unlocked with dead storage. On success it sets
   `g_app.factory_erased` so `app_deinit()` skips saves, stops transport and
   clears sessions, wipes RAM/UI text and outbox/hosts/locked inbox/device ID/
@@ -423,7 +433,7 @@ offset, no `TZ` dependency.
 - `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv`,
   `screen` (`on`/`dim`/`off`), `brightness` (configured active %),
   `screen_level` (effective output %), `board`, `ota_supported`, `fw_slot`
-  (`ota_0`/`ota_1`), `update_key` (`dev`/`prod`), and `sd_mounted`. Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
+  (`ota_0`/`ota_1`), `update_key` (`dev`/`prod`/`custom`), and `sd_mounted`. Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
   while the display is lit (30 s while off, and freshly forced for each
   `OSM:DIAG_REQ`) in `app_transport_poll()`, shown in
   the device status bar as a compact vertical fill gauge (`status_battery_icon`,
@@ -487,8 +497,8 @@ offset, no `TZ` dependency.
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,371,936 B app binary (`0x14ef20`, 34.6% free in each 2 MB
-  OTA slot; 67.5% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
+  update engine): 1,375,808 B app binary (`0x14fe40`, 34.4% free in each 2 MB
+  OTA slot; 67.2% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
   The Secure Boot v2 + flash encryption + anti-rollback production app is
   1,445,888 B (`0x161000`, 31% free in a 2 MB slot, fits the 4 MB layout's
@@ -637,7 +647,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,371,936 B (`0x14ef20`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,375,808 B (`0x14fe40`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):

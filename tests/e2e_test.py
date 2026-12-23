@@ -5859,6 +5859,8 @@ def test_config_corruption_guards():
         osm = OsmProcess(PORT_B, "OSM-BadImg", work_dir=d2,
                          env_overrides={"OSM_AUTO_UNLOCK_PIN": "123456"})
         assert osm.start(clean=False), "OSM should still boot with storage error"
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=1" in ls and "corrupt=1" in ls, ls
         osm.proc.terminate()
         osm.proc.wait(timeout=3)
         err = osm.proc.stderr.read().decode()
@@ -5876,6 +5878,8 @@ def test_config_corruption_guards():
         osm = OsmProcess(PORT_B, "OSM-BadRoot", work_dir=d3,
                          env_overrides={"OSM_AUTO_UNLOCK_PIN": "123456"})
         assert osm.start(clean=False), "OSM should start in fail-closed mode"
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=1" in ls and "corrupt=1" in ls, ls
         osm.proc.terminate()
         osm.proc.wait(timeout=3)
         err = osm.proc.stderr.read().decode()

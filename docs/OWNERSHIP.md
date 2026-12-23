@@ -77,7 +77,9 @@ This creates a mode-700 directory with `update_signing_key.hex`,
 `update_keys.conf`, `README.txt` and a one-device `hmac_up_key.bin` template.
 If `espsecure.py` is on `PATH` it also generates
 `secure_boot_signing_key.pem`; otherwise run the `espsecure.py` command below.
-The tool never opens a serial port or burns an eFuse. The manual equivalent:
+The tool never opens a serial port or burns an eFuse. The manual equivalent
+(`fw_pack.py keygen` creates the seed mode 0600 and refuses to overwrite an
+existing file unless `--force` is passed):
 
 ```bash
 mkdir -p ~/osm-owner && chmod 700 ~/osm-owner
@@ -161,7 +163,9 @@ idf.py -B build-prod \
 
 The generated trust table is written into the build directory as
 `osm_fw_update_keys_generated.h`; an invalid key table fails configuration
-with a clear error. Dev profile builds (`./dev firmware build
+with a clear error. Production profile configure/build also enforces Secure
+Boot v2, release flash encryption, eFuse root requirement, anti-rollback and
+matching secure version before compiling. Dev profile builds (`./dev firmware build
 --update-keys-file ...`) accept the same override with no Secure Boot/eFuse
 requirements for simulator or bench testing. There is no hidden fallback: if
 `OSM_FW_UPDATE_KEYS_CUSTOM` is set, the checked-in dev/prod keys are not
@@ -200,12 +204,16 @@ Pack `.osmfw` packages with your 32-byte Ed25519 seed:
 uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
     --profile prod --image firmware/build-prod/osm_firmware.bin \
     --key-file ~/osm-owner/update_signing_key.hex \
+    --update-keys-file ~/osm-owner/update_keys.conf \
     --out ~/osm-owner/osm_firmware-owner.osmfw
 ```
 
 `--key-file` takes precedence over `OSM_FW_SIGNING_KEY` and prints `key custom`
-when used. The build output is `firmware/build-prod/osm_firmware.bin` with
-either build option above.
+when used. Packing checks that the seed's public key is present in the built-in
+production table or in `--update-keys-file` (required for custom owner keys),
+reads/validates the image once and enforces the shared `0x170000` OTA slot
+limit. The build output is `firmware/build-prod/osm_firmware.bin` with either
+build option above.
 
 Upload the `.osmfw` through the Companion App's **Firmware update** card and
 approve physically on the device. The browser checks the package structure and
@@ -338,8 +346,9 @@ Already implemented:
   simulator analog of the one-way eFuse root), wipes RAM/UI vault, device,
   host, outbox and locked-inbox state, zeroizes static storage/lock/vault key
   material, and restarts to Setup (desktop simulator exits cleanly); a
-  pending-erase marker in NVS lets boot recovery finish an interrupted
-  erase. Leaves eFuse roots and microSD card untouched; the hardware-derived
+  pending-erase marker in NVS lets boot recovery finish and verify an
+  interrupted erase (boot recovery failure refuses to boot until a later reset
+  succeeds). Leaves eFuse roots and microSD card untouched; the hardware-derived
   device ID persists across erase on firmware.
 - Data-safe ownership model documented above: self-owned provisioning,
   rotation guidance and one-way eFuse limits.

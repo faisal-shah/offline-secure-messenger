@@ -535,8 +535,8 @@ static bool phase2(void)
     if (storage_part) {
         (void)esp_partition_erase_range(storage_part, 0, 4096);
     }
-    hal_storage_boot_recover();
-    qemu_check(partition_all_ff("storage"),
+    bool recovered = hal_storage_boot_recover();
+    qemu_check(recovered && partition_all_ff("storage"),
                "boot recovery erased partial storage partition");
     nvs_handle_t after_marker;
     esp_err_t marker_err = nvs_open("osmstore", NVS_READONLY, &after_marker);
@@ -560,8 +560,8 @@ static bool phase2(void)
         s_rtc_magic = QEMU_RTC_MAGIC;
         printf("OSM_QEMU_TEST:PHASE2_PASS pass=%d fail=%d\n", s_pass, s_fail);
         fflush(stdout);
-        qemu_check(!app_factory_erase(),
-                   "app_factory_erase did not reboot after factory erase");
+        (void)app_factory_erase();
+        qemu_fail("app_factory_erase returned without rebooting after factory erase");
         print_result();
         return false;
     }

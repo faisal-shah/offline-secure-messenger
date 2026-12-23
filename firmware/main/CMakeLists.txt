@@ -141,7 +141,31 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 if(CONFIG_OSM_DEBUG_UI)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_DEBUG_UI=1)
 endif()
-if(CONFIG_OSM_REQUIRE_EFUSE_ROOT)
+if("${OSM_BUILD_PROFILE}" STREQUAL "prod" OR CONFIG_OSM_REQUIRE_EFUSE_ROOT)
+    if("${OSM_BUILD_PROFILE}" STREQUAL "prod" AND NOT CONFIG_OSM_REQUIRE_EFUSE_ROOT)
+        message(FATAL_ERROR
+            "Production build requires CONFIG_OSM_REQUIRE_EFUSE_ROOT=y; "
+            "use --prod and sdkconfig.production.defaults")
+    endif()
+    foreach(_osm_req
+            CONFIG_SECURE_BOOT
+            CONFIG_SECURE_BOOT_V2_ENABLED
+            CONFIG_SECURE_FLASH_ENC_ENABLED
+            CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE
+            CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
+        set(_osm_val "${${_osm_req}}")
+        if(NOT _osm_val)
+            message(FATAL_ERROR
+                "Production build requires ${_osm_req}=y "
+                "(check sdkconfig.production.defaults)")
+        endif()
+    endforeach()
+    if(NOT "${CONFIG_BOOTLOADER_APP_SECURE_VERSION}" STREQUAL "${OSM_APP_SECURE_VERSION}")
+        message(FATAL_ERROR
+            "Production build CONFIG_BOOTLOADER_APP_SECURE_VERSION="
+            "'${CONFIG_BOOTLOADER_APP_SECURE_VERSION}' does not match "
+            "SECURITY_VERSION='${OSM_APP_SECURE_VERSION}'")
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_FW_USE_PROD_KEY=1)
 endif()
 # The shared app code targets LP64 desktop types; xtensa newlib has 32-bit long

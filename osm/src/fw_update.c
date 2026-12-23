@@ -41,6 +41,7 @@
 #define FW_HDR_OFF_SIG 192
 #define FW_PROMPT_TIMEOUT_MS 120000u
 #define FW_RECEIVE_TIMEOUT_MS 30000u
+#define FW_TRANSFER_TIMEOUT_MS 300000u
 #define FW_REBOOT_DELAY_MS 1500u
 #define FW_MIN_IMAGE_SIZE 512u
 #define FW_IMAGE_HEAD_SIZE 288u /* ESP image header + app descriptor */
@@ -78,6 +79,8 @@ static struct {
     uint32_t reboot_at_ms;
     uint32_t prompt_timeout_ms;
     uint32_t recv_timeout_ms;
+    uint32_t transfer_timeout_ms;
+    uint32_t transfer_deadline_ms;
     char error_code[32];
     char error_message[160];
 } s_fw;
@@ -173,6 +176,7 @@ static void clear_session(void)
     s_fw.last_ui_ms = 0;
     s_fw.last_ui_pct = -1;
     s_fw.reboot_at_ms = 0;
+    s_fw.transfer_deadline_ms = 0;
     s_fw.error_code[0] = '\0';
     s_fw.error_message[0] = '\0';
     memset(s_fw.header, 0, sizeof(s_fw.header));
@@ -573,6 +577,8 @@ void fw_update_user_approve(void)
     s_fw.received = 0;
     s_fw.state = FW_ST_RECEIVING;
     s_fw.last_activity_ms = hal_get_ms();
+    s_fw.transfer_deadline_ms =
+        s_fw.last_activity_ms + s_fw.transfer_timeout_ms;
     s_fw.last_ui_ms = 0;
     s_fw.last_ui_pct = -1;
     char total_s[24], detail[96];
@@ -620,6 +626,12 @@ void fw_update_on_disconnect(int client_idx)
 void fw_update_on_lock(void)
 {
     if (s_fw.state == FW_ST_IDLE) return;
+    if (s_fw.state == FW_ST_INSTALLED) {
+        /* The new slot is committed and a reboot is scheduled; hide the
+         * modal but let the timer restart into the verified image. */
+        scr_update_hide();
+        return;
+    }
     if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_RECEIVING) {
         bool client_ok = session_valid(s_fw.client_idx);
         int cidx = s_fw.client_idx;
@@ -647,6 +659,11 @@ void fw_update_tick(uint32_t now)
         if (!session_valid(s_fw.client_idx)) {
             s_fw.client_idx = -1;
             fail_update("disconnected", "Update cancelled: connection lost.");
+            return;
+        }
+        if (s_fw.transfer_deadline_ms != 0 &&
+            (int32_t)(now - s_fw.transfer_deadline_ms) >= 0) {
+            fail_update("timeout", "Update timed out (transfer limit).");
             return;
         }
         if ((uint32_t)(now - s_fw.last_activity_ms) >= s_fw.recv_timeout_ms)
@@ -706,11 +723,14 @@ void fw_update_init(void)
     clear_session();
     s_fw.prompt_timeout_ms = FW_PROMPT_TIMEOUT_MS;
     s_fw.recv_timeout_ms = FW_RECEIVE_TIMEOUT_MS;
+    s_fw.transfer_timeout_ms = FW_TRANSFER_TIMEOUT_MS;
 #ifndef OSM_MCU_BUILD
     s_fw.prompt_timeout_ms = env_timeout_ms("OSM_FW_PROMPT_TIMEOUT_MS",
                                             s_fw.prompt_timeout_ms);
     s_fw.recv_timeout_ms = env_timeout_ms("OSM_FW_RECV_TIMEOUT_MS",
                                           s_fw.recv_timeout_ms);
+    s_fw.transfer_timeout_ms = env_timeout_ms("OSM_FW_TRANSFER_TIMEOUT_MS",
+                                              s_fw.transfer_timeout_ms);
 #endif
     /* Clean up a leftover staging file from pre-direct-OTA firmware. */
     if (hal_sd_is_mounted()) {

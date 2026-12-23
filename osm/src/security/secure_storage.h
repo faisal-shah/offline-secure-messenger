@@ -20,6 +20,7 @@ typedef enum {
 } sec_tier_t;
 
 bool secure_storage_init(void);
+bool secure_storage_available(void);
 bool secure_storage_vault_ready(void);
 bool secure_storage_set_vault_key(const uint8_t key[32]);
 void secure_storage_lock(void);
