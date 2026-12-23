@@ -276,9 +276,9 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,260,928 B (`0x133d80`) -> 70% free in 4 MB `factory` partition |
-| Static internal DIRAM | 126,319 / 341,760 B (36.96%, ~215 KB free before heap allocations) |
-| `g_app` + static PSRAM | 966,908 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
+| App binary | 1,323,760 B (`0x1432f0`) -> 68.4% free in 4 MB `factory` partition |
+| Static internal DIRAM | 135,367 / 341,760 B (39.61%, ~201 KB free before heap allocations) |
+| `g_app` + static PSRAM | 966,932 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
 | LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
 | Main task stack | 8 KB (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) |
@@ -287,17 +287,32 @@ Measured ESP-IDF v5.5.5:
 | Storage partition | 2 MB LittleFS (`0x420000..0x620000`) |
 
 Boot flow (`firmware/main/main.c`):
-1. NVS init
+1. NVS init, `power_management_init()` (DFS 80/160 MHz, tickless
+   automatic light sleep, BLE modem sleep on main XTAL)
 2. `osm_board_i2c_init()` — touch reset + I2C
-3. `osm_board_display_init()` — QSPI panel init, backlight, `esp_lvgl_port`
+3. `osm_board_display_init()` — QSPI panel init, backlight PWM, `esp_lvgl_port`
+   with wall-clock LVGL tick
 4. `osm_board_touch_init()` — ST7123 pointer indev
 5. RGB LED init
 6. Under `lvgl_port_lock`: input group, `app_init()` (`hal_time_init`, mounts
    LittleFS + microSD, initializes root key/encrypted storage, loads device/
    hosts/lock config/locked inbox, unlocks vault if PIN configured/dev hook,
-   loads vault, creates screens including `scr_lock`, starts NimBLE), 20 ms
-   timer for `app_transport_poll()` + status LED, backlight 80%
-7. Main task sleeps, logs heap every 30 s
+   loads vault, creates screens including `scr_lock`, starts NimBLE, enables
+   display power with 65% active backlight and 20 s dim / 60 s off timeouts),
+   20 ms `app_tick_cb` timer for `app_transport_poll()` + status LED (slows to
+   100 ms while screen off)
+7. Main task sleeps, logs heap every 300 s
+
+Low-power notes: shared `app_screen_*` state machine pauses LVGL invalidation/
+refresh and UI ticks while the screen is off, consumes the first off-touch via
+`wake_overlay`, wakes on pairing prompts, and resets activity during busy
+progress overlays. Firmware `hal_power_esp.c` drives backlight/panel DISPOFF,
+holds amp shutdown GPIO1 HIGH, and keeps `ESP_PM_NO_LIGHT_SLEEP` while lit so
+LEDC PWM stays stable; it releases the lock when off so automatic light sleep
+runs between 50 ms touch polls (USB-connected dev boards additionally hold
+NO_LIGHT_SLEEP via `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION`). Deep sleep is not
+used because touch INT GPIO47 is non-RTC and would lose BLE/locked-inbox
+reception.
 
 ### Clock & Diagnostics
 
@@ -325,10 +340,10 @@ via normal touch interaction.
 
 ## 8. Test Strategy
 
-1. **Built-in C tests** (`./secure_communicator --test`): 69 checks covering
+1. **Built-in C tests** (`./secure_communicator --test`): 99 checks covering
    widgets/navigation/CRUD/crypto/transport; saves 33 screenshots 320x480.
    `osm/tests/smoke_test.py` validates exit code, results, BMP sizes, LittleFS.
-2. **Protocol E2E** (`tests/e2e_test.py`): 56 tests over TCP — KEX, encryption,
+2. **Protocol E2E** (`tests/e2e_test.py`): 58 tests over TCP — KEX, encryption,
    fragmentation, outbox/ACK/reconnect using same paired host token,
    adversarial/corrupt frames, persistence across kills/restart, active-host
    routing across two paired hosts with recipient metadata, pairing
@@ -336,7 +351,7 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 18 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 19 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
    wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now,
    all screens, icon-only compact dialogs, clock manual/sync/timestamps
@@ -345,7 +360,8 @@ via normal touch interaction.
    screen (incl. lock/SD), manual pairing prompt
    approve/deny, locked pairing denial, multi-host active routing,
    wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
-   device-name broadcast. PNGs in `tests/screenshots/`.
+   device-name broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
+   `tests/screenshots/`.
 4. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs`
    (16 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
    against two real simulators through `run_local.py`: pairing approval,

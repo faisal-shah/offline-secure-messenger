@@ -38,7 +38,8 @@ The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
 | Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 (active HIGH) |
 | Touch | Sitronix ST7123 capacitive TDDI, I2C `0x55`, reset GPIO48 (shared I2C bus SDA 38 / SCL 39); factory calibrated, no user calibration needed |
 | Battery | Single-cell lithium battery charger + voltage sense on GPIO8/ADC1_CH7; firmware shows battery percent in the top bar and diagnostics (no charger-status GPIO) |
-| Status LED | WS2812 RGB on GPIO40 (blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full) |
+| Power | Screen dims (15%) after 20 s and turns off (backlight + panel DISPOFF) after 60 s; touch wakes, first off-touch consumed. 80/160 MHz DFS, automatic light sleep and BLE modem sleep (main XTAL) when display is off; unused speaker amp held off |
+| Status LED | WS2812 RGB on GPIO40 (blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full; off while screen is off) |
 | Other onboard | ES8311 audio + speaker/mic, microSD, battery charger |
 | USB | Native USB-Serial/JTAG on USB-C |
 | Identity | Unique device ID `OSM-<12 hex>` from the ESP32-S3 eFuse base MAC |
@@ -111,7 +112,10 @@ graph LR
   `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware
   the last set epoch and UTC offset persist in NVS namespace `osmclock`
   (restored at boot; no battery-backed RTC). Conversation and Inbox timestamps
-  also use 12-hour AM/PM.
+  also use 12-hour AM/PM. While the screen is off, display refresh invalidation
+  is paused and transport/timeout polling runs at a reduced cadence; the first
+  touch wakes and is consumed, a pairing prompt wakes the screen, and busy
+  progress operations keep it awake.
 
 ### Security model and at-rest encryption
 
@@ -168,7 +172,7 @@ offline-secure-messenger/
 │   └── udev/99-osm-esp32s3.rules # USB-Serial/JTAG + USB-JTAG permission rule
 ├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
 │   ├── src/
-│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, battery, device UID, diagnostics
+│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, battery, power/display, device UID, diagnostics
 │   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts, locked inbox
 │   │   ├── security/       # PIN lock/key wrapping + chunked authenticated encrypted storage
 │   │   ├── transport/      # common + TCP + BlueZ BLE + NimBLE BLE backends
@@ -187,7 +191,7 @@ offline-secure-messenger/
 │   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption guide
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 18 touch-driven UI suites (every screen/feature)
+│   ├── ui_touch_test.py    # 19 touch-driven UI suites (every screen/feature + screen power)
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
@@ -337,7 +341,7 @@ cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (18 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (19 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
@@ -364,7 +368,7 @@ messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync
 and 12-hour timestamps, status bar host/compact-battery/battery/badges/SD
 layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics, pairing
 approval/denial, locked pairing denial, multi-host routing and bidirectional
-unpair. Protocol tests additionally cover
+unpair, and screen dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown, and
 microSD mirror/fallback. The browser UI
 test drives the static web app against two real simulators through

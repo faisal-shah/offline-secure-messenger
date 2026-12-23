@@ -222,11 +222,19 @@ void scr_lock_clear_input(void)
 void scr_lock_tick(void)
 {
     if (!g_app.locked) return;
-    /* The lock screen shows minute-resolution clock/date; refresh at 1 Hz
-     * instead of redrawing all labels on every 20 ms transport poll. */
+    /* The lock screen shows minute-resolution clock/date; only rebuild the
+     * labels when the minute/count changes or a cooldown countdown is live. */
     static uint32_t last_ms;
+    static time_t last_minute = (time_t)-1;
+    static uint32_t last_inbox = 0xFFFFFFFFu;
     uint32_t now = hal_get_ms();
     if (now - last_ms < 1000u) return;
     last_ms = now;
+    time_t minute = hal_time_now() / 60;
+    uint32_t inbox = g_app.locked_inbox_count;
+    if (!s_cooldown_msg && minute == last_minute && inbox == last_inbox)
+        return;
+    last_minute = minute;
+    last_inbox = inbox;
     scr_lock_refresh();
 }

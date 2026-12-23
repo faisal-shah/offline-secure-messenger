@@ -1613,3 +1613,56 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
                 c.disconnect()
         _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_screen_power_dim_off_and_touch_wake(monkeypatch):
+    """Shared screen power manager: idle dim/off, first touch wake is
+    consumed by the wake overlay, a dimmed screen wakes without eating the
+    touch, and a background pairing prompt wakes the screen."""
+    monkeypatch.setenv("OSM_SCREEN_POWER", "1")
+    monkeypatch.setenv("OSM_SCREEN_DIM_MS", "700")
+    monkeypatch.setenv("OSM_SCREEN_OFF_MS", "1400")
+    work = tempfile.mkdtemp(prefix="osm_ui_power_")
+    o = None
+    ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        assert o.diag()["screen"] == "on"
+        time.sleep(0.85)
+        assert o.diag()["screen"] == "dim"
+        # Touch while dimmed wakes and still activates the widget.
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.diag()["screen"] == "on"
+
+        # Let the screen turn fully off.
+        time.sleep(1.65)
+        assert o.diag()["screen"] == "off"
+        # First touch on a widget only wakes the display.
+        r = o.find("back_btn")
+        assert r
+        o.tap(r["cx"], r["cy"])
+        o.wait_for(lambda: o.diag()["screen"] == "on", desc="screen wake")
+        assert o.ui_state()["screen"] == "HOSTS"
+        # The next touch works normally.
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Incoming pairing request wakes an off screen and displays prompt.
+        time.sleep(1.65)
+        assert o.diag()["screen"] == "off"
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=False)
+        ca.pair_request("Laptop")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   timeout=4.0, desc="pairing prompt wakes screen")
+        assert o.diag()["screen"] == "on"
+        o.tap_obj("pair_approve_btn")
+        o.wait_for(lambda: len(o.state()["hosts"]) >= 1,
+                   timeout=4.0, desc="host paired")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)

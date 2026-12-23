@@ -83,6 +83,13 @@ void ui_modal_open(lv_obj_t *overlay);
 void ui_modal_close(lv_obj_t *overlay);
 lv_obj_t *ui_modal_card(lv_obj_t *overlay, int32_t w, int32_t h, int32_t y);
 
+/* Full-screen transparent touch catcher shown while the display is off.
+ * The first touch wakes the screen through app_note_activity() and is
+ * consumed so it cannot activate an underlying widget. */
+void ui_wake_overlay_init(void);
+void ui_wake_overlay_show(bool show);
+bool ui_wake_overlay_is_visible(void);
+
 /* Blocking-operation feedback on lv_layer_top(). Shows a dimmed backdrop
  * that swallows touches so slow crypto/flash work cannot receive stray taps.
  * ui_busy_show_progress() adds a progress bar driven by

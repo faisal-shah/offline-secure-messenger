@@ -16,13 +16,32 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
 # microSD FAT32 uses LFN paths (osm_messages.dat); heap buffers prefer PSRAM
 CONFIG_FATFS_LFN_HEAP=y
 
-CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 
+# Power management: DFS (80/160 MHz) + automatic light sleep when idle,
+# tickless FreeRTOS, BLE modem sleep clocked from the main XTAL (no 32 kHz
+# crystal on this board), PHY MAC/BB power-down while radio is idle.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
+CONFIG_ESP_PHY_MAC_BB_PD=y
+CONFIG_BT_CTRL_MODEM_SLEEP=y
+CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
+CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
+CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
+# Preserve GPIO output levels/pulls through light sleep (QSPI panel, backlight
+# PWM pad, microSD, I2C touch and speaker amp shutdown must not float).
+# CONFIG_PM_SLP_DISABLE_GPIO is not set
+# CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND is not set
+
 # The board's only USB port is the chip's native USB-Serial/JTAG
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Do not auto light-sleep while a USB host is connected (ESP32-S3 USJ cannot
+# operate through light sleep); the lock is released on battery/USB disconnect.
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 

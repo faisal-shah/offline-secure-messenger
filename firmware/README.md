@@ -14,7 +14,8 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 
 | Item | Value |
 |---|---|
-| SoC | ESP32-S3 (QFN56), 240 MHz dual-core, BLE 5.0 |
+| SoC | ESP32-S3 (QFN56), 240 MHz dual-core, BLE 5.0; runtime CPU configured 80/160 MHz via DFS |
+| Power | Automatic light sleep when display off (BLE modem sleep on main XTAL), screen dim/off with touch wake, speaker amp held off |
 | Memory | 16 MB QSPI flash, 8 MB octal PSRAM (OPI, 80 MHz) |
 | Panel | ST77922, quad SPI, 320x480 native portrait, RGB565, 40 MHz |
 | Panel CS / CLK / D0-D3 | GPIO 10 / 12 / 11, 13, 14, 9 |
@@ -60,6 +61,7 @@ firmware/
     ├── hal_secret_esp.c        # device root: eFuse HMAC_UP (prod) or NVS random fallback (dev)
     ├── hal_sd_esp.c            # SDMMC slot 1 mount/FAT32 format + progress, no auto-format (stubbed on QEMU)
     ├── hal_battery_esp.c       # GPIO8/ADC1_CH7 battery sense: curve calibration, 2:1 divider, Li-ion % (stubbed on QEMU)
+    ├── hal_power_esp.c         # backlight/panel power, amp shutdown GPIO1, screen PM lock (stubbed on QEMU)
     ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
 ```
@@ -75,8 +77,12 @@ app/UI/crypto/transport files.
 `osm_board_display.c` drives the ST77922 over QSPI using Espressif's
 `esp_lcd_st77922` component with vendor init sequence, RGB colour order,
 inversion on, 4-px aligned draw windows, and `esp_lvgl_port` LVGL task. Frame
-buffers are 2 x 40 lines internal DMA RAM (~51 KB). `osm_board_touch.c` uses
-`esp_lcd_touch_st7123` on shared I2C (polled).
+buffers are 2 x 40 lines internal DMA RAM (~51 KB). The LVGL tick is driven
+from the wall-clock `esp_timer_get_time()` callback and the esp_lvgl_port
+overflow timer period is 60 s, so LVGL does not wake the CPU at 200 Hz. The
+board display API also exposes `osm_board_display_set_power()` (`DISPOFF` /
+`DISPON`, GRAM retained). `osm_board_touch.c` uses `esp_lcd_touch_st7123` on
+shared I2C (polled).
 
 `osm_board_i2c_init()` pulses touch reset GPIO48 low 10 ms, high 100 ms before
 creating I2C bus (controller can hold SDA low in reset).
@@ -87,6 +93,36 @@ driver config sets `x_max=320`, `y_max=480`. There are no user calibration
 registers and no calibration UI. On the physical board, verify orientation and
 edge coverage with normal touches (e.g. all four corners, on-screen keyboard
 callout near edges).
+
+### Power management and screen timeout
+
+- Shared screen manager dims the backlight to 15% after 20 s idle, turns the
+  backlight fully off and sends panel `DISPOFF` after 60 s, and wakes on touch.
+  The first touch while off is consumed by the transparent `wake_overlay`; a
+  touch while dimmed wakes and activates the widget. Incoming pairing prompts
+  wake the screen. Busy progress overlays refresh activity and suppress timeout
+  transitions during PBKDF2 and SD operations. Screen-off pauses LVGL
+  invalidation/refresh, slows touch polling from 33 ms to 50 ms and slows app
+  and debug timers from 20/10 ms to 100 ms; status LED is cleared and the
+  speaker amp shutdown GPIO1 is driven HIGH (off) after boot.
+- CPU power management: `CONFIG_PM_ENABLE=y`, tickless FreeRTOS automatic
+  light sleep, DFS max 160 MHz / min 80 MHz, `CONFIG_ESP_PHY_MAC_BB_PD=y`,
+  BLE modem sleep Mode 1 using main XTAL as low-power clock (no 32 kHz
+  crystal), and `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y` so USB-Serial/JTAG keeps
+  working while a host is connected (releases on battery/disconnect). While
+  the display is ON/DIM `hal_power_esp.c` holds `ESP_PM_NO_LIGHT_SLEEP` so LEDC
+  backlight PWM and APB stay stable; it releases the lock when the display is
+  fully off, allowing automatic light sleep between 50 ms touch polls (and BLE
+  events). `PM_SLP_DISABLE_GPIO`/`ESP_SLEEP_GPIO_RESET_WORKAROUND` are disabled
+  so QSPI, backlight, SD, I2C, amp and LED pins do not float during light sleep.
+- BLE cadence: 150-250 ms advertising when no connection exists, 500-750 ms
+  when a host is connected, and an 80-120 ms connection interval requested on
+  each connection (`ble_gap_update_params`) to reduce radio/CPU wakeups.
+- True deep sleep is intentionally not used: touch INT is GPIO47 (not an RTC
+  GPIO, so it cannot wake from deep sleep), deep sleep drops BLE and
+  locked-inbox reception, and reset-on-wake would break touch-to-wake UX.
+  Screen-off automatic light sleep gives the battery savings while preserving
+  touch wake and BLE connectivity.
 
 ### BLE stack (NimBLE)
 
@@ -102,10 +138,17 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
 | `0000fe05-…` | INFO | Read (current device name) |
 
 - Up to 4 concurrent BLE connections (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4`);
-  up to 8 paired host records persisted in LittleFS.
+  up to 8 paired host records persisted in LittleFS. Advertising interval is
+  150-250 ms with no connection and 500-750 ms while a host is connected;
+  each new connection requests an 80-120 ms connection interval
+  (`ble_gap_update_params`) to reduce radio/CPU wakeups.
 - Advertising includes 128-bit service UUID + up to 8-char name; full device
   name in scan response. Advertising continues while free connection slots
-  exist. INFO returns current name after rename.
+  exist (slower when a companion is already connected). INFO returns current
+  name after rename.
+- Modem sleep (Mode 1, main XTAL low-power clock + main XTAL powered during
+  light sleep) runs with automatic light sleep when the display is off and no
+  USB host is connected.
 - NimBLE host callbacks enqueue events/fragments; `transport_poll()` drains
   them on LVGL task so all app/UI/storage access stays single-threaded.
 - Connection acceptance tolerates NimBLE reporting a nonzero `connect.status`
@@ -221,8 +264,10 @@ offset, no `TZ` dependency.
   `OSM:DEV_NAME`, updates BLE INFO/status bar.
 - `version.c`: version `0.2.0`, git short hash + `-dirty` from CMake
   `OSM_BUILD_ID`, `__DATE__ " " __TIME__` build timestamp.
-- `OSM:DIAG` also includes `battery_valid`, `battery_pct` and `battery_mv`
-  (GPIO8/ADC1_CH7, refreshed every 10 s in `app_transport_poll()`), shown in
+- `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv` and
+  `screen` (`on`/`dim`/`off`). Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
+  while the display is lit (30 s while off, and freshly forced for each
+  `OSM:DIAG_REQ`) in `app_transport_poll()`, shown in
   the device status bar as a compact vertical fill gauge (`status_battery_icon`,
   `status_battery_fill`) + `status_battery` percent label, Diagnostics screen,
   web top bar chip and Device tab. No charger-status GPIO is available, so
@@ -257,7 +302,8 @@ offset, no `TZ` dependency.
   awaiting reply** once the key reached the Companion App queue.
 - Battery: single-cell Li-ion voltage on GPIO8/ADC1_CH7 through a 100K/100K
   divider (2:1), sampled with `esp_adc` oneshot + curve/line calibration when
-  available, mapped with a Li-ion curve (3.3-4.2 V) every 10 s. Values outside
+  available, mapped with a Li-ion curve (3.3-4.2 V) every 10 s while lit (30 s
+  while the display is off). Values outside
   2.5-4.6 V are treated as no battery and the indicator hides. There is no
   charger-status GPIO, so charging state is not shown.
 - All user-facing timestamps (status bar clock, conversation bubbles, Inbox
@@ -275,15 +321,17 @@ offset, no `TZ` dependency.
 - LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
-  stacks and per-SD-card FatFs/VFS state. On the dev board this leaves ~143 KB
-  internal heap free after unlocking (vs ~2 KB with threshold 4096), so a
-  runtime `hal_sd_format()`/remount and SD archive writes succeed. FatFs uses
-  `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
-  keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,304,352 B app binary
-  (`0x13e720`, ~69% free in 4 MB app partition; ~793 KB free in 2 MB slot);
-  static `.ext_ram.bss`/PSRAM budget unchanged, plus the 2 KiB DMA buffer;
-  flash image total ~1.30 MB.
+  stacks and per-SD-card FatFs/VFS state. On the dev board this leaves ~122 KB
+  internal heap free after unlocking (~90 KB minimum; down from ~143 KB before
+  PM/CPU power-down/BLE modem-sleep support), and runtime
+  `hal_sd_format()`/remount and SD archive writes were verified on real
+  hardware. FatFs uses `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names,
+  and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
+  PSRAM-backed SD transfers.
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,323,760 B app binary
+  (`0x1432f0`, 68.4% free in 4 MB app partition; 773,392 B free in 2 MB slot);
+  static `.ext_ram.bss`/PSRAM budget unchanged at 966,932 B, plus the 2 KiB DMA
+  buffer; flash image total ~1.32 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -350,7 +398,9 @@ disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
 `CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups,
 `CMD:UI_STATE`/`CMD:BUSY` queries, `CMD:UNPAIR_ALL`, `CMD:RESET` (software
 restart for persistence checks), `CMD:SD` status, `CMD:DIAG` (heap/PSRAM/reset
-reason JSON) and `CMD:BATTERY` on the USB-Serial/JTAG console. Use
+reason JSON), `CMD:BATTERY`, `CMD:POWER` (query state/level/timeouts/overlay;
+`POWER:ON|DIM|OFF`, `POWER:TIMEOUT:<dim_ms>:<off_ms>`) and `CMD:PM` (PM
+max/min frequency and light-sleep flag) on the USB-Serial/JTAG console. Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -416,7 +466,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13e720` (1,304,352 B); 792,800 B (~774 KiB, 37.8%) free |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x1432f0` (1,323,760 B); 773,392 B (~755 KiB, 36.9%) free |
 | `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -520,5 +570,14 @@ remaining:
     shows HMAC_UP root, Secure Boot v2 and flash encryption; confirm dev
     firmware logs no NVS root fallback; run acceptance tests in
     [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
-12. Audio stays untouched; USB serial logs heap free internal/PSRAM every
-    30 s.
+12. Power/display: confirm screen dims after 20 s and backlight turns off after
+    60 s idle, touch wakes (first touch consumed when fully off), pairing
+    requests wake the screen, busy format/unlock keeps the screen on, and the
+    status LED clears while off. With USB attached confirm `CMD:PM` reports
+    `max_mhz=160,min_mhz=80,light_sleep=1`; note USB-attached dev boards
+    intentionally hold NO_LIGHT_SLEEP so the USB-Serial/JTAG console stays
+    alive. Unplug USB to run on battery (no serial console then): confirm touch
+    wake, BLE pairing/companion traffic and screen timeout behavior still work
+    with automatic light sleep enabled between screen-off touch polls. Audio
+    stays untouched (speaker amp shutdown GPIO1 held HIGH); USB serial logs
+    heap free internal/PSRAM every 300 s.

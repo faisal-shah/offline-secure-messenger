@@ -6,6 +6,8 @@
 #define LED_MAX_LEVEL 40   /* keep the status LED subtle */
 
 static led_strip_handle_t s_strip;
+static uint8_t s_r, s_g, s_b;
+static bool s_valid;
 
 esp_err_t osm_board_led_init(void)
 {
@@ -22,17 +24,33 @@ esp_err_t osm_board_led_init(void)
     esp_err_t err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
     if (err != ESP_OK) {
         s_strip = NULL;
+        s_valid = false;
         return err;
     }
-    return led_strip_clear(s_strip);
+    err = led_strip_clear(s_strip);
+    if (err == ESP_OK) {
+        s_r = s_g = s_b = 0;
+        s_valid = true;
+    } else {
+        s_valid = false;
+    }
+    return err;
 }
 
 void osm_board_led_set(uint8_t r, uint8_t g, uint8_t b)
 {
     if (!s_strip) return;
-    led_strip_set_pixel(s_strip, 0,
-                        (uint32_t)r * LED_MAX_LEVEL / 255,
-                        (uint32_t)g * LED_MAX_LEVEL / 255,
-                        (uint32_t)b * LED_MAX_LEVEL / 255);
-    led_strip_refresh(s_strip);
+    uint8_t rv = (uint8_t)((uint32_t)r * LED_MAX_LEVEL / 255);
+    uint8_t gv = (uint8_t)((uint32_t)g * LED_MAX_LEVEL / 255);
+    uint8_t bv = (uint8_t)((uint32_t)b * LED_MAX_LEVEL / 255);
+    if (s_valid && rv == s_r && gv == s_g && bv == s_b)
+        return;
+    if (led_strip_set_pixel(s_strip, 0, rv, gv, bv) != ESP_OK)
+        return;
+    if (led_strip_refresh(s_strip) != ESP_OK)
+        return;
+    s_r = rv;
+    s_g = gv;
+    s_b = bv;
+    s_valid = true;
 }

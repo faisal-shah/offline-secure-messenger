@@ -25,7 +25,9 @@
 #include "version.h"
 
 #include "esp_lvgl_port.h"
+#include "esp_pm.h"
 #include "esp_system.h"
+#include "driver/usb_serial_jtag.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -238,9 +240,20 @@ static bool valid_point(int x, int y)
     return x >= 0 && x < DEVICE_HOR_RES && y >= 0 && y < DEVICE_VER_RES;
 }
 
+static void synth_activity_cb(lv_event_t *e)
+{
+    (void)e;
+    app_note_activity();
+}
+
+static void debug_refr_if_awake(void)
+{
+    if (app_screen_get_state() != HAL_SCREEN_OFF)
+        lv_refr_now(g_app.dev_disp);
+}
+
 static void synth_touch_down(int x, int y)
 {
-    app_note_activity();
     s_synth_point.x = (int16_t)x;
     s_synth_point.y = (int16_t)y;
     s_synth_pressed = true;
@@ -258,12 +271,11 @@ static void synth_touch_up(void)
 {
     s_synth_pressed = false;
     lv_indev_read(s_synth_indev);
-    lv_refr_now(g_app.dev_disp);
+    debug_refr_if_awake();
 }
 
 static void synth_tap(int x, int y)
 {
-    app_note_activity();
     s_synth_point.x = (int16_t)x;
     s_synth_point.y = (int16_t)y;
     s_synth_pressed = true;
@@ -271,7 +283,7 @@ static void synth_tap(int x, int y)
     hal_delay_ms(15);
     s_synth_pressed = false;
     lv_indev_read(s_synth_indev);
-    lv_refr_now(g_app.dev_disp);
+    debug_refr_if_awake();
 }
 
 static void synth_swipe(int x1, int y1, int x2, int y2, int steps,
@@ -281,7 +293,6 @@ static void synth_swipe(int x1, int y1, int x2, int y2, int steps,
     if (steps > 64) steps = 64;
     if (step_ms < 1) step_ms = 1;
     if (step_ms > 100) step_ms = 100;
-    app_note_activity();
     s_synth_point.x = (int16_t)x1;
     s_synth_point.y = (int16_t)y1;
     s_synth_pressed = true;
@@ -294,14 +305,13 @@ static void synth_swipe(int x1, int y1, int x2, int y2, int steps,
     }
     s_synth_pressed = false;
     lv_indev_read(s_synth_indev);
-    lv_refr_now(g_app.dev_disp);
+    debug_refr_if_awake();
 }
 
 static void synth_longpress(int x, int y, int hold_ms)
 {
     if (hold_ms < 100) hold_ms = 100;
     if (hold_ms > 5000) hold_ms = 5000;
-    app_note_activity();
     s_synth_point.x = (int16_t)x;
     s_synth_point.y = (int16_t)y;
     s_synth_pressed = true;
@@ -313,7 +323,7 @@ static void synth_longpress(int x, int y, int hold_ms)
     }
     s_synth_pressed = false;
     lv_indev_read(s_synth_indev);
-    lv_refr_now(g_app.dev_disp);
+    debug_refr_if_awake();
 }
 
 /* ---- Command processing (runs on the LVGL task) ---- */
@@ -334,7 +344,8 @@ static void handle_command(char *cmd)
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
-              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,PING");
+              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,"
+              "POWER,PM,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -400,6 +411,8 @@ static void handle_command(char *cmd)
         } else {
             lv_area_t a;
             lv_obj_get_coords(o, &a);
+            if (app_screen_get_state() != HAL_SCREEN_ON)
+                app_screen_force_state(HAL_SCREEN_ON);
             synth_tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
             reply("CMD:OK:tap_obj:%s:ms=%u", cmd + 8,
                   (unsigned)(hal_get_ms() - started));
@@ -409,6 +422,8 @@ static void handle_command(char *cmd)
         if (!keyboard_key_rect(cmd + 8, &a)) {
             reply("CMD:ERR:key_not_found");
         } else {
+            if (app_screen_get_state() != HAL_SCREEN_ON)
+                app_screen_force_state(HAL_SCREEN_ON);
             synth_tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
             reply("CMD:OK:tap_key:%s:ms=%u", cmd + 8,
                   (unsigned)(hal_get_ms() - started));
@@ -671,6 +686,44 @@ static void handle_command(char *cmd)
         reply("CMD:SD:mounted=%d,total=%llu,free=%llu",
               mounted ? 1 : 0, (unsigned long long)total,
               (unsigned long long)free_b);
+    } else if (strcmp(cmd, "POWER") == 0) {
+        uint32_t dim_ms = 0, off_ms = 0;
+        app_screen_get_timeouts(&dim_ms, &off_ms);
+        reply("CMD:POWER:state=%s,level=%d,dim_ms=%u,off_ms=%u,"
+              "supported=%d,overlay=%d",
+              hal_power_screen_name(app_screen_get_state()),
+              app_screen_brightness_percent(),
+              (unsigned)dim_ms, (unsigned)off_ms,
+              hal_power_screen_supported() ? 1 : 0,
+              ui_wake_overlay_is_visible() ? 1 : 0);
+    } else if (strcmp(cmd, "POWER:ON") == 0 ||
+               strcmp(cmd, "POWER:DIM") == 0 ||
+               strcmp(cmd, "POWER:OFF") == 0) {
+        hal_screen_state_t st = HAL_SCREEN_ON;
+        if (strcmp(cmd, "POWER:DIM") == 0) st = HAL_SCREEN_DIM;
+        else if (strcmp(cmd, "POWER:OFF") == 0) st = HAL_SCREEN_OFF;
+        app_screen_force_state(st);
+        reply("CMD:OK:power:%s", hal_power_screen_name(st));
+    } else if (strncmp(cmd, "POWER:TIMEOUT:", 14) == 0) {
+        unsigned dim_ms = 0, off_ms = 0;
+        if (sscanf(cmd + 14, "%u:%u", &dim_ms, &off_ms) != 2 ||
+            dim_ms < 100u || off_ms < dim_ms ||
+            off_ms > 86400000u) {
+            reply("CMD:ERR:power_timeout_range");
+        } else {
+            app_screen_set_timeouts((uint32_t)dim_ms, (uint32_t)off_ms);
+            reply("CMD:OK:power_timeout:%u:%u", dim_ms, off_ms);
+        }
+    } else if (strcmp(cmd, "PM") == 0) {
+#if CONFIG_PM_ENABLE
+        esp_pm_config_t cfg = {0};
+        esp_err_t pm_err = esp_pm_get_configuration(&cfg);
+        reply("CMD:PM:ok=%d,max_mhz=%d,min_mhz=%d,light_sleep=%d",
+              pm_err == ESP_OK ? 1 : 0, (int)cfg.max_freq_mhz,
+              (int)cfg.min_freq_mhz, cfg.light_sleep_enable ? 1 : 0);
+#else
+        reply("CMD:PM:ok=0,max_mhz=0,min_mhz=0,light_sleep=0");
+#endif
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;
@@ -681,7 +734,12 @@ static void handle_command(char *cmd)
 
 static void debug_timer_cb(lv_timer_t *timer)
 {
-    (void)timer;
+    static uint32_t s_period = 10;
+    uint32_t period = (app_screen_get_state() == HAL_SCREEN_OFF) ? 100 : 10;
+    if (period != s_period) {
+        s_period = period;
+        lv_timer_set_period(timer, period);
+    }
     debug_cmd_t msg;
     if (!s_cmd_queue || xQueueReceive(s_cmd_queue, &msg, 0) != pdTRUE) return;
     s_resp_len = 0;
@@ -706,6 +764,16 @@ static void debug_serial_task(void *arg)
     char buf[64];
 
     for (;;) {
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+        /* On battery/USB disconnect there is no console input. Sleep instead
+         * of polling the VFS every 10 ms so automatic light sleep works. */
+        if (!usb_serial_jtag_is_connected()) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            line_len = 0;
+            overflow = false;
+            continue;
+        }
+#endif
         int n = read(STDIN_FILENO, buf, sizeof(buf));
         if (n > 0) {
             for (int i = 0; i < n; i++) {
@@ -752,6 +820,8 @@ void debug_ui_lvgl_init(void)
     if (s_synth_indev) {
         lv_indev_set_type(s_synth_indev, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(s_synth_indev, synth_read_cb);
+        lv_indev_add_event_cb(s_synth_indev, synth_activity_cb,
+                              LV_EVENT_PRESSED, NULL);
     }
     s_synth_point.x = 0;
     s_synth_point.y = 0;

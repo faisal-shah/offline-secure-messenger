@@ -231,7 +231,7 @@ Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 18 touch-driven UI suites (screenshots in
+- `tests/ui_touch_test.py` — 19 touch-driven UI suites (screenshots in
   `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR` overrides)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
 - `companion-app/tests/protocol.test.mjs` — web protocol unit tests (`node --test`)
@@ -265,6 +265,7 @@ osm/
 │   │   ├── hal_rng_posix.c, hal_log_posix.c
 │   │   ├── hal_time.h, hal_time_posix.c, hal_time_util.c
 │   │   ├── hal_id.h, hal_id_posix.c
+│   │   ├── hal_power.h, hal_power_posix.c
 │   │   └── hal_diag.h, hal_diag_posix.c
 │   ├── transport/ (transport.h, transport_common.c, transport_tcp.c,
 │   │               transport_ble_bluez.c, transport_ble_nimble.c)
@@ -319,8 +320,13 @@ Touch/introspection commands:
   files; local Python bridge reuses identical fragment/ACK protocol for
   simulator development and browser test automation.
 - **Paged conversation history**: max 20 bubbles at once + Load earlier.
-- **LittleFS + HAL**: storage/time/RNG/log/ID/diagnostics abstracted; clock
-  persists in NVS on firmware; desktop uses offset from host clock.
+- **LittleFS + HAL**: storage/time/RNG/log/ID/diagnostics/power abstracted;
+  clock persists in NVS on firmware; desktop uses offset from host clock.
+- **Power/display timeout**: shared screen manager dims at 20 s, turns panel
+  off at 60 s, consumes the first touch as wake (transparent top-layer overlay),
+  skips redraw/timeout ticks while off and wakes on pairing prompts; hardware
+  HAL drives backlight/panel and a NO_LIGHT_SLEEP lock while lit, with PM/DFS,
+  tickless light sleep, BLE modem sleep and conservative BLE intervals.
 - **C11 minimal deps**: SDL2 desktop only + LVGL + TweetNaCl + LittleFS.
 - **Dark theme**: bg `#1A1A2E`, panel `#16213E`, card `#0F3460`, primary
   `#00B0FF`, green `#00C853`, red `#FF1744`, amber `#FF9100`.

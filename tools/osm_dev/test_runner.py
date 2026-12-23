@@ -31,7 +31,7 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch-driven device UI E2E suites (16)",
+    "touch": "Touch-driven device UI E2E suites (19)",
     "e2e": "TCP protocol / adversarial / lock / SD integration (58)",
     "webui": "Playwright browser UI flows against live simulators",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset",
