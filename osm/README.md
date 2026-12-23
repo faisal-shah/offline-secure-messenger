@@ -59,13 +59,13 @@ transport to the browser.
   pairing/unpairing a host, and saving the device name. Opening a conversation
   with no unread messages no longer performs an unnecessary contacts rewrite.
 
-All screens share the **status bar** (32 px): left device name (ellipsized to
-fit and capped), notification pills for unread messages, queued outbox
-envelopes, pending keys (tap opens Assign Key) and pending pairing prompt,
-then battery icon+percent (`status_battery`, hidden when unavailable), host /
-connection indicator (`status_host_btn`, green check when connected / amber
-close when offline / red `No host`; storage warnings override) and top-right
-12-hour `H:MM AM/PM` clock (`status_clock_btn`, shows `--:--` until set).
+All screens share the **status bar** (32 px): left device name (ellipsized and
+capped), notification pills for unread messages, queued outbox envelopes,
+pending keys (tap opens Assign Key) and pending pairing prompt; then host
+connection glyph (Bluetooth + host name in green when connected, slashed
+glyph only when offline/no host; storage warnings override), 12-hour
+`H:MM AM/PM` clock (`status_clock_btn`, `--:--` until set), and battery
+icon+percent (`status_battery`, top right, hidden when unavailable).
 Contacts/Inbox have the bottom **tab bar**; Conversation is full-screen.
 Conversation bubbles and Inbox metadata also show 12-hour AM/PM times.
 

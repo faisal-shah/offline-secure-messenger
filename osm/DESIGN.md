@@ -41,7 +41,7 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 | Metric | Value |
 |---|---|
 | Resolution | 320x480 portrait (native orientation, no rotation) |
-| Status bar | 32 px — device name (ellipsized), unread/outbox/pending-key/pairing badges, battery icon+%, host/connection indicator, 12-hour AM/PM clock |
+| Status bar | 32 px — device name (ellipsized), unread/outbox/pending-key/pairing badges, host connection glyph, 12-hour AM/PM clock, battery icon+% |
 | Header | 48 px — Back icon (44x44), title, per-screen actions |
 | Tab bar | 56 px — Contacts / Inbox (148x46 buttons) |
 | List row | 68 px (Contacts) / 72 px (Inbox) |
@@ -91,14 +91,16 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
   reset reason, uptime, heap min/free/total, PSRAM, app/storage flash usage and
   per-task minimum free stack rows (`diag_task:0..15`).
 - Status bar (`ui_status_bar_refresh`): dynamic layout with `status_title`
-  (device name capped/ellipsized), notification pills (`status_unread_badge`,
-  `status_outbox_badge`, `pending_keys_badge`, `status_pair_badge`), battery
-  (`status_battery`), active host/connection state button (`status_host`,
-  green OK / amber CLOSE / red No host; storage FULL/STOR overrides) and
-  12-hour AM/PM clock button (`status_clock`, top right). Refreshed when
-  clock minute, connected-host count, active host, pending keys, storage flags,
-  outbox/unread/pairing changes or battery telemetry change; `hal_time_tick()`
-  and `scr_diag_tick()` run in `app_transport_poll()`.
+  (device name capped/ellipsized), measured notification pills
+  (`status_unread_badge`, `status_outbox_badge`, `pending_keys_badge`,
+  `status_pair_badge`), host/connection indicator (`status_host`: green
+  Bluetooth glyph + name when connected, slashed glyph with
+  `status_host_slash` when offline/no host; storage FULL/STOR overrides),
+  12-hour AM/PM clock (`status_clock`, between host and battery) and battery
+  (`status_battery`, far right). Refreshed when clock minute, connected-host
+  count, active host, pending keys, storage flags, outbox/unread/pairing
+  changes or battery telemetry change; `hal_time_tick()` and
+  `scr_diag_tick()` run in `app_transport_poll()`.
 - Ellipsis: LVGL 9 `LV_LABEL_LONG_DOT` requires fixed width **and height**
   (otherwise it wraps/expands); all truncating labels set explicit height.
 - Contacts rows have no buttons: tap navigates, long-press rename, swipe right

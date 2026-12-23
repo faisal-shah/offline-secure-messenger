@@ -229,14 +229,17 @@ offset, no `TZ` dependency.
 ### Status bar, battery and 12-hour clock
 
 - Device status bar layout: left device name (`status_title`, capped/ellipsized),
-  notification pills for unread messages (`status_unread_badge`), queued outbox
-  envelopes (`status_outbox_badge`), pending keys (`pending_keys_badge`, tap
-  opens Assign Key) and pending pairing prompt (`status_pair_badge`), then
-  battery icon+percent (`status_battery`), host/connection indicator
-  (`status_host`, green `OK` when connected / amber `CLOSE` when offline /
-  red `CLOSE No host`) and top-right 12-hour clock (`status_clock`, e.g.
-  `6:25 PM`; tap opens Date & Time). Long names ellipsize with dots and space
-  is reserved so badges never overlap the right group.
+  notification pills for unread (`status_unread_badge`), queued outbox
+  (`status_outbox_badge`), pending keys (`pending_keys_badge`) and pairing
+  request (`status_pair_badge`), then right group host/connection glyph
+  (`status_host`, green Bluetooth + host name connected, slashed glyph when
+  offline/no host), clock (`status_clock`, middle), battery (`status_battery`,
+  far right). Long names ellipsize with dots and space is reserved so badges
+  never overlap the right group.
+- Pending-sent key exchange wording: Contacts/Key Exchange show **Key queued
+  (not sent)** while the key is locally queued, **Sending key...** while
+  awaiting transport ACK, and **Waiting for key reply** / **Key sent -
+  awaiting reply** once the key reached the Companion App queue.
 - Battery: single-cell Li-ion voltage on GPIO8/ADC1_CH7 through a 100K/100K
   divider (2:1), sampled with `esp_adc` oneshot + curve/line calibration when
   available, mapped with a Li-ion curve (3.3-4.2 V) every 10 s. Values outside

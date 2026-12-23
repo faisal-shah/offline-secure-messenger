@@ -260,6 +260,15 @@ bool app_pairing_approve(void);
 void app_pairing_deny(void);
 void app_pairing_show_next(void);
 
+/* Delivery state of a PENDING_SENT contact's key-exchange key. */
+typedef enum {
+    APP_KEX_NONE = 0,
+    APP_KEX_QUEUED,          /* in outbox, not yet sent to a host */
+    APP_KEX_SENDING,         /* sent to transport, awaiting host ACK */
+    APP_KEX_AWAITING_REPLY,  /* delivered to Companion queue; wait for peer key */
+} app_kex_state_t;
+app_kex_state_t app_contact_kex_state(const contact_t *c);
+
 /* Message envelope helpers */
 #define MSG_PREFIX_KEY        "OSM:KEY:"
 #define MSG_PREFIX_MSG        "OSM:MSG:"

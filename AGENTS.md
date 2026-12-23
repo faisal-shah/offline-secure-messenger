@@ -218,6 +218,11 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   pairing, HELLO and unlock (and via the Key Exchange `Resend key` button), so
   a pending key cannot be stranded if the app missed it; `app_outbox_enqueue`
   dedupes identical key envelopes and retargets them to the active host.
+  `app_contact_kex_state()` derives user-facing stages from outbox presence:
+  `APP_KEX_QUEUED` ("Key queued (not sent)"), `APP_KEX_SENDING` ("Sending
+  key...") and `APP_KEX_AWAITING_REPLY` ("Waiting for key reply"); both the
+  Contacts row (`contact_status:<name>`) and Key Exchange screen (`kex_step`)
+  show the stage.
 
 ### Diagnostics & Version
 
@@ -632,8 +637,9 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 
 Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,LOCK`.
 Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
-`status_host_btn`, `status_host`, `status_battery`, `status_unread_badge`,
-`status_outbox_badge`, `status_pair_badge`, `settings_btn`, `add_contact_btn`,
+`status_host_btn`, `status_host`, `status_host_slash`, `status_battery`,
+`status_unread_badge`, `status_outbox_badge`, `status_pair_badge`,
+`settings_btn`, `add_contact_btn`,
 `device_name_btn`, `device_name_value`, `device_id_value`,
 `device_version_value`, `diag_btn`, `hosts_list`, `hosts_empty`,
 `host_row:<host_id>`, `host_select:<host_id>`, `host_name:<host_id>`,
@@ -646,7 +652,7 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 `time_display`, `time_input`, `date_input`, `time_save_btn`, `time_message`,
 `contact_row:<name>`, `contact_name:<name>`, `contact_status:<name>`,
 `contact_unread:<name>`, `inline_delete_confirm_btn`, `inline_delete_cancel_btn`,
-`assign:<name>`, `pending_keys_badge`, `reply_input`, `send_btn`,
+`assign:<name>`, `kex_step`, `pending_keys_badge`, `reply_input`, `send_btn`,
 `back_btn`, `tab_contacts`, `tab_inbox`, `inbox_tab_badge`,
 `inbox_row:<name>`, `inbox_meta:<name>`, `bubble:<id>`, `bubble_time:<id>`,
 `delete_thread_btn`, `load_earlier_btn`, `modal_cancel_btn`, `modal_ok_btn`,
@@ -663,15 +669,17 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - Metrics (`osm/src/screens/ui_common.h`): status bar 32, header 48, tab bar
   56, row 68, keyboard 208 (top y=272).
 - Status bar (dynamic layout in `ui_status_bar_refresh()`): left
-  `status_title` device name (font 14, capped 108 px/LONG_DOT; shrinks when
-  badges are present), notification pills after it (`status_unread_badge` red
-  envelope count, `status_outbox_badge` blue upload count, `pending_keys_badge`
-  amber count tappable to Assign Key, `status_pair_badge` green Bluetooth when
-  a pairing prompt is pending), then right group `status_battery` (icon +
-  percent when valid, hidden otherwise; low amber/red), `status_host_btn`/`status_host`
-  (green `OK` prefix when connected, amber `CLOSE` when offline host, red
-  `CLOSE No host`; storage `FULL`/`STOR` warnings override), and
-  `status_clock_btn`/`status_clock` at top right in 12-hour `H:MM AM/PM`.
+  `status_title` device name (font 16, capped 112 px/LONG_DOT; shrinks or
+  hides if needed), notification pills after it measured from text+padding
+  (height 24, font 12, optically centered: `status_unread_badge` red envelope
+  count, `status_outbox_badge` blue upload count, `pending_keys_badge` amber
+  count tappable to Assign Key, `status_pair_badge` green Bluetooth when a
+  pairing prompt is pending), then right group `status_host_btn`/`status_host`
+  (green Bluetooth glyph + host name when connected; glyph-only with
+  `status_host_slash` diagonal line when offline/no active host; storage
+  `FULL`/`STOR` warnings override), `status_clock_btn`/`status_clock` (font
+  14, 12-hour `H:MM AM/PM`) in the middle-right, and `status_battery` far
+  right (font 12, icon + percent when valid, hidden otherwise; low amber/red).
   Layout reserves space so title/badges never overlap the right group.
   Refreshed on clock minute, connected-host count, active host, pending keys,
   storage flags, outbox/unread/pairing changes and battery telemetry; clock

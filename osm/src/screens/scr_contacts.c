@@ -431,30 +431,41 @@ void scr_contacts_refresh(void)
 
         const char *status_text;
         lv_color_t status_color;
+        const char *status_icon;
         switch (c->status) {
         case CONTACT_ESTABLISHED:
             status_text = "Established";
             status_color = lv_color_hex(UI_COL_GREEN_TXT);
+            status_icon = LV_SYMBOL_OK;
             break;
         case CONTACT_PENDING_SENT:
-            status_text = "Pending sent";
-            status_color = lv_color_hex(UI_COL_YELLOW);
+            switch (app_contact_kex_state(c)) {
+            case APP_KEX_QUEUED:
+                status_text = "Key queued (not sent)";
+                status_color = lv_color_hex(UI_COL_AMBER);
+                status_icon = LV_SYMBOL_UPLOAD;
+                break;
+            case APP_KEX_SENDING:
+                status_text = "Sending key...";
+                status_color = lv_color_hex(UI_COL_YELLOW);
+                status_icon = LV_SYMBOL_UPLOAD;
+                break;
+            default:
+                status_text = "Waiting for key reply";
+                status_color = lv_color_hex(UI_COL_AMBER);
+                status_icon = LV_SYMBOL_DOWNLOAD;
+                break;
+            }
             break;
         case CONTACT_PENDING_RECEIVED:
             status_text = "Pending received";
             status_color = lv_color_hex(UI_COL_AMBER);
+            status_icon = LV_SYMBOL_DOWNLOAD;
             break;
         default:
             status_text = "Unknown";
             status_color = lv_color_hex(0x888888);
-        }
-
-        const char *status_icon;
-        switch (c->status) {
-        case CONTACT_ESTABLISHED: status_icon = LV_SYMBOL_OK; break;
-        case CONTACT_PENDING_SENT: status_icon = LV_SYMBOL_UPLOAD; break;
-        case CONTACT_PENDING_RECEIVED: status_icon = LV_SYMBOL_DOWNLOAD; break;
-        default: status_icon = "?";
+            status_icon = "?";
         }
 
         lv_obj_t *ico = lv_label_create(normal);
