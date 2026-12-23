@@ -53,6 +53,8 @@ export function parseFirmwareHeader(bytes) {
   if (imageSize === 0 || data.length !== FW_HEADER_SIZE + imageSize) {
     throw new Error("Update package size does not match its header (file is truncated or corrupt).");
   }
+  if (imageSize < 512) throw new Error("Update image is too small.");
+  if (secureVersion < 1) throw new Error("Update package security version is invalid.");
   const board = asciiField(view, 0x18, 32, "board");
   const version = asciiField(view, 0x38, 32, "version");
   const build = asciiField(view, 0x58, 32, "build");

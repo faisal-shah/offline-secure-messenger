@@ -73,7 +73,7 @@ class FakeSession:
 
     def poll(self, after, timeout):
         self.poll_timeouts.append(timeout)
-        return [], self.closed
+        return [], self.closed, getattr(self, "overflow", False)
 
     def close(self, mark_closed=True):
         self.close_calls += 1
@@ -149,9 +149,57 @@ def test_emit_buffer_is_bounded(bridge_module):
     sess = object.__new__(bridge_module.BridgeSession)
     sess.events = []
     sess.next_seq = 1
+    sess.closed = False
     sess.cond = threading.Condition()
     for i in range(600):
         sess._emit(bytes([i & 0xFF]))
-    assert len(sess.events) <= 512
+    assert len(sess.events) == 512
     assert sess.events[-1]["seq"] == 600
     assert sess.next_seq == 601
+    assert sess.events[0]["seq"] == 89
+    # A stale cursor learns that events were dropped instead of silently
+    # resynchronizing to a partial frame stream.
+    events, closed, overflow = sess.poll(0, 0)
+    assert overflow is True and len(events) == 600 - 88
+    events, closed, overflow = sess.poll(600, 0)
+    assert overflow is False and events == []
+
+
+def test_bridge_rejects_foreign_host_origin_and_non_json(http_server):
+    mod, port = http_server
+    status, _ = request(port, "GET", "/api/devices",
+                        headers={"Host": "evil.example"})
+    assert status == 403
+    status, _ = request(port, "POST", "/api/connect",
+                        body=b'{"port":19200}',
+                        headers={"Content-Type": "application/json",
+                                 "Origin": "http://evil.example"})
+    assert status == 403
+    status, _ = request(port, "POST", "/api/connect",
+                        body=b'{"port":19200}',
+                        headers={"Content-Type": "text/plain"})
+    assert status == 415
+    status, _ = request(port, "GET", "/api/devices",
+                        headers={"Referer": "http://evil.example/x"})
+    assert status == 403
+    status, _ = request(port, "GET", "/api/devices",
+                        headers={"Origin": f"http://127.0.0.1:{port}",
+                                 "Referer": f"http://127.0.0.1:{port}/"})
+    assert status == 200
+
+
+def test_bridge_caps_sessions_and_reports_overflow(http_server, monkeypatch):
+    mod, port = http_server
+    sess = FakeSession()
+    sess.overflow = True
+    with mod._sessions_lock:
+        mod._sessions["overflow"] = sess
+    status, body = request(
+        port, "GET", "/api/session/overflow/poll?after=0&timeout=0")
+    assert status == 200
+    data = json.loads(body)
+    assert data["overflow"] is True
+
+    monkeypatch.setattr(mod, "_MAX_SESSIONS", 1)
+    status, body = post_json(port, "/api/connect", {"port": 19200})
+    assert status == 429 and "too many" in body.decode()

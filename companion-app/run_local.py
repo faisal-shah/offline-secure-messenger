@@ -32,6 +32,7 @@ CHAR_UUID_RX = 0xFE03
 _sessions = {}
 _sessions_lock = threading.Lock()
 _SESSION_IDLE_SECONDS = 30.0
+_MAX_SESSIONS = 16
 
 
 class BridgeSession:
@@ -56,7 +57,7 @@ class BridgeSession:
             self.next_seq += 1
             # Bound the replay buffer if the browser never polls the session.
             if len(self.events) > 512:
-                self.events = self.events[-256:]
+                self.events = self.events[-512:]
             self.cond.notify_all()
 
     def _read_loop(self):
@@ -107,9 +108,8 @@ class BridgeSession:
                     break
                 self.cond.wait(remaining)
             pending = [e for e in self.events if e["seq"] > after]
-            if len(self.events) > 512:
-                self.events = self.events[-256:]
-            return pending, self.closed
+            overflow = bool(self.events and self.events[0]["seq"] > after + 1)
+            return pending, self.closed, overflow
 
     def close(self, mark_closed=True):
         with self.send_lock:
@@ -173,6 +173,61 @@ class BridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _host_ok(self):
+        host = self.headers.get("Host", "")
+        if not host or host != host.strip() or any(ch in host for ch in "/@ "):
+            return False
+        if host.startswith("["):
+            end = host.find("]")
+            if end < 0:
+                return False
+            name = host[:end + 1].lower()
+            rest = host[end + 1:]
+            if name != "[::1]" or (rest and not rest.startswith(":")):
+                return False
+            port = rest[1:] if rest else ""
+        else:
+            if host.count(":") > 1:
+                return False
+            name, sep, port = host.partition(":")
+            if name.lower() not in ("127.0.0.1", "localhost"):
+                return False
+            if not sep:
+                port = ""
+        if port:
+            if not port.isdigit() or int(port) != self.server.server_port:
+                return False
+        elif self.server.server_port != 80:
+            return False
+        return True
+
+    def _url_origin_ok(self, value):
+        try:
+            parsed = urlparse(value)
+            if parsed.scheme != "http":
+                return False
+            if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+                return False
+            port = parsed.port if parsed.port is not None else 80
+            return port == self.server.server_port
+        except ValueError:
+            return False
+
+    def _request_headers_ok(self):
+        if not self._host_ok():
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None and not self._url_origin_ok(origin):
+            return False
+        referer = self.headers.get("Referer")
+        if referer and not self._url_origin_ok(referer):
+            return False
+        return True
+
+    def _require_json_content(self):
+        ctype = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        return ctype == "application/json"
+
     def _read_json(self, limit=65536):
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -194,6 +249,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def do_GET(self):
+        if not self._request_headers_ok():
+            self._send_json(403, {"error": "forbidden"})
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/devices":
@@ -216,16 +274,34 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if not math.isfinite(timeout):
                 timeout = 8.0
             timeout = max(0.0, min(timeout, 15.0))
-            events, closed = session.poll(after, timeout)
-            self._send_json(200, {"events": events, "closed": closed})
+            result = session.poll(after, timeout)
+            if len(result) == 3:
+                events, closed, overflow = result
+            else:
+                events, closed = result
+                overflow = False
+            self._send_json(200, {"events": events, "closed": closed,
+                                  "overflow": overflow})
             return
         self._serve_static(path)
 
     def do_POST(self):
+        if not self._request_headers_ok():
+            self._send_json(403, {"error": "forbidden"})
+            return
+        if not self._require_json_content():
+            self._discard_body()
+            self._send_json(415, {"error": "Content-Type must be application/json"})
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/connect":
             prune_sessions()
+            with _sessions_lock:
+                if len(_sessions) >= _MAX_SESSIONS:
+                    self._discard_body()
+                    self._send_json(429, {"error": "too many bridge sessions"})
+                    return
             try:
                 data = self._read_json()
                 if not isinstance(data, dict):
@@ -238,7 +314,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"Simulator not reachable: {e}"})
                 return
             with _sessions_lock:
-                _sessions[session.id] = session
+                if len(_sessions) >= _MAX_SESSIONS:
+                    over_cap = True
+                else:
+                    over_cap = False
+                    _sessions[session.id] = session
+            if over_cap:
+                session.close(mark_closed=True)
+                self._send_json(429, {"error": "too many bridge sessions"})
+                return
             self._send_json(200, {"session": session.id, "label": f"OSM simulator :{port}"})
             return
 

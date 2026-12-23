@@ -59,9 +59,20 @@ static const ble_uuid128_t s_info_uuid = BLE_UUID128_INIT(
 #define BLE_EVT_DISCONNECT 2
 #define BLE_EVT_RX         3
 
+/* State events use a separate small queue so connect/disconnect are never
+ * lost behind a flood of RX writes (dropped RX only affects one message and
+ * the host retries after reconnect). Each event carries the connection handle
+ * so data queued for an old connection cannot be applied to a reused slot. */
 typedef struct {
     uint8_t  type;
     uint8_t  slot;
+    uint16_t conn_handle;
+} ble_state_evt_t;
+
+typedef struct {
+    uint8_t  type;
+    uint8_t  slot;
+    uint16_t conn_handle;
     uint16_t len;
     uint8_t  data[TRANSPORT_MTU];
 } ble_evt_t;
@@ -77,7 +88,10 @@ typedef struct {
 
 static transport_t *s_transport;
 static QueueHandle_t s_evt_q;
+static QueueHandle_t s_state_q;
 static ble_slot_t s_slots[TRANSPORT_MAX_CLIENTS];
+static uint16_t s_client_handle[TRANSPORT_MAX_CLIENTS];
+static volatile bool s_state_dirty;
 static uint8_t s_own_addr_type;
 static uint16_t s_tx_val_handle;
 static bool s_running;
@@ -121,19 +135,32 @@ static int slot_ensure(uint16_t conn_handle)
     return alloc_slot(conn_handle);
 }
 
-static void queue_evt(uint8_t type, int slot, const uint8_t *data, size_t len)
+static void queue_state_evt(uint8_t type, int slot, uint16_t conn_handle)
 {
-    if (!s_evt_q || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
+    if (slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
+    ble_state_evt_t evt = {
+        .type = type,
+        .slot = (uint8_t)slot,
+        .conn_handle = conn_handle,
+    };
+    if (!s_state_q || xQueueSend(s_state_q, &evt, pdMS_TO_TICKS(20)) != pdTRUE)
+        s_state_dirty = true;
+}
+
+static void queue_rx_evt(int slot, uint16_t conn_handle,
+                         const uint8_t *data, size_t len)
+{
+    if (!s_evt_q || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS ||
+        !data || len == 0 || len > TRANSPORT_MTU)
+        return;
     ble_evt_t evt;
     memset(&evt, 0, sizeof(evt));
-    evt.type = type;
+    evt.type = BLE_EVT_RX;
     evt.slot = (uint8_t)slot;
-    if (data && len > 0) {
-        if (len > sizeof(evt.data)) len = sizeof(evt.data);
-        memcpy(evt.data, data, len);
-        evt.len = (uint16_t)len;
-    }
-    xQueueSend(s_evt_q, &evt, 0);
+    evt.conn_handle = conn_handle;
+    evt.len = (uint16_t)len;
+    memcpy(evt.data, data, len);
+    (void)xQueueSend(s_evt_q, &evt, 0);
 }
 
 static void request_conn_params(int slot)
@@ -172,7 +199,7 @@ static void maybe_notify_connected(int slot)
     if (!s_slots[slot].subscribed) return;
     if (s_slots[slot].mtu < BLE_REQUIRED_MTU) return;
     s_slots[slot].connected_notified = true;
-    queue_evt(BLE_EVT_CONNECT, slot, NULL, 0);
+    queue_state_evt(BLE_EVT_CONNECT, slot, s_slots[slot].conn_handle);
 }
 
 static void notify_disconnected(int slot)
@@ -181,7 +208,7 @@ static void notify_disconnected(int slot)
     if (s_slots[slot].connected_notified) {
         s_slots[slot].connected_notified = false;
         s_slots[slot].params_requested = false;
-        queue_evt(BLE_EVT_DISCONNECT, slot, NULL, 0);
+        queue_state_evt(BLE_EVT_DISCONNECT, slot, s_slots[slot].conn_handle);
     }
     s_slots[slot].subscribed = false;
 }
@@ -194,7 +221,7 @@ static void force_notify_connected(int slot)
     if (slot < 0 || !s_slots[slot].used) return;
     if (s_slots[slot].connected_notified) return;
     s_slots[slot].connected_notified = true;
-    queue_evt(BLE_EVT_CONNECT, slot, NULL, 0);
+    queue_state_evt(BLE_EVT_CONNECT, slot, s_slots[slot].conn_handle);
 }
 
 static void advertise(void);
@@ -424,14 +451,10 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         if (len > TRANSPORT_MTU) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         force_notify_connected(slot);
 
-        ble_evt_t evt;
-        memset(&evt, 0, sizeof(evt));
-        evt.type = BLE_EVT_RX;
-        evt.slot = (uint8_t)slot;
-        evt.len = len;
-        if (ble_hs_mbuf_to_flat(ctxt->om, evt.data, sizeof(evt.data), NULL) != 0)
+        uint8_t payload[TRANSPORT_MTU];
+        if (ble_hs_mbuf_to_flat(ctxt->om, payload, sizeof(payload), NULL) != 0)
             return BLE_ATT_ERR_UNLIKELY;
-        xQueueSend(s_evt_q, &evt, 0);
+        queue_rx_evt(slot, conn_handle, payload, len);
         return 0;
     }
 
@@ -523,7 +546,11 @@ void transport_init(transport_t *t, uint16_t port)
         s_slots[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
         t->clients[i].state = CLIENT_DISCONNECTED;
     }
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
+        s_client_handle[i] = BLE_HS_CONN_HANDLE_NONE;
     if (!s_evt_q) s_evt_q = xQueueCreate(48, sizeof(ble_evt_t));
+    if (!s_state_q) s_state_q = xQueueCreate(16, sizeof(ble_state_evt_t));
+    s_state_dirty = false;
 }
 
 bool transport_start(transport_t *t)
@@ -587,39 +614,89 @@ void transport_stop(transport_t *t)
         hal_log(TAG, msg);
     }
     if (s_evt_q) xQueueReset(s_evt_q);
+    if (s_state_q) xQueueReset(s_state_q);
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        s_client_handle[i] = BLE_HS_CONN_HANDLE_NONE;
+        t->clients[i].state = CLIENT_DISCONNECTED;
+    }
+    s_state_dirty = false;
+}
+
+static void apply_state_evt(transport_t *t, const ble_state_evt_t *evt)
+{
+    int slot = evt->slot;
+    if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
+    if (evt->type == BLE_EVT_CONNECT) {
+        if (t->clients[slot].state == CLIENT_CONNECTED) {
+            if (s_client_handle[slot] == evt->conn_handle) return;
+            if (t->callbacks.on_disconnect) t->callbacks.on_disconnect(slot);
+            t->clients[slot].rx_active = false;
+            t->clients[slot].rx_len = 0;
+        }
+        s_client_handle[slot] = evt->conn_handle;
+        t->clients[slot].state = CLIENT_CONNECTED;
+        snprintf(t->clients[slot].name, sizeof(t->clients[slot].name),
+                 "BLE-%d", slot);
+        if (t->callbacks.on_connect) t->callbacks.on_connect(slot);
+    } else if (evt->type == BLE_EVT_DISCONNECT) {
+        if (s_client_handle[slot] != BLE_HS_CONN_HANDLE_NONE &&
+            evt->conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+            evt->conn_handle != s_client_handle[slot])
+            return;
+        if (t->clients[slot].state == CLIENT_CONNECTED &&
+            t->callbacks.on_disconnect) {
+            t->callbacks.on_disconnect(slot);
+        }
+        t->clients[slot].state = CLIENT_DISCONNECTED;
+        t->clients[slot].rx_active = false;
+        t->clients[slot].rx_len = 0;
+        s_client_handle[slot] = BLE_HS_CONN_HANDLE_NONE;
+    }
+}
+
+static void reconcile_state(transport_t *t)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        bool active = s_slots[i].used && s_slots[i].connected_notified;
+        uint16_t handle = s_slots[i].conn_handle;
+        ble_state_evt_t evt = { .slot = (uint8_t)i };
+        if (active) {
+            if (t->clients[i].state == CLIENT_CONNECTED &&
+                s_client_handle[i] == handle)
+                continue;
+            evt.type = BLE_EVT_CONNECT;
+            evt.conn_handle = handle;
+            apply_state_evt(t, &evt);
+        } else if (t->clients[i].state == CLIENT_CONNECTED ||
+                   s_client_handle[i] != BLE_HS_CONN_HANDLE_NONE) {
+            evt.type = BLE_EVT_DISCONNECT;
+            evt.conn_handle = s_client_handle[i];
+            apply_state_evt(t, &evt);
+        }
+    }
 }
 
 void transport_poll(transport_t *t)
 {
     if (!s_evt_q) return;
+
+    ble_state_evt_t se;
+    while (s_state_q && xQueueReceive(s_state_q, &se, 0) == pdTRUE)
+        apply_state_evt(t, &se);
+    if (s_state_dirty) {
+        s_state_dirty = false;
+        reconcile_state(t);
+    }
+
     ble_evt_t evt;
     while (xQueueReceive(s_evt_q, &evt, 0) == pdTRUE) {
         int slot = evt.slot;
         if (slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) continue;
-
-        switch (evt.type) {
-        case BLE_EVT_CONNECT:
-            t->clients[slot].state = CLIENT_CONNECTED;
-            snprintf(t->clients[slot].name, sizeof(t->clients[slot].name),
-                     "BLE-%d", slot);
-            if (t->callbacks.on_connect) t->callbacks.on_connect(slot);
-            break;
-
-        case BLE_EVT_DISCONNECT:
-            if (t->clients[slot].state == CLIENT_CONNECTED &&
-                t->callbacks.on_disconnect) {
-                t->callbacks.on_disconnect(slot);
-            }
-            t->clients[slot].state = CLIENT_DISCONNECTED;
-            t->clients[slot].rx_active = false;
-            t->clients[slot].rx_len = 0;
-            break;
-
-        case BLE_EVT_RX:
-            transport_process_fragment(t, slot, CHAR_UUID_RX,
-                                       evt.data, evt.len);
-            break;
-        }
+        if (evt.type != BLE_EVT_RX) continue;
+        if (t->clients[slot].state != CLIENT_CONNECTED) continue;
+        if (s_client_handle[slot] != evt.conn_handle) continue;
+        transport_process_fragment(t, slot, CHAR_UUID_RX,
+                                   evt.data, evt.len);
     }
 }
 

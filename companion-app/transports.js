@@ -141,6 +141,7 @@ export class WebBluetoothLink {
     this.onFragment = null;
     this.onDisconnect = null;
     this._disconnectBound = false;
+    this.closed = false;
     this._hub = getBluetoothHub(btDevice);
   }
 
@@ -148,23 +149,35 @@ export class WebBluetoothLink {
     return this.btDevice?.name || "Bluetooth device";
   }
 
+  _assertOpen() {
+    if (this.closed) throw new Error("Bluetooth connection was cancelled.");
+  }
+
   async connect() {
     if (!this.btDevice?.gatt) throw new Error("Bluetooth device is unavailable");
+    this.closed = false;
     this._onGattDisconnected = () => this.onDisconnect?.();
     this.btDevice.addEventListener("gattserverdisconnected", this._onGattDisconnected);
     this._disconnectBound = true;
 
     const server = await this.btDevice.gatt.connect();
+    this._assertOpen();
     const service = await server.getPrimaryService(SERVICE_UUID);
+    this._assertOpen();
     const rx = await service.getCharacteristic(RX_CHAR_UUID);
+    this._assertOpen();
     const tx = await service.getCharacteristic(TX_CHAR_UUID);
+    this._assertOpen();
     this.rx = rx;
     this.tx = tx;
     try {
       const info = await service.getCharacteristic(INFO_CHAR_UUID);
+      this._assertOpen();
       const value = await info.readValue();
+      this._assertOpen();
       this.infoName = utf8Decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-    } catch {
+    } catch (err) {
+      if (this.closed) throw err;
       this.infoName = "";
     }
     const hub = this._hub;
@@ -174,16 +187,18 @@ export class WebBluetoothLink {
         const value = event.target.value;
         if (!value) return;
         const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-        hub.activeLink?.onFragment?.(bytes);
+        if (hub.activeLink && !hub.activeLink.closed) hub.activeLink.onFragment?.(bytes);
       };
       tx.addEventListener("characteristicvaluechanged", receiver);
     }
     try {
       await tx.startNotifications();
+      this._assertOpen();
     } catch (err) {
       if (receiver) {
         try { tx.removeEventListener("characteristicvaluechanged", receiver); } catch {}
       }
+      try { await tx.stopNotifications?.(); } catch {}
       throw err;
     }
     if (receiver) hub.firstTx = tx;
@@ -200,6 +215,7 @@ export class WebBluetoothLink {
   }
 
   disconnect() {
+    this.closed = true;
     if (this._disconnectBound) {
       try { this.btDevice.removeEventListener("gattserverdisconnected", this._onGattDisconnected); } catch {}
     }
@@ -268,9 +284,16 @@ export class LocalBridgeLink {
         const data = await res.json();
         failures = 0;
         if (this.closed) break;
+        if (data.overflow) {
+          this._disconnectNotified = true;
+          try { this.onDisconnect?.(); } catch { /* ignore */ }
+          this.disconnect();
+          return;
+        }
         for (const evt of data.events || []) {
-          this.seq = Math.max(this.seq, evt.seq);
+          if (typeof evt.seq !== "number" || evt.seq <= this.seq) continue;
           if (evt.data) this.onFragment?.(base64ToBytes(evt.data));
+          this.seq = evt.seq;
         }
         if (data.closed) break;
       } catch {
@@ -307,10 +330,17 @@ export class LocalBridgeLink {
       const url = `./api/session/${encodeURIComponent(session)}/disconnect`;
       let sent = false;
       if (beacon && typeof navigator !== "undefined" && navigator.sendBeacon) {
-        try { sent = navigator.sendBeacon(url); } catch { sent = false; }
+        try {
+          sent = navigator.sendBeacon(url, new Blob(["{}"], { type: "application/json" }));
+        } catch { sent = false; }
       }
       if (!sent) {
-        fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+        fetch(url, {
+          method: "POST",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        }).catch(() => {});
       }
     }
   }

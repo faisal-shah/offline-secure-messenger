@@ -898,6 +898,7 @@ def test_pending_key_persistence():
     ca = TcpClient(PORT_A, "CA-A")
     assert ca.connect(), "CA failed to connect"
     time.sleep(0.3)
+    assert "CMD:OK:keygen" in osm.send_cmd("CMD:KEYGEN")
 
     fake_key = bytes([0xCC] * 32)
     key_b64 = base64.b64encode(fake_key).decode()
@@ -5729,6 +5730,9 @@ def test_input_validation_and_partial_tcp_frames():
             "CMD:ADD_CONTACT:Alice:2:notbase64")
         assert "CMD:OK:add_contact:Alice" in osm.send_cmd(
             "CMD:ADD_CONTACT:Alice:2:" + pub)
+        assert "CMD:ERR:contact_exists" in osm.send_cmd(
+            "CMD:ADD_CONTACT:Alice:2:" + pub)
+        assert "CMD:ERR:add_failed" in osm.send_cmd("CMD:ADD:Alice")
         assert "CMD:ERR:add_failed" in osm.send_cmd('CMD:ADD:Bad"Name')
         assert "CMD:ERR:invalid_contact_name" in osm.send_cmd(
             'CMD:RENAME:Alice:Bad"Name')

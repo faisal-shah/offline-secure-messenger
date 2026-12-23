@@ -69,3 +69,11 @@ test("firmware error/denial messages cover protocol codes", () => {
   assert.match(firmwareErrorMessage("ota_failed"), /install/);
   assert.match(firmwareErrorMessage("weird"), /weird/);
 });
+
+
+test("firmware package rejects tiny images and zero security version", async () => {
+  const tiny = await makePackage({ imageSize: 256 });
+  assert.throws(() => parseFirmwareHeader(tiny), /too small/);
+  const zeroSec = await makePackage({ secureVersion: 0 });
+  assert.throws(() => parseFirmwareHeader(zeroSec), /security version/);
+});

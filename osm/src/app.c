@@ -263,6 +263,17 @@ static bool valid_token_arg(const char *tok)
     return true;
 }
 
+static bool token_equal(const char *a, const char *b)
+{
+    size_t la = a ? strlen(a) : 0;
+    size_t lb = b ? strlen(b) : 0;
+    if (la != lb) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++)
+        diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
+    return diff == 0;
+}
+
 static bool session_is_authed(int client_idx)
 {
     if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
@@ -706,7 +717,7 @@ static void handle_hello(int client_idx, const char *arg)
     }
 
     paired_host_t *h = hosts_find_by_id(host_id);
-    if (!h || strcmp(h->token, token) != 0) {
+    if (!h || !token_equal(h->token, token)) {
         char env[HOST_ID_LEN + 32];
         snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
         send_envelope_to_client(client_idx, env);
@@ -761,7 +772,7 @@ static void handle_unpair_request(int client_idx, const char *arg)
     host_id[id_len] = '\0';
     const char *token = sep + 1;
     paired_host_t *h = hosts_find_by_id(host_id);
-    if (!h || strcmp(h->token, token) != 0) {
+    if (!h || !valid_token_arg(token) || !token_equal(h->token, token)) {
         app_log("CA->OSM", "UNPAIR rejected: bad host or token");
         return;
     }
@@ -985,14 +996,30 @@ void app_clear_vault(void)
     g_app.nav_back_screen = SCR_CONTACTS;
 }
 
-void app_load_vault(void)
+bool app_load_vault(void)
 {
-    if (!secure_storage_vault_ready()) return;
-    identity_load(&g_app.identity);
+    if (!secure_storage_vault_ready()) return false;
+    if (!identity_load(&g_app.identity)) {
+        bool has_identity_file =
+            secure_storage_exists(SEC_TIER_VAULT, "data_identity.json");
+        bool has_vault_data =
+            secure_storage_exists(SEC_TIER_VAULT, "data_contacts.json") ||
+            secure_storage_exists(SEC_TIER_VAULT, "data_messages.json") ||
+            secure_storage_exists(SEC_TIER_VAULT, "data_outbox.json") ||
+            secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json");
+        if (has_identity_file || has_vault_data) {
+            app_log("Lock", "Vault identity missing or corrupt; failing closed");
+            secure_storage_lock();
+            return false;
+        }
+        /* Fresh vault with no identity yet (Setup / test auto-unlock). */
+        return true;
+    }
     contacts_load();
     messages_load();
     app_pending_keys_load();
     app_outbox_load();
+    return true;
 }
 
 static void wipe_text_rec(lv_obj_t *obj, bool in_keyboard)
@@ -1115,9 +1142,23 @@ lock_result_t app_unlock_device(const char *pin)
     ui_keyboard_hide();
     scr_lock_clear_input();
     app_clear_vault();
-    app_load_vault();
+    if (!app_load_vault()) {
+        app_clear_vault();
+        lock_lock();
+        g_app.locked = true;
+        app_navigate_to(SCR_LOCK);
+        scr_lock_refresh();
+        app_log("Lock", "Unlock refused: vault identity missing or corrupt");
+        return LOCK_ERROR;
+    }
     g_app.locked = false;
     app_note_activity();
+    if (!g_app.identity.valid) {
+        app_navigate_to(SCR_SETUP);
+        scr_setup_refresh();
+        ui_status_bar_refresh_all();
+        return LOCK_OK;
+    }
     app_process_locked_inbox();
     ensure_pending_kex_queued();
     app_outbox_flush();
@@ -1593,7 +1634,10 @@ void app_init(lv_display_t *disp,
     g_app.locked = lock_has_pin();
 #endif
     if (!g_app.locked && secure_storage_vault_ready()) {
-        app_load_vault();
+        if (!app_load_vault()) {
+            g_app.locked = true;
+            app_clear_vault();
+        }
     }
 
     /* RNG self-test: verify entropy source is functional */
@@ -2876,6 +2920,9 @@ static void process_stdin_command(char *cmd)
             if (!crypto_b64_to_pubkey(pk_b64, pk_check)) {
                 printf("CMD:ERR:invalid_contact_pubkey\n"); fflush(stdout); return;
             }
+        }
+        if (contacts_find_by_name(cname)) {
+            printf("CMD:ERR:contact_exists\n"); fflush(stdout); return;
         }
         contact_t *ct = contacts_add(cname);
         if (!ct) {

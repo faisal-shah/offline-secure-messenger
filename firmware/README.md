@@ -261,9 +261,9 @@ physical confirmation on its touchscreen.
   `OSM:FW_INSTALLED:<version>:<build>`. Only the initiating authenticated host
   can drive a session; other hosts are ignored and same-host concurrent
   requests get `busy`. Pairing is denied with `PAIR_DENIED:busy` while an
-  update is active, and firmware messages are ignored while locked. Prompt
-  timeout 120 s, receive timeout 30 s, absolute transfer deadline 5 min;
-  firmware messages while locked are denied with `FW_DENIED:locked`; any
+  update is active; firmware messages while locked are denied with
+  `FW_DENIED:locked`. Prompt timeout 120 s, receive timeout 30 s, absolute
+  transfer deadline 5 min; any
   failure, timeout, disconnect or lock aborts the open OTA handle without
   touching boot selection (locking during the installed reboot timer keeps
   the scheduled restart). Startup removes any legacy `/sdcard/osm_fw.part`
@@ -498,7 +498,7 @@ offset, no `TZ` dependency.
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,375,808 B app binary (`0x14fe40`, 34.4% free in each 2 MB
+  update engine): 1,377,136 B app binary (`0x150370`, 34.3% free in each 2 MB
   OTA slot; 67.2% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
   The Secure Boot v2 + flash encryption + anti-rollback production app is
@@ -649,7 +649,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,375,808 B (`0x14fe40`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,377,136 B (`0x150370`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):

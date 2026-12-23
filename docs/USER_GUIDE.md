@@ -121,8 +121,8 @@ Rules and edge cases:
 ### Add a contact and establish keys
 
 1. On **Contacts**, tap `+`.
-2. Type a name (1–63 printable characters) and tap the green checkmark. The
-   device creates a **pending sent** contact and queues an `OSM:KEY` envelope
+2. Type a unique name (1–63 printable characters) and tap the green checkmark.
+   The device creates a **pending sent** contact and queues an `OSM:KEY` envelope
    for your own public key. The Key Exchange screen shows its state:
    **Key queued** / **Sending key...** / **Waiting for key reply**.
 3. Use **Resend key** if you need to queue the key again (for example after
@@ -390,7 +390,7 @@ inactive slot only; the running slot is never modified.
 | `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
 | `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
 | `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
-| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted; current firmware stays bootable |
+| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 5-minute total transfer limit); current firmware stays bootable |
 | `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
 
 Older companion builds may still display legacy `no_sd`, `no_space` or

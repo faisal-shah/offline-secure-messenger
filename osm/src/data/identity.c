@@ -30,7 +30,7 @@ static bool extract_json_string(const char *json, const char *key,
 
 bool identity_load(crypto_identity_t *id)
 {
-    memset(id, 0, sizeof(*id));
+    crypto_wipe(id, sizeof(*id));
     id->valid = false;
 
     size_t n = 0;
@@ -43,8 +43,8 @@ bool identity_load(crypto_identity_t *id)
     if (!extract_json_string(buf, "pubkey", pubkey_b64, sizeof(pubkey_b64)) ||
         !extract_json_string(buf, "privkey", privkey_b64, sizeof(privkey_b64))) {
         secure_storage_free(buf, n);
-        memset(pubkey_b64, 0, sizeof(pubkey_b64));
-        memset(privkey_b64, 0, sizeof(privkey_b64));
+        crypto_wipe(pubkey_b64, sizeof(pubkey_b64));
+        crypto_wipe(privkey_b64, sizeof(privkey_b64));
         return false;
     }
 
@@ -62,8 +62,8 @@ bool identity_load(crypto_identity_t *id)
     }
 
     /* Zero b64 buffers that held key material */
-    memset(pubkey_b64, 0, sizeof(pubkey_b64));
-    memset(privkey_b64, 0, sizeof(privkey_b64));
+    crypto_wipe(pubkey_b64, sizeof(pubkey_b64));
+    crypto_wipe(privkey_b64, sizeof(privkey_b64));
 
     if (!ok) return false;
     id->valid = true;
