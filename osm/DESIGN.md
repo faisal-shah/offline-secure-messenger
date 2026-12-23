@@ -322,7 +322,7 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,377,824 B (`0x150620`) -> 34.3% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| App binary | 1,377,936 B (`0x150690`) -> 34.3% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
 | Static internal DIRAM | 148,323 / 341,760 B (43.4%, 188.9 KiB free before heap allocations for dev build with debug console) |
 | `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |

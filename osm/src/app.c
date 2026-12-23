@@ -1362,6 +1362,10 @@ static bool handle_encrypted_msg(const char *ciphertext)
         }
         secure_zero(plaintext, sizeof(plaintext));
     }
+    if (g_app.pending_key_count > 0) {
+        app_log("CA->OSM", "Could not decrypt yet (pending key assignment)");
+        return false; /* retry after the peer key is assigned */
+    }
     app_log("CA->OSM", "Could not decrypt (unknown sender or bad key)");
     return true;
 }

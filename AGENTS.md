@@ -1221,7 +1221,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,377,824 B (`0x150620`, 34.3% free in each 2 MB OTA
+  engine): app binary 1,377,936 B (`0x150690`, 34.3% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1238,7 +1238,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,824 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,936 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak

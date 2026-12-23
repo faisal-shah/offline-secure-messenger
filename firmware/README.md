@@ -498,7 +498,7 @@ offset, no `TZ` dependency.
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,377,824 B app binary (`0x150620`, 34.3% free in each 2 MB
+  update engine): 1,377,936 B app binary (`0x150690`, 34.3% free in each 2 MB
   OTA slot; QEMU profile app 859,392 B / `0xd1d00` fits its 1 MB factory slot
   with 18% free); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
@@ -654,7 +654,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,377,824 B (`0x150620`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,377,936 B (`0x150690`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
