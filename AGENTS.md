@@ -39,7 +39,8 @@ Board reference: <https://github.com/jlmeredith/ES3C35P>.
 | USB | Native USB-Serial/JTAG, USB-C |
 | Identity | Unique `OSM-<12 hex>` from eFuse base MAC (`hal_id_esp.c`); desktop persists random UID in `data_device.json` |
 | Clock | ESP32-S3 internal RTC via `settimeofday()` + NVS `osmclock`; no battery-backed RTC |
-| Other | ES8311 audio I2C 0x18, speaker amp GPIO1 (active LOW), battery ADC8 — unused by firmware; microSD 4-bit SDMMC CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3 used for encrypted message mirror |
+| Battery | Single-cell Li-ion sense on GPIO8 (ADC1_CH7) through 100K/100K divider (ratio 2:1); voltage/percent shown on device status bar, web top bar and diagnostics; no charger status line |
+| Other | ES8311 audio I2C 0x18, speaker amp GPIO1 (active LOW), microSD 4-bit SDMMC CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3 used for encrypted message mirror |
 
 **Orientation is portrait 320x480** on every target (native panel orientation,
 no rotation). UI is **touch-only**: all text entry goes through the custom
@@ -182,7 +183,9 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 - **Desktop test hooks:** `OSM_AUTO_UNLOCK_PIN=<pin>` creates/unlocks the
   vault at boot; with no PIN configured `--test` creates PIN `000000` in test
   mode. `OSM_SD_DISABLE=1` disables emulated SD; `OSM_SD_ROOT=<dir>` points at
-  a custom directory. `device_root.bin` stores the emulated root key.
+  a custom directory. `OSM_BATTERY_PERCENT=<0..100>` (and optional
+  `OSM_BATTERY_MV=<2500..4500>`) injects simulator battery telemetry for UI
+  tests. `device_root.bin` stores the emulated root key.
 
 ### Device Identity, Names, Host Routing
 
@@ -208,6 +211,13 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `OSM:UNPAIRED:<id>:removed` to that host, reassigns its unacked outbox
   entries to empty target, and picks a remaining active host; `handle_unpair_request`
   validates token, sends `:ok`, then calls same removal. Desktop `CMD:UNPAIR_HOST`.
+- Key exchange: adding a contact creates `PENDING_SENT` with the device's own
+  pubkey and enqueues `OSM:KEY:<name_b64url>:<pubkey>` in the outbox. Pending
+  keys received from a host go to `pending_keys`/Assign Key; assigning changes
+  the contact to `ESTABLISHED`. `PENDING_SENT` contacts are requeued on
+  pairing, HELLO and unlock (and via the Key Exchange `Resend key` button), so
+  a pending key cannot be stranded if the app missed it; `app_outbox_enqueue`
+  dedupes identical key envelopes and retargets them to the active host.
 
 ### Diagnostics & Version
 
@@ -224,13 +234,16 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 - `app_build_diag_json()` builds the `OSM:DIAG:<json>` object:
   `fw,build,built,reset,uptime,heap_free,heap_min,heap_total,psram_free,
   psram_total,storage_used,storage_total,app_used,app_total,locked,
-  sd_mounted,sd_total,sd_free,tasks[{name,stack_free,stack_total,prio}]`.
+  sd_mounted,sd_total,sd_free,battery_valid,battery_pct,battery_mv,
+  tasks[{name,stack_free,stack_total,prio}]`.
   `OSM:DIAG_REQ` responses go directly to the requesting client (not outbox).
 - `scr_diag.c` (`SCR_DIAG`) shows the same snapshot on device (auto-refresh
   every 1 s via `scr_diag_tick()` in `app_transport_poll`, compact cards).
-- Web app shows v/build/reset/heap/PSRAM/flash/lock state/microSD/tasks in
-  **Device** tab and stores the last snapshot; Diagnostics refresh button
-  re-requests.
+- Web app shows v/build/reset/heap/PSRAM/flash/lock state/microSD/battery/tasks
+  in **Device** tab and stores the last snapshot; Diagnostics refresh button
+  re-requests. The top bar shows a battery chip (percent + tooltip voltage)
+  from the selected device's latest diagnostics snapshot, refreshed every
+  30 s while connected.
 
 ### Device Clock
 
@@ -241,16 +254,22 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 - Firmware uses internal RTC via `settimeofday()`; no battery-backed RTC.
   `hal_time_esp.c` persists epoch + UTC offset in NVS `osmclock` (on set and
   every 15 min) and restores at boot. Desktop uses host time + settable offset.
-- Status bar shows `HH:MM` (or `--:--` if unset); tap opens **Date & Time**
-  (`scr_time.c`, `SCR_TIME`) with numeric-keyboard `HH:MM`/`YYYY-MM-DD` fields,
-  validation 2000-2099, Save updates clock/status, Back returns to origin.
+- Status bar shows 12-hour `H:MM AM/PM` (or `--:--` if unset); tap opens
+  **Date & Time** (`scr_time.c`, `SCR_TIME`) with numeric-keyboard `HH:MM`
+  (24-hour entry)/`YYYY-MM-DD` fields, validation 2000-2099, Save updates
+  clock/status, Back returns to origin.
 - Web app sends `OSM:TIME` automatically after auth, using host epoch and
   `-getTimezoneOffset()` minutes. `handle_time_msg` validates epoch/offset and
   refreshes UI.
 - Message/contact timestamps use `hal_time_now()`. Conversation bubbles show
-  `bubble_time:<id>` (`HH:MM` today, `D Mon HH:MM` same year, `D Mon YYYY`
-  older); Inbox rows show `inbox_meta:<name>`. Inbox sorts descending by
-  timestamp, array index tie-break.
+  `bubble_time:<id>` (`H:MM AM/PM` today, `D Mon H:MM AM/PM` same year,
+  `D Mon YYYY` older); Inbox rows show `inbox_meta:<name>` with the same
+  12-hour format. Inbox sorts descending by timestamp, array index tie-break.
+- Battery telemetry (`hal_battery.h`) is refreshed every 10 s in
+  `app_transport_poll()` into `g_app.battery_valid/pct/mv` and exposed in
+  `OSM:DIAG` (`battery_valid`, `battery_pct`, `battery_mv`), the device status
+  bar (`status_battery`), debug `CMD:BATTERY`/`CMD:STATE`, and the web app
+  top-bar battery chip + Device tab card.
 
 ### Transport Source Structure
 
@@ -281,7 +300,14 @@ outbox routing. NimBLE specifics:
   Chromium continues delivering `characteristicvaluechanged` to the first
   characteristic wrapper after a reconnect even though a freshly retrieved
   wrapper must be used for `startNotifications()`/writes. On disconnect it
-  clears `activeLink` without removing that first listener.
+  clears `activeLink` without removing that first listener. Complete messages
+  are processed strictly in arrival order (`inboundChain`: hash -> ACK ->
+  `onEnvelope`) so PAIR_OK is applied before a queued OSM:KEY that follows it.
+- Pending key exchanges are recoverable: `ensure_pending_kex_queued()` queues
+  every `PENDING_SENT` contact's `OSM:KEY:<name>:<own_pubkey>` on pairing,
+  HELLO reconnect and unlock (deduped in the outbox; the web app dedupes cards
+  by message ID). The Key Exchange screen's `Resend key` button requeues the
+  key on demand.
 - Up to 4 concurrent BLE connections (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4`);
   paired hosts up to 8 persisted.
 - Client is accepted after TX subscribe and ATT MTU >= 203 (central OS stack
@@ -432,9 +458,10 @@ idf.py -p /dev/ttyACM0 flash monitor
 **After the first flash over other firmware, physically unplug/replug USB-C.**
 LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
 **Dev debug touch console:** `CONFIG_OSM_DEBUG_UI=y` in dev builds accepts
-`CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY`, plus `CMD:UNPAIR_ALL` and
-`CMD:RESET` (`esp_restart()`) on the USB-Serial/JTAG console for hardware UI
-automation and reset/persistence checks (`tools/osm_dev/hw_ui.py`,
+`CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY`, plus `CMD:UNPAIR_ALL`,
+`CMD:RESET` (`esp_restart()`), `CMD:STATE` (contacts/hosts/outbox/active host/
+storage/battery summary) and `CMD:BATTERY` on the USB-Serial/JTAG console for
+hardware UI automation and reset/persistence checks (`tools/osm_dev/hw_ui.py`,
 `tests/firmware_ui_test.py`, `tests/firmware_storage_test.py`); disabled in
 production and QEMU defaults. See `docs/DEVELOPMENT.md`.
 `tools/osm_dev/ble_tcp_proxy.py` + `tests/firmware_webapp_test.py` drive the
@@ -495,7 +522,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 16 suites (~35 s)
+    pytest tests/ui_touch_test.py -v     # 17 suites (~45 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -506,8 +533,8 @@ types the PIN. Pairing tests use `auto_pair=False` to exercise the approval
 modal. Covers setup + PIN setup/lock screen/boot lock, lock screen wrong PIN
 retry + unlock queue processing, Device & Hosts auto-lock cycling/Lock now,
 contacts CRUD/icons/compact modals, KEX, Assign Key, messaging, Inbox,
-delete/paging, offline outbox+ACK, status bar host indicator, clock manual set
-+ timestamps + sync, device ID/rename/diagnostics persistence, manual pairing
+delete/paging, offline outbox+ACK, status bar host/battery/badge layout,
+clock manual set + 12h timestamps + sync, device ID/rename/diagnostics persistence, manual pairing
 approval/deny, locked pairing denial, multi-host active routing/recipient
 metadata, wrong-token rejection, device-side and host-side unpair, HELLO
 reconnect + host rename + device-name broadcast. Saves PNGs to
@@ -516,7 +543,7 @@ reconnect + host rename + device-name broadcast. Saves PNGs to
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs   # 15 protocol unit tests
+node --test companion-app/tests/protocol.test.mjs   # 16 protocol unit tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 3 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
@@ -605,7 +632,8 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 
 Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,LOCK`.
 Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
-`status_host_btn`, `status_host`, `settings_btn`, `add_contact_btn`,
+`status_host_btn`, `status_host`, `status_battery`, `status_unread_badge`,
+`status_outbox_badge`, `status_pair_badge`, `settings_btn`, `add_contact_btn`,
 `device_name_btn`, `device_name_value`, `device_id_value`,
 `device_version_value`, `diag_btn`, `hosts_list`, `hosts_empty`,
 `host_row:<host_id>`, `host_select:<host_id>`, `host_name:<host_id>`,
@@ -634,11 +662,20 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 
 - Metrics (`osm/src/screens/ui_common.h`): status bar 32, header 48, tab bar
   56, row 68, keyboard 208 (top y=272).
-- Status bar: `[0]` title (eye icon + device name, x6 w84), `[1]` tappable clock
-  (x92 w50, opens Date & Time), `[2]` pending-keys badge (hidden unless >0),
-  `[3]` tappable active-host pill (right -4 w116, shows name/state; storage
-  warnings override text; opens Device & Hosts). Device title and host label
-  refresh in `ui_status_bar_refresh()`.
+- Status bar (dynamic layout in `ui_status_bar_refresh()`): left
+  `status_title` device name (font 14, capped 108 px/LONG_DOT; shrinks when
+  badges are present), notification pills after it (`status_unread_badge` red
+  envelope count, `status_outbox_badge` blue upload count, `pending_keys_badge`
+  amber count tappable to Assign Key, `status_pair_badge` green Bluetooth when
+  a pairing prompt is pending), then right group `status_battery` (icon +
+  percent when valid, hidden otherwise; low amber/red), `status_host_btn`/`status_host`
+  (green `OK` prefix when connected, amber `CLOSE` when offline host, red
+  `CLOSE No host`; storage `FULL`/`STOR` warnings override), and
+  `status_clock_btn`/`status_clock` at top right in 12-hour `H:MM AM/PM`.
+  Layout reserves space so title/badges never overlap the right group.
+  Refreshed on clock minute, connected-host count, active host, pending keys,
+  storage flags, outbox/unread/pairing changes and battery telemetry; clock
+  formatting uses shared `format_clock_12h()`.
 - LVGL 9 DOTS ellipsis requires **both fixed width and height**; wrap style
   silently expands height otherwise. All ellipsized labels now set explicit
   height (22 px for 16 px font, 16-18 px for 12/14 px, etc.). Keep this rule
@@ -739,6 +776,7 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 | Device UID | `hal_id.h` | `hal_id_posix.c` (random, persisted in `data_device.json`) | `firmware/main/hal_id_esp.c` (eFuse base MAC via `esp_read_mac`) |
 | Diagnostics | `hal_diag.h` | `hal_diag_posix.c` (`mallinfo2`, LittleFS usage, simulator host) | `firmware/main/hal_diag_esp.c` (reset reason, heap/PSRAM, app image via `esp_image_get_metadata`, tasks via `uxTaskGetSystemState`) |
 | Device root secret | `hal_secret.h` | `hal_secret_posix.c` (`device_root.bin` in cwd) | `firmware/main/hal_secret_esp.c` (eFuse HMAC_UP via `esp_hmac_calculate`; dev fallback random NVS `osmdev/root`; fails closed with `CONFIG_OSM_REQUIRE_EFUSE_ROOT`) |
+| Battery | `hal_battery.h` | `hal_battery_posix.c` (`OSM_BATTERY_PERCENT`/`OSM_BATTERY_MV` test override; else unavailable) | `firmware/main/hal_battery_esp.c` (ADC1_CH7/GPIO8 oneshot + curve/line calibration, 2:1 divider, Li-ion percent curve; QEMU stub unavailable) |
 | microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT32 `/sdcard`, no auto-format, `esp_vfs_fat_info` stats) |
 | Version | `version.h` | `version.c` with CMake `OSM_BUILD_ID` (git short hash + dirty) | same shared `version.c` + firmware CMake definitions |
 
@@ -756,15 +794,16 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
   status LED.
 - `firmware/main/CMakeLists.txt` REQUIRES `osm_board lvgl bt nvs_flash
   esp_partition esp_timer esp_system heap esp_app_format bootloader_support
-  sdmmc fatfs esp_driver_sdmmc`, PRIV_REQUIRES `esp_hw_support esp_common
+  sdmmc fatfs esp_driver_sdmmc esp_adc`, PRIV_REQUIRES `esp_hw_support esp_common
   app_update efuse spi_flash`; includes shared `data/device.c`,
   `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
   `hal_time_util.c`, `version.c`, screens `scr_hosts.c`, `scr_lock.c`,
   `scr_diag.c`, firmware `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`,
-  `hal_diag_esp.c`. `Kconfig.projbuild` defines `OSM_REQUIRE_EFUSE_ROOT` and
-  `OSM_QEMU_TEST`. When `CONFIG_OSM_QEMU_TEST` is set, CMake swaps
-  `transport_ble_nimble.c` for `transport_qemu.c` and adds `qemu_test.c`;
-  `main.c` uses a headless LVGL display and `hal_sd_esp.c` stubs SDMMC.
+  `hal_diag_esp.c`, `hal_battery_esp.c`. `Kconfig.projbuild` defines
+  `OSM_REQUIRE_EFUSE_ROOT` and `OSM_QEMU_TEST`. When `CONFIG_OSM_QEMU_TEST` is
+  set, CMake swaps `transport_ble_nimble.c` for `transport_qemu.c` and adds
+  `qemu_test.c`; `main.c` uses a headless LVGL display and `hal_sd_esp.c`/
+  `hal_battery_esp.c` stub SDMMC/ADC.
   `sdkconfig.production.defaults` layers production security flags,
   `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
   `partitions_production.csv` (Secure Boot v2 + flash encryption bootloader is
@@ -778,10 +817,10 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` needed for task diagnostics;
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`; NimBLE host stack 6144; LVGL fonts
   10/12/14/16/20/24/40.
-- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,266,624 B
-  (`0x1353c0`, 70% free of 4 MB app partition); DIRAM 126,351 / 341,760 B
-  (36.97%, ~215 KB free); static `.ext_ram.bss` 966,924 B in PSRAM (~944 KB
-  incl. lock inbox), leaving ~1,130,228 B (~1.08 MiB) PSRAM heap. Largest
+- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,290,352 B
+  (`0x13b070`, 69% free of 4 MB app partition); DIRAM 128,279 / 341,760 B
+  (37.53%, ~213 KB free); static `.ext_ram.bss` 966,932 B in PSRAM (~944 KB
+  incl. lock inbox), leaving ~1,130,220 B (~1.08 MiB) PSRAM heap. Largest
   transient `messages_save` buffer 557,312 B; `messages_load` parses internal
   and SD copies one at a time (same one-buffer peak ~1.53 MB / 2 MB PSRAM,
   ~0.54 MB headroom). Update this line if changing config.
@@ -792,8 +831,8 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
   Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
-  1,266,624 B (`0x1353c0`, 830,528 B free in 2 MB app slot), signed production
-  image 1,314,816 B (`0x141000`, 782,336 B free) with production partition
+  1,290,352 B (`0x13b070`, 806,800 B free in 2 MB app slot), signed production
+  image fits the 2 MB slot with production partition
   table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
-  966,924 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
+  966,932 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
   migration section and `docs/PRODUCTION_PROVISIONING.md`.

@@ -20,8 +20,10 @@
 #ifdef OSM_DEBUG_UI
 #include "debug_ui.h"
 #endif
+#include "misc/lv_text.h"
 #include "widgets/buttonmatrix/lv_buttonmatrix_private.h"
 #else
+#include "../../lvgl/src/misc/lv_text.h"
 #include "../../lvgl/src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
 #endif
 
@@ -108,6 +110,16 @@ lv_obj_t *ui_icon_button_create(lv_obj_t *parent, const char *symbol,
     return btn;
 }
 
+/* ---- Shared 12-hour clock formatting ---- */
+
+static void format_clock_12h(int hour, int minute, char *out, size_t out_len)
+{
+    int h = hour % 12;
+    if (h == 0) h = 12;
+    snprintf(out, out_len, "%d:%02d %s", h, minute,
+             hour < 12 ? "AM" : "PM");
+}
+
 void ui_format_timestamp(time_t ts, char *out, size_t out_len)
 {
     if (!out || out_len == 0) return;
@@ -122,11 +134,13 @@ void ui_format_timestamp(time_t ts, char *out, size_t out_len)
     hal_time_localtime(hal_time_now(), &now);
     bool same_year = lt.tm_year == now.tm_year;
     bool same_day = same_year && lt.tm_yday == now.tm_yday;
+    char timebuf[16];
+    format_clock_12h(lt.tm_hour, lt.tm_min, timebuf, sizeof(timebuf));
     if (same_day) {
-        snprintf(out, out_len, "%02d:%02d", lt.tm_hour, lt.tm_min);
+        snprintf(out, out_len, "%s", timebuf);
     } else if (same_year) {
-        snprintf(out, out_len, "%d %s %02d:%02d", lt.tm_mday,
-                 months[lt.tm_mon % 12], lt.tm_hour, lt.tm_min);
+        snprintf(out, out_len, "%d %s %s", lt.tm_mday,
+                 months[lt.tm_mon % 12], timebuf);
     } else {
         snprintf(out, out_len, "%d %s %04d", lt.tm_mday,
                  months[lt.tm_mon % 12], lt.tm_year + 1900);
@@ -162,6 +176,18 @@ lv_obj_t *ui_textarea_create(lv_obj_t *parent, int32_t w, int32_t h,
 #define SB_CHILD_CLOCK   1
 #define SB_CHILD_PENDING 2
 #define SB_CHILD_HOST    3
+#define SB_CHILD_BATTERY 4
+#define SB_CHILD_UNREAD  5
+#define SB_CHILD_OUTBOX  6
+#define SB_CHILD_PAIR    7
+
+#define SB_TITLE_X       8
+#define SB_TITLE_CAP     108
+#define SB_CLOCK_W       58
+#define SB_HOST_W        72
+#define SB_BATTERY_W     38
+#define SB_RIGHT_MARGIN  3
+#define SB_GAP           3
 
 static void pending_keys_tap_cb(lv_event_t *e)
 {
@@ -182,6 +208,76 @@ static void status_host_tap_cb(lv_event_t *e)
     (void)e;
     if (g_app.current_screen != SCR_HOSTS)
         scr_hosts_open(g_app.current_screen);
+}
+
+static lv_obj_t *status_badge_create(lv_obj_t *bar, uint32_t color,
+                                     const char *name)
+{
+    lv_obj_t *b = lv_button_create(bar);
+    lv_obj_set_height(b, 18);
+    lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(b, 9, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *lbl = lv_label_create(b);
+    lv_label_set_text(lbl, "0");
+    lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_10, 0);
+    lv_obj_center(lbl);
+    ui_set_name(b, name);
+    return b;
+}
+
+static int status_badge_width(uint32_t count, int w1, int w2, int w3)
+{
+    if (count == 0) return 0;
+    if (count > 99) return w3;
+    if (count > 9) return w2;
+    return w1;
+}
+
+/* Update a badge button; returns its width (0 when hidden). */
+static int status_badge_set(lv_obj_t *b, const char *prefix, uint32_t count,
+                            bool show_count, int w1, int w2, int w3)
+{
+    if (!b) return 0;
+    if (count == 0) {
+        lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+        return 0;
+    }
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_HIDDEN);
+    char buf[32];
+    if (show_count) {
+        if (count > 99)
+            snprintf(buf, sizeof(buf), "%s%s99+",
+                     prefix && prefix[0] ? prefix : "",
+                     prefix && prefix[0] ? " " : "");
+        else
+            snprintf(buf, sizeof(buf), "%s%s%u",
+                     prefix && prefix[0] ? prefix : "",
+                     prefix && prefix[0] ? " " : "",
+                     (unsigned)count);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", prefix ? prefix : "");
+    }
+    lv_obj_t *lbl = lv_obj_get_child(b, 0);
+    if (lbl) lv_label_set_text(lbl, buf);
+    int w = show_count ? status_badge_width(count, w1, w2, w3)
+                       : (count ? w1 : 0);
+    lv_obj_set_width(b, w);
+    return w;
+}
+
+static const char *battery_symbol(uint8_t pct)
+{
+    if (pct <= 10) return LV_SYMBOL_BATTERY_EMPTY;
+    if (pct <= 35) return LV_SYMBOL_BATTERY_1;
+    if (pct <= 60) return LV_SYMBOL_BATTERY_2;
+    if (pct <= 85) return LV_SYMBOL_BATTERY_3;
+    return LV_SYMBOL_BATTERY_FULL;
 }
 
 static lv_obj_t *s_status_bars[12];
@@ -206,25 +302,22 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
     ui_set_name(bar, "status_bar");
 
-    /* [0] Device name / title */
+    /* [0] Device name (left, ellipsized to its allocated width) */
     lv_obj_t *title = lv_label_create(bar);
-    if (g_app.device_name[0]) {
-        lv_label_set_text_fmt(title, LV_SYMBOL_EYE_CLOSE " %s", g_app.device_name);
-    } else {
-        lv_label_set_text(title, LV_SYMBOL_EYE_CLOSE " OSM");
-    }
+    lv_label_set_text(title,
+                      g_app.device_name[0] ? g_app.device_name : "OSM");
     lv_obj_set_style_text_color(title, lv_color_hex(UI_COL_PRIMARY), 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-    lv_obj_set_width(title, 84);
+    lv_obj_set_width(title, SB_TITLE_CAP);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     lv_obj_set_height(title, 18);
-    lv_obj_align(title, LV_ALIGN_LEFT_MID, 6, 0);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, SB_TITLE_X, 0);
     ui_set_name(title, "status_title");
 
-    /* [1] Device clock (tappable to open Date & Time settings) */
+    /* [1] Device clock — top right, 12-hour AM/PM (tap opens Date & Time) */
     lv_obj_t *clock_btn = lv_button_create(bar);
-    lv_obj_set_size(clock_btn, 50, 28);
-    lv_obj_align(clock_btn, LV_ALIGN_LEFT_MID, 92, 0);
+    lv_obj_set_size(clock_btn, SB_CLOCK_W, 28);
+    lv_obj_align(clock_btn, LV_ALIGN_RIGHT_MID, -SB_RIGHT_MARGIN, 0);
     lv_obj_set_style_bg_opa(clock_btn, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(clock_btn, 0, 0);
     lv_obj_set_style_shadow_width(clock_btn, 0, 0);
@@ -235,32 +328,19 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_t *clock_lbl = lv_label_create(clock_btn);
     lv_label_set_text(clock_lbl, "--:--");
     lv_obj_set_style_text_color(clock_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(clock_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(clock_lbl, &lv_font_montserrat_12, 0);
     lv_obj_center(clock_lbl);
     ui_set_name(clock_lbl, "status_clock");
 
-    /* [2] Pending keys badge (hidden by default) */
-    lv_obj_t *pending = lv_button_create(bar);
-    lv_obj_set_size(pending, 48, 26);
-    lv_obj_align(pending, LV_ALIGN_RIGHT_MID, -128, 0);
-    lv_obj_set_style_bg_color(pending, lv_color_hex(UI_COL_AMBER), 0);
-    lv_obj_set_style_radius(pending, 13, 0);
-    lv_obj_set_style_pad_all(pending, 0, 0);
-    lv_obj_set_style_shadow_width(pending, 0, 0);
+    /* [2] Pending keys badge (hidden by default; tap opens Assign Key) */
+    lv_obj_t *pending = status_badge_create(bar, UI_COL_AMBER,
+                                            "pending_keys_badge");
     lv_obj_add_event_cb(pending, pending_keys_tap_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(pending, LV_OBJ_FLAG_HIDDEN);
-    ui_set_name(pending, "pending_keys_badge");
 
-    lv_obj_t *pk_lbl = lv_label_create(pending);
-    lv_label_set_text(pk_lbl, "0");
-    lv_obj_set_style_text_color(pk_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(pk_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_center(pk_lbl);
-
-    /* [3] Active host indicator (tappable to open Device & Hosts) */
+    /* [3] Active host + connection state (tap opens Device & Hosts) */
     lv_obj_t *host_btn = lv_button_create(bar);
-    lv_obj_set_size(host_btn, 116, 32);
-    lv_obj_align(host_btn, LV_ALIGN_RIGHT_MID, -4, 0);
+    lv_obj_set_size(host_btn, SB_HOST_W, 28);
+    lv_obj_align_to(host_btn, clock_btn, LV_ALIGN_OUT_LEFT_MID, -SB_GAP, 0);
     lv_obj_set_style_bg_opa(host_btn, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(host_btn, 0, 0);
     lv_obj_set_style_shadow_width(host_btn, 0, 0);
@@ -271,13 +351,39 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_t *host_lbl = lv_label_create(host_btn);
     lv_label_set_text(host_lbl, LV_SYMBOL_CLOSE " No host");
     lv_obj_set_style_text_color(host_lbl, lv_color_hex(UI_COL_RED), 0);
-    lv_obj_set_style_text_font(host_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_width(host_lbl, 112);
+    lv_obj_set_style_text_font(host_lbl, &lv_font_montserrat_10, 0);
+    lv_obj_set_width(host_lbl, SB_HOST_W - 2);
     lv_label_set_long_mode(host_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_height(host_lbl, 16);
     lv_obj_set_style_text_align(host_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_center(host_lbl);
     ui_set_name(host_lbl, "status_host");
+
+    /* [4] Battery icon + percent (left of host; hidden when unavailable) */
+    lv_obj_t *battery = lv_label_create(bar);
+    lv_label_set_text(battery, "");
+    lv_obj_set_style_text_color(battery, lv_color_white(), 0);
+    lv_obj_set_style_text_font(battery, &lv_font_montserrat_10, 0);
+    lv_obj_set_width(battery, SB_BATTERY_W);
+    lv_label_set_long_mode(battery, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(battery, 18);
+    lv_obj_set_style_text_align(battery, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align_to(battery, host_btn, LV_ALIGN_OUT_LEFT_MID, -SB_GAP, 0);
+    lv_obj_add_flag(battery, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(battery, "status_battery");
+
+    /* [5] Unread messages badge */
+    lv_obj_t *unread = status_badge_create(bar, UI_COL_RED,
+                                           "status_unread_badge");
+
+    /* [6] Queued outbound messages waiting for a host */
+    lv_obj_t *outbox = status_badge_create(bar, UI_COL_PRIMARY,
+                                           "status_outbox_badge");
+
+    /* [7] Pending pairing request */
+    lv_obj_t *pair = status_badge_create(bar, UI_COL_GREEN,
+                                         "status_pair_badge");
+    lv_obj_set_width(pair, 18);
 
     if (s_status_bar_count < (int)(sizeof(s_status_bars) / sizeof(s_status_bars[0])))
         s_status_bars[s_status_bar_count++] = bar;
@@ -289,57 +395,16 @@ void ui_status_bar_refresh(lv_obj_t *bar)
 {
     if (!bar) return;
 
-    /* Device name — child [0] */
-    lv_obj_t *title_lbl = lv_obj_get_child(bar, SB_CHILD_TITLE);
-    if (title_lbl) {
-        if (g_app.device_name[0]) {
-            lv_label_set_text_fmt(title_lbl, LV_SYMBOL_EYE_CLOSE " %s",
-                                  g_app.device_name);
-        } else {
-            lv_label_set_text(title_lbl, LV_SYMBOL_EYE_CLOSE " OSM");
-        }
-    }
-
-    /* Active host / storage indicator — child [3] button containing label [0] */
-    lv_obj_t *host_btn = lv_obj_get_child(bar, SB_CHILD_HOST);
-    if (host_btn) {
-        lv_obj_t *host_lbl = lv_obj_get_child(host_btn, 0);
-        if (host_lbl) {
-            if (g_app.storage_full) {
-                lv_label_set_text(host_lbl, LV_SYMBOL_WARNING " FULL");
-                lv_obj_set_style_text_color(host_lbl, lv_color_hex(0xFF0000), 0);
-            } else if (g_app.storage_error) {
-                lv_label_set_text(host_lbl, LV_SYMBOL_WARNING " STOR");
-                lv_obj_set_style_text_color(host_lbl, lv_color_hex(UI_COL_AMBER), 0);
-            } else {
-                paired_host_t *active = hosts_find_by_id(g_app.active_host_id);
-                if (active) {
-                    lv_label_set_text(host_lbl, active->host_name);
-                    bool connected = app_host_is_connected(active->host_id);
-                    lv_obj_set_style_text_color(host_lbl,
-                        lv_color_hex(connected ? UI_COL_GREEN_TXT : UI_COL_AMBER), 0);
-                } else {
-                    lv_label_set_text(host_lbl, LV_SYMBOL_CLOSE " No host");
-                    lv_obj_set_style_text_color(host_lbl, lv_color_hex(UI_COL_RED), 0);
-                }
-            }
-        }
-    }
-
-    /* Pending keys badge — child [2] */
-    lv_obj_t *pending = lv_obj_get_child(bar, SB_CHILD_PENDING);
-    if (g_app.pending_key_count > 0) {
-        lv_obj_clear_flag(pending, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *pk_lbl = lv_obj_get_child(pending, 0);
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%u", g_app.pending_key_count);
-        lv_label_set_text(pk_lbl, buf);
-    } else {
-        lv_obj_add_flag(pending, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    /* Device clock — child [1] button containing label [0] */
+    lv_obj_t *title = lv_obj_get_child(bar, SB_CHILD_TITLE);
     lv_obj_t *clock_btn = lv_obj_get_child(bar, SB_CHILD_CLOCK);
+    lv_obj_t *pending = lv_obj_get_child(bar, SB_CHILD_PENDING);
+    lv_obj_t *host_btn = lv_obj_get_child(bar, SB_CHILD_HOST);
+    lv_obj_t *battery = lv_obj_get_child(bar, SB_CHILD_BATTERY);
+    lv_obj_t *unread_badge = lv_obj_get_child(bar, SB_CHILD_UNREAD);
+    lv_obj_t *outbox_badge = lv_obj_get_child(bar, SB_CHILD_OUTBOX);
+    lv_obj_t *pair_badge = lv_obj_get_child(bar, SB_CHILD_PAIR);
+
+    /* 12-hour AM/PM clock (child button [1] -> label [0]) */
     if (clock_btn) {
         lv_obj_t *clock_lbl = lv_obj_get_child(clock_btn, 0);
         if (clock_lbl) {
@@ -348,10 +413,123 @@ void ui_status_bar_refresh(lv_obj_t *bar)
             } else {
                 struct tm lt;
                 hal_time_localtime(hal_time_now(), &lt);
-                char tbuf[8];
-                snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+                char tbuf[16];
+                format_clock_12h(lt.tm_hour, lt.tm_min, tbuf, sizeof(tbuf));
                 lv_label_set_text(clock_lbl, tbuf);
             }
+        }
+    }
+
+    /* Active host / connection state / storage warnings (child [3] -> [0]) */
+    if (host_btn) {
+        lv_obj_t *host_lbl = lv_obj_get_child(host_btn, 0);
+        if (host_lbl) {
+            char hbuf[MAX_NAME_LEN + 8];
+            uint32_t color = UI_COL_RED;
+            if (g_app.storage_full) {
+                snprintf(hbuf, sizeof(hbuf), LV_SYMBOL_WARNING " FULL");
+                color = UI_COL_RED;
+            } else if (g_app.storage_error) {
+                snprintf(hbuf, sizeof(hbuf), LV_SYMBOL_WARNING " STOR");
+                color = UI_COL_AMBER;
+            } else {
+                paired_host_t *active = hosts_find_by_id(g_app.active_host_id);
+                if (active) {
+                    bool connected = app_host_is_connected(active->host_id);
+                    snprintf(hbuf, sizeof(hbuf), "%s %s",
+                             connected ? LV_SYMBOL_OK : LV_SYMBOL_CLOSE,
+                             active->host_name);
+                    color = connected ? UI_COL_GREEN_TXT : UI_COL_AMBER;
+                } else {
+                    snprintf(hbuf, sizeof(hbuf), LV_SYMBOL_CLOSE " No host");
+                    color = UI_COL_RED;
+                }
+            }
+            lv_label_set_text(host_lbl, hbuf);
+            lv_obj_set_style_text_color(host_lbl, lv_color_hex(color), 0);
+        }
+    }
+
+    /* Battery indicator (icon + percent), hidden when unavailable */
+    bool battery_visible = false;
+    if (battery) {
+        if (g_app.battery_valid) {
+            lv_obj_clear_flag(battery, LV_OBJ_FLAG_HIDDEN);
+            char bbuf[24];
+            snprintf(bbuf, sizeof(bbuf), "%s %u%%",
+                     battery_symbol(g_app.battery_pct),
+                     (unsigned)g_app.battery_pct);
+            lv_label_set_text(battery, bbuf);
+            uint32_t color = g_app.battery_pct <= 15 ? UI_COL_RED :
+                             (g_app.battery_pct <= 35 ? UI_COL_AMBER : 0xFFFFFF);
+            lv_obj_set_style_text_color(battery, lv_color_hex(color), 0);
+            battery_visible = true;
+        } else {
+            lv_obj_add_flag(battery, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    /* Notification badges */
+    uint32_t unread_total = 0;
+    for (uint32_t i = 0; i < g_app.contact_count; i++)
+        unread_total += g_app.contacts[i].unread_count;
+    bool pairing_pending = false;
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        client_session_state_t st = g_app.client_sessions[i].state;
+        if (st == CLIENT_SESS_PAIR_PROMPT || st == CLIENT_SESS_PAIR_QUEUED) {
+            pairing_pending = true;
+            break;
+        }
+    }
+    int w_unread = status_badge_set(unread_badge, LV_SYMBOL_ENVELOPE,
+                                    unread_total, true, 22, 28, 34);
+    int w_outbox = status_badge_set(outbox_badge, LV_SYMBOL_UPLOAD,
+                                    g_app.outbox_count, true, 22, 28, 34);
+    int w_pending = status_badge_set(pending, "", g_app.pending_key_count,
+                                     true, 17, 22, 27);
+    int w_pair = status_badge_set(pair_badge, LV_SYMBOL_BLUETOOTH,
+                                  pairing_pending ? 1u : 0u, false,
+                                  18, 18, 18);
+
+    /* Device name + dynamic width so badges, right-side status and clock all
+     * fit without overlap (name ellipsizes with LV_LABEL_LONG_DOT). */
+    if (title) {
+        const char *name = g_app.device_name[0] ? g_app.device_name : "OSM";
+        lv_label_set_text(title, name);
+        lv_point_t sz = { 0, 0 };
+        lv_text_get_size(&sz, name, &lv_font_montserrat_14, 0, 0,
+                         LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+
+        int widths[4] = { w_unread, w_outbox, w_pending, w_pair };
+        int badge_total = 0;
+        int visible_badges = 0;
+        for (int i = 0; i < 4; i++) {
+            if (widths[i] <= 0) continue;
+            badge_total += widths[i] + (visible_badges ? SB_GAP : 0);
+            visible_badges++;
+        }
+
+        int host_x = DEVICE_HOR_RES - SB_RIGHT_MARGIN - SB_CLOCK_W -
+                     SB_GAP - SB_HOST_W;
+        int battery_x = host_x - SB_GAP - SB_BATTERY_W;
+        int right_limit = battery_visible ? (battery_x - SB_GAP)
+                                          : (host_x - SB_GAP);
+        int max_title = right_limit - SB_TITLE_X -
+                        (badge_total > 0 ? badge_total + 4 : 0);
+        if (max_title < 8) max_title = 8;
+        int title_w = sz.x;
+        if (title_w > SB_TITLE_CAP) title_w = SB_TITLE_CAP;
+        if (title_w > max_title) title_w = max_title;
+        if (title_w < 1) title_w = 1;
+        lv_obj_set_width(title, title_w);
+        lv_obj_align(title, LV_ALIGN_LEFT_MID, SB_TITLE_X, 0);
+
+        lv_obj_t *badges[4] = { unread_badge, outbox_badge, pending, pair_badge };
+        int x = SB_TITLE_X + title_w + 4;
+        for (int i = 0; i < 4; i++) {
+            if (widths[i] <= 0 || !badges[i]) continue;
+            lv_obj_align(badges[i], LV_ALIGN_LEFT_MID, x, 0);
+            x += widths[i] + SB_GAP;
         }
     }
 }

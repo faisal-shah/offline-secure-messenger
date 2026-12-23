@@ -4,7 +4,8 @@ A secure offline messaging system with two components:
 
 1. **OSM** (Offline Secure Messenger) — a handheld device (or desktop
    simulator) that handles all encryption, decryption, key management, host
-   pairing, clock and diagnostics. Plaintext never leaves the device.
+   pairing, clock, battery telemetry and diagnostics. Plaintext never leaves
+   the device.
 2. **OSM Companion** — a static web app (Web Bluetooth + `localStorage`) that
    bridges ciphertext between OSM devices and the user's regular messaging
    channels. On a desktop it also runs against OSM simulators through a
@@ -36,8 +37,9 @@ The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
 | MCU | ESP32-S3R8, 240 MHz, 16 MB QSPI flash, 8 MB octal PSRAM |
 | Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 (active HIGH) |
 | Touch | Sitronix ST7123 capacitive TDDI, I2C `0x55`, reset GPIO48 (shared I2C bus SDA 38 / SCL 39); factory calibrated, no user calibration needed |
+| Battery | Single-cell lithium battery charger + voltage sense on GPIO8/ADC1_CH7; firmware shows battery percent in the top bar and diagnostics (no charger-status GPIO) |
 | Status LED | WS2812 RGB on GPIO40 (blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full) |
-| Other onboard | ES8311 audio + speaker/mic, microSD, battery charger (unused by this firmware) |
+| Other onboard | ES8311 audio + speaker/mic, microSD, battery charger |
 | USB | Native USB-Serial/JTAG on USB-C |
 | Identity | Unique device ID `OSM-<12 hex>` from the ESP32-S3 eFuse base MAC |
 | Clock | No battery-backed RTC; ESP32-S3 internal RTC restored from NVS `osmclock`, synced from the web Companion App or set on-device |
@@ -91,14 +93,21 @@ graph LR
 
 - Each device exposes firmware version, git build ID/date, reset reason
   (power-on, watchdog, panic, brownout, ...), uptime, internal heap, PSRAM,
-  app/storage flash usage and per-task minimum free stack in a **Diagnostics**
-  screen and over the protocol (`OSM:DIAG_REQ` / `OSM:DIAG:<json>`), queried
-  automatically by the web app on connect and via **Refresh**.
-- The status bar shows local time (`HH:MM`); tapping it opens **Date & Time**
-  for manual `HH:MM` / `YYYY-MM-DD` entry. The web app automatically sends
+  app/storage flash usage, battery voltage/percent and per-task minimum free
+  stack in a **Diagnostics** screen and over the protocol (`OSM:DIAG_REQ` /
+  `OSM:DIAG:<json>`), queried automatically by the web app on connect and via
+  **Refresh**. The web app also shows the selected device's battery percent in
+  its top bar.
+- Status bar: device name at left (ellipsized), notification count badges
+  (unread messages, queued outbox envelopes, pending key assignments, pairing
+  request), battery icon+percent, connected/offline host indicator and a
+  12-hour `H:MM AM/PM` clock at top right. Tapping the clock opens **Date &
+  Time** for manual 24-hour `HH:MM` / `YYYY-MM-DD` entry; tapping the host
+  indicator opens Device & Hosts. The web app automatically sends
   `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware
   the last set epoch and UTC offset persist in NVS namespace `osmclock`
-  (restored at boot; no battery-backed RTC).
+  (restored at boot; no battery-backed RTC). Conversation and Inbox timestamps
+  also use 12-hour AM/PM.
 
 ### Security model and at-rest encryption
 
@@ -150,7 +159,7 @@ offline-secure-messenger/
 │   └── udev/99-osm-esp32s3.rules # USB-Serial/JTAG + USB-JTAG permission rule
 ├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
 │   ├── src/
-│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, device UID, diagnostics
+│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, battery, device UID, diagnostics
 │   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts, locked inbox
 │   │   ├── security/       # PIN lock/key wrapping + chunked authenticated encrypted storage
 │   │   ├── transport/      # common + TCP + BlueZ BLE + NimBLE BLE backends
@@ -169,7 +178,7 @@ offline-secure-messenger/
 │   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption guide
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 16 touch-driven UI suites (every screen/feature)
+│   ├── ui_touch_test.py    # 17 touch-driven UI suites (every screen/feature)
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
@@ -319,7 +328,7 @@ cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (16 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (17 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
@@ -342,15 +351,17 @@ The device touch tests drive the real LVGL pointer path (`CMD:TAP`,
 `CMD:SWIPE`), locate widgets by rendered rectangle, type through the on-screen
 keyboard, and cover Setup + PIN setup, lock screen/wrong PIN/unlock, Contacts
 UX, icon-only confirmations and compact modals, KEX, Assign Key,
-messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync,
-device naming, diagnostics, pairing approval/denial, locked pairing denial,
+messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync
+and 12-hour timestamps, status bar battery/badges/long-name layout, device
+naming, diagnostics, pairing approval/denial, locked pairing denial,
 multi-host routing and bidirectional unpair. Protocol tests additionally cover
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown, and
 microSD mirror/fallback. The browser UI
 test drives the static web app against two real simulators through
-`run_local.py`, including clipboard copy, localStorage persistence, token
-reconnect, diagnostics, multiple devices/hosts, routing, unpair/re-pair and the
-unsupported-browser banner.
+`run_local.py`, including pre-pair pending key delivery, clipboard copy,
+localStorage persistence, token reconnect, diagnostics/battery chip,
+multiple devices/hosts, routing, unpair/re-pair and the unsupported-browser
+banner.
 
 ## Persistent Storage
 

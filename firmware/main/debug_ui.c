@@ -328,7 +328,7 @@ static void handle_command(char *cmd)
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
-              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,PING");
+              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,BATTERY,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -612,6 +612,41 @@ static void handle_command(char *cmd)
             app_unpair_host(host_id);
         }
         reply("CMD:OK:unpair_all");
+    } else if (strcmp(cmd, "STATE") == 0) {
+        reply("CMD:STATE:contacts=%u,pending=%u,outbox=%u,hosts=%u,"
+              "connected_hosts=%d,active_host=%s,storage_error=%d,"
+              "storage_full=%d,battery_valid=%d,battery_pct=%u,battery_mv=%u",
+              (unsigned)g_app.contact_count,
+              (unsigned)g_app.pending_key_count,
+              (unsigned)g_app.outbox_count,
+              (unsigned)g_app.host_count,
+              app_connected_host_count(),
+              g_app.active_host_id[0] ? g_app.active_host_id : "-",
+              g_app.storage_error ? 1 : 0,
+              g_app.storage_full ? 1 : 0,
+              g_app.battery_valid ? 1 : 0,
+              (unsigned)g_app.battery_pct,
+              (unsigned)g_app.battery_mv);
+        for (uint32_t i = 0; i < g_app.contact_count; i++) {
+            contact_t *c = &g_app.contacts[i];
+            reply(";contact:%s:%d:%u", c->name, (int)c->status,
+                  (unsigned)strlen(c->public_key));
+        }
+        for (uint32_t i = 0; i < g_app.host_count; i++) {
+            paired_host_t *h = &g_app.hosts[i];
+            reply(";host:%s:%s:%d", h->host_id, h->host_name,
+                  app_host_is_connected(h->host_id) ? 1 : 0);
+        }
+        for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+            outbox_entry_t *e = &g_app.outbox[i];
+            reply(";outbox:%s:%d:%u:%.32s",
+                  e->host_id[0] ? e->host_id : "-", e->sent ? 1 : 0,
+                  (unsigned)strlen(e->data), e->data);
+        }
+    } else if (strcmp(cmd, "BATTERY") == 0) {
+        reply("CMD:BATTERY:valid=%d,pct=%u,mv=%u",
+              g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
+              (unsigned)g_app.battery_mv);
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;

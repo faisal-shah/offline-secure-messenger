@@ -41,7 +41,7 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 | Metric | Value |
 |---|---|
 | Resolution | 320x480 portrait (native orientation, no rotation) |
-| Status bar | 32 px — device name, tappable clock, pending-key badge, tappable active-host pill |
+| Status bar | 32 px — device name (ellipsized), unread/outbox/pending-key/pairing badges, battery icon+%, host/connection indicator, 12-hour AM/PM clock |
 | Header | 48 px — Back icon (44x44), title, per-screen actions |
 | Tab bar | 56 px — Contacts / Inbox (148x46 buttons) |
 | List row | 68 px (Contacts) / 72 px (Inbox) |
@@ -90,12 +90,15 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
   (`scr_diag_tick()` from `app_transport_poll`), showing version/build/built,
   reset reason, uptime, heap min/free/total, PSRAM, app/storage flash usage and
   per-task minimum free stack rows (`diag_task:0..15`).
-- Status bar (`ui_status_bar_refresh`): `[0]` title (eye icon + device name),
-  `[1]` clock button, `[2]` pending-key badge, `[3]` active-host pill (tap
-  opens Device & Hosts; storage FULL/STOR warnings override). Refreshed when
-  clock minute, connected-host count, active host, pending keys or storage
-  flags change; `hal_time_tick()` and `scr_diag_tick()` run in
-  `app_transport_poll()`.
+- Status bar (`ui_status_bar_refresh`): dynamic layout with `status_title`
+  (device name capped/ellipsized), notification pills (`status_unread_badge`,
+  `status_outbox_badge`, `pending_keys_badge`, `status_pair_badge`), battery
+  (`status_battery`), active host/connection state button (`status_host`,
+  green OK / amber CLOSE / red No host; storage FULL/STOR overrides) and
+  12-hour AM/PM clock button (`status_clock`, top right). Refreshed when
+  clock minute, connected-host count, active host, pending keys, storage flags,
+  outbox/unread/pairing changes or battery telemetry change; `hal_time_tick()`
+  and `scr_diag_tick()` run in `app_transport_poll()`.
 - Ellipsis: LVGL 9 `LV_LABEL_LONG_DOT` requires fixed width **and height**
   (otherwise it wraps/expands); all truncating labels set explicit height.
 - Contacts rows have no buttons: tap navigates, long-press rename, swipe right
@@ -322,19 +325,22 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 16 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 17 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
    wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now,
-   all screens, icon-only compact dialogs, clock manual/sync/timestamps,
-   device ID/rename persistence, diagnostics screen (incl. lock/SD), manual pairing prompt
+   all screens, icon-only compact dialogs, clock manual/sync/timestamps
+   (12-hour AM/PM status bar and message/inbox times), status bar
+   battery/badges/long-name layout, device ID/rename persistence, diagnostics
+   screen (incl. lock/SD), manual pairing prompt
    approve/deny, locked pairing denial, multi-host active routing,
    wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
    device-name broadcast. PNGs in `tests/screenshots/`.
 4. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs`
-   (6 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
+   (16 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
    against two real simulators through `run_local.py`: pairing approval,
-   recipient queue/copy, localStorage persistence, token reconnect,
-   paste/send+ACK, diagnostics, multi-device, multi-host routing, unpair/
+   pre-pair pending key delivery, recipient queue/copy, localStorage
+   persistence, token reconnect, paste/send+ACK, diagnostics + battery chip,
+   multi-device, multi-host routing, unpair/
    re-pair, locked pairing denial, unsupported browser; PNGs `web_*.png`).
 5. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
    client scan/service/INFO/TX/RX/ACK against BlueZ build or firmware.

@@ -24,7 +24,7 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | Status LED | WS2812 RGB on GPIO 40 (GRB) |
 | USB | Native USB-Serial/JTAG (USB-C), GPIO 19/20 |
 | BOOT button | GPIO 0 |
-| Battery sense | GPIO 8 (ADC1_CH7) |
+| Battery sense | GPIO 8 (ADC1_CH7), 100K/100K divider from BAT+ (2:1); firmware shows icon + percent |
 | microSD | 4-bit SDMMC slot 1: CLK GPIO5, CMD GPIO4, D0 GPIO6, D1 GPIO7, D2 GPIO2, D3 GPIO3; FAT32 at `/sdcard` (encrypted message mirror, no auto-format) |
 | Unique ID | ESP32-S3 eFuse base MAC → `OSM-<12 hex>` via `hal_id_esp.c` |
 | Clock | Internal RTC + NVS `osmclock` (no battery-backed RTC) |
@@ -59,6 +59,7 @@ firmware/
     ├── hal_id_esp.c            # eFuse base MAC → 6-byte device UID
     ├── hal_secret_esp.c        # device root: eFuse HMAC_UP (prod) or NVS random fallback (dev)
     ├── hal_sd_esp.c            # SDMMC slot 1 4-bit mount + FATFS usage, no auto-format (stubbed on QEMU)
+    ├── hal_battery_esp.c       # GPIO8/ADC1_CH7 battery sense: curve calibration, 2:1 divider, Li-ion % (stubbed on QEMU)
     ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
 ```
@@ -123,6 +124,11 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   its fragment so early requests are not dropped. If `PAIR_OK` cannot be sent,
   the in-memory host record is rolled back, the pair prompt stays retryable
   with an error hint, and nothing is persisted to LittleFS.
+- Pending key exchange: adding a contact stores its own key and queues
+  `OSM:KEY:<name>:<pubkey>` in the encrypted outbox. `PENDING_SENT` contacts
+  are re-ensured on pairing/HELLO/unlock and have a **Resend key** action on
+  the Key Exchange screen; the web app processes notifications strictly in
+  arrival order (PAIR_OK before a queued key) and dedupes cards by message ID.
 - App-level pairing/auth: new hosts send `OSM:PAIR`, device shows top-layer
   approval modal; token stored; reconnects use `OSM:HELLO`. Only authenticated
   hosts can send messages/keys/clock/diag; outbound envelopes route only to
@@ -193,10 +199,11 @@ offset, no `TZ` dependency.
 - Before clock is set: status bar `--:--`, Date & Time "Clock not set".
 - Web Companion sends `OSM:TIME:<epoch>:<tz_minutes>` automatically after
   pairing/reconnect; validates 2000-2099 and -840..+840.
-- On-device Date & Time: tap status-bar clock, enter `HH:MM` and `YYYY-MM-DD`
-  on numeric keyboard, Save; Back returns to origin.
+- On-device Date & Time: tap status-bar clock (which shows 12-hour `H:MM
+  AM/PM`), enter 24-hour `HH:MM` and `YYYY-MM-DD` on numeric keyboard, Save;
+  Back returns to origin.
 - Messages/contacts use device clock; conversation bubbles/inbox show local
-  times and inbox sorts by timestamp.
+  12-hour times with AM/PM and inbox sorts by timestamp.
 
 ### Identity, naming and diagnostics
 
@@ -206,6 +213,11 @@ offset, no `TZ` dependency.
   `OSM:DEV_NAME`, updates BLE INFO/status bar.
 - `version.c`: version `0.2.0`, git short hash + `-dirty` from CMake
   `OSM_BUILD_ID`, `__DATE__ " " __TIME__` build timestamp.
+- `OSM:DIAG` also includes `battery_valid`, `battery_pct` and `battery_mv`
+  (GPIO8/ADC1_CH7, refreshed every 10 s in `app_transport_poll()`), shown in
+  the device status bar (`status_battery`), Diagnostics screen, web top bar and
+  Device tab. No charger-status GPIO is available, so charging state is not
+  reported.
 - `hal_diag_esp.c`: reset reason (`esp_reset_reason()` mapped to Power-on,
   Software, Panic, Task/Interrupt WDT, Brownout, etc.), uptime, internal heap
   free/min/total, PSRAM free/total, LittleFS storage used/total, running app
@@ -214,19 +226,39 @@ offset, no `TZ` dependency.
   minimum free stack (high-water mark bytes). Exposed on Diagnostics screen and
   over `OSM:DIAG_REQ`/`OSM:DIAG:<json>` (web app Device tab).
 
+### Status bar, battery and 12-hour clock
+
+- Device status bar layout: left device name (`status_title`, capped/ellipsized),
+  notification pills for unread messages (`status_unread_badge`), queued outbox
+  envelopes (`status_outbox_badge`), pending keys (`pending_keys_badge`, tap
+  opens Assign Key) and pending pairing prompt (`status_pair_badge`), then
+  battery icon+percent (`status_battery`), host/connection indicator
+  (`status_host`, green `OK` when connected / amber `CLOSE` when offline /
+  red `CLOSE No host`) and top-right 12-hour clock (`status_clock`, e.g.
+  `6:25 PM`; tap opens Date & Time). Long names ellipsize with dots and space
+  is reserved so badges never overlap the right group.
+- Battery: single-cell Li-ion voltage on GPIO8/ADC1_CH7 through a 100K/100K
+  divider (2:1), sampled with `esp_adc` oneshot + curve/line calibration when
+  available, mapped with a Li-ion curve (3.3-4.2 V) every 10 s. Values outside
+  2.5-4.6 V are treated as no battery and the indicator hides. There is no
+  charger-status GPIO, so charging state is not shown.
+- All user-facing timestamps (status bar clock, conversation bubbles, Inbox
+  metadata) use 12-hour `H:MM AM/PM`; Date & Time input fields stay 24-hour
+  `HH:MM` for unambiguous manual entry.
+
 ### Memory
 
 - `g_app` (~944 KB including the 32-entry locked inbox) in PSRAM with
   `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 966,924 B, leaving ~1,130,228 B (~1.08 MiB)
+  Static `.ext_ram.bss` measures 966,932 B, leaving ~1,130,220 B (~1.08 MiB)
   PSRAM heap; worst-case `messages_save` 557,312 B peaks at ~1.53 MB of 2 MB.
   `messages_load()` parses internal and SD histories one at a time, so it stays
   at the same one-buffer peak rather than holding both decrypted copies.
 - LVGL uses C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`) on PSRAM-aware
   heap; internal DMA RAM holds display buffers/stacks.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,266,624 B app binary
-  (`0x1353c0`, 70% free in 4 MB app partition); DIRAM 126,351 / 341,760 B
-  (36.97%, ~215 KB remain); flash image total ~1.27 MB.
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,290,352 B app binary
+  (`0x13b070`, 69% free in 4 MB app partition); DIRAM 128,279 / 341,760 B
+  (37.53%, ~213 KB remain); flash image total ~1.29 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -358,13 +390,13 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x1353c0` (1,266,624 B); 830,528 B (~811 KiB, 39.6%) free |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13b070` (1,290,352 B); 806,800 B (~788 KiB, 38.5%) free |
 | `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **966,924 B**,
-  leaving **~1,130,228 B (~1.08 MiB)** PSRAM heap after mapping.
+- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **966,932 B**,
+  leaving **~1,130,220 B (~1.08 MiB)** PSRAM heap after mapping.
 - Largest transient heap use: `messages_save()` buffer at 256 messages =
   `256 + 256 * (1024*2 + 128)` = **557,312 B**; `app_outbox_save()` max
   **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.53 MB
@@ -376,7 +408,7 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   stay in internal RAM and fonts stay in flash rodata. Do not enable
   `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
 - Current partition is factory-only (no OTA staging); 4 MB flash cannot hold
-  two ~1.26 MB OTA slots plus storage. If OTA is required later, plan smaller
+  two ~1.29 MB OTA slots plus storage. If OTA is required later, plan smaller
   app slots/LittleFS or use a larger-flash part. Production Secure Boot flash
   encryption adds bootloader/partition metadata overhead; rebuild and verify
   the signed production binary fits the 2 MB app slot before committing a
@@ -413,7 +445,9 @@ remaining:
    offset) and touches respond across full panel (corners + keyboard edges).
 2. Complete pairing with the web Companion App from Chrome/Edge (HTTPS or
    localhost): confirm scan/chooser finds `0000fe00-…`, approve prompt appears,
-   web shows device name/ID, MTU >= 203 accepted according to serial logs.
+   web shows device name/ID, battery chip/status bar battery, MTU >= 203
+   accepted according to serial logs. A `Pending sent` contact's key exchange
+   must appear in the web queue after pairing (and via Resend key).
    Note Chrome desktop/Android OS handles ATT MTU negotiation; if a host stack
    keeps MTU at 23, check serial log `BLE MTU`. Test reconnecting after a
    device-side unpair in the same browser tab/profile as well as a fresh
@@ -427,8 +461,12 @@ remaining:
    name, paired hosts and active host persist from LittleFS. On a provisioned
    dev board, `OSM_HARDWARE_STORAGE_TEST=1 ... pytest tests/firmware_storage_test.py`
    exercises contact/message writes across software resets via `CMD:RESET`.
+   Verify `CMD:BATTERY`/`status_battery` reports the battery and clears/hides
+   when no plausible battery voltage is present.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
-   status-bar time, then reboot and confirm NVS-restored epoch/offset.
+   status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
+   confirm NVS-restored epoch/offset. Confirm `status_battery` shows a plausible
+   percent/voltage and the web top bar/Device tab show the same battery value.
 7. Diagnostics screen and web Device tab: verify firmware version/build ID,
    reset reason (e.g. power-on vs software reset after flashing), heap, PSRAM,
    app/storage flash usage, task stack high-water marks.

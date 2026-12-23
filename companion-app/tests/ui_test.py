@@ -83,6 +83,8 @@ def main():
     bridge = None
     browser = None
     page_errors = []
+    old_batt = os.environ.get("OSM_BATTERY_PERCENT")
+    os.environ["OSM_BATTERY_PERCENT"] = "67"
 
     def screenshot(page, name):
         page.screenshot(path=str(SHOTS / name))
@@ -90,6 +92,10 @@ def main():
     try:
         sim_a = start_ready("Alice", work_dir=sim_a_dir, port=port_a, auto_pair=False)
         sim_b = start_ready("Bob", work_dir=sim_b_dir, port=port_b, auto_pair=False)
+        # Pending key exchange created before pairing must reach the web queue
+        # once the host pairs (regression for back-to-back PAIR_OK/OSM:KEY).
+        sim_a.cmd("CMD:UI_ADD_CONTACT:PrePair")
+        assert sim_a.state()["outbox"] >= 1
         bridge = subprocess.Popen(
             [sys.executable, str(BRIDGE), "--port", str(web_port), "--no-open"],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -135,7 +141,20 @@ def main():
             st = sim_a.state()
             assert_eq(len(st["hosts"]), 1)
             assert_eq(st["hosts"][0]["name"], "Web App")
+            # Queued OSM:KEY arrives after PAIR_OK and renders in the queue.
+            kex_card = page.locator(".queue-card", has_text="Key exchange for PrePair")
+            kex_card.wait_for(timeout=5000)
+            assert kex_card.locator(".cipher-box").inner_text().startswith("OSM:KEY:")
+            assert_eq(page.locator("#queue-count").inner_text(), "1")
+            # Battery telemetry from diagnostics appears in the top bar.
+            page.wait_for_selector("#battery-chip:not(.hidden)", timeout=5000)
+            assert_eq(page.locator("#battery-chip-text").inner_text(), "67%")
             screenshot(page, "web_03_device_connected.png")
+            # Dismiss the KEX card and remove the pre-pair contact.
+            kex_card.locator("button[title='Remove from queue']").click()
+            page.wait_for_function(
+                "document.querySelectorAll('.queue-card').length === 0", timeout=3000)
+            sim_a.cmd("CMD:DELETE:PrePair")
             print("PASS: local bridge pairing with device approval")
 
             # Rename the browser host; validation errors keep the modal open
@@ -290,6 +309,8 @@ def main():
             assert "FLASH — STORAGE" in diag_upper
             assert "TASKS" in diag_upper
             assert "Desk Browser" in diag_text
+            assert "BATTERY" in diag_upper and "67%" in diag_text
+            assert "GPIO8" in diag_text
             screenshot(page, "web_06_diagnostics.png")
             print("PASS: diagnostics screen")
 
@@ -443,6 +464,10 @@ def main():
             sim_b.cleanup()
         shutil.rmtree(sim_a_dir, ignore_errors=True)
         shutil.rmtree(sim_b_dir, ignore_errors=True)
+        if old_batt is None:
+            os.environ.pop("OSM_BATTERY_PERCENT", None)
+        else:
+            os.environ["OSM_BATTERY_PERCENT"] = old_batt
 
 
 if __name__ == "__main__":

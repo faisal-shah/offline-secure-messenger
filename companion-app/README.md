@@ -66,6 +66,11 @@ for approval on the OSM hardware, regardless of transport.
     or **Remove**.
   - Reconnecting with a stale token returns `OSM:UNPAIRED` and shows the same
     unpaired state.
+  - Battery percent appears in the top bar (with voltage tooltip) and in the
+    Device tab diagnostics; missing battery telemetry hides it.
+  - Incoming notifications are processed strictly in arrival order (hash, ACK,
+    then envelope), so a key-exchange `OSM:KEY` queued right after `PAIR_OK`
+    reaches the queue instead of being discarded.
   - Chromium keeps delivering GATT notifications to the first TX characteristic
     wrapper after reconnecting; the app keeps one notification listener per
     paired Bluetooth device and routes fragments to the active link, so
@@ -113,10 +118,11 @@ SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 ```
 
-`ui_test.py` covers pairing approval, modal focus/validation, host rename sync,
-device rename broadcast, recipient-tagged queue, clipboard copy, localStorage
-persistence, token reconnect, paste/send validation, write-failure recovery,
-diagnostics, multiple devices, multiple hosts routing, device-side
+`ui_test.py` covers pairing approval, pre-pair pending key-exchange delivery,
+modal focus/validation, host rename sync, device rename broadcast,
+recipient-tagged queue, clipboard copy, localStorage persistence, token
+reconnect, paste/send validation, write-failure recovery, diagnostics +
+battery chip/card, multiple devices, multiple hosts routing, device-side
 unpair/re-pair, host-side and offline unpair messaging, mobile overflow,
 locked device pairing denial (with unlock guidance) and the unsupported-browser
 banner.
