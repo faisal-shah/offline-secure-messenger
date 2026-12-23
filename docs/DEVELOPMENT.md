@@ -198,7 +198,7 @@ introspection protocol and widget names).
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
 | `touch` | 24 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data release flow) |
-| `firmware_update` | 6 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
+| `firmware_update` | 7 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators (pairing, messages, signed firmware update) |
@@ -288,18 +288,20 @@ to force ROM download mode.
 ./dev firmware monitor            # reopen monitor (Ctrl+] exits)
 ./dev firmware flash-monitor
 ./dev firmware size               # idf.py size breakdown
-./dev firmware erase --yes        # erase dev flash data (NVS + LittleFS), no fuses
+./dev firmware erase --yes        # erase entire flash (app + NVS + LittleFS), no fuses
 ./dev firmware menuconfig         # interactive menuconfig for the dev build
 ```
 
 `--port /dev/ttyACM0` overrides auto-detection. The first flash over a different
 firmware image should be followed by a physical USB-C unplug/replug: the LCD
 reset is tied to `CHIP_PU`, and a USB reset alone can leave the panel dark.
-Later reflashes work without replugging. Flash `erase` does not touch eFuses
-(dev NVS + LittleFS are erased from the host; on a booted device the UI
-**Device & Hosts → Settings → RESET → Erase all data** erases the `storage`
-partition and NVS, including dev root/clock, and restarts to Setup; neither
-path removes eFuse keys).
+Later reflashes work without replugging. Normal flash writes bootloader,
+partition table, otadata and app but preserves NVS/LittleFS; `./dev firmware
+erase --yes` runs `idf.py erase-flash` and erases the whole flash (app + NVS +
+LittleFS), without touching eFuses (reflash firmware afterwards). On a booted
+device the UI **Device & Hosts → Settings → RESET → Erase all data** erases the
+`storage` partition and NVS, including dev root/clock, and restarts to Setup;
+neither path removes eFuse keys.
 
 ### Debug touch console (dev builds only)
 
@@ -521,10 +523,15 @@ partition table at `0x10000`, production Ed25519 update pubkey via
 `OSM_FW_USE_PROD_KEY`) into `firmware/build-prod/` with
 `firmware/sdkconfig.prod`. The command only builds; it never burns fuses. The
 production app is signed (`0x161000`) and fits both the 16 MB 2 MB OTA slots
-and the 4 MB `0x170000` slots (61,440 B headroom). Production `.osmfw`
+and the 4 MB `0x170000` slots (61,440 B headroom). CMake rejects a `--prod`
+configure/build unless `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2,
+release flash encryption, anti-rollback and the matching
+`CONFIG_BOOTLOADER_APP_SECURE_VERSION` are present. Production `.osmfw`
 packages are built separately with `tools/ci/pack_firmware.py --profile prod`
-using `OSM_FW_SIGNING_KEY` or `--key-file`; never use the checked-in dev key
-for production. Provisioning, eFuse key burning, signed updates, threat model
+using `OSM_FW_SIGNING_KEY` or `--key-file`; the script checks the signing seed
+against the built-in production table (or `--update-keys-file` for custom
+keys) and enforces the shared `0x170000` OTA slot limit. Never use the
+checked-in dev key for production. Provisioning, eFuse key burning, signed updates, threat model
 and first-boot acceptance are in
 [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md). Never commit
 private signing keys or flash a production build onto a dev board.

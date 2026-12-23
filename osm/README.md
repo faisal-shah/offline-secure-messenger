@@ -96,7 +96,8 @@ Conversation bubbles and Inbox metadata also show 12-hour AM/PM times.
   - host → device `OSM:UNPAIR:<id>:<token>` validated, sends `OSM:UNPAIRED:id:ok`
     and removes; or device UI trash → confirm → `OSM:UNPAIRED:id:removed`.
   - Removing a host clears its session(s), shifts active host if needed, and
-    re-targets its unacked outbox entries for the active host.
+    clears the removed host target on unacked outbox entries; entries with no
+    target then route to the current active host when next flushed.
   - Wrong tokens on HELLO get `OSM:UNPAIRED:<id>:unknown`.
 
 ## Touch interactions
@@ -132,8 +133,10 @@ TweetNaCl (X25519 + XSalsa20-Poly1305):
 | `data_messages.json` | Message history + timestamps |
 | `data_outbox.json` | Queued outbound envelopes + ACK ID + target `host` |
 | `data_pending_keys.json` | Incoming anonymous keys awaiting assignment |
-| `data_device.json` | Unique device ID, name, active host ID |
+| `data_device.json` | Unique device ID, name, active host ID, active brightness (5–100, default 65) |
 | `data_hosts.json` | Paired hosts (host ID, name, token, paired time) |
+| `data_lock.json` | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, persisted failed attempts |
+| `data_locked_inbox.json` | Encrypted `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) |
 
 ```bash
 rm osm_data.img   # clear simulator data (1 MB image, auto-created)
@@ -245,7 +248,7 @@ exits 0. Python suites:
   (~90 s; screenshots in `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR`
   overrides), Outbox flows, settings tabs, and erase-all-data release flow
   (cancel/confirm, microSD untouched, fresh Setup/identity, device ID persists on firmware)
-- `tests/fw_update_test.py` — 6 signed firmware update protocol/policy/UI tests
+- `tests/fw_update_test.py` — 7 signed firmware update protocol/policy/UI tests
 - `tests/fuzz_soak_test.py` — 4 fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
   extends the soak loop)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests

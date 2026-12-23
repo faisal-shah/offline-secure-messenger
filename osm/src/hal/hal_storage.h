@@ -30,8 +30,11 @@ typedef enum {
  * FAILED. */
 hal_storage_erase_result_t hal_storage_erase_all(void);
 
-/* Finish any interrupted factory erase before mounting the filesystem. */
-void hal_storage_boot_recover(void);
+/* Finish any interrupted factory erase before mounting the filesystem.
+ * Returns true when there was nothing to recover or recovery verified the
+ * erase and reinitialized NVS; false means the caller must fail closed
+ * (refuse to mount/boot) and retry on a later reset. */
+bool hal_storage_boot_recover(void);
 
 /* Report filesystem usage in bytes (blocks allocated vs total blocks). */
 bool hal_storage_get_usage(uint32_t *used_bytes, uint32_t *total_bytes);

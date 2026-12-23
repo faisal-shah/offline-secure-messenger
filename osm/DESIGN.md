@@ -206,7 +206,8 @@ header with no plaintext length, atomic temp+rename, zeroed buffers). Tiers:
   `nvs_flash_erase()` last so dev NVS root/clock/marker are gone; desktop
   unlinks `osm_data.img` before unmount so failure leaves storage usable).
   `FAILED` fails closed through the same reboot path and
-  `hal_storage_boot_recover()` finishes an interrupted erase on next boot.
+  `hal_storage_boot_recover()` verifies/finishes an interrupted erase on next
+  boot and returns false on failure (main refuses to boot/retries on reset).
   The app sets `factory_erased` so `app_deinit()` skips saves, stops
   transport/unmounts SD, clears sessions, wipes RAM/UI text and outbox/hosts/
   locked inbox/device ID/name/vault, zeroizes static storage/lock keys, then
@@ -318,7 +319,7 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,371,936 B (`0x14ef20`) -> 34.6% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| App binary | 1,375,808 B (`0x14fe40`) -> 34.4% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
 | Static internal DIRAM | 148,163 / 341,760 B (43.35%, ~189 KB free before heap allocations for dev build with debug console) |
 | `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
@@ -413,7 +414,7 @@ via normal touch interaction.
    device-name broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
    `tests/screenshots/` when run raw (`./dev test` isolates them).
 4. **Firmware update & fuzz/soak** (`tests/fw_update_test.py`,
-   `tests/fuzz_soak_test.py`): 6 signed update protocol/policy/UI tests
+   `tests/fuzz_soak_test.py`): 7 signed update protocol/policy/UI tests
    (approval, direct-to-slot chunk ACK/progress, install, denial/retry, bad
    signature/tamper/version mismatch, no-SD operation, write/finish/commit
    failure injection, irregular chunk splits, policy/board/security/timeout/

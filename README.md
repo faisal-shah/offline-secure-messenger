@@ -48,7 +48,7 @@ The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
 | Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 (active HIGH) |
 | Touch | Sitronix ST7123 capacitive TDDI, I2C `0x55`, reset GPIO48 (shared I2C bus SDA 38 / SCL 39); factory calibrated, no user calibration needed |
 | Battery | Single-cell lithium battery charger + voltage sense on GPIO8/ADC1_CH7; firmware shows battery percent in the top bar and diagnostics (no charger-status GPIO) |
-| Power | Screen dims (15%) after 20 s and turns off (backlight + panel DISPOFF) after 60 s; touch wakes, first off-touch consumed. 80/160 MHz DFS, automatic light sleep and BLE modem sleep (main XTAL) when display is off; unused speaker amp held off |
+| Power | Screen dims to the brightness-scaled dim level (15% at default 65% brightness) after 20 s and turns off (backlight + panel DISPOFF) after 60 s; touch wakes, first off-touch consumed. 80/160 MHz DFS, automatic light sleep and BLE modem sleep (main XTAL) when display is off; unused speaker amp held off |
 | Status LED | WS2812 RGB on GPIO40 (blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full; off while screen is off) |
 | Other onboard | ES8311 audio + speaker/mic, microSD, battery charger |
 | USB | Native USB-Serial/JTAG on USB-C |
@@ -240,7 +240,7 @@ offline-secure-messenger/
 ├── firmware/               # ESP-IDF v5.5 firmware for the ES3C35P / Hosyond board
 │   ├── components/osm_board/  # ST77922 QSPI display, ST7123 touch, I2C, WS2812
 │   ├── main/               # entry point, flash/SD/OTA/root key/RNG/log/time/ID/diag HALs, NimBLE, low-power bench, QEMU harness
-│   ├── partitions*.csv     # dual OTA A/B layouts (16 MB dev/prod, 4 MB dev/prod, QEMU)
+│   ├── partitions*.csv     # dual OTA A/B layouts (16 MB dev/prod, 4 MB dev/prod) + single-slot QEMU layout
 │   └── sdkconfig.qemu.defaults # headless ESP32-S3 QEMU test profile (./dev test qemu)
 ├── companion-app/          # Static web app (no build step)
 │   ├── index.html, styles.css, app.js, protocol.js, transports.js, firmware.js
@@ -256,7 +256,7 @@ offline-secure-messenger/
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 59 protocol / adversarial / lock / SD integration tests
 │   ├── ui_touch_test.py    # 24 touch-driven UI suites (every screen/feature + brightness + screen power + erase release flow)
-│   ├── fw_update_test.py   # 6 signed firmware update protocol/policy/UI tests
+│   ├── fw_update_test.py   # 7 signed firmware update protocol/policy/UI tests
 │   ├── fuzz_soak_test.py   # parser/protocol/header fuzz, reconnect soak, lock cooldown persistence
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
@@ -511,8 +511,9 @@ persistence/dim scaling, and screen dim/off/wake-overlay/pairing-wake behavior. 
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
 microSD mirror/fallback, signed BLE firmware updates (prompt, direct-to-slot
 chunk ACK/progress, verification, install, denial/retry, bad signature/tamper/
-version mismatch, no-SD operation, write/finish/commit failure injection,
-irregular chunk splits, policy/board/security/timeout/disconnect) and
+version mismatch, no-SD operation, write/finish/commit failure injection
+with old-slot preservation, irregular chunk splits, total transfer deadline,
+policy/board/security/timeout/disconnect) and
 parser/protocol/random-header fuzz + reconnect soak. Touch tests also verify
 deleting a contact purges its queued outbox
 envelopes and updates the status badge. The browser UI test drives the static web app against

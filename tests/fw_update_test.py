@@ -462,6 +462,38 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
     finally:
         cleanup(o, ca, work)
 
+    # Absolute transfer deadline rejects a host that trickles chunks forever.
+    work = tempfile.mkdtemp(prefix="osm_fw_ttimeout_")
+    o = ca = None
+    pending = []
+    try:
+        monkeypatch.delenv("OSM_FW_RECV_TIMEOUT_MS", raising=False)
+        monkeypatch.setenv("OSM_FW_TRANSFER_TIMEOUT_MS", "400")
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready before transfer deadline")
+        env = (b"OSM:FW_CHUNK:0:" +
+               base64.urlsafe_b64encode(image[:1000]).rstrip(b"="))
+        ca.send_message(CHAR_UUID_RX, env)
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:1000",
+                   desc="partial ack before transfer deadline")
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         timeout=3.0, desc="absolute transfer timeout")
+        assert err == b"OSM:FW_ERROR:timeout", err
+        wait_text(o, "update_detail", "transfer limit")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+        monkeypatch.delenv("OSM_FW_TRANSFER_TIMEOUT_MS", raising=False)
+
     # Disconnect mid-transfer cancels and cleans up staging.
     work = tempfile.mkdtemp(prefix="osm_fw_drop_")
     o = ca = None
@@ -510,6 +542,37 @@ def _expect_ota_failure(o, ca, pending, error_desc):
     assert err == b"OSM:FW_ERROR:ota_failed", err
     wait_text(o, "update_title", "Update Failed")
     return err
+
+
+def test_fw_update_commit_failure_keeps_previous_slot(monkeypatch):
+    work = tempfile.mkdtemp(prefix="osm_fw_commit_old_")
+    o = ca = None
+    pending = []
+    try:
+        slot = os.path.join(work, "fw_slot_image.bin")
+        old_image = b"PREVIOUS-WORKING-OTA-SLOT"
+        with open(slot, "wb") as f:
+            f.write(old_image)
+        monkeypatch.setenv("OSM_OTA_FAIL_COMMIT", "1")
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+
+        # A commit failure must leave the previous slot intact.
+        blob, image, _ = make_package(version="0.2.2", build="failing")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        ready = poll_until(ca, pending,
+                           lambda d: d.startswith(b"OSM:FW_READY:"),
+                           desc="ready before commit failure")
+        send_chunks(ca, pending, image, int(ready.decode().split(":")[2]))
+        _expect_ota_failure(o, ca, pending, "commit failure")
+        assert open(slot, "rb").read() == old_image
+        assert not os.path.exists(slot + ".tmp")
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+        monkeypatch.delenv("OSM_OTA_FAIL_COMMIT", raising=False)
 
 
 def test_fw_update_failure_injection_leaves_slot_untouched(monkeypatch):

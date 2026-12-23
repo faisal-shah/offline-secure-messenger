@@ -155,8 +155,11 @@ key material via `secure_storage_wipe_keys()`/`lock_wipe_sensitive()`, sets
 `g_app.factory_erased` so `app_deinit()` skips saves, and restarts with
 `hal_ota_reboot()` on firmware or exits the desktop simulator (`g_app.quit`).
 If erase is interrupted/fails part-way, the NVS marker makes
-`hal_storage_boot_recover()` on the next boot erase the partial storage
-partition, erase/reinitialize NVS and return to fresh Setup. eFuse HMAC_UP,
+`hal_storage_boot_recover()` on the next boot erase and verify the partial
+storage partition, erase/reinitialize NVS and return to fresh Setup; if that
+recovery fails it returns false and `main.c` refuses to boot until a later
+reset succeeds. Storage/root-key initialization failure also fails closed at
+the lock screen instead of presenting Setup. eFuse HMAC_UP,
 Secure Boot and flash-encryption keys are one-way and untouched; the microSD
 card and desktop `device_root.bin` are untouched (desktop root mirrors the
 one-way eFuse root). Fresh storage comes up at Setup with empty

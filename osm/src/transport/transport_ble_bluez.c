@@ -413,6 +413,7 @@ bool transport_start(transport_t *t)
     if (t->device_name[0]) {
         snprintf(g_device_name, sizeof(g_device_name), "%s", t->device_name);
     }
+    g_transport = t;
 
     g_dbus = dbus_bus_get(DBUS_BUS_SYSTEM, &err);
     if (!g_dbus || dbus_error_is_set(&err)) {
@@ -524,6 +525,10 @@ void transport_stop(transport_t *t)
             dbus_error_free(&err);
         }
 
+        const char *paths[] = {APP_PATH, SVC_PATH, TX_PATH, RX_PATH, INFO_PATH, ADV_PATH};
+        for (int i = 0; i < 6; i++) {
+            dbus_connection_unregister_object_path(g_dbus, paths[i]);
+        }
         dbus_connection_unref(g_dbus);
         g_dbus = NULL;
     }

@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -242,6 +243,137 @@ def test_owner_init_bundle_generation(tmp_path):
          str(script), "--out", str(out), "--no-secure-boot-key"],
         cwd=REPO, text=True, capture_output=True, timeout=60)
     assert res2.returncode == 1 and "not empty" in res2.stderr
+
+    # A Secure Boot key generation failure must not leave a partial bundle.
+    fake = tmp_path / "fake_espsecure.py"
+    fake.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(3)\n")
+    fake.chmod(0o755)
+    failed_out = tmp_path / "failed-bundle"
+    res3 = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--out", str(failed_out), "--espsecure", str(fake),
+         "--with-device-root-key"],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res3.returncode == 1 and "failed to generate Secure Boot key" in res3.stderr
+    assert not failed_out.exists()
+    existing_empty = tmp_path / "existing-empty"
+    existing_empty.mkdir()
+    res4 = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--out", str(existing_empty), "--espsecure", str(fake)],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res4.returncode == 1
+    assert existing_empty.is_dir() and not any(existing_empty.iterdir())
+
+
+def test_fw_pack_keygen_and_inspect_safety(tmp_path):
+    script = REPO / "tools" / "osm_dev" / "fw_pack.py"
+
+    def run(args, check=True):
+        res = subprocess.run(
+            ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+             str(script), *args],
+            cwd=REPO, text=True, capture_output=True, timeout=60)
+        if check:
+            assert res.returncode == 0, res.stdout + res.stderr
+        return res
+
+    key = tmp_path / "owner_seed.hex"
+    res = run(["keygen", "--output", str(key), "--public-hex"])
+    pub1 = res.stdout.strip()
+    assert len(pub1) == 64 and stat.S_IMODE(key.stat().st_mode) == 0o600
+    original = key.read_bytes()
+    res = run(["keygen", "--output", str(key)], check=False)
+    assert res.returncode == 1 and "already exists" in res.stderr
+    assert key.read_bytes() == original
+    pub2 = run(["keygen", "--output", str(key), "--force",
+                "--public-hex"]).stdout.strip()
+    assert pub2 != pub1 and "already exists" not in pub2
+
+    # Small fake package for inspect behavior (pack does not validate image).
+    img = tmp_path / "img.bin"
+    img.write_bytes(b"\xe9" + b"\x00" * 63)
+    pkg = tmp_path / "pkg.osmfw"
+    run(["pack", "--image", str(img), "--output", str(pkg),
+         "--version", "0.2.0", "--dev-key"])
+    res = run(["inspect", str(pkg)], check=False)
+    assert res.returncode == 2 and "requires --pubkey-hex" in res.stderr
+    res = run(["inspect", str(pkg), "--dev-key"])
+    import json
+    meta = json.loads(res.stdout)
+    assert meta["signature_verified"] is True
+    res = run(["inspect", str(pkg), "--parse-only"])
+    assert json.loads(res.stdout)["signature_verified"] is False
+    blob = bytearray(pkg.read_bytes())
+    blob[-1] ^= 1
+    bad = tmp_path / "bad.osmfw"
+    bad.write_bytes(bytes(blob))
+    res = run(["inspect", str(bad), "--dev-key"], check=False)
+    assert res.returncode == 1 and "verification failed" in res.stderr
+
+
+def test_pack_firmware_checks_image_and_trust_table(tmp_path):
+    script = REPO / "tools" / "ci" / "pack_firmware.py"
+    version = (REPO / "VERSION").read_text().strip()
+    sec = int((REPO / "SECURITY_VERSION").read_text().strip())
+    img = tmp_path / "osm_firmware.bin"
+    raw = bytearray(4096)
+    raw[0] = 0xE9
+    struct.pack_into("<I", raw, 32, 0xABCD5432)
+    struct.pack_into("<I", raw, 36, sec)
+    raw[48:48 + len(version)] = version.encode()
+    raw[80:80 + len("osm_firmware")] = b"osm_firmware"
+    img.write_bytes(bytes(raw))
+    out = tmp_path / "dev.osmfw"
+    res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--profile", "dev", "--image", str(img),
+         "--out", str(out)],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert out.is_file()
+
+    # The dev seed is not trusted by the built-in production trust table.
+    bad = tmp_path / "prod-bad.osmfw"
+    res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--profile", "prod", "--image", str(img),
+         "--out", str(bad), "--key-file",
+         str(REPO / "tools" / "osm_dev" / "dev_fw_signing_key.hex")],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode != 0 and "not present in the firmware update trust table" in res.stderr
+    assert not bad.exists()
+
+    # A custom public table allows the owner key for a custom-key image.
+    pub_res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         "-c", "import sys; sys.path.insert(0, 'tools'); from osm_dev import fw_pack; "
+               "print(fw_pack.public_key_bytes(fw_pack._read_key_text("
+               "fw_pack.DEV_KEY_FILE.read_text())).hex())"],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert pub_res.returncode == 0, pub_res.stderr
+    keys = tmp_path / "update_keys.conf"
+    keys.write_text(f"owner={pub_res.stdout.strip()}\n")
+    ok = tmp_path / "owner.osmfw"
+    res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--profile", "prod", "--image", str(img),
+         "--out", str(ok), "--key-file",
+         str(REPO / "tools" / "osm_dev" / "dev_fw_signing_key.hex"),
+         "--update-keys-file", str(keys)],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert ok.is_file()
+
+    # Enforce the shared OTA slot limit.
+    huge = tmp_path / "huge.bin"
+    huge.write_bytes(raw + b"\x00" * 0x170000)
+    res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--profile", "dev", "--image", str(huge),
+         "--out", str(tmp_path / "huge.osmfw")],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode != 0 and "OTA slot limit" in res.stderr
 
 
 def test_firmware_helper_defaults(tmp_path):

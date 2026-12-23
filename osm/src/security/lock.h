@@ -38,6 +38,10 @@ void lock_lock(void);
 /* Volatile-zero lock config material and reset lock state (factory erase). */
 void lock_wipe_sensitive(void);
 
+/* Remove a just-created lock config when setup could not persist the
+ * identity, restoring a clean Setup state and wiping the vault key. */
+bool lock_discard_config(void);
+
 /* Change PIN while unlocked (old PIN verified first). */
 lock_result_t lock_change_pin(const char *old_pin, const char *new_pin);
 

@@ -97,9 +97,10 @@ hal_storage_erase_result_t hal_storage_erase_all(void)
     return HAL_STORAGE_ERASE_OK;
 }
 
-void hal_storage_boot_recover(void)
+bool hal_storage_boot_recover(void)
 {
     /* Desktop storage has no pending marker; erase is atomic via unlink. */
+    return true;
 }
 
 bool hal_storage_get_usage(uint32_t *used_bytes, uint32_t *total_bytes)

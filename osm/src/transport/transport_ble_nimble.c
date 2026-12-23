@@ -542,6 +542,7 @@ bool transport_start(transport_t *t)
 
     if (gatt_svr_init() != 0) {
         hal_log(TAG, "GATT service registration failed");
+        (void)nimble_port_deinit();
         return false;
     }
 
@@ -567,7 +568,25 @@ void transport_stop(transport_t *t)
             s_slots[i].connected_notified = false;
         }
         t->clients[i].state = CLIENT_DISCONNECTED;
+        t->clients[i].rx_active = false;
+        t->clients[i].rx_len = 0;
     }
+    /* Stop the NimBLE host task/controller before NVS or flash is erased,
+     * and so a refused erase can restart the stack cleanly. */
+    int stop_rc = nimble_port_stop();
+    if (stop_rc == 0) {
+        esp_err_t deinit_rc = nimble_port_deinit();
+        if (deinit_rc != ESP_OK) {
+            char msg[48];
+            snprintf(msg, sizeof(msg), "NimBLE deinit failed rc=%d", (int)deinit_rc);
+            hal_log(TAG, msg);
+        }
+    } else {
+        char msg[48];
+        snprintf(msg, sizeof(msg), "NimBLE stop failed rc=%d", stop_rc);
+        hal_log(TAG, msg);
+    }
+    if (s_evt_q) xQueueReset(s_evt_q);
 }
 
 void transport_poll(transport_t *t)

@@ -181,6 +181,14 @@ bool lock_init(void)
     s_iterations = LOCK_KDF_ITERATIONS;
     s_cooldown_active = false;
 
+    if (!secure_storage_available()) {
+        /* Never mistake an unmounted/corrupt filesystem or missing root key
+         * for a fresh device: fail closed and require recovery. */
+        s_has_pin = true;
+        s_corrupt = true;
+        hal_log("Lock", "Storage unavailable - locking device");
+        return false;
+    }
     if (!secure_storage_exists(SEC_TIER_DEVICE, LOCK_FILE)) return true;
     s_has_pin = true; /* file presence fails closed even if corrupt */
 
@@ -263,7 +271,8 @@ static void register_failure(void)
         s_cooldown_active = true;
         s_cooldown_until_ms = hal_get_ms() + delay_ms;
     }
-    save_config();
+    if (!save_config())
+        hal_log("Lock", "Could not persist failed unlock count");
 }
 
 bool lock_create_vault(const char *pin)
@@ -327,13 +336,22 @@ lock_result_t lock_unlock(const char *pin)
     memset(vault_key, 0, sizeof(vault_key));
     s_failed = 0;
     s_cooldown_active = false;
-    save_config();
+    if (!save_config())
+        hal_log("Lock", "Could not persist cleared unlock failures");
     return LOCK_OK;
 }
 
 void lock_lock(void)
 {
     secure_storage_lock();
+}
+
+bool lock_discard_config(void)
+{
+    if (!secure_storage_remove(SEC_TIER_DEVICE, LOCK_FILE))
+        return false;
+    lock_wipe_sensitive();
+    return true;
 }
 
 void lock_wipe_sensitive(void)

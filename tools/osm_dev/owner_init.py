@@ -91,10 +91,12 @@ def build_readme(out_dir: Path, update_key_path: Path,
         "HMAC_UP root and anti-rollback policy following docs/PRODUCTION_PROVISIONING.md.",
         "Do not run eFuse commands on an already-provisioned or data-bearing device.",
         "",
-        "Sign .osmfw updates with your seed:",
+        "Sign .osmfw updates with your seed (packing checks that the seed",
+        "matches update_keys.conf):",
         "  uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \\",
         "      --profile prod --image firmware/build-prod/osm_firmware.bin \\",
-        f"      --key-file {update_key_path} --out <package>.osmfw",
+        f"      --key-file {update_key_path} \\",
+        f"      --update-keys-file {update_keys_path} --out <package>.osmfw",
         "",
         "Update key rotation: build a bridge release with old+new public keys in",
         "update_keys.conf signed by the old seed, then switch signing to the new seed.",
@@ -106,7 +108,8 @@ def generate_bundle(out_dir: Path, *, label: str, secure_boot_key: bool,
                     device_root_key: bool, espsecure: str | None) -> dict:
     if not gen_update_keys.LABEL_RE.fullmatch(label):
         raise ValueError("label must be 1-15 letters, digits, '_' or '-'")
-    if out_dir.exists():
+    created_dir = not out_dir.exists()
+    if not created_dir:
         if not out_dir.is_dir():
             raise ValueError(f"output path exists and is not a directory: {out_dir}")
         if any(out_dir.iterdir()):
@@ -115,49 +118,68 @@ def generate_bundle(out_dir: Path, *, label: str, secure_boot_key: bool,
         out_dir.mkdir(parents=True, mode=0o700)
     os.chmod(out_dir, 0o700)
 
-    seed = secrets.token_bytes(32)
-    pub_hex = fw_pack.public_key_bytes(seed).hex()
-    update_seed_path = out_dir / "update_signing_key.hex"
-    write_new_file(
-        update_seed_path,
-        ("# OSM firmware Ed25519 signing seed (keep secret)\n" + seed.hex() + "\n").encode(),
-        0o600)
-    update_keys_path = out_dir / "update_keys.conf"
-    keys_text = f"{label}={pub_hex}\n"
-    gen_update_keys.parse_update_keys(keys_text)
-    write_new_file(update_keys_path, keys_text.encode(), 0o600)
+    try:
+        seed = secrets.token_bytes(32)
+        pub_hex = fw_pack.public_key_bytes(seed).hex()
+        update_seed_path = out_dir / "update_signing_key.hex"
+        write_new_file(
+            update_seed_path,
+            ("# OSM firmware Ed25519 signing seed (keep secret)\n" + seed.hex() + "\n").encode(),
+            0o600)
+        update_keys_path = out_dir / "update_keys.conf"
+        keys_text = f"{label}={pub_hex}\n"
+        gen_update_keys.parse_update_keys(keys_text)
+        write_new_file(update_keys_path, keys_text.encode(), 0o600)
 
-    secure_boot_path: Path | None = None
-    if secure_boot_key and espsecure:
-        target = out_dir / "secure_boot_signing_key.pem"
-        res = subprocess.run(
-            [espsecure, "generate_signing_key", "--version", "2",
-             "--scheme", "rsa3072", str(target)],
-            text=True, capture_output=True)
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"espsecure.py failed to generate Secure Boot key: {res.stderr.strip()}")
-        os.chmod(target, 0o600)
-        secure_boot_path = target
+        secure_boot_path: Path | None = None
+        if secure_boot_key and espsecure:
+            target = out_dir / "secure_boot_signing_key.pem"
+            res = subprocess.run(
+                [espsecure, "generate_signing_key", "--version", "2",
+                 "--scheme", "rsa3072", str(target)],
+                text=True, capture_output=True)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"espsecure.py failed to generate Secure Boot key: {res.stderr.strip()}")
+            if not target.is_file():
+                raise RuntimeError(
+                    "espsecure.py reported success but did not create the Secure Boot key")
+            os.chmod(target, 0o600)
+            secure_boot_path = target
 
-    hmac_path: Path | None = None
-    if device_root_key:
-        hmac_path = out_dir / "hmac_up_key.bin"
-        write_new_file(hmac_path, secrets.token_bytes(32), 0o600)
+        hmac_path: Path | None = None
+        if device_root_key:
+            hmac_path = out_dir / "hmac_up_key.bin"
+            write_new_file(hmac_path, secrets.token_bytes(32), 0o600)
 
-    readme = build_readme(out_dir, update_seed_path, update_keys_path,
-                          secure_boot_path, hmac_path)
-    write_new_file(out_dir / "README.txt", readme.encode(), 0o600)
+        readme = build_readme(out_dir, update_seed_path, update_keys_path,
+                              secure_boot_path, hmac_path)
+        write_new_file(out_dir / "README.txt", readme.encode(), 0o600)
 
-    return {
-        "out": str(out_dir),
-        "update_signing_key": str(update_seed_path),
-        "update_keys_conf": str(update_keys_path),
-        "update_public_key_hex": pub_hex,
-        "secure_boot_signing_key": str(secure_boot_path) if secure_boot_path else None,
-        "hmac_up_key": str(hmac_path) if hmac_path else None,
-        "label": label,
-    }
+        return {
+            "out": str(out_dir),
+            "update_signing_key": str(update_seed_path),
+            "update_keys_conf": str(update_keys_path),
+            "update_public_key_hex": pub_hex,
+            "secure_boot_signing_key": str(secure_boot_path) if secure_boot_path else None,
+            "hmac_up_key": str(hmac_path) if hmac_path else None,
+            "label": label,
+        }
+    except Exception:
+        # Never leave a partial key bundle behind (and keep a pre-existing
+        # empty directory empty). Cleanup failures are secondary to the
+        # original error.
+        try:
+            for entry in out_dir.iterdir():
+                if entry.is_file() or entry.is_symlink():
+                    entry.unlink()
+                elif entry.is_dir():
+                    shutil.rmtree(entry)
+            if created_dir:
+                out_dir.rmdir()
+        except OSError:
+            pass
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:

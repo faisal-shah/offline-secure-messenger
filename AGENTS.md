@@ -61,8 +61,8 @@ sequenceDiagram
     OSM-->>W: OSM:PAIR_OK:<device_id>:<name_b64>:<token>:<host_id>:<fw>:<build>
     W->>OSM: OSM:HELLO:<host_id>:<token>:<name_b64> (reconnect/rename)
     OSM-->>W: OSM:HELLO_OK:<device_id>:<name_b64>:<fw>:<build>
-    W->>OSM: OSM:TIME:<epoch>:<tz_min>; OSM:DIAG_REQ
-    OSM-->>W: OSM:DIAG:<json>; recipient-tagged OSM:MSG:/OSM:KEY:
+    W->>OSM: OSM:TIME:<epoch>:<tz_min>, OSM:DIAG_REQ
+    OSM-->>W: OSM:DIAG:<json>, recipient-tagged OSM:MSG:/OSM:KEY:
     W->>OSM: OSM:MSG:<cipher> / OSM:KEY:<pubkey> / OSM:UNPAIR:<host>:<token>
 ```
 
@@ -98,7 +98,7 @@ The web app and bridge implement the same framing/ACK logic (`protocol.js`,
 |---|---|---|
 | `OSM:PAIR:<host_id>:<name_b64url>` | host → OSM | New pairing request (device UI prompt); test-only `OSM_AUTO_PAIR=1` auto-approves |
 | `OSM:PAIR_OK:<device_id>:<name_b64>:<token>:<host_id>:<fw>:<build>` | OSM → host | Token is 32 random hex chars |
-| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | OSM → host | Rejection (`denied`, `locked`) / 8-host limit; web app shows unlock guidance for `locked` |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | OSM → host | Rejection (`denied`, `locked`, `busy` while an update is active) / 8-host limit; web app shows unlock guidance for `locked` |
 | `OSM:HELLO:<host_id>:<token>:<name_b64url>` | host → OSM | Reconnect + host rename |
 | `OSM:HELLO_OK:<device_id>:<name_b64>:<fw>:<build>` | OSM → host | Authenticated |
 | `OSM:UNPAIR:<host_id>:<token>` / `OSM:UNPAIRED:<host_id>:<reason>` | host ↔ OSM | Host unpair / removal notification or bad-token rejection (reasons `ok`, `removed`, `unknown`) |
@@ -252,8 +252,9 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `hal_power_posix.c`, `firmware/main/hal_power_esp.c`): active backlight
   5–100% (default 65%, persisted as `"brightness"` in `data_device.json` and
   set by the draggable Settings-tab slider `brightness_slider`), dim after
-  20 s idle at `min(15, max(2, brightness*15/65))` (`hal_power_dim_brightness`),
-  off (backlight 0 + `DISPOFF`/`DISPON` panel output) after 60 s. Desktop/QEMU
+  20 s idle at `(brightness*15+32)/65` clamped 2–15 and always below active
+  (`hal_power_dim_brightness`), off (backlight 0 + `DISPOFF`/`DISPON` panel
+  output) after 60 s. Desktop/QEMU
   auto-dim is disabled unless `OSM_SCREEN_POWER=1` (QEMU stub unsupported);
   hardware debug commands can force states, set brightness and override
   timeouts.
@@ -414,7 +415,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   sd_mounted,sd_total,sd_free,battery_valid,battery_pct,battery_mv,
   tasks[{name,stack_free,stack_total,prio}]`. `screen` is `on`/`dim`/`off`;
   `brightness` is the configured active %, `screen_level` the effective output
-  %, `update_key` is `dev`/`prod`.
+  %, `update_key` is `dev`/`prod`/`custom`.
   `OSM:DIAG_REQ` responses refresh battery telemetry first and go directly to
   the requesting client (not outbox).
 - `scr_diag.c` (`SCR_DIAG`) shows the same snapshot on device (auto-refresh
@@ -637,23 +638,32 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `osm_fw_update_keys_generated.h`; `fw_update_key_type()` reports `custom`
   and dev/prod tables are excluded. See `docs/OWNERSHIP.md`.
 - Signing tooling: `tools/osm_dev/fw_pack.py` (`pack`/`keygen`/`inspect`,
-  dev seed checked in, strict header validation), `tools/ci/pack_firmware.py`
-  validates app descriptor/version/secure version before signing; production
+  dev seed checked in, strict header validation; `keygen` creates mode-0600
+  files with `O_EXCL` and refuses existing targets unless `--force`;
+  `inspect` requires `--pubkey-hex`/`--dev-key` unless `--parse-only` and
+  reports `signature_verified`). `tools/ci/pack_firmware.py` reads/validates
+  the image once, enforces the `0x170000` shared OTA slot limit, validates
+  app descriptor/version/secure version and checks the signing key belongs to
+  the built-in or `--update-keys-file` trust table before signing; production
   seed via `OSM_FW_SIGNING_KEY` secret/local
   `~/.config/osm/fw_prod_signing_key.hex` (never committed);
   `tools/ci/make_catalog.py` publishes Pages catalog `manifest.json` with
   SHA-256; Pages/CI workflows and soak workflow cover tests/builds/releases.
 - Storage erase: `hal_storage_erase_all()` returns `OK` / `UNCHANGED` /
   `FAILED`; firmware stages NVS marker `osmstore/erase_pending`, erases and
-  verifies all-`0xFF` storage partition, erases NVS (retried), and
-  `hal_storage_boot_recover()` completes interrupted erases before mount
-  (main NVS init retries/erases on corrupt NVS). Desktop unlinks
-  `osm_data.img` while open and keeps `device_root.bin` (one-way-root analog).
-  `app_factory_erase()` stops transport, clears sessions, wipes vault/device/
-  host/outbox/locked-inbox/lock/static storage keys, wipes all screen text
-  trees/modals, sets `g_app.factory_erased` (deinit skips saves), and
-  reboots/exits; `FAILED` still reboots fail-closed for boot recovery.
-- Tests: `tests/fw_update_test.py` (6; includes irregular chunk splits),
+  verifies all-`0xFF` storage partition, retries NVS erase, and
+  `hal_storage_boot_recover()` (returns bool) completes and verifies
+  interrupted erases before mount; `nvs_init_or_recover()` in `main.c`
+  refuses to boot (loops) if recovery fails, and retries/erases corrupt NVS on
+  init. Desktop unlinks `osm_data.img` while open and keeps `device_root.bin`
+  (one-way-root analog). `app_factory_erase()` stops transport (NimBLE
+  stop/deinit) and unmounts SD before erasing, re-starts/remounts on
+  `UNCHANGED`, clears sessions, wipes vault/device/host/outbox/locked-inbox/
+  lock/static storage keys + UI text, sets `g_app.factory_erased` (deinit
+  skips saves), and reboots/exits; `FAILED` still reboots fail-closed for boot
+  recovery. Lock/storage init fails closed (`locked=1, corrupt=1`) when
+  LittleFS or the device root is unavailable instead of showing Setup.
+- Tests: `tests/fw_update_test.py` (7; includes irregular chunk splits, commit preservation and transfer deadline),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
   `companion-app/tests/firmware.test.mjs` (3), `tests/ui_touch_test.py` (24;
@@ -754,7 +764,7 @@ Preferred unified runner (isolated artifacts, no repo churn):
 ```bash
 ./dev test                  # standard: tooling,node,bridge,builtin,touch,firmware_update,fuzz,e2e,webui
 ./dev test quick            # tooling,node,bridge,builtin
-./dev test firmware_update  # 6 signed firmware update protocol/policy/UI tests
+./dev test firmware_update  # 7 signed firmware update protocol/policy/UI tests
 ./dev test fuzz             # 4 fuzz/soak/lock-cooldown regressions
 ./dev test asan             # sanitizer build + builtin/touch/critical E2E/fw-update/fuzz
 ./dev test qemu             # ESP-IDF firmware in ESP32-S3 QEMU
@@ -845,7 +855,7 @@ companion-app/tests/firmware.test.mjs`.
 ### Tooling tests (`tests/dev_tool_test.py`)
 
 ```bash
-./dev test tooling       # 5 tests: CLI/session lifecycle/udev/firmware helpers
+./dev test tooling       # 10 tests: CLI/session lifecycle/udev/firmware helpers/signing tools
 ```
 
 Starts a real isolated two-simulator + web bridge session via
@@ -1183,7 +1193,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,371,936 B (`0x14ef20`, 34.6% free in each 2 MB OTA
+  engine): app binary 1,375,808 B (`0x14fe40`, 34.4% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1200,7 +1210,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,371,936 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,375,808 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak

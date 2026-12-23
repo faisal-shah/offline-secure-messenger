@@ -366,6 +366,7 @@ def build_firmware(
         str(build_dir),
         f"-DSDKCONFIG={sdkconfig}",
         f"-DSDKCONFIG_DEFAULTS={defaults}",
+        f"-DOSM_BUILD_PROFILE={profile}",
         f"-DOSM_FW_UPDATE_KEYS_FILE={update_keys_path or ''}",
     ]
     if verbose:
@@ -480,10 +481,12 @@ def monitor_firmware(*, port_arg: str | None = None) -> int:
 
 def erase_firmware(*, port_arg: str | None = None, yes: bool = False) -> int:
     if not yes:
-        raise ToolError("Refusing to erase flash without --yes (clears NVS/LittleFS data).")
+        raise ToolError(
+            "Refusing to erase flash without --yes (erases the entire flash: "
+            "bootloader, app, NVS and LittleFS; eFuses are untouched).")
     port = _require_port(port_arg)
     _check_port_access(port)
-    info(f"Erasing flash on {port} (dev board NVS/LittleFS contents)…")
+    info(f"Erasing entire flash on {port} (app + NVS/LittleFS; eFuses untouched)…")
     run_in_idf(["idf.py", "-B", "build", "-p", str(port), "erase-flash"], cwd=FIRMWARE_DIR)
     ok("Flash erased. eFuses are untouched.")
     return 0
