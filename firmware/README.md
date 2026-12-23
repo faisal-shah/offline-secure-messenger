@@ -331,6 +331,25 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   seconds on the ESP32-S3 (with busy progress UI); see the threat-model notes
   in `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
   considerations.
+- **Erase all data (release):** Device & Hosts → Settings → RESET shows a red
+  `Erase all data` button (hidden unless a PIN exists and the vault is ready).
+  Confirming the warning modal runs `app_factory_erase()` only when unlocked
+  with a ready vault and no firmware update active; it calls
+  `hal_storage_erase_all()` (stage NVS `osmstore/erase_pending` marker,
+  unmount LittleFS, erase and verify the entire 2 MB `storage` partition is
+  all `0xFF`, then retry `nvs_flash_erase()` last so dev NVS root/clock and
+  the marker are removed). A marker left by a failed/interrupted erase makes
+  `hal_storage_boot_recover()` finish the erase on the next boot before
+  LittleFS mounts; partial failures fail closed and restart rather than
+  leaving the app unlocked with dead storage. On success it sets
+  `g_app.factory_erased` so `app_deinit()` skips saves, stops transport and
+  clears sessions, wipes RAM/UI text and outbox/hosts/locked inbox/device ID/
+  name/vault, zeroizes static storage/lock keys, unmounts microSD and calls
+  `hal_ota_reboot()` (`esp_restart()`). The device boots fresh Setup with a
+  new identity/PIN and empty data (the hardware-derived device ID stays the
+  same); burned eFuse HMAC_UP/Secure Boot/flash-encryption keys and the
+  microSD card are untouched (erase/format the card separately from the
+  microSD menu).
 - **Device root on firmware:** production builds use an eFuse key block with
   purpose `HMAC_UP` and `esp_hmac_calculate()` over `osm-device-root-v1`.
   Development/default builds burn **no fuses** and store a random root key in
@@ -346,7 +365,9 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   `/sdcard` with `format_if_mount_failed=false`; FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal
   DMA bounce buffer allocated once at boot keeps later SD mounts/transfers
-  working with `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`. The X-ray style SD
+  working with `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`. The microSD card is
+  not erased by Settings → Erase all data; use its menu or discard it
+  separately. The X-ray style SD
   menu (`scr_sd.c`, microSD Card row on the Device tab of Device & Hosts) shows status/usage;
   the Outbox screen (`scr_outbox.c`, Device tab row or `status_outbox_badge`
   tap) lists queued encrypted envelopes with recipient/size/target-host
@@ -466,7 +487,7 @@ offset, no `TZ` dependency.
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,368,432 B app binary (`0x14e170`, 34.7% free in each 2 MB
+  update engine): 1,371,936 B app binary (`0x14ef20`, 34.6% free in each 2 MB
   OTA slot; 67.5% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
   The Secure Boot v2 + flash encryption + anti-rollback production app is
@@ -614,7 +635,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,368,432 B (`0x14e170`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,371,936 B (`0x14ef20`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -710,7 +731,12 @@ remaining:
 9. PIN lock: setup/confirm PIN on first boot, lock via Device & Hosts → Settings,
    power-cycle (must boot locked), wrong PIN error/backoff, unlock restores
    vault; locked host ciphertext queues and processes on unlock; pairing while
-   locked returns `PAIR_DENIED:locked`.
+   locked returns `PAIR_DENIED:locked`. On a dev/owner-provisioned board also
+   verify Settings → RESET → Erase all data: Cancel leaves contacts/hosts/
+   outbox and microSD intact; confirm restarts to fresh Setup, clears internal
+   storage/NVS, keeps microSD contents unchanged and leaves eFuse keys intact,
+   and a fresh Setup succeeds with a new identity/PIN (eFuse MAC device ID
+   persists).
 10. microSD: without a card the device runs normally on internal encrypted
     history. Insert a card and open the microSD Card menu from the Device tab
     of Device & Hosts: verify mounted/usage, Format card requires the destructive confirms

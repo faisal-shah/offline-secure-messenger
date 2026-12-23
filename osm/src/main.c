@@ -186,12 +186,15 @@ int main(int argc, char *argv[])
     /* Main loop */
     while (!app_should_quit()) {
         uint32_t sleep_ms = lv_timer_handler();
+        if (app_should_quit()) break;
         app_transport_poll();
+        if (app_should_quit()) break;
         if (test_mode) {
             app_test_tick();
         } else {
             app_poll_stdin();
         }
+        if (app_should_quit()) break;
         hal_delay_ms(sleep_ms);
     }
 

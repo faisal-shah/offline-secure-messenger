@@ -29,6 +29,7 @@
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 #include "sdkconfig.h"
 
 #include <stdio.h>
@@ -83,6 +84,24 @@ static bool b64url_text(const char *text, char *out, size_t out_len)
                                     out, out_len);
     if (n == 0 || n >= out_len) return false;
     out[n] = '\0';
+    return true;
+}
+
+static bool partition_all_ff(const char *label)
+{
+    static uint8_t scan[4096];
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label);
+    if (!part || !label || !label[0]) return false;
+    for (size_t off = 0; off < part->size;) {
+        size_t chunk = part->size - off;
+        if (chunk > sizeof(scan)) chunk = sizeof(scan);
+        if (esp_partition_read(part, off, scan, chunk) != ESP_OK) return false;
+        for (size_t i = 0; i < chunk; i++) {
+            if (scan[i] != 0xFF) return false;
+        }
+        off += chunk;
+    }
     return true;
 }
 
@@ -447,6 +466,68 @@ static bool phase2(void)
     qemu_check(!storage_partition_contains("QEMU Device"),
                "no device name plaintext on flash storage");
     qemu_check(!g_app.storage_error, "no storage errors during phase 2");
+
+    /* Destructive erase HAL on the real ESP-IDF storage/NVS backend: after
+     * erase the storage partition is blank and NVS data is gone. */
+    size_t pre_len = 0;
+    char *pre = secure_storage_read(SEC_TIER_VAULT, "data_contacts.json",
+                                    &pre_len);
+    qemu_check(pre != NULL, "vault contact file readable before erase");
+    if (pre) secure_storage_free(pre, pre_len);
+    hal_storage_erase_result_t erased = hal_storage_erase_all();
+    qemu_check(erased == HAL_STORAGE_ERASE_OK,
+               "hal_storage_erase_all completed");
+    if (erased == HAL_STORAGE_ERASE_OK) {
+        qemu_check(partition_all_ff("storage"),
+                   "storage partition is all 0xFF after erase");
+        qemu_check(partition_all_ff("nvs"),
+                   "NVS partition is all 0xFF after erase");
+        qemu_check(hal_storage_init("."),
+                   "blank LittleFS mounts after erase");
+        size_t post_len = 0;
+        char *post = secure_storage_read(SEC_TIER_VAULT, "data_contacts.json",
+                                         &post_len);
+        qemu_check(post == NULL, "erased storage has no vault contact file");
+        if (post) secure_storage_free(post, post_len);
+        qemu_check(nvs_flash_init() == ESP_OK,
+                   "NVS reinitializes after erase");
+        nvs_handle_t erased_h;
+        esp_err_t nvs_err = nvs_open("qemu_test", NVS_READONLY, &erased_h);
+        if (nvs_err == ESP_OK) nvs_close(erased_h);
+        qemu_check(nvs_err != ESP_OK, "erased NVS has no old namespace");
+    }
+
+    /* Interrupted factory erase recovery: marker in NVS + partial storage
+     * erase + deinit must be completed by hal_storage_boot_recover(). */
+    nvs_handle_t mh;
+    bool marker = false;
+    if (nvs_open("osmstore", NVS_READWRITE, &mh) == ESP_OK) {
+        marker = nvs_set_u8(mh, "erase_pending", 1) == ESP_OK &&
+                 nvs_commit(mh) == ESP_OK;
+        nvs_close(mh);
+    }
+    qemu_check(marker, "factory-erase marker staged in NVS");
+    qemu_check(secure_storage_write(SEC_TIER_DEVICE, "probe.bin",
+                                    "RECOVERY_PROBE", 14),
+               "probe file written before interrupted erase");
+    hal_storage_deinit();
+    const esp_partition_t *storage_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    if (storage_part) {
+        (void)esp_partition_erase_range(storage_part, 0, 4096);
+    }
+    hal_storage_boot_recover();
+    qemu_check(partition_all_ff("storage"),
+               "boot recovery erased partial storage partition");
+    nvs_handle_t after_marker;
+    esp_err_t marker_err = nvs_open("osmstore", NVS_READONLY, &after_marker);
+    if (marker_err == ESP_OK) nvs_close(after_marker);
+    qemu_check(marker_err != ESP_OK,
+               "boot recovery erased marker and reinitialized NVS");
+    qemu_check(hal_storage_init("."),
+               "blank LittleFS mounts after boot recovery");
+    qemu_check(!secure_storage_exists(SEC_TIER_DEVICE, "probe.bin"),
+               "boot recovery leaves no old storage file");
 
     if (s_fail == 0)
         printf("OSM_QEMU_TEST:PHASE2_PASS pass=%d fail=%d\n", s_pass, s_fail);

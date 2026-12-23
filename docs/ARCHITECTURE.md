@@ -14,7 +14,7 @@ threat modeling see
 flowchart TB
     subgraph DEVICE["OSM device or desktop simulator"]
         direction LR
-        UI["Touch UI (LVGL 9)<br/>Setup, Contacts, Inbox, Conversation,<br/>Key Exchange, Assign Key, Date & Time,<br/>Device & Hosts tabs, Outbox,<br/>Diagnostics, microSD, Update, Lock"]
+        UI["Touch UI (LVGL 9)<br/>Setup, Contacts, Inbox, Conversation,<br/>Key Exchange, Assign Key, Date & Time,<br/>Device & Hosts tabs (incl. Reset), Outbox,<br/>Diagnostics, microSD, Update, Lock"]
         APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, lock state, fw_update"]
         HAL["Platform HALs<br/>storage, transport, display/touch,<br/>power, RTC, battery, SD, OTA, RNG"]
         UI --> APP
@@ -121,6 +121,7 @@ stateDiagram-v2
     Unlocked --> Locked: Lock now / auto-lock (wipe vault+UI RAM)
     Locked --> Unlocked: correct PIN (immediate, or after cooldown)
     Locked --> Locked: wrong PIN (counter, 5th starts 30 s, doubles to 5 min)
+    Unlocked --> Setup: Erase all data confirmed (wipe storage/NVS, reboot)
     note right of Locked
         Paired hosts: HELLO, TIME, DIAG, UNPAIR allowed.
         MSG/KEY go to encrypted locked inbox (max 32).
@@ -134,6 +135,33 @@ and sensitive modal/input state from RAM, then loads the lock screen. The
 failure counter and cooldown re-arm from persisted device-tier state at boot.
 The on-device Outbox screen is refreshed to empty while locked and reloads the
 persisted queue after unlock.
+
+**Factory data erase (`app_factory_erase()`):** the **Device & Hosts →
+Settings** tab shows a **RESET** section only when a PIN exists and the vault
+is ready. Its red **Erase all data** button opens a destructive confirmation
+modal warning that identity, PIN, contacts, messages, hosts, queued envelopes
+and settings on the device are erased and it restarts to Setup, that the
+microSD card is not erased, and that the action cannot be undone. Confirming
+refuses while locked, vault-unready, update-active or while an update modal
+keeps the screen awake. `hal_storage_erase_all()` first stages an NVS
+`erase_pending` marker, then erases the entire 2 MB `storage` partition and
+verifies it is all `0xFF`, then erases NVS last (removing the dev root, clock,
+lock/device/host files and marker), retrying NVS erase; desktop unlinks
+`osm_data.img` before unmount so a precheck/unlink failure leaves the mounted
+filesystem usable (returning `UNCHANGED`). `app_factory_erase()` stops
+transport/clears sessions, wipes RAM vault/outbox/hosts/locked inbox/device
+ID/name/lock material, wipes UI text trees/modals, zeroes storage/lock/vault
+key material via `secure_storage_wipe_keys()`/`lock_wipe_sensitive()`, sets
+`g_app.factory_erased` so `app_deinit()` skips saves, and restarts with
+`hal_ota_reboot()` on firmware or exits the desktop simulator (`g_app.quit`).
+If erase is interrupted/fails part-way, the NVS marker makes
+`hal_storage_boot_recover()` on the next boot erase the partial storage
+partition, erase/reinitialize NVS and return to fresh Setup. eFuse HMAC_UP,
+Secure Boot and flash-encryption keys are one-way and untouched; the microSD
+card and desktop `device_root.bin` are untouched (desktop root mirrors the
+one-way eFuse root). Fresh storage comes up at Setup with empty
+contacts/hosts/outbox; the hardware-derived device ID stays the same on
+firmware (desktop regenerates its random ID).
 
 ## 4. Signed firmware update and rollback
 
@@ -281,16 +309,20 @@ flowchart LR
     BAR -->|"host pill"| HOSTS["Device & Hosts / Hosts tab"]
     INCOMING["OSM:KEY received while locked,<br/>processed after unlock"] --> ASSIGN
     TRIGGER["Lock now (Settings)<br/>auto-lock timeout from any unlocked screen"] --> LOCK["Lock screen"]
+    TRIGGER -->|"Erase all data (Settings RESET)<br/>confirmed: wipe storage/NVS"| RESET["Setup after reboot<br/>(desktop: simulator exits)"]
     LOCK -->|"correct PIN: normally"| CONTACTS["Contacts"]
     LOCK -->|"correct PIN: queued key"| ASSIGN
     MODAL["Pair new host? and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
 ```
 
 `Device & Hosts` opens on **Device** from the Contacts gear icon and on
-**Hosts** from the status-bar host indicator. Pairing prompts and the
-firmware-update modal live on `lv_layer_top()` so they appear over any screen;
-auto-lock can fire from any unlocked screen. The UI is portrait 320x480 and
-touch-only with a shared on-screen keyboard.
+**Hosts** from the status-bar host indicator. Its **Settings** tab includes the
+PIN/security controls, brightness, and the gated **RESET → Erase all data**
+confirmation flow described in Section 3 (confirmed erase wipes internal
+storage/NVS and restarts to Setup; microSD and eFuse keys remain). Pairing
+prompts and the firmware-update modal live on `lv_layer_top()` so they appear
+over any screen; auto-lock can fire from any unlocked screen. The UI is
+portrait 320x480 and touch-only with a shared on-screen keyboard.
 
 ## 7. Companion App structure
 

@@ -131,6 +131,14 @@ brand-new Setup flow.
 7. microSD emulation lives in each device's `sdcard/` directory
    (`osm_messages.dat`). Delete/corrupt it or set `OSM_SD_DISABLE=1` to verify
    internal fallback; reboot and confirm the authenticated revision wins.
+8. Exercise **Device & Hosts → Settings → RESET → Erase all data**: Cancel
+   leaves contact/host/outbox state and the microSD card intact; confirming on
+   the desktop simulator erases `osm_data.img` and exits cleanly, and the next
+   launch shows fresh Setup with no contacts/hosts/outbox (the desktop
+   simulator generates a new random device ID). On firmware the MAC-derived
+   device ID persists; it erases the `storage` partition and NVS then restarts
+   to Setup; eFuse keys and the microSD card are untouched. An interrupted
+   firmware erase leaves an NVS pending marker and finishes on next boot.
 
 The same full UX is exercised automatically by `./dev test ui` (touch UI +
 browser) and `./dev test standard` (plus protocol E2E).
@@ -189,7 +197,7 @@ introspection protocol and widget names).
 | `node` | 16 protocol + 3 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 23 touch-driven device UI suites (all screens/flows + brightness + screen power) |
+| `touch` | 24 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data release flow) |
 | `firmware_update` | 6 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
@@ -287,7 +295,11 @@ to force ROM download mode.
 `--port /dev/ttyACM0` overrides auto-detection. The first flash over a different
 firmware image should be followed by a physical USB-C unplug/replug: the LCD
 reset is tied to `CHIP_PU`, and a USB reset alone can leave the panel dark.
-Later reflashes work without replugging. Flash `erase` does not touch eFuses.
+Later reflashes work without replugging. Flash `erase` does not touch eFuses
+(dev NVS + LittleFS are erased from the host; on a booted device the UI
+**Device & Hosts → Settings → RESET → Erase all data** erases the `storage`
+partition and NVS, including dev root/clock, and restarts to Setup; neither
+path removes eFuse keys).
 
 ### Debug touch console (dev builds only)
 
@@ -336,7 +348,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key) |
-| `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage) |
+| `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
 `CMD:TAP` and `CMD:TOUCH_*` behave like real touches: while the display is
@@ -559,8 +571,11 @@ software `esp_restart()`:
   authenticated HELLO while locked, locked pairing denied, diagnostics/clock
   sync while locked, ciphertext buffered in the encrypted locked inbox, wrong
   PIN rejected, correct PIN unlocks and processes the inbox, original messages/
-  contacts/pending key/host survive, and raw storage-partition bytes contain no
-  `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext.
+  contacts/pending key/host survive, raw storage-partition bytes contain no
+  `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext, real
+  `hal_storage_erase_all()` leaves the entire `storage` and NVS partitions all
+  `0xFF` and blank LittleFS remounts, and an interrupted erase is completed by
+  `hal_storage_boot_recover()` (45 phase-2 checks total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

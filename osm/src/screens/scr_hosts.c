@@ -19,6 +19,7 @@
 #include "../app.h"
 #include "../version.h"
 #include "../security/lock.h"
+#include "../security/secure_storage.h"
 #include "../hal/hal_sd.h"
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +52,7 @@ static lv_obj_t *hint_lbl;
 static lv_obj_t *auto_lock_lbl;
 static lv_obj_t *lock_row;
 static lv_obj_t *lock_section;
+static lv_obj_t *reset_section;
 static lv_obj_t *name_error_lbl;
 static lv_obj_t *brightness_slider;
 static lv_obj_t *brightness_value_lbl;
@@ -61,6 +63,9 @@ static lv_obj_t *name_ta;
 static lv_obj_t *remove_modal;
 static lv_obj_t *remove_prompt;
 static char remove_host_id[HOST_ID_LEN];
+
+static lv_obj_t *erase_modal;
+static lv_obj_t *erase_error_lbl;
 
 static lv_obj_t *pair_modal;
 static lv_obj_t *pair_name_lbl;
@@ -292,6 +297,27 @@ static void lock_now_cb(lv_event_t *e)
 {
     (void)e;
     app_lock_device();
+}
+
+static void erase_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_modal_close(erase_modal);
+}
+
+static void erase_ask_cb(lv_event_t *e)
+{
+    (void)e;
+    if (erase_error_lbl) lv_label_set_text(erase_error_lbl, "");
+    ui_modal_open(erase_modal);
+}
+
+static void erase_confirm_cb(lv_event_t *e)
+{
+    (void)e;
+    bool ok = app_factory_erase();
+    if (!ok && erase_error_lbl)
+        lv_label_set_text(erase_error_lbl, "Could not erase device data.");
 }
 
 static void auto_lock_cycle_cb(lv_event_t *e)
@@ -620,6 +646,32 @@ void scr_hosts_create(void)
     lv_obj_set_pos(brightness_value_lbl, 224, 6);
     ui_set_name(brightness_value_lbl, "brightness_value");
 
+    /* Reset / release ownership: destructive data erase, no eFuse changes */
+    reset_section = lv_obj_create(settings_panel);
+    lv_obj_set_size(reset_section, 300, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(reset_section, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(reset_section, 0, 0);
+    lv_obj_set_style_pad_all(reset_section, 0, 0);
+    lv_obj_set_style_pad_row(reset_section, 6, 0);
+    lv_obj_set_layout(reset_section, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(reset_section, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(reset_section, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(reset_section, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(reset_section, "reset_section");
+
+    lv_obj_t *reset_cap = lv_label_create(reset_section);
+    lv_label_set_text(reset_cap, "RESET");
+    lv_obj_set_style_text_color(reset_cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(reset_cap, &lv_font_montserrat_10, 0);
+    ui_set_name(reset_cap, "reset_caption");
+
+    lv_obj_t *erase_btn = ui_button_create(reset_section,
+                                           LV_SYMBOL_TRASH " Erase all data",
+                                           300, 44, UI_COL_RED,
+                                           erase_ask_cb, NULL);
+    ui_button_set_font(erase_btn, &lv_font_montserrat_14);
+    ui_set_name(erase_btn, "erase_device_btn");
+
     brightness_slider = lv_slider_create(display_card);
     lv_obj_set_size(brightness_slider, 276, 18);
     lv_obj_set_pos(brightness_slider, 12, 25);
@@ -743,6 +795,48 @@ void scr_hosts_create(void)
                                                "host_remove_confirm_btn");
     lv_obj_set_pos(rconfirm, 214, 66);
 
+    /* Destructive erase confirmation modal */
+    erase_modal = ui_modal_create(scr);
+    lv_obj_t *ecard = ui_modal_card(erase_modal, 300, 232, 124);
+    lv_obj_t *etitle = lv_label_create(ecard);
+    lv_label_set_text(etitle, "Erase all device data?");
+    lv_obj_set_style_text_color(etitle, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(etitle, &lv_font_montserrat_16, 0);
+    lv_obj_set_pos(etitle, 14, 12);
+
+    lv_obj_t *ewarn = lv_label_create(ecard);
+    lv_label_set_text(ewarn,
+        "Erases identity, PIN, contacts, messages, hosts, queued envelopes "
+        "and settings on this device, then restarts to Setup. The microSD "
+        "card is not erased. This cannot be undone.");
+    lv_obj_set_style_text_color(ewarn, lv_color_white(), 0);
+    lv_obj_set_style_text_font(ewarn, &lv_font_montserrat_14, 0);
+    lv_obj_set_width(ewarn, 272);
+    lv_obj_set_height(ewarn, 90);
+    lv_label_set_long_mode(ewarn, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(ewarn, 3, 0);
+    lv_obj_set_pos(ewarn, 14, 40);
+    ui_set_name(ewarn, "erase_device_warning");
+
+    erase_error_lbl = lv_label_create(ecard);
+    lv_label_set_text(erase_error_lbl, "");
+    lv_obj_set_style_text_color(erase_error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(erase_error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(erase_error_lbl, 272);
+    lv_obj_set_height(erase_error_lbl, 16);
+    lv_label_set_long_mode(erase_error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(erase_error_lbl, 14, 136);
+    ui_set_name(erase_error_lbl, "erase_device_error");
+
+    lv_obj_t *ecancel = ui_icon_button_create(ecard, LV_SYMBOL_CLOSE, 64, 44,
+                                             0x424242, erase_cancel_cb, NULL,
+                                             "erase_device_cancel_btn");
+    lv_obj_set_pos(ecancel, 14, 174);
+    lv_obj_t *econfirm = ui_icon_button_create(ecard, LV_SYMBOL_TRASH, 64, 44,
+                                              UI_COL_RED, erase_confirm_cb, NULL,
+                                              "erase_device_confirm_btn");
+    lv_obj_set_pos(econfirm, 222, 174);
+
     /* Pairing prompt on top layer so it appears over any screen. */
     pair_modal = ui_modal_create(lv_layer_top());
     lv_obj_t *pcard = ui_modal_card(pair_modal, 300, 172, 140);
@@ -837,6 +931,12 @@ void scr_hosts_refresh(void)
     if (lock_section) {
         if (lock_has_pin()) lv_obj_clear_flag(lock_section, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(lock_section, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (reset_section) {
+        if (lock_has_pin() && secure_storage_vault_ready())
+            lv_obj_clear_flag(reset_section, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(reset_section, LV_OBJ_FLAG_HIDDEN);
     }
     if (auto_lock_lbl) {
         int m = lock_auto_lock_minutes();

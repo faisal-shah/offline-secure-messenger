@@ -35,6 +35,9 @@ void lock_set_progress_callback(lock_progress_cb_t cb, void *ctx);
 /* Zeroize the in-RAM vault key. */
 void lock_lock(void);
 
+/* Volatile-zero lock config material and reset lock state (factory erase). */
+void lock_wipe_sensitive(void);
+
 /* Change PIN while unlocked (old PIN verified first). */
 lock_result_t lock_change_pin(const char *old_pin, const char *new_pin);
 

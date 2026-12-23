@@ -77,13 +77,17 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
 - Modals: full-screen dimmed overlay `ui_modal_create` swallows touches;
   opening hides keyboard. Confirmation dialogs are **compact icon-only**:
   delete message card 292x118, delete thread 292x136, unpair host 292x124,
-  rename/add-contact 300x166, pairing prompt 300x172. Cancel `LV_SYMBOL_CLOSE`,
-  confirm green `LV_SYMBOL_OK` or red `LV_SYMBOL_TRASH`.
+  rename/add-contact 300x166, pairing prompt 300x172, erase-all-data card
+  300x232 at y=124 (wrapped warning text, error line, icon cancel/red trash
+  confirm). Cancel `LV_SYMBOL_CLOSE`, confirm green `LV_SYMBOL_OK` or red
+  `LV_SYMBOL_TRASH`.
 - Device & Hosts is tabbed: **Device** (device card with editable name, full
   ID, `v<fw> (build <id>)`; Diagnostics row; Outbox row with live queued
   count; microSD Card row with mount/free summary), **Settings** (SECURITY
   caption + lock row with red Lock now and Auto-lock: 5/15/1 min/Off cycle,
-  hidden until a PIN exists; DISPLAY caption + brightness card), **Hosts**
+  hidden until a PIN exists; DISPLAY caption + brightness card; RESET caption
+  + red `Erase all data` button, hidden unless a PIN exists and the vault is
+  ready; opens the confirmation modal and runs `app_factory_erase()`), **Hosts**
   (caption/hint + host rows: tap = active host, trash = compact confirm;
   status `Active, Connected`/`Connected`/`Offline`). The Contacts gear opens
   Device; the status-bar host pill opens Hosts. Includes top-layer
@@ -193,6 +197,23 @@ header with no plaintext length, atomic temp+rename, zeroed buffers). Tiers:
   valid SD archive is synced back to internal immediately. SD holds no
   identity/host data and is not an identity vault/backup. Device-tier root is
   per-device, vault key requires PIN.
+- **Erase all data:** `scr_hosts.c` Settings→RESET button (shown when PIN
+  exists and vault ready) opens the 300x232 confirmation modal;
+  `app_factory_erase()` refuses locked/vault-unready/update-active/update-modal
+  states and calls `hal_storage_erase_all()` (`OK`/`UNCHANGED`/`FAILED`;
+  firmware stages NVS `osmstore/erase_pending`, unmounts LittleFS, erases and
+  verifies the whole `storage` partition all-`0xFF`, then retries
+  `nvs_flash_erase()` last so dev NVS root/clock/marker are gone; desktop
+  unlinks `osm_data.img` before unmount so failure leaves storage usable).
+  `FAILED` fails closed through the same reboot path and
+  `hal_storage_boot_recover()` finishes an interrupted erase on next boot.
+  The app sets `factory_erased` so `app_deinit()` skips saves, stops
+  transport/unmounts SD, clears sessions, wipes RAM/UI text and outbox/hosts/
+  locked inbox/device ID/name/vault, zeroizes static storage/lock keys, then
+  reboots (`hal_ota_reboot`/`esp_restart`) or exits simulator (`g_app.quit`).
+  Fresh boot shows Setup with a new identity/PIN (firmware MAC device ID
+  persists; desktop generates a new random ID); eFuse keys, desktop
+  `device_root.bin` and microSD are untouched (erase/format card separately).
 - Saves rewrite whole files; `messages_save()`/`app_outbox_save()` allocate
   output buffer on heap (~557 KB / ~70 KB) and zero/free after. Small files use
   stack buffers. LittleFS NOSPC sets `storage_full` (red `! FULL`); other
@@ -297,7 +318,7 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,368,432 B (`0x14e170`) -> 34.7% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| App binary | 1,371,936 B (`0x14ef20`) -> 34.6% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
 | Static internal DIRAM | 148,163 / 341,760 B (43.35%, ~189 KB free before heap allocations for dev build with debug console) |
 | `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
@@ -376,18 +397,20 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 23 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 24 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
    wrong-PIN retry and unlock queue, Device & Hosts tabs, Settings
    auto-lock/Lock now and brightness slider bounds/persistence/dim scaling,
    Outbox inspection/drop/cancel/live-refresh/lock-persistence, all screens, icon-only
-   compact dialogs, clock manual/sync/timestamps (12-hour AM/PM status bar and
-   message/inbox times), status bar host/compact-battery/badges/SD layout,
-   device ID/rename persistence, diagnostics screen (incl. lock/SD), manual
-   pairing prompt approve/deny, locked pairing denial, deleting a contact
-   purges its queued outbox envelopes, multi-host active routing, wrong-token
-   rejection, device/host unpair, HELLO reconnect/host rename/device-name
-   broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
+   compact dialogs, erase-all-data cancel/confirm/fresh Setup with microSD
+   untouched and fresh Setup/PIN with empty data (device ID persists on
+  firmware), clock manual/sync/timestamps (12-hour AM/PM
+   status bar and message/inbox times), status bar host/compact-battery/badges/SD
+   layout, device ID/rename persistence, diagnostics screen (incl. lock/SD),
+   manual pairing prompt approve/deny, locked pairing denial, deleting a
+   contact purges its queued outbox envelopes, multi-host active routing,
+   wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
+   device-name broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
    `tests/screenshots/` when run raw (`./dev test` isolates them).
 4. **Firmware update & fuzz/soak** (`tests/fw_update_test.py`,
    `tests/fuzz_soak_test.py`): 6 signed update protocol/policy/UI tests

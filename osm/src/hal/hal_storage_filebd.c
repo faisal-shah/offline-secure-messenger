@@ -1,6 +1,7 @@
 /* hal_storage_filebd.c — Desktop LittleFS storage using file-backed block device */
 #include "hal/hal_storage.h"
 #include "bd/lfs_filebd.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -81,6 +82,24 @@ void hal_storage_deinit(void)
 lfs_t *hal_storage_get(void)
 {
     return mounted ? &lfs : NULL;
+}
+
+hal_storage_erase_result_t hal_storage_erase_all(void)
+{
+    if (!mounted) return HAL_STORAGE_ERASE_UNCHANGED;
+    /* Unlink while the fd is open so failure leaves the mounted filesystem
+     * intact and usable; Linux allows unlinking an open backing file. */
+    if (remove(backing_path) != 0 && errno != ENOENT)
+        return HAL_STORAGE_ERASE_UNCHANGED;
+    lfs_unmount(&lfs);
+    lfs_filebd_destroy(&cfg);
+    mounted = false;
+    return HAL_STORAGE_ERASE_OK;
+}
+
+void hal_storage_boot_recover(void)
+{
+    /* Desktop storage has no pending marker; erase is atomic via unlink. */
 }
 
 bool hal_storage_get_usage(uint32_t *used_bytes, uint32_t *total_bytes)

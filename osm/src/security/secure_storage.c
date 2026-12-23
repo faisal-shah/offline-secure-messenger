@@ -90,10 +90,24 @@ bool secure_storage_set_vault_key(const uint8_t key[32])
     return true;
 }
 
+static void sec_wipe(void *p, size_t n)
+{
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 void secure_storage_lock(void)
 {
-    memset(s_vault_key, 0, sizeof(s_vault_key));
+    sec_wipe(s_vault_key, sizeof(s_vault_key));
     s_vault_ready = false;
+}
+
+void secure_storage_wipe_keys(void)
+{
+    sec_wipe(s_vault_key, sizeof(s_vault_key));
+    sec_wipe(s_device_key, sizeof(s_device_key));
+    s_vault_ready = false;
+    s_inited = false;
 }
 
 void secure_storage_free(void *p, size_t len)
