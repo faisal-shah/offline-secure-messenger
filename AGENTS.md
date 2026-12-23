@@ -677,11 +677,12 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   before queueing; contacts reject duplicate names; HELLO/UNPAIR token
   comparisons are constant-time; `app_load_vault()` fails closed on a
   corrupt/missing identity when vault data exists; lock/write/key buffers use
-  volatile `crypto_wipe()`; outbox/voice logs etc unchanged.
+  volatile `crypto_wipe()`; duplicate `OSM:MSG` ciphertexts are ignored
+  against stored messages (replay/outbox resend protection).
 - Tests: `tests/fw_update_test.py` (7; includes irregular chunk splits, commit preservation and transfer deadline),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
-  `companion-app/tests/firmware.test.mjs` (3), `tests/ui_touch_test.py` (24;
+  `companion-app/tests/firmware.test.mjs` (5), `tests/ui_touch_test.py` (24;
   includes erase-all-data cancel/confirm, microSD untouched, fresh Setup with
   new desktop random ID, and screen dim/off/wake behavior), web UI test flow.
 
@@ -1208,7 +1209,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,377,136 B (`0x150370`, 34.3% free in each 2 MB OTA
+  engine): app binary 1,377,232 B (`0x1503d0`, 34.3% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1225,7 +1226,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,136 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,232 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak

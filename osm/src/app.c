@@ -1290,6 +1290,16 @@ static void handle_encrypted_msg(const char *ciphertext)
     /* Strip optional recipient metadata: OSM:MSG:<recipient_b64>:<cipher> */
     const char *sep = strchr(ciphertext, ':');
     if (sep) ciphertext = sep + 1;
+    /* Ciphertexts use a random nonce, so an identical ciphertext is a replay
+     * or an outbox resend after reconnect; ignore it instead of appending a
+     * duplicate message. Stored messages persist across reboot. */
+    for (uint32_t i = 0; i < g_app.message_count; i++) {
+        if (g_app.messages[i].ciphertext[0] &&
+            strcmp(g_app.messages[i].ciphertext, ciphertext) == 0) {
+            app_log("CA->OSM", "Duplicate ciphertext ignored");
+            return;
+        }
+    }
     /* Try to decrypt with each established contact's pubkey */
     for (uint32_t i = 0; i < g_app.contact_count; i++) {
         contact_t *c = &g_app.contacts[i];
