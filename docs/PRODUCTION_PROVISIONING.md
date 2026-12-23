@@ -351,7 +351,8 @@ features. Keep separate build directories for dev (`build/`) and production
    firmware version/build and that storage initializes with no fatal root-key
    error. Run the full acceptance tests (Section 5) on a dedicated pilot unit
    from each batch; do not ship units that have had a test PIN/vault created
-   unless an authorized rework flow resets the storage partition before
+   unless an authorized rework flow or an unlocked **Device & Hosts →
+   Settings → RESET → Erase all data** resets the storage partition before
    final eFuse lockdown. Production customer units ship with fresh/empty
    LittleFS storage (no PIN, no vault, no test data).
 
@@ -360,9 +361,23 @@ features. Keep separate build directories for dev (`build/`) and production
 - Factory-ship units with a clean LittleFS storage partition and no PIN/vault
   (no user data). First customer boot shows Setup; the first user sets the
   device PIN, creating `K_vault`.
+- On an unlocked unit with a configured PIN and ready vault, **Device & Hosts
+  → Settings → RESET → Erase all data** (confirmed) destructively erases the
+  entire internal LittleFS `storage` partition and NVS (so dev NVS root,
+  clock, device/host/lock/locked-inbox records are removed), wipes RAM/UI
+  vault/device/host/outbox state and static keys, and restarts to Setup with
+  a new identity/PIN (the eFuse-MAC device ID persists). If flash erase is
+  interrupted or fails part-way, the device fails closed and a pending NVS
+  marker makes the next boot finish erasing the storage partition and NVS.
+  The microSD card is not erased (use the separate **microSD Card**
+  format/menu or discard it), and burned eFuse keys (HMAC_UP root, Secure
+  Boot, flash encryption) remain one-way. This is the supported way to wipe
+  user data before transfer, resale, retirement or reuse while the PIN is
+  known; it is not a vendor-root removal or a full ownership transfer.
 - Do not leave test contacts/messages or test PINs on shipped units. With
   Secure Boot v2 + flash encryption release mode + disabled ROM download,
-  there is no normal serial "erase-flash" path on a finished unit: rework
+  there is no normal serial "erase-flash" path on a finished unit: if the
+  PIN is lost or authorized rework/ownership release is needed, recovery
   requires a signed `.osmfw` update, a controlled fixture with authorized
   encrypted-flash tooling, or replacement of the unit. Plan pilot testing and
   factory reset on a separate authorized fixture or on fresh flash before
@@ -458,8 +473,11 @@ Run these checks on a sample from each production batch (and record results):
 ## 7. Key Custody and Recovery Policy
 
 - **Lost PIN**: no recovery. The vault key is wrapped by PIN + device root;
-  losing the PIN makes vault data inaccessible. Factory reset erases data; it
-  cannot decrypt it.
+  losing the PIN makes vault data inaccessible. **Settings → RESET → Erase
+  all data** requires unlock, so a forgotten PIN cannot be cleared from the
+  lock screen; an unlocked unit can erase its internal data (storage + NVS)
+  before transfer, and a locked production unit needs authorized signed
+  update/rework or reflash to erase it. Erase cannot decrypt old vault data.
 - **Lost Secure Boot signing key**: cannot sign physical firmware images
   accepted by existing devices; keep offline backups in escrow.
 - **Lost firmware-update signing key**: cannot sign `.osmfw` packages accepted
@@ -552,8 +570,9 @@ physical unit.
   remain usable while locked. With flash encryption + Secure Boot + eFuse root
   they stay confidential at rest; an attacker who unlocks the device root
   could read/forge host tokens (and must still get past the PIN to read the
-  vault). If that risk is unacceptable, factory-reset does not remove eFuse
-  root but erases storage; physical destruction/disposal policy should match
+  vault). If that risk is unacceptable, the in-device **Erase all data**
+  flow erases internal storage/NVS and wipes RAM vault state but does not
+  remove the eFuse root; physical destruction/disposal policy should match
   the deployment threat model.
 - **No secure element / anti-tamper:** ESP32-S3 eFuse protections resist
   software and casual flash/JTAG attacks, not invasive die/EM/fault attacks or
@@ -561,8 +580,10 @@ physical unit.
   tamper mesh, battery-backed RTC, or remote wipe. If a device is suspected
   compromised, unpair/erase it from the Companion App and rotate contacts/keys.
 - **No PIN recovery:** losing the PIN makes the vault unrecoverable by design;
-  factory reset/reflash erases data (and on a locked production unit requires
-  authorized signed update/rework). Recovery of the firmware-update key is not
+  on-device **Settings → RESET → Erase all data** is only available after
+  unlock with a ready vault, and erases internal storage/NVS (microSD and
+  eFuse roots remain). On a locked production unit, erasing data requires
+  authorized signed update/rework. Recovery of the firmware-update key is not
   possible without its offline escrow backup.
 - **Lockout is a denial-of-service tradeoff:** an attacker with physical access
   can intentionally trigger the persisted cooldown, delaying the legitimate

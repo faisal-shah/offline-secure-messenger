@@ -1534,6 +1534,7 @@ void app_init(lv_display_t *disp,
     g_app.dev_group = dev_group;
     g_app.test_mode = test_mode;
     g_app.quit = false;
+    g_app.factory_erased = false;
     g_app.next_contact_id = 1;
     g_app.next_message_id = 1;
     g_app.transport_port = port;
@@ -1717,24 +1718,83 @@ static void secure_zero(void *p, size_t n)
 void app_deinit(void)
 {
     transport_stop(&g_app.transport);
-    if (!g_app.locked && secure_storage_vault_ready()) {
-        contacts_save();
-        messages_save();
-        app_outbox_save();
-        app_pending_keys_save();
+    if (!g_app.factory_erased) {
+        if (!g_app.locked && secure_storage_vault_ready()) {
+            contacts_save();
+            messages_save();
+            app_outbox_save();
+            app_pending_keys_save();
+        }
+        device_save();
+        hosts_save();
+        locked_inbox_save();
     }
-    device_save();
-    hosts_save();
-    locked_inbox_save();
     hal_storage_deinit();
     hal_sd_unmount();
-    lock_lock();
+    lock_wipe_sensitive();
+    secure_storage_wipe_keys();
     app_clear_vault();
 
     /* Zero private key material before exit */
     secure_zero(g_app.identity.privkey, sizeof(g_app.identity.privkey));
     secure_zero(g_app.identity.pubkey, sizeof(g_app.identity.pubkey));
     g_app.identity.valid = false;
+}
+
+bool app_factory_erase(void)
+{
+    if (g_app.locked || !secure_storage_vault_ready()) return false;
+    if (fw_update_is_active() || fw_update_keeps_screen_awake()) return false;
+
+    ui_busy_show("Erasing device data...");
+    hal_storage_erase_result_t res = hal_storage_erase_all();
+    if (res == HAL_STORAGE_ERASE_UNCHANGED) {
+        ui_busy_hide();
+        app_log("Lock", "Factory erase unavailable; storage unchanged");
+        return false;
+    }
+
+    /* OK or FAILED both require fail-closed teardown and restart/exit: FAILED
+     * left a pending marker so boot recovery finishes the erase. */
+    bool complete = (res == HAL_STORAGE_ERASE_OK);
+    if (!complete)
+        app_log("Lock", "Factory erase incomplete; restarting for cleanup");
+
+    transport_stop(&g_app.transport);
+    hal_sd_unmount();
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) session_clear(i);
+
+    g_app.factory_erased = true;
+    g_app.locked = true;
+    wipe_mem(g_app.locked_inbox, sizeof(g_app.locked_inbox));
+    g_app.locked_inbox_count = 0;
+    wipe_mem(g_app.hosts, sizeof(g_app.hosts));
+    g_app.host_count = 0;
+    wipe_mem(g_app.active_host_id, sizeof(g_app.active_host_id));
+    wipe_mem(g_app.device_id, sizeof(g_app.device_id));
+    wipe_mem(g_app.device_name, sizeof(g_app.device_name));
+    g_app.screen_brightness = 0;
+    app_clear_vault();
+    lock_wipe_sensitive();
+    secure_storage_wipe_keys();
+    for (int i = 0; i < SCR_COUNT; i++) {
+        if (g_app.screens[i]) {
+            ui_wipe_text_tree(g_app.screens[i]);
+            hide_modals_rec(g_app.screens[i]);
+        }
+    }
+    lv_obj_t *top = lv_layer_top();
+    if (top) {
+        ui_wipe_text_tree(top);
+        hide_modals_rec(top);
+    }
+    app_log("Lock", complete ? "Device data erased; restarting"
+                             : "Factory erase pending cleanup; restarting");
+    if (!hal_ota_reboot()) {
+        ui_busy_hide();
+        g_app.quit = true;
+    }
+    return complete;
 }
 
 bool app_should_quit(void)

@@ -162,6 +162,21 @@ graph LR
   device boots locked once a PIN exists; auto-lock defaults to 5 minutes and
   can be cycled/disabled or triggered immediately from Device & Hosts →
   Settings.
+- **In-device erase:** **Device & Hosts → Settings → RESET → Erase all data**
+  (shown when a PIN and ready vault exist) opens a destructive confirmation
+  warning that identity, PIN, contacts, messages, hosts, queued envelopes and
+  settings on this device are erased and it restarts to Setup; microSD is not
+  erased and the action cannot be undone. Confirming refuses while locked,
+  vault-not-ready or a firmware update is active (UI error stays in the
+  modal). On success it erases the internal LittleFS `storage` partition and
+  NVS (desktop deletes `osm_data.img`), wipes RAM vault/device/host/outbox/
+  locked-inbox state and zeroizes the vault key, then reboots (desktop
+  simulator exits cleanly). Fresh boot shows Setup with a new identity/PIN and
+  empty data; the hardware-derived device ID stays the same on firmware (the
+  desktop simulator generates a new random ID), and microSD plus one-way eFuse
+  keys (HMAC_UP/Secure Boot/flash encryption) are untouched. If a firmware
+  erase is interrupted part-way, a pending marker in NVS makes the next boot
+  finish erasing storage and NVS.
 - **Asynchronous locked receive:** authenticated hosts keep access to
   `OSM:HELLO`, `OSM:TIME`, `OSM:DIAG_REQ` while locked; incoming
   `OSM:MSG`/`OSM:KEY` envelopes are stored in the encrypted device-tier
@@ -240,7 +255,7 @@ offline-secure-messenger/
 ├── .github/workflows/      # ci.yml (tests, signed builds, Pages catalog, releases) + soak.yml (scheduled fuzz/soak)
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 59 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 23 touch-driven UI suites (every screen/feature + brightness + screen power)
+│   ├── ui_touch_test.py    # 24 touch-driven UI suites (every screen/feature + brightness + screen power + erase release flow)
 │   ├── fw_update_test.py   # 6 signed firmware update protocol/policy/UI tests
 │   ├── fuzz_soak_test.py   # parser/protocol/header fuzz, reconnect soak, lock cooldown persistence
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
@@ -454,7 +469,7 @@ cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (23 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (24 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
@@ -490,7 +505,8 @@ and 12-hour timestamps, status bar host/compact-battery/battery/badges/SD
 layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics,
 pairing approval/denial, locked pairing denial, Device & Hosts
 Device/Settings/Hosts tabs, Outbox inspection/drop/cancel/live-refresh/persist
-flow, multi-host routing and bidirectional unpair, brightness slider
+flow, erase-all-data cancel/confirm and fresh Setup (microSD untouched,
+desktop new random ID, fresh setup succeeds), multi-host routing and bidirectional unpair, brightness slider
 persistence/dim scaling, and screen dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
 microSD mirror/fallback, signed BLE firmware updates (prompt, direct-to-slot
@@ -547,7 +563,11 @@ Firmware version comes from repo `VERSION` (`0.2.0`) and update/anti-rollback
 security version from `SECURITY_VERSION` (`1`). The
 simulator uses `osm_data.img` (1 MB virtual flash) and an in-process clock
 offset. Delete `osm_data.img` (and `device_root.bin`/`sdcard`) to reset
-simulator state. A corrupt existing `osm_data.img` or wrong-sized
+simulator state; on-device **Device & Hosts → Settings → RESET → Erase all
+data** also removes `osm_data.img` and exits the simulator cleanly after
+confirming (firmware erases the entire `storage` partition and NVS, then
+restarts to Setup; microSD and one-way eFuse keys remain untouched). A
+corrupt existing `osm_data.img` or wrong-sized
 `device_root.bin` fails closed instead of being auto-formatted or rotated;
 firmware likewise refuses to format a non-erased corrupt LittleFS partition
 and rejects a corrupt provisioned HMAC_UP/NVS root.

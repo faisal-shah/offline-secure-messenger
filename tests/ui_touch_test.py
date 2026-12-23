@@ -92,6 +92,7 @@ def test_setup_wizard_and_persistence():
         o.tap_obj("hosts_tab_settings")
         assert o.find("lock_now_btn") is None
         assert o.find("auto_lock_btn") is None
+        assert o.find("erase_device_btn") is None
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "SETUP"
 
@@ -777,8 +778,8 @@ def test_conversation_paging_scroll_and_contacts_scroll():
         r = o.find("load_earlier_btn", name_only=True)
         assert r and 88 <= r["cy"] <= 424, r
         o.tap_obj("load_earlier_btn")
-        r01 = o.find("msg 01", name_only=False)
-        assert r01 is not None
+        r01 = o.wait_for(lambda: o.find("msg 01", name_only=False),
+                         desc="earlier messages loaded")
         assert 70 <= r01["y1"] < 430, r01
         o.screenshot("scr_02_earlier_loaded")
 
@@ -1155,6 +1156,76 @@ def test_outbox_screen_details_and_drop():
     finally:
         if o:
             o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_erase_all_device_data_release_flow():
+    work = tempfile.mkdtemp(prefix="osm_ui_erase_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        pk_b64 = base64.b64encode(peer_pk).decode()
+        old_id = o.device_info()["id"]
+        o.cmd(f"CMD:ADD_CONTACT:Bob:2:{pk_b64}")
+        o.cmd("CMD:ADD:KeyPeer")
+        o.cmd("CMD:SEND:Bob:erase me")
+        assert o.state()["contacts"] and o.state()["messages"]
+        assert o.state()["outbox"] >= 1
+        sd_file = os.path.join(work, "sdcard", "osm_messages.dat")
+        assert os.path.isfile(sd_file)
+        sd_before = open(sd_file, "rb").read()
+
+        o.tap_obj("settings_btn")
+        o.tap_obj("hosts_tab_settings")
+        assert o.find("erase_device_btn", name_only=True)
+        o.screenshot("erase_01_settings")
+
+        # Cancel leaves all device state and storage untouched.
+        o.tap_obj("erase_device_btn")
+        assert o.ui_state()["modals"] == "1"
+        warn = o.text("erase_device_warning") or ""
+        assert "microSD" in warn and "cannot be undone" in warn, warn
+        o.screenshot("erase_02_confirm")
+        o.tap_obj("erase_device_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert len(o.state()["contacts"]) >= 1
+        assert o.device_info()["id"] == old_id
+
+        # Confirming erases internal storage, exits cleanly on desktop and
+        # restarts into a fresh Setup wizard. microSD is left untouched.
+        o.tap_obj("erase_device_btn")
+        o.tap_obj("erase_device_confirm_btn")
+        o.wait_for(lambda: o.p.poll() is not None, timeout=6.0,
+                   desc="simulator exits after erase")
+        assert o.p.returncode == 0, o.p.returncode
+        o.stop()
+        o = None
+        assert open(sd_file, "rb").read() == sd_before
+        assert not os.path.exists(os.path.join(work, "osm_data.img"))
+
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False,
+                     auto_pair=False).start()
+        assert os.path.isfile(os.path.join(work, "osm_data.img"))
+        assert o2.ui_state()["screen"] == "SETUP"
+        st2 = o2.state()
+        assert st2["contacts"] == [] and st2["messages"] == []
+        assert st2["outbox"] == 0 and st2["hosts"] == []
+        # Desktop derives a random ID per process; firmware keeps its eFuse MAC.
+        assert o2.device_info()["id"] != old_id
+        o2.screenshot("erase_03_fresh_setup")
+
+        # A fresh identity can be created immediately after the erase.
+        o2.tap_obj("generate_keypair_btn")
+        o2.tap_obj("setup_continue_btn")
+        complete_pin_setup(o2)
+        assert o2.ui_state()["screen"] == "CONTACTS"
+        assert o2.state()["contacts"] == []
+    finally:
+        if o:
+            o.cleanup()
+        if o2:
+            o2.cleanup()
         shutil.rmtree(work, ignore_errors=True)
 
 

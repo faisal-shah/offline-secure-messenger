@@ -193,6 +193,7 @@ typedef struct {
     /* Storage health flags — set on write failure */
     bool          storage_error;
     bool          storage_full;   /* LFS_ERR_NOSPC detected */
+    bool          factory_erased; /* destructively erased; skip deinit saves */
 
     /* Battery telemetry (optional; refreshed periodically) */
     bool          battery_valid;
@@ -215,6 +216,7 @@ void app_init(lv_display_t *disp,
 /* Log output to stderr (replaces I/O monitor) */
 void app_log(const char *context, const char *data);
 void app_deinit(void);
+bool app_factory_erase(void);
 bool app_should_quit(void);
 void app_navigate_to(screen_id_t scr);
 void app_test_tick(void);

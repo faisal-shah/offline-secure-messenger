@@ -7,11 +7,15 @@
 #include "hal/hal_log.h"
 
 #include "esp_partition.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include <stdio.h>
 #include <string.h>
 
 #define BLOCK_SIZE  4096
 #define PART_LABEL  "storage"
+#define ERASE_NVS_NS "osmstore"
+#define ERASE_NVS_KEY "erase_pending"
 
 static lfs_t s_lfs;
 static const esp_partition_t *s_part;
@@ -47,14 +51,14 @@ static int bd_sync(const struct lfs_config *c)
     return 0;
 }
 
-static bool partition_is_erased(void)
+static bool partition_is_erased(const esp_partition_t *part)
 {
     uint8_t buf[256];
     size_t off = 0;
-    while (off < s_part->size) {
-        size_t n = s_part->size - off;
+    while (off < part->size) {
+        size_t n = part->size - off;
         if (n > sizeof(buf)) n = sizeof(buf);
-        if (esp_partition_read(s_part, off, buf, n) != ESP_OK)
+        if (esp_partition_read(part, off, buf, n) != ESP_OK)
             return false;
         for (size_t i = 0; i < n; i++) {
             if (buf[i] != 0xFF) return false;
@@ -95,7 +99,7 @@ bool hal_storage_init(const char *data_dir)
 
     int err = lfs_mount(&s_lfs, &s_cfg);
     if (err != 0) {
-        if (!partition_is_erased()) {
+        if (!partition_is_erased(s_part)) {
             char msg[64];
             snprintf(msg, sizeof(msg),
                      "FATAL: corrupt LittleFS (mount err %d); refusing to format", err);
@@ -135,6 +139,111 @@ void hal_storage_deinit(void)
 lfs_t *hal_storage_get(void)
 {
     return s_mounted ? &s_lfs : NULL;
+}
+
+static bool erase_pending_get(uint8_t *out)
+{
+    if (!out) return false;
+    nvs_handle_t h;
+    if (nvs_open(ERASE_NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    uint8_t v = 0;
+    esp_err_t rc = nvs_get_u8(h, ERASE_NVS_KEY, &v);
+    nvs_close(h);
+    if (rc != ESP_OK || v != 1) return false;
+    *out = 1;
+    return true;
+}
+
+void hal_storage_boot_recover(void)
+{
+    uint8_t pending = 0;
+    if (!erase_pending_get(&pending)) return;
+    hal_log("Storage", "Completing interrupted factory erase");
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, PART_LABEL);
+    if (!part) {
+        hal_log("Storage", "FATAL: storage partition missing during recovery");
+        return;
+    }
+    esp_err_t rc = esp_partition_erase_range(part, 0, part->size);
+    if (rc != ESP_OK) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Recovery storage erase failed (%d)", (int)rc);
+        hal_log("Storage", msg);
+        return;
+    }
+    bool nvs_ok = false;
+    for (int i = 0; i < 3; i++) {
+        if (nvs_flash_erase() == ESP_OK) {
+            nvs_ok = true;
+            break;
+        }
+    }
+    if (!nvs_ok) {
+        hal_log("Storage", "Recovery NVS erase failed; will retry on reboot");
+        return;
+    }
+    rc = nvs_flash_init();
+    if (rc != ESP_OK) {
+        (void)nvs_flash_erase();
+        rc = nvs_flash_init();
+    }
+    if (rc != ESP_OK)
+        hal_log("Storage", "FATAL: NVS reinit failed after factory erase");
+    else
+        hal_log("Storage", "Interrupted factory erase completed");
+}
+
+hal_storage_erase_result_t hal_storage_erase_all(void)
+{
+    if (!s_mounted) return HAL_STORAGE_ERASE_UNCHANGED;
+    if (!s_part) {
+        s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                          ESP_PARTITION_SUBTYPE_ANY, PART_LABEL);
+    }
+    if (!s_part) return HAL_STORAGE_ERASE_UNCHANGED;
+
+    /* Persist a marker in NVS before erasing anything. If the marker cannot be
+     * written, storage is untouched and the caller can safely stay running. */
+    nvs_handle_t h;
+    if (nvs_open(ERASE_NVS_NS, NVS_READWRITE, &h) != ESP_OK)
+        return HAL_STORAGE_ERASE_UNCHANGED;
+    esp_err_t mark_rc = nvs_set_u8(h, ERASE_NVS_KEY, 1);
+    if (mark_rc == ESP_OK) mark_rc = nvs_commit(h);
+    nvs_close(h);
+    if (mark_rc != ESP_OK) {
+        hal_log("Storage", "Could not stage factory erase marker");
+        return HAL_STORAGE_ERASE_UNCHANGED;
+    }
+
+    if (lfs_unmount(&s_lfs) != 0)
+        hal_log("Storage", "LittleFS unmount warning during erase");
+    s_mounted = false;
+    esp_err_t rc = esp_partition_erase_range(s_part, 0, s_part->size);
+    if (rc != ESP_OK) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Storage partition erase failed (%d)", (int)rc);
+        hal_log("Storage", msg);
+        return HAL_STORAGE_ERASE_FAILED;
+    }
+    if (!partition_is_erased(s_part)) {
+        hal_log("Storage", "Storage partition erase verification failed");
+        return HAL_STORAGE_ERASE_FAILED;
+    }
+    /* Erase NVS last so the device root fallback / clock / marker are removed.
+     * Production keeps its HMAC_UP root in eFuse, which remains untouched. */
+    bool nvs_ok = false;
+    for (int i = 0; i < 3; i++) {
+        if (nvs_flash_erase() == ESP_OK) {
+            nvs_ok = true;
+            break;
+        }
+    }
+    if (!nvs_ok) {
+        hal_log("Storage", "NVS erase failed; restart will retry cleanup");
+        return HAL_STORAGE_ERASE_FAILED;
+    }
+    return HAL_STORAGE_ERASE_OK;
 }
 
 bool hal_storage_get_usage(uint32_t *used_bytes, uint32_t *total_bytes)

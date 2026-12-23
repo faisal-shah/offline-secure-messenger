@@ -23,6 +23,8 @@ bool secure_storage_init(void);
 bool secure_storage_vault_ready(void);
 bool secure_storage_set_vault_key(const uint8_t key[32]);
 void secure_storage_lock(void);
+/* Volatile-zero both vault and device-tier keys (factory erase / exit). */
+void secure_storage_wipe_keys(void);
 
 /* Derive a 32-byte key from the device root using a label. */
 bool secure_storage_derive_device_key(const char *label, uint8_t out[32]);

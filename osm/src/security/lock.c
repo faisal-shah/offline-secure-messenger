@@ -336,6 +336,26 @@ void lock_lock(void)
     secure_storage_lock();
 }
 
+void lock_wipe_sensitive(void)
+{
+    volatile uint8_t *p;
+    p = (volatile uint8_t *)s_salt;
+    for (size_t i = 0; i < sizeof(s_salt); i++) p[i] = 0;
+    p = (volatile uint8_t *)s_nonce;
+    for (size_t i = 0; i < sizeof(s_nonce); i++) p[i] = 0;
+    p = (volatile uint8_t *)s_wrapped;
+    for (size_t i = 0; i < sizeof(s_wrapped); i++) p[i] = 0;
+    secure_storage_lock();
+    s_has_pin = false;
+    s_corrupt = false;
+    s_failed = 0;
+    s_iterations = LOCK_KDF_ITERATIONS;
+    s_cooldown_active = false;
+    s_cooldown_until_ms = 0;
+    s_progress_cb = NULL;
+    s_progress_ctx = NULL;
+}
+
 lock_result_t lock_change_pin(const char *old_pin, const char *new_pin)
 {
     if (!lock_pin_valid_format(new_pin) || !lock_pin_valid_format(old_pin))

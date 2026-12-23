@@ -45,9 +45,13 @@ unlock.
 - **Wrong PIN:** an error appears immediately. Five wrong attempts start a
   30 s cooldown; each further wrong attempt doubles the cooldown up to 5
   minutes. The counter and cooldown persist across reboot.
-- **Lost PIN:** there is no recovery from the device UI. Erasing or reflashing
-  the device removes its internal data. The microSD card is an encrypted
-  mirror, not a backup that can be imported into a new identity.
+- **Lost PIN:** there is no recovery from the device UI or lock screen.
+  Unlocking with the PIN, then using **Device & Hosts → Settings → RESET →
+  Erase all data** removes the device's internal identity, vault, contacts,
+  messages, hosts, queued envelopes and settings and restarts to Setup.
+  Reflashing also removes internal data. The microSD card is an encrypted
+  mirror, not a backup that can be imported into a new identity; erase or
+  format the card separately if it is being transferred.
 - **On-screen keyboard:** every text and numeric field uses the built-in
   keyboard; numbers and symbols have their own pages. Tap a field to open it.
 
@@ -211,6 +215,26 @@ tabs.
   - **Brightness** slider: 5–100%, default 65%. Dragging previews the change
     live; releasing persists it in `data_device.json`. The dim level scales
     with the selected active brightness.
+- **RESET** (shown when a PIN and unlocked vault exist):
+  - **Erase all data** (red): opens the **Erase all device data?**
+    confirmation. The warning states that erasing removes identity, PIN,
+    contacts, messages, hosts, queued envelopes and settings on this device
+    and restarts to Setup; the microSD card is not erased and this cannot be
+    undone. Cancel (`X`) closes the modal without changing anything; the red
+    trash confirm button erases and restarts (on the desktop simulator the
+    process exits cleanly).
+  - Erasing requires the device to be unlocked with the vault ready and no
+    firmware update active; otherwise the modal shows **Could not erase
+    device data.** and does not restart (exit an active update and retry). It
+    wipes internal flash storage/NVS (or the simulator's `osm_data.img`) and
+    RAM vault data, restarts to fresh Setup with a new identity/PIN, and
+    leaves burned eFuse keys (Secure Boot, flash encryption, HMAC_UP root) in
+    place. The hardware-derived device ID stays the same on firmware; the
+    desktop simulator generates a new random ID. Erase or format the microSD
+    card separately from the **microSD Card** menu if it is leaving with the
+    device. If storage/NVS erase is interrupted part-way, the device fails
+    closed and a pending marker makes the next boot finish the erase (retry
+    cleanup if power/erase fails again).
 
 ### Hosts tab
 
@@ -406,6 +430,18 @@ eFuses on a development board.
 - There is no remote wipe, secure element or battery-backed tamper mesh. If a
   device is lost or stolen, treat it as compromised: rotate contacts/keys,
   unpair it from your Companion App and change how you exchange ciphertext.
+  On-device **Erase all data** requires the unlocked device and confirmation,
+  so it cannot revoke a lost/stolen device remotely.
+- Before selling, transferring, returning or retiring the device, unlock it
+  and run **Device & Hosts → Settings → RESET → Erase all data** (confirm).
+  It erases internal identity/PIN/vault/contacts/messages/hosts/queued
+  envelopes/settings and restarts to Setup; it cannot be undone. Burned
+  eFuse keys (HMAC_UP root, Secure Boot, flash encryption) are one-way and
+  remain, so on a factory-provisioned production unit this is a data erase,
+  not a vendor-root removal. Erase or format the microSD card separately
+  from the **microSD Card** menu, or destroy the card. If the unit is
+  locked or theft-compromised on a production-locked device, recovery still
+  requires authorized rework/signed service firmware.
 - A removed microSD card is useless on another device without that device's
   vault key, but the card is not an independent encrypted backup.
 
@@ -429,7 +465,8 @@ eFuses on a development board.
 | Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
 | Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
-| Forgot PIN | No recovery from the UI; erasing/reflashing the device removes internal data. The microSD card is not an identity backup |
+| Forgot PIN | No recovery from the UI or lock screen: on-device **Erase all data** requires unlock. Reflash/rework erases internal data; the microSD card is not an identity backup |
+| Erase all data missing or fails | The RESET section appears only when a PIN and ready vault exist; unlock the device, exit any active firmware update, then retry **Settings → RESET → Erase all data**. Cancel leaves everything untouched; confirm restarts to Setup (desktop simulator exits). Precheck/remove failures show an error with storage usable; an interrupted flash erase reboots and finishes on next boot via the NVS marker |
 | microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card and retry Format card, or eject and run on internal storage |
 | Firmware update fails | Verify the device is unlocked, board matches, package comes from the signed catalog/release, and the device stays nearby. See the error table in Section 9; the current firmware remains bootable |
 | Device appears stuck on a black screen while updating | Wait; the device reboots after install. On desktop/simulator, restart the simulator process if needed; check `fw_update_test`/`Diagnostics` logs |
@@ -447,5 +484,6 @@ eFuses on a development board.
 | Outbox / locked inbox | Up to 32 queued envelopes / 32 encrypted locked inbox entries |
 | Firmware package | 256-byte header + raw app image, <= OTA slot size (2 MB dev slots, 4 MB layout slots `0x170000`) |
 | Update timing | 120 s prompt timeout, 30 s receive timeout, 3000-byte chunks, 1.5 s reboot delay |
-| microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup |
+| microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup; erased only via microSD menu/Format card |
+| Erase all data | Settings RESET section action (unlocked + vault ready, no update active); erases internal storage/NVS, restarts to Setup; leaves microSD and one-way eFuse keys |
 | Dev signing key | Checked-in development key only; production rejects dev-signed packages |

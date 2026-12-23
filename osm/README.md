@@ -41,7 +41,7 @@ transport to the browser. User-facing instructions are in
 | **Inbox** | Conversation list sorted by recency with numeric unread badges, latest message time (`inbox_meta:<name>`) or `N msgs` if clock unset |
 | **Conversation** | Chat bubbles with device-clock times (`bubble_time:<id>`), tap bubble to delete message, header trash deletes thread, reply bar + keyboard, paged history (20/page + Load earlier) |
 | **Date & Time** | Opened from status-bar clock; shows local date/time, manual `HH:MM` / `YYYY-MM-DD` entry, validates 2000-2099 & calendar dates, saves via `hal_time_set_epoch`; Back returns to origin |
-| **Device & Hosts** | Opened from Contacts gear icon (Device tab) or status-bar active-host pill (Hosts tab). Three tabs: **Device** (unique ID, editable device name, firmware version/build, Diagnostics, Outbox row with live queued count, microSD Card row with mount/free summary), **Settings** (Lock now + Auto-lock cycle when a PIN exists, brightness slider), **Hosts** (paired host rows: tap = active host for sending; trash = unpair); top-layer "Pair new host?" approval modal |
+| **Device & Hosts** | Opened from Contacts gear icon (Device tab) or status-bar active-host pill (Hosts tab). Three tabs: **Device** (unique ID, editable device name, firmware version/build, Diagnostics, Outbox row with live queued count, microSD Card row with mount/free summary), **Settings** (Lock now + Auto-lock cycle when a PIN exists, brightness slider, and RESET section with destructive "Erase all data" after PIN/vault are ready: confirmed modal erases internal storage/NVS, leaves microSD/eFuse keys, restarts to Setup), **Hosts** (paired host rows: tap = active host for sending; trash = unpair); top-layer "Pair new host?" approval modal |
 | **Diagnostics** | Opened from the Device tab of Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
 | **Outbox** | Opened from the Device tab Outbox row or by tapping the status-bar outbox badge. Lists queued encrypted envelopes (Message to contact / Key exchange to contact, envelope size, target host/routing and queued vs sent-awaiting-ACK state) without showing payload text; live-refreshes, drops one envelope after confirmation, shows empty state and persists across lock/unlock |
 | **microSD Card** | Opened from the microSD Card row on the Device tab. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card |
@@ -141,7 +141,14 @@ rm osm_data.img   # clear simulator data (1 MB image, auto-created)
 
 Firmware stores LittleFS on the 2 MB `storage` partition; clock epoch/UTC
 offset live in NVS namespace `osmclock` (immediate on set + up to every 15 min,
-restored at boot).
+restored at boot). **Settings → RESET → Erase all data** (confirmed, unlocked
+with PIN/vault ready and no active update) erases the entire `storage`
+partition and NVS (desktop removes `osm_data.img`), wipes RAM/UI
+vault/device/host/outbox/locked-inbox state and static keys, restarts to Setup
+(desktop simulator exits cleanly), and leaves microSD and one-way eFuse keys
+untouched. A failed/interrupted firmware erase fails closed and is completed
+by NVS-marker boot recovery. The firmware device ID persists; the desktop
+simulator generates a new random ID. Erase/format the microSD card separately.
 
 ## Transport Layer
 
@@ -234,9 +241,10 @@ Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 59 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 23 touch-driven UI suites including brightness
+- `tests/ui_touch_test.py` — 24 touch-driven UI suites including brightness
   (~90 s; screenshots in `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR`
-  overrides)
+  overrides), Outbox flows, settings tabs, and erase-all-data release flow
+  (cancel/confirm, microSD untouched, fresh Setup/identity, device ID persists on firmware)
 - `tests/fw_update_test.py` — 6 signed firmware update protocol/policy/UI tests
 - `tests/fuzz_soak_test.py` — 4 fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
   extends the soak loop)

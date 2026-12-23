@@ -18,9 +18,11 @@ An owner should be able to:
   policy);
 - keep flash encryption, Secure Boot, PIN lock and at-rest vault encryption
   active under their own keys;
-- erase the device's data before transferring, selling, retiring or reusing it
-  under the provisioning/recovery limits in Section 4 (a PIN-gated in-device
-  erase flow is not yet implemented).
+- erase the device's internal data before transferring, selling, retiring or
+  reusing it via the unlocked, confirmed **Device & Hosts → Settings → RESET →
+  Erase all data** flow (wipes internal storage/NVS and RAM vault state;
+  microSD is erased separately; one-way eFuse roots remain), with the
+  provisioning/recovery limits in Section 4.
 
 OSM does not embed a vendor recovery key or a key-escrow backdoor. At rest, the
 production vault is wrapped by the user's PIN plus the device's
@@ -281,20 +283,34 @@ provide a path to old encrypted messages:
   it without the PIN. A failed or valid ownership re-provision starts from an
   erased storage partition, destroying the wrapped key and old data rather than
   exposing it.
-- If a provisioned device is transferred, retired or serviced, **erase internal
-  storage and discard/erase any microSD card first** (or destroy the hardware).
-  There is no PIN-gated in-device erase UI yet. On a production-locked unit
-  with `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y` and flash encryption release mode
-  there is no normal serial erase path: use a signed wipe/owner firmware update
-  installed with a trusted key, an authorized fixture holding matching keys, or
-  authorized rework. On owner-built hardware where you hold the keys, build a
-  signed wipe image or use the provisioning/reflash procedure before handing it
+- If a provisioned device is transferred, retired or serviced, **erase
+  internal data and erase/format or discard any microSD card separately**.
+  On an unlocked device with a configured PIN and ready vault, **Device &
+  Hosts → Settings → RESET → Erase all data** (confirmed) destructively
+  erases the internal LittleFS storage partition and NVS on firmware
+  (removing the dev root fallback, clock and lock/device/host files) or
+  deletes `osm_data.img` on desktop (keeping `device_root.bin` as the
+  simulator analog of the one-way hardware root), wipes RAM/UI vault/device/
+  host/outbox/locked-inbox state, zeroizes static storage/lock keys and
+  restarts to fresh Setup (desktop simulator exits cleanly; the firmware
+  eFuse-MAC device ID persists). A failed/interrupted firmware erase fails
+  closed and is completed by an NVS pending marker on the next boot. It refuses while locked, while the
+  vault is not ready or while a firmware update is active. This is a data
+  erase, not a full ownership transfer: burned Secure Boot, flash-encryption
+  and HMAC_UP roots remain one-way, the microSD card is not touched, and a
+  factory-provisioned unit still trusts the vendor-signed boot chain. On a
+  production-locked unit with `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y` and flash
+  encryption release mode, if the PIN/control is lost or authorized
+  rework/ownership release is required there is still no normal serial
+  erase path: use a signed wipe/owner firmware update installed with a
+  trusted key, an authorized fixture holding matching keys, or authorized
+  rework. On owner-built hardware where you hold the keys, build a signed
+  wipe image or use the provisioning/reflash procedure before handing it
   over. The microSD card is an encrypted history mirror, not a transferable
-  identity vault, but erasing it prevents old ciphertext from leaving with the
-  device. Erasing storage is not a full ownership transfer for
-  eFuse-provisioned hardware: old Secure Boot, flash-encryption and HMAC roots
-  remain burned, so a new owner who requires no trust in the previous owner
-  must start from blank hardware or have hardware replaced.
+  identity vault, but erasing it prevents old ciphertext from leaving with
+  the device. A new owner who requires no trust in the previous owner's
+  vendor trust chain must start from blank hardware or have the module/SoC
+  replaced; erasing storage does not remove burned vendor eFuse roots.
 - A stolen **owner-provisioned** device is only as strong as the owner's
   provisioning: enabling ROM download mode, leaving `CONFIG_OSM_REQUIRE_EFUSE_ROOT`
   off, or disabling Secure Boot/flash encryption makes physical attacks easier.
@@ -315,6 +331,16 @@ Already implemented:
   flash encryption, HMAC_UP root, anti-rollback and partition layout.
 - `update_key: "custom"` in diagnostics so owner builds are distinguishable
   from `dev`/`prod` catalog packages.
+- Unlocked-device, confirmed in-device **Erase all data** flow in **Device &
+  Hosts → Settings → RESET**: refuses locked, vault-not-ready or
+  update-active states; erases internal LittleFS storage and NVS (desktop
+  deletes `osm_data.img`; the desktop `device_root.bin` remains as the
+  simulator analog of the one-way eFuse root), wipes RAM/UI vault, device,
+  host, outbox and locked-inbox state, zeroizes static storage/lock/vault key
+  material, and restarts to Setup (desktop simulator exits cleanly); a
+  pending-erase marker in NVS lets boot recovery finish an interrupted
+  erase. Leaves eFuse roots and microSD card untouched; the hardware-derived
+  device ID persists across erase on firmware.
 - Data-safe ownership model documented above: self-owned provisioning,
   rotation guidance and one-way eFuse limits.
 
@@ -328,9 +354,12 @@ Planned/optional follow-on work (not yet required for self-owned builds):
 - A first-class "open edition" manufacturing/shipment configuration and
   owner-key enrollment option for customers who do not want to run eFuse
   provisioning themselves.
-- A PIN-gated "Erase device / release ownership" flow that wipes internal
-  storage and drives user through eFuse/SD retirement (eFuses themselves remain
-  one-way).
+- Deeper release-ownership flow beyond the confirmed data erase: guided
+  microSD retirement and a factory/provisioning rework checklist, plus
+  transfer-of-control guidance for factory-provisioned hardware. Hardware
+  eFuse root / Secure Boot / flash-encryption key replacement remains
+  one-way: a transfer requiring no vendor trust still needs owner-provisioned
+  blank hardware or module/SoC replacement.
 - Optional Secure Boot v2 multi-digest ownership migration on blank/provisioned
   designs where the key-slot budget and revocation strategy are designed in
   advance.

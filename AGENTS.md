@@ -129,7 +129,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   encryption over LittleFS + SD), `osm/src/data/locked_inbox.c` (device-tier
   ciphertext queue), `osm/src/hal/hal_secret*.c` (device root secret),
   `osm/src/hal/hal_sd*.c` (microSD mount/usage), `osm/src/screens/scr_lock.c`,
-  `scr_setup.c` PIN modal, `scr_hosts.c` lock controls.
+  `scr_setup.c` PIN modal, `scr_hosts.c` lock and reset controls.
 - **Key hierarchy:** device root (eFuse HMAC_UP in production; development
   random key in NVS `osmdev/root`; desktop `device_root.bin`) →
   `K_device = SHA-512("osm-device-store-v1"\0 || root)` for device-tier files;
@@ -174,6 +174,39 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `data_locked_inbox.json` (up to 32 envelopes) and processed on unlock.
   Incoming plaintext/secret logs are redacted (`[plaintext redacted]`);
   diagnostics expose only counts/status.
+- **Data erase / release:** `app_factory_erase()` (`app.h`/`app.c`) refuses
+  while locked, `!secure_storage_vault_ready()`, `fw_update_is_active()` or
+  `fw_update_keeps_screen_awake()`; it shows busy `Erasing device data...`
+  and calls `hal_storage_erase_all()` (`OK` / `UNCHANGED` / `FAILED`).
+  `UNCHANGED` hides busy, logs `Factory erase unavailable; storage unchanged`
+  and returns false (UI shows `Could not erase device data.`). `FAILED` has
+  already started destructive work and always fails closed: the app stops
+  transport, clears client sessions, wipes RAM/UI text and lock/storage keys,
+  sets `factory_erased`, and reboots/exits for NVS-marker boot recovery.
+  Firmware `firmware/main/hal_storage_flash.c`: stages NVS marker
+  `osmstore/erase_pending` before touching storage, unmounts LittleFS, erases
+  and verifies the entire 2 MB `storage` partition is `0xFF`, then retries
+  `nvs_flash_erase()` (3×) last so dev NVS root (`osmdev/root`), clock, NVS
+  files and the marker are removed. `hal_storage_boot_recover()` runs after
+  NVS init in `main.c` and finishes any pending erase (partition + NVS erase
+  + NVS reinit) before LittleFS mounts; `main.c` retries/erases corrupt NVS
+  on init instead of only matching two error codes. Desktop
+  `hal_storage_filebd.c`: unlinks `osm_data.img` while open before unmounting
+  so a failed unlink leaves mounted storage usable (`UNCHANGED`); keeps
+  `device_root.bin` as the one-way-root analog. On OK/FAILED the app sets
+  `g_app.factory_erased` (so `app_deinit()` skips all
+  vault/device/host/locked-inbox saves), sets `locked`, wipes RAM
+  locked inbox/hosts/active-host/outbox/device ID/name/vault, wipes every
+  screen/top-layer text tree and modal via `ui_wipe_text_tree()`/
+  `hide_modals_rec()`, zeroizes static vault/device keys with
+  `secure_storage_wipe_keys()` and lock material with
+  `lock_wipe_sensitive()`, stops transport, unmounts microSD, then calls
+  `hal_ota_reboot()` (firmware `esp_restart()`) or sets `g_app.quit` on
+  desktop for a clean exit (`main.c` checks quit before further polls). eFuse
+  HMAC_UP/Secure Boot/flash-encryption keys are untouched (one-way); microSD
+  is untouched; fresh boot recreates empty storage and Setup with a new
+  identity/PIN (firmware eFuse-MAC device ID persists; desktop generates a new
+  random ID).
 - **microSD:** optional encrypted history mirror (never required). Firmware
   updates stream directly into the inactive OTA slot (startup removes legacy
   `osm_fw.part`). The firmware mounts an existing FAT volume on SDMMC slot 1
@@ -308,13 +341,22 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   (`diag_btn`), Outbox row (`outbox_btn` with live `outbox_btn_count`),
   microSD Card row (`sd_btn` with mount/free `sd_btn_status`).
   **Settings** tab: `SECURITY` section (`lock_section`: red Lock now +
-  Auto-lock cycle, hidden when no PIN exists) and `DISPLAY` section (brightness
-  slider). **Hosts** tab: paired host rows (tap selects active; trash opens
-  compact confirm). The Contacts gear icon opens on Device; the status-bar
-  host pill opens on Hosts (`scr_hosts_open_hosts()`); approving a pair
-  request while on the screen switches to Hosts. Includes the top-layer
-  **Pair new host?** approval modal (`pair_host_name`, `pair_host_id`
-  shortened to `8 chars...4`, approve/deny).
+  Auto-lock cycle, hidden when no PIN exists), `DISPLAY` section (brightness
+  slider) and `RESET` section (`reset_section`): `RESET` caption and red
+  `erase_device_btn` "Erase all data" 300x44, hidden unless `lock_has_pin()`
+  and `secure_storage_vault_ready()`. Opening it shows the 300x232 modal at
+  y=124 "Erase all device data?" with red title, warning
+  `erase_device_warning` (erases identity, PIN, contacts, messages, hosts,
+  queued envelopes and settings, restarts to Setup, microSD not erased,
+  cannot be undone), error `erase_device_error`, icon cancel
+  `erase_device_cancel_btn` and red trash confirm `erase_device_confirm_btn`;
+  confirm calls `app_factory_erase()`. **Hosts** tab: paired host rows (tap
+  selects active; trash opens compact confirm). The Contacts gear icon opens
+  on Device; the status-bar host pill opens on Hosts
+  (`scr_hosts_open_hosts()`); approving a pair request while on the screen
+  switches to Hosts. Includes the top-layer **Pair new host?** approval modal
+  (`pair_host_name`, `pair_host_id` shortened to `8 chars...4`,
+  approve/deny).
 - Active host (`g_app.active_host_id`) determines routing of new outbound
   `OSM:*` envelopes: `app_outbox_enqueue` stores `host_id`; `app_outbox_flush`
   sends only through the authenticated client for that host (assigns empty
@@ -536,11 +578,13 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault, contacts/messages/
   revision/pending key, pairing approval, HELLO reauth, DIAG JSON, rename,
   `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox, NVS staging;
-  phase 2 (31 checks after `esp_restart`) covers boot locked, vault not loaded,
+  phase 2 (45 checks after `esp_restart`) covers boot locked, vault not loaded,
   device-tier name/host, NVS clock/tz restore, locked HELLO/DIAG/TIME, locked
   pairing denial, locked-inbox buffered then processed after unlock, wrong PIN,
-  restored vault data/host, and raw storage-partition scans for plaintext
-  sentinels. Large buffers in `qemu_test.c` are static because the main task
+  restored vault data/host, raw storage-partition scans for plaintext
+  sentinels, real `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and
+  remount, and interrupted-erase marker recovery via
+  `hal_storage_boot_recover()`. Large buffers in `qemu_test.c` are static because the main task
   stack is 8 KB. `qemu` profile is supplemental; it does not emulate ST77922/
   ST7123, SD, BLE or fuses. `idf_tools.py install qemu-xtensa` installs QEMU.
 
@@ -593,10 +637,22 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `~/.config/osm/fw_prod_signing_key.hex` (never committed);
   `tools/ci/make_catalog.py` publishes Pages catalog `manifest.json` with
   SHA-256; Pages/CI workflows and soak workflow cover tests/builds/releases.
+- Storage erase: `hal_storage_erase_all()` returns `OK` / `UNCHANGED` /
+  `FAILED`; firmware stages NVS marker `osmstore/erase_pending`, erases and
+  verifies all-`0xFF` storage partition, erases NVS (retried), and
+  `hal_storage_boot_recover()` completes interrupted erases before mount
+  (main NVS init retries/erases on corrupt NVS). Desktop unlinks
+  `osm_data.img` while open and keeps `device_root.bin` (one-way-root analog).
+  `app_factory_erase()` stops transport, clears sessions, wipes vault/device/
+  host/outbox/locked-inbox/lock/static storage keys, wipes all screen text
+  trees/modals, sets `g_app.factory_erased` (deinit skips saves), and
+  reboots/exits; `FAILED` still reboots fail-closed for boot recovery.
 - Tests: `tests/fw_update_test.py` (6; includes irregular chunk splits),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
-  `companion-app/tests/firmware.test.mjs` (3), web UI test flow.
+  `companion-app/tests/firmware.test.mjs` (3), `tests/ui_touch_test.py` (24;
+  includes erase-all-data cancel/confirm, microSD untouched, fresh Setup with
+  new desktop random ID, and screen dim/off/wake behavior), web UI test flow.
 
 ## Building & Running
 
@@ -736,7 +792,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 23 suites (~90 s)
+    pytest tests/ui_touch_test.py -v     # 24 suites (~90 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -753,7 +809,9 @@ fallback, device ID/rename/diagnostics persistence, manual pairing
 approval/deny, locked pairing denial, multi-host active routing/recipient
 metadata, wrong-token rejection, device-side and host-side unpair, HELLO
 reconnect + host rename + device-name broadcast, brightness slider clamping/
-persistence/dim scaling, and screen dim/off/wake-overlay/pairing-wake behavior
+persistence/dim scaling, erase-all-data cancel/confirm/fresh Setup (microSD
+untouched, desktop new random ID, new PIN setup works), and screen
+dim/off/wake-overlay/pairing-wake behavior
 (`OSM_SCREEN_POWER=1`). Saves PNGs to `tests/screenshots/` when run raw
 (`./dev test` isolates artifacts).
 
@@ -886,8 +944,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 `setup_pin_input`, `setup_pin_confirm`, `setup_pin_error`,
 `setup_pin_cancel_btn`, `setup_pin_save_btn`, `lock_title`, `lock_clock`,
 `lock_date`, `lock_inbox_count`, `lock_pin_input`, `lock_error`,
-`unlock_btn`, `lock_now_btn`, `auto_lock_btn`, `display_card`,
-`brightness_slider`, `brightness_value`, `update_card`, `update_title`,
+`unlock_btn`, `lock_now_btn`, `auto_lock_btn`, `reset_section`,
+`reset_caption`, `erase_device_btn`, `erase_device_warning`,
+`erase_device_error`, `erase_device_cancel_btn`, `erase_device_confirm_btn`,
+`display_card`, `brightness_slider`, `brightness_value`, `update_card`, `update_title`,
 `update_host`, `update_version`, `update_meta`, `update_warning`,
 `update_stage`, `update_percent`, `update_progress`, `update_detail`,
 `update_install_btn`, `update_cancel_btn`, `update_close_btn`, `kb_popup`,
@@ -940,10 +1000,14 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `v<fw> (build <id>)`; Diagnostics row 300x44 with chevron; Outbox row
   300x44 with icon, live queued count and chevron; microSD Card row 300x54
   with icon, mount/free subtitle and chevron. Settings tab:
-  `SECURITY`/`DISPLAY` captions; lock row 300x44 with red `Lock now` button
-  and `Auto-lock: 5 min/15 min/1 min/Off` settings button (cycles 5→15→Off→1,
-  hidden with its section when no PIN exists); brightness card 300x54 with
-  slider + percent. Hosts tab: caption, hint, host rows 300x58 with active
+  `SECURITY`/`DISPLAY`/`RESET` captions; lock row 300x44 with red `Lock now`
+  button and `Auto-lock: 5 min/15 min/1 min/Off` settings button (cycles
+  5→15→Off→1, hidden with its section when no PIN exists); brightness card
+  300x54 with slider + percent; RESET section (`RESET` caption + red
+  `erase_device_btn` 300x44, hidden unless PIN exists and vault is ready).
+  Erase confirmation modal card 300x232 at y=124 with red 16 px title, wrapped
+  14 px warning (272x90), 12 px error line (272x16, `erase_device_error`)
+  and 64x44 icon cancel/confirm at y=174. Hosts tab: caption, hint, host rows 300x58 with active
   border/status text and red trash button. Pairing prompt is a top-layer
   modal (`ui_modal_create(lv_layer_top())`) so it works over any screen,
   hides keyboard.
@@ -1033,7 +1097,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 
 | Module | Header | Desktop Impl | Firmware Impl |
 |---|---|---|---|
-| Storage | `hal_storage.h` | `hal_storage_filebd.c` (1 MB file; usage via `lfs_fs_size`) | `firmware/main/hal_storage_flash.c` (2 MB flash partition; usage via `lfs_fs_size`) |
+| Storage | `hal_storage.h` | `hal_storage_filebd.c` (1 MB file; usage via `lfs_fs_size`; `hal_storage_erase_all` unmounts/destroys and removes `osm_data.img`) | `firmware/main/hal_storage_flash.c` (2 MB flash partition; usage via `lfs_fs_size`; `hal_storage_erase_all` unmounts LittleFS, erases full partition, then `nvs_flash_erase()` last) |
 | RNG | `hal_rng.h` | `hal_rng_posix.c` (`/dev/urandom`) | `firmware/main/hal_rng_esp.c` (`esp_fill_random`) |
 | Log | `hal_log.h` | `hal_log_posix.c` (stderr) | `firmware/main/hal_log_esp.c` (`ESP_LOGI`) |
 | Time | `hal_time.h` | `hal_time_posix.c` + `hal_time_util.c` | `firmware/main/hal_time_esp.c` (`esp_timer` ticks, internal RTC + NVS `osmclock`) + `hal_time_util.c` |
@@ -1113,7 +1177,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,368,432 B (`0x14e170`, 34.7% free in each 2 MB OTA
+  engine): app binary 1,371,936 B (`0x14ef20`, 34.6% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1130,7 +1194,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,368,432 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,371,936 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak
