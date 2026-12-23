@@ -246,7 +246,7 @@ let updateSession = null;
 function getRuntime(id) {
   let r = runtime.get(id);
   if (!r) {
-    r = { conn: null, link: null, status: "disconnected", sent: new Set() };
+    r = { conn: null, link: null, status: "disconnected", sent: new Set(), ackTimers: new Map() };
     runtime.set(id, r);
   }
   return r;
@@ -580,7 +580,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       if (old?.conn && old.conn !== conn) {
         try { old.conn.close(); } catch {}
       }
-      runtime.set(dev.id, { conn, link, status: "connected", sent: new Set() });
+      runtime.set(dev.id, { conn, link, status: "connected", sent: new Set(), ackTimers: new Map() });
       if (!selectedDeviceId || !findDevice(selectedDeviceId)) selectedDeviceId = dev.id;
       saveState();
       modal?.close(false);
@@ -598,7 +598,8 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       if (settled) return;
       if (!DEVICE_ID_RE.test(msg.deviceId || "") ||
           !HOST_TOKEN_RE.test(msg.token || "") ||
-          msg.hostId !== state.host.id) {
+          msg.hostId !== state.host.id ||
+          (existing && msg.deviceId !== existing.id)) {
         return fail("Unexpected response from the OSM device.");
       }
       let dev = findDevice(msg.deviceId);
@@ -813,6 +814,8 @@ function handleConnectionClosed(deviceId, conn) {
   if (conn) {
     try { conn.close(); } catch { /* already closed */ }
   }
+  for (const timer of r.ackTimers?.values() || []) clearTimeout(timer);
+  r.ackTimers?.clear();
   r.conn = null;
   r.link = null;
   r.status = "disconnected";
@@ -938,8 +941,16 @@ function markUnpaired(deviceId, reason, notify = true) {
 function handleAck(deviceId, msgId) {
   const dev = findDevice(deviceId);
   if (!dev) return;
+  const r = runtime.get(deviceId);
   const before = dev.toDevice.length;
+  const acked = dev.toDevice.filter((item) => item.msgId === msgId);
   dev.toDevice = dev.toDevice.filter((item) => item.msgId !== msgId);
+  for (const item of acked) {
+    const timer = r?.ackTimers?.get(item.id);
+    if (timer) clearTimeout(timer);
+    r?.ackTimers?.delete(item.id);
+    r?.sent?.delete(item.id);
+  }
   if (dev.toDevice.length !== before) {
     saveState();
     renderOutbox();
@@ -951,6 +962,7 @@ async function flushOutbox(deviceId) {
   const r = runtime.get(deviceId);
   if (!dev || !r?.conn || r.status !== "connected" || !dev.paired) return;
   if (!r.sent) r.sent = new Set();
+  if (!r.ackTimers) r.ackTimers = new Map();
   for (const item of [...dev.toDevice]) {
     if (r.sent.has(item.id)) continue;
     if (!dev.paired) break;
@@ -964,6 +976,16 @@ async function flushOutbox(deviceId) {
       showToast(`Send failed: ${err?.message || "connection lost"}. Queued until reconnect.`, "error");
       break;
     }
+    /* No transport ACK means transient rejection (device queue full) or a
+     * lost ACK; allow a retry after a delay. Duplicate deliveries are
+     * ignored by the device's ciphertext replay check. */
+    const retry = setTimeout(() => {
+      r.ackTimers?.delete(item.id);
+      r.sent?.delete(item.id);
+      if (runtime.get(dev.id) === r && r.status === "connected")
+        flushOutbox(dev.id).catch(() => {});
+    }, 8000);
+    r.ackTimers.set(item.id, retry);
   }
   renderOutbox();
 }

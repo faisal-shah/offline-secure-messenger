@@ -370,8 +370,8 @@ features. Keep separate build directories for dev (`build/`) and production
   device PIN, creating `K_vault`.
 - On an unlocked unit with a configured PIN and ready vault, **Device & Hosts
   → Settings → RESET → Erase all data** (confirmed) destructively erases the
-  entire internal LittleFS `storage` partition and NVS (so dev NVS root,
-  clock, device/host/lock/locked-inbox records are removed), wipes RAM/UI
+  entire internal LittleFS `storage` partition (device/host/lock/vault/
+  locked-inbox records) and NVS (dev root, clock and erase marker), wipes RAM/UI
   vault/device/host/outbox state and static keys, and restarts to Setup with
   a new identity/PIN (the eFuse-MAC device ID persists). If flash erase is
   interrupted or fails part-way, the device fails closed and a pending NVS

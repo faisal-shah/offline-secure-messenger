@@ -28,7 +28,7 @@ from .util import (
 
 SUITE_DESCRIPTIONS = {
     "tooling": "Developer CLI unit + live session lifecycle tests",
-    "node": "Companion protocol unit tests (node --test)",
+    "node": "Companion protocol, transport + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
     "touch": "Touch-driven device UI E2E suites (24)",
@@ -36,8 +36,8 @@ SUITE_DESCRIPTIONS = {
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
     "webui": "Playwright browser UI flows against live simulators",
-    "asan": "ASan/UBSan build: built-in + touch + critical E2E subset",
-    "qemu": "ESP32-S3 firmware under QEMU: boot, storage, lock, protocol",
+    "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
+    "qemu": "ESP32-S3 firmware under QEMU: boot, A/B OTA, storage, erase, lock, protocol",
     "ble": "BLE GATT integration test (skips without an OSM peripheral)",
 }
 

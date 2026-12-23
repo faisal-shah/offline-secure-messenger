@@ -194,7 +194,7 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 10 protocol + 5 firmware-package + 5 transport unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
+| `node` | 10 protocol + 6 transport + 4 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
 | `touch` | 24 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data release flow) |
@@ -549,8 +549,9 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
 - power management, tickless idle, ESP_PHY MAC/BB power-down and BLE modem
   sleep disabled for deterministic timing (the hardware dev/default profile
   enables 80/160 MHz DFS, automatic light sleep and BLE modem sleep),
-- `partitions_qemu.csv`: one 4 MB factory slot + 2 MB LittleFS (QEMU does not
-  exercise OTA slot switching; hardware/dev/prod layouts use dual OTA slots),
+- `partitions_qemu.csv`: 1 MB factory + two 2 MB OTA slots + 2 MB LittleFS
+  at `0x620000` so QEMU exercises real A/B OTA switching, boot confirmation
+  and rollback-enabled boot,
 - headless LVGL display buffer (all screens/widgets are still built and timers
   run) and an in-memory loopback transport harness,
 - real ESP-IDF NVS + LittleFS storage backend on the emulated flash image.
@@ -572,23 +573,27 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   contact validation/storage, message encryption/revisioned save, pending key,
   device-side pairing approval, HELLO token re-auth, DIAG JSON, rename
   broadcast, `OSM:TIME` clock/timezone sync, fragmented `OSM:MSG` transmit plus
-  host ACK clearing the outbox, and pre-staging a locked-inbox envelope in NVS.
-- **Phase 2 (after reboot):** PIN persisted, device boots locked, vault absent
-  from RAM, device-tier name/host persisted, NVS clock/timezone restored,
-  authenticated HELLO while locked, locked pairing denied, diagnostics/clock
-  sync while locked, ciphertext buffered in the encrypted locked inbox, wrong
-  PIN rejected, correct PIN unlocks and processes the inbox, original messages/
-  contacts/pending key/host survive, raw storage-partition bytes contain no
-  `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext, real
-  `hal_storage_erase_all()` leaves the entire `storage` and NVS partitions all
-  `0xFF` and blank LittleFS remounts, an interrupted erase is completed by
-  `hal_storage_boot_recover()`, injected partition/NVS erase failures return
-  `FAILED`/false while preserving the pending marker for retry, and
-  `app_factory_erase()` performs a real erase + reboot (56 phase-2 checks).
+  host ACK clearing the outbox, pre-staging a locked-inbox envelope in NVS, and
+  streaming/copying the running factory image into `ota_0` through the real
+  ESP-IDF OTA HAL with boot-slot commit (46 phase-1 checks).
+- **Phase 2 (after reboot):** boots committed `ota_0`, PIN persisted, device
+  boots locked, vault absent from RAM, device-tier name/host persisted, NVS
+  clock/timezone restored, authenticated HELLO while locked, locked pairing
+  denied, diagnostics/clock sync while locked, ciphertext buffered in the
+  encrypted locked inbox, wrong PIN rejected, correct PIN unlocks and processes
+  the inbox, original messages/contacts/pending key/host survive, raw
+  storage-partition bytes contain no `QEMU_LOCKED_SECRET` / message/contact/
+  device-name plaintext, real `hal_storage_erase_all()` leaves the entire
+  `storage` and NVS partitions all `0xFF` and blank LittleFS remounts, an
+  interrupted erase is completed by `hal_storage_boot_recover()`, injected
+  partition/NVS erase failures return `FAILED`/false while preserving the
+  pending marker for retry, a second real OTA copy selects `ota_1`, and
+  `app_factory_erase()` performs a real erase + reboot (64 phase-2 checks).
 - **Phase 3 (after app factory erase):** fresh Setup with no PIN, vault key or
-  RAM state, hardware device ID preserved, old vault/device files and NVS
-  namespace/marker gone, no old plaintext in flash storage, and storage
-  writable with a regenerated dev root (11 phase-3 checks; 106 total).
+  RAM state, hardware device ID and committed `ota_1` slot preserved, old
+  vault/device files and NVS namespace/marker gone, no old plaintext in flash
+  storage, and storage writable with a regenerated dev root (12 phase-3
+  checks; 122 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

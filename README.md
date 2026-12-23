@@ -474,7 +474,7 @@ SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-proj
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
 
-# 4. Signed firmware update protocol / security / UI tests (6 tests)
+# 4. Signed firmware update protocol / security / UI tests (7 tests)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/fw_update_test.py -v
 

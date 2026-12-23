@@ -587,24 +587,28 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   "-m 8M"` (matches 8 MB PSRAM; idf's default 32 MB exhausts flash MMU
   mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
   `PHASE1_PASS`, `PHASE2_PASS`, `PHASE3_PASS` and cumulative `RESULT:PASS`
-  (106 checks across three boots via RTC_NOINIT phase/count state). Phase 1
-  (39 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
+  (122 checks across three boots via RTC_NOINIT phase/count state). Phase 1
+  (46 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
   contacts/messages/revision/pending key, pairing approval, HELLO reauth, DIAG
   JSON, rename, `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox,
-  NVS staging; phase 2 (56 checks after `esp_restart`) covers boot locked,
-  erase refusal while locked, vault not loaded, device-tier name/host, NVS
-  clock/tz restore, locked HELLO/DIAG/TIME, locked pairing denial, locked-inbox
-  buffered then processed after unlock, wrong PIN, restored vault data/host,
-  raw storage-partition scans for plaintext sentinels, real
-  `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and remount,
-  interrupted-erase marker recovery via `hal_storage_boot_recover()`, and
-  injected partition/NVS erase failures that return `FAILED`/false while
-  preserving the marker until retried recovery succeeds, then
-  writes a probe and calls `app_factory_erase()`; phase 3 (11 checks after the
-  real erase/reboot) verifies fresh Setup, no PIN/vault key, empty RAM state,
-  persistent hardware device ID, removed old vault/device files and plaintext,
-  removed old NVS namespace/marker, and writable storage with a regenerated
-  dev root. Large buffers in `qemu_test.c` are static because the main task
+  NVS staging, and streaming/copying the running factory image into `ota_0`
+  through the real `hal_ota_begin/write/finish/commit` HAL (selecting
+  `ota_0` for reboot while the running slot stays factory); phase 2 (64 checks
+  after `esp_restart`) verifies booting from committed `ota_0` plus boot
+  confirmation, lock screen/vault not loaded, erase refusal while locked,
+  device-tier name/host, NVS clock/tz restore, locked HELLO/DIAG/TIME, locked
+  pairing denial, locked-inbox buffered then processed after unlock, wrong PIN,
+  restored vault data/host, raw storage-partition scans for plaintext
+  sentinels, real `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and
+  remount, interrupted-erase marker recovery via
+  `hal_storage_boot_recover()`, injected partition/NVS erase failures that
+  return `FAILED`/false while preserving the marker until retried recovery
+  succeeds, a second real OTA copy from `ota_0` to `ota_1`, then a probe and
+  `app_factory_erase()`; phase 3 (12 checks after the real erase/reboot)
+  verifies fresh Setup, no PIN/vault key, empty RAM state, persistent hardware
+  device ID, committed `ota_1` slot preserved, removed old vault/device files
+  and plaintext, removed old NVS namespace/marker, and writable storage with a
+  regenerated dev root. Large buffers in `qemu_test.c` are static because the main task
   stack is 8 KB. `qemu` profile is supplemental; it does not emulate ST77922/
   ST7123, SD, BLE or fuses. `idf_tools.py install qemu-xtensa` installs QEMU.
 
@@ -677,7 +681,8 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   recovery. Lock/storage init fails closed (`locked=1, corrupt=1`) when
   LittleFS or the device root is unavailable instead of showing Setup.
 - Input/output bounds: the Companion App enforces the device envelope limit
-  (`MAX_ENVELOPE_SIZE=2047` bytes, printable ASCII without quotes/backslash)
+  (`MAX_ENVELOPE_SIZE=2047` bytes, visible ASCII 0x21–0x7e without
+  quotes/backslash)
   before queueing; contacts reject duplicate names; HELLO/UNPAIR token
   comparisons are constant-time; `app_load_vault()` fails closed on a
   corrupt/missing identity when vault data exists; lock/write/key buffers use
@@ -686,7 +691,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
 - Tests: `tests/fw_update_test.py` (7; includes irregular chunk splits, commit preservation and transfer deadline),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
-  `companion-app/tests/firmware.test.mjs` (5), `tests/ui_touch_test.py` (24;
+  `companion-app/tests/firmware.test.mjs` (4), `tests/ui_touch_test.py` (24;
   includes erase-all-data cancel/confirm, microSD untouched, fresh Setup with
   new desktop random ID, and screen dim/off/wake behavior), web UI test flow.
 
@@ -1179,7 +1184,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `Kconfig.projbuild` defines
   `OSM_REQUIRE_EFUSE_ROOT`, `OSM_QEMU_TEST` and `OSM_LP_TEST`. When
   `CONFIG_OSM_QEMU_TEST` is set, CMake swaps `transport_ble_nimble.c` for
-  `transport_qemu.c` and adds `qemu_test.c` and uses `partitions_qemu.csv`; `main.c` uses a headless LVGL display and `hal_sd_esp.c`/
+  `transport_qemu.c` and adds `qemu_test.c` and uses `partitions_qemu.csv`
+  (1 MB factory + two 2 MB OTA slots + 2 MB LittleFS at `0x620000`, so real
+  A/B OTA and boot confirmation are exercised); `main.c` uses a headless LVGL
+  display and `hal_sd_esp.c`/
   `hal_battery_esp.c` stub SDMMC/ADC.
   `sdkconfig.production.defaults` layers production security flags,
   `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` with
@@ -1213,7 +1221,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,377,280 B (`0x150400`, 34.3% free in each 2 MB OTA
+  engine): app binary 1,377,824 B (`0x150620`, 34.3% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1230,7 +1238,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,280 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,824 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak

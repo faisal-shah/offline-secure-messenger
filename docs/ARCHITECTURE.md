@@ -145,8 +145,8 @@ microSD card is not erased, and that the action cannot be undone. Confirming
 refuses while locked, vault-unready, update-active or while an update modal
 keeps the screen awake. `hal_storage_erase_all()` first stages an NVS
 `erase_pending` marker, then erases the entire 2 MB `storage` partition and
-verifies it is all `0xFF`, then erases NVS last (removing the dev root, clock,
-lock/device/host files and marker), retrying NVS erase; desktop unlinks
+verifies it is all `0xFF` (removing lock/device/host/vault files), then erases
+NVS last (removing the dev root, clock and marker), retrying NVS erase; desktop unlinks
 `osm_data.img` before unmount so a precheck/unlink failure leaves the mounted
 filesystem usable (returning `UNCHANGED`). `app_factory_erase()` stops
 transport/clears sessions, wipes RAM vault/outbox/hosts/locked inbox/device

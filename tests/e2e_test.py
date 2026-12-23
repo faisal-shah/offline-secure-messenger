@@ -5462,6 +5462,24 @@ def test_lock_vault_at_rest_locked_inbox_and_boot_lock():
         assert secret2 not in st and "screen=LOCK" in st
         assert "messages" not in st
 
+        # Fill the 32-entry locked inbox; the overflow ciphertext must not be
+        # ACKed (host keeps it queued for retry after unlock) while DIAG/TIME
+        # control requests still work.
+        for i in range(31):
+            ca.send_message(CHAR_UUID_RX, f"OSM:MSG:DUMMY{i:02d}".encode())
+        time.sleep(0.6)
+        st = osm.send_cmd("CMD:STATE")
+        assert "inbox=32" in st, st
+        ca.poll(0.5)
+        ca.acks_received.clear()
+        overflow_env = b"OSM:MSG:FULLDROP"
+        ca.send_message(CHAR_UUID_RX, overflow_env)
+        time.sleep(0.4)
+        ca.poll(0.5)
+        assert ca.compute_msg_id(overflow_env) not in ca.acks_received, \
+            "full locked inbox must not ACK dropped ciphertext"
+        assert "inbox=32" in osm.send_cmd("CMD:STATE")
+
         ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
         diag_msgs = ca.poll_until(
             lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=2)

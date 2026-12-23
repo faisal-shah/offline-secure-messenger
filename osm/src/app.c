@@ -1122,15 +1122,35 @@ void app_process_locked_inbox(void)
     if (!secure_storage_vault_ready()) return;
     uint32_t n = g_app.locked_inbox_count;
     app_log("Lock", "Processing locked inbox");
+    uint32_t keep = 0;
     for (uint32_t i = 0; i < n; i++) {
         const char *env = g_app.locked_inbox[i].envelope;
+        bool handled = true;
         if (strncmp(env, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
-            handle_encrypted_msg(env + strlen(MSG_PREFIX_MSG));
+            handled = handle_encrypted_msg(env + strlen(MSG_PREFIX_MSG));
         } else if (strncmp(env, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0) {
-            handle_key_exchange_msg(env + strlen(MSG_PREFIX_KEY));
+            handled = handle_key_exchange_msg(env + strlen(MSG_PREFIX_KEY));
+        }
+        if (!handled) {
+            if (keep != i)
+                g_app.locked_inbox[keep] = g_app.locked_inbox[i];
+            keep++;
         }
     }
-    locked_inbox_clear();
+    if (keep == 0) {
+        locked_inbox_clear();
+    } else if (keep < n) {
+        for (uint32_t i = keep; i < n; i++)
+            memset(&g_app.locked_inbox[i], 0,
+                   sizeof(g_app.locked_inbox[i]));
+        g_app.locked_inbox_count = keep;
+        locked_inbox_save();
+        app_log("Lock", "Some locked envelopes deferred (storage full)");
+    } else {
+        /* All entries need retry later; keep them persisted. */
+        g_app.locked_inbox_count = keep;
+        if (g_app.current_screen == SCR_LOCK) scr_lock_refresh();
+    }
     scr_contacts_refresh();
     scr_inbox_refresh();
 }
