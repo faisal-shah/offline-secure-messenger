@@ -13,7 +13,10 @@
 #include "screens/scr_diag.h"
 #include "screens/scr_sd.h"
 #include "screens/scr_lock.h"
+#include "screens/scr_update.h"
 #include "screens/ui_common.h"
+#include "fw_update.h"
+#include "hal/hal_ota.h"
 #include "security/secure_storage.h"
 #include "security/lock.h"
 #include "data/locked_inbox.h"
@@ -331,6 +334,12 @@ static bool send_envelope_to_client(int client_idx, const char *envelope)
                                   strlen(envelope));
 }
 
+bool app_send_to_client(int client_idx, const char *envelope)
+{
+    if (!envelope) return false;
+    return send_envelope_to_client(client_idx, envelope);
+}
+
 bool app_host_is_connected(const char *host_id)
 {
     return client_for_host_id(host_id) >= 0;
@@ -596,6 +605,11 @@ static void handle_pair_request(int client_idx, const char *arg)
         app_log("CA->OSM", "Pairing denied: device locked");
         return;
     }
+    if (fw_update_is_active()) {
+        send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "busy");
+        app_log("CA->OSM", "Pairing denied: firmware update in progress");
+        return;
+    }
     if (session_is_authed(client_idx)) return;
     const char *sep = strchr(arg, ':');
     if (!sep) {
@@ -772,6 +786,20 @@ int app_screen_brightness_percent(void)
     return hal_power_brightness_percent();
 }
 
+int app_screen_brightness_setting(void)
+{
+    return g_app.screen_brightness ? g_app.screen_brightness
+                                   : HAL_POWER_BRIGHTNESS_DEFAULT;
+}
+
+void app_screen_set_brightness(int percent, bool persist)
+{
+    if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
+    if (percent > HAL_POWER_BRIGHTNESS_MAX) percent = HAL_POWER_BRIGHTNESS_MAX;
+    hal_power_set_brightness(percent);
+    if (persist) device_set_brightness(percent);
+}
+
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms)
 {
     if (dim_ms < SCREEN_TIMEOUT_MIN_MS) dim_ms = SCREEN_TIMEOUT_MIN_MS;
@@ -812,6 +840,22 @@ static void screen_resume_rendering(void)
     if (rt) lv_timer_resume(rt);
 }
 
+/* LVGL's own LV_EVENT_REFR_REQUEST callback resumes the display refresh timer.
+ * Layout changes (e.g. showing the wake overlay or updating widgets while the
+ * panel is off) emit that event even though invalidation is disabled, which
+ * would otherwise wake LVGL every 33 ms during light sleep. Re-pause the
+ * refresh timer after LVGL's handler whenever the screen is fully off. */
+static void screen_display_event_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_screen_inited || s_screen_state != HAL_SCREEN_OFF ||
+        !g_app.dev_disp)
+        return;
+    lv_timer_t *rt = lv_display_get_refr_timer(g_app.dev_disp);
+    if (rt && !lv_timer_get_paused(rt))
+        lv_timer_pause(rt);
+}
+
 static void app_refresh_after_wake(void)
 {
     ui_status_bar_refresh_all();
@@ -837,9 +881,9 @@ static void screen_apply_state(hal_screen_state_t new_state)
 
     if (new_state == HAL_SCREEN_OFF) {
         s_screen_state = HAL_SCREEN_OFF;
+        ui_wake_overlay_show(true);
         screen_suspend_rendering();
         screen_set_touch_poll_period(SCREEN_OFF_TOUCH_POLL_MS);
-        ui_wake_overlay_show(true);
         hal_power_set_screen(HAL_SCREEN_OFF);
     } else if (new_state == HAL_SCREEN_DIM) {
         s_screen_state = HAL_SCREEN_DIM;
@@ -891,7 +935,7 @@ static void app_screen_poll(uint32_t now)
         return;
     /* Never dim or blank the panel while a blocking progress dialog is
      * active (format/unlock may run for many seconds). */
-    if (ui_busy_is_visible()) {
+    if (ui_busy_is_visible() || fw_update_keeps_screen_awake()) {
         s_screen_activity_ms = now;
         return;
     }
@@ -1004,6 +1048,7 @@ static void app_clear_ui_sensitive(void)
 void app_lock_device(void)
 {
     if (g_app.locked || !lock_has_pin()) return;
+    fw_update_on_lock();
     app_clear_vault();
     lock_lock();
     g_app.locked = true;
@@ -1093,6 +1138,7 @@ static void on_ca_disconnect(int client_idx)
     char host_id[HOST_ID_LEN] = "";
     if (session_is_authed(client_idx))
         snprintf(host_id, sizeof(host_id), "%s", sess->host_id);
+    fw_update_on_disconnect(client_idx);
     session_clear(client_idx);
 
     char buf[64];
@@ -1299,7 +1345,10 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"psram_free\":%u,\"psram_total\":%u,"
         "\"storage_used\":%u,\"storage_total\":%u,"
         "\"app_used\":%u,\"app_total\":%u,"
-        "\"locked\":%d,\"screen\":\"%s\",\"sd_mounted\":%d,"
+        "\"locked\":%d,\"screen\":\"%s\","
+        "\"brightness\":%d,\"screen_level\":%d,"
+        "\"board\":\"%s\",\"ota_supported\":%d,\"fw_slot\":\"%s\","
+        "\"update_key\":\"%s\",\"sd_mounted\":%d,"
         "\"sd_total\":%llu,\"sd_free\":%llu,"
         "\"battery_valid\":%d,\"battery_pct\":%u,\"battery_mv\":%u,"
         "\"tasks\":[",
@@ -1310,6 +1359,9 @@ void app_build_diag_json(char *out, size_t out_len)
         (unsigned)d.storage_used, (unsigned)d.storage_total,
         (unsigned)d.app_used, (unsigned)d.app_total,
         g_app.locked ? 1 : 0, hal_power_screen_name(app_screen_get_state()),
+        app_screen_brightness_setting(), app_screen_brightness_percent(),
+        hal_ota_board_id(), hal_ota_supported() ? 1 : 0,
+        hal_ota_running_slot(), fw_update_key_type(),
         hal_sd_is_mounted() ? 1 : 0,
         (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
         g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
@@ -1344,6 +1396,21 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
 {
     (void)client_idx;
     if (char_uuid != CHAR_UUID_RX || len == 0) return;
+
+    if (len >= 7 && memcmp(data, "OSM:FW_", 7) == 0) {
+        if (!session_is_authed(client_idx)) {
+            app_log("CA->OSM", "Ignored unauthenticated firmware message");
+            return;
+        }
+        if (g_app.locked) {
+            app_log("CA->OSM", "Firmware update ignored while locked");
+            app_send_to_client(client_idx, "OSM:FW_DENIED:locked");
+            return;
+        }
+        app_log("CA->OSM", "Firmware update envelope");
+        fw_update_handle_message(client_idx, data, len);
+        return;
+    }
 
     if (len >= MAX_CIPHER_LEN) {
         app_log("CA->OSM", "Dropped oversized envelope");
@@ -1550,6 +1617,8 @@ void app_init(lv_display_t *disp,
 
     /* Create all screens (on device display) */
     lv_display_set_default(disp);
+    lv_display_add_event_cb(disp, screen_display_event_cb,
+                            LV_EVENT_REFR_REQUEST, NULL);
 #ifndef OSM_MCU_BUILD
     extern void app_test_input_init(void);
     app_test_input_init();
@@ -1567,6 +1636,8 @@ void app_init(lv_display_t *disp,
     scr_diag_create();
     scr_sd_create();
     scr_lock_create();
+    scr_update_create();
+    fw_update_init();
 
     s_screen_state = HAL_SCREEN_ON;
     s_screen_activity_ms = hal_get_ms();
@@ -1617,6 +1688,8 @@ void app_init(lv_display_t *disp,
     }
 
     hal_power_init();
+    hal_power_set_brightness(app_screen_brightness_setting());
+    hal_ota_boot_complete();
 #ifndef OSM_MCU_BUILD
     if (test_mode) {
         printf("=== SELF-TEST MODE ===\n");
@@ -1758,12 +1831,16 @@ void app_transport_poll(void)
     if (hal_power_screen_supported())
         app_screen_poll(now);
 
+    fw_update_tick(now);
+
     /* Auto-lock runs even while the display is off. */
     if (!g_app.locked && lock_has_pin()) {
         int mins = lock_auto_lock_minutes();
         if (mins > 0) {
-            uint32_t elapsed = now - g_app.last_activity_ms;
-            if (elapsed >= (uint32_t)mins * 60000u)
+            /* Signed comparison: UI/activity inside this poll iteration can
+             * refresh last_activity_ms past the sampled `now`. */
+            int32_t elapsed = (int32_t)(now - g_app.last_activity_ms);
+            if (elapsed >= mins * 60000)
                 app_lock_device();
         }
     }

@@ -25,7 +25,9 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_diag.c"
     "${OSM_SRC}/screens/scr_sd.c"
     "${OSM_SRC}/screens/scr_lock.c"
+    "${OSM_SRC}/screens/scr_update.c"
     "${OSM_SRC}/screens/ui_common.c"
+    "${OSM_SRC}/fw_update.c"
     "${OSM_SRC}/transport/transport_common.c"
     "${OSM_SRC}/hal/hal_time_util.c"
     "${OSM_SRC}/version.c"
@@ -39,7 +41,7 @@ else()
     list(APPEND OSM_APP_SOURCES "${OSM_SRC}/transport/transport_ble_nimble.c")
 endif()
 if(CONFIG_OSM_DEBUG_UI)
-    list(APPEND OSM_QEMU_SRCS "debug_ui.c")
+    list(APPEND OSM_QEMU_SRCS "debug_ui.c" "low_power.c")
 endif()
 
 idf_component_register(
@@ -54,6 +56,7 @@ idf_component_register(
          "hal_sd_esp.c"
          "hal_battery_esp.c"
          "hal_power_esp.c"
+         "hal_ota_esp.c"
          ${OSM_QEMU_SRCS}
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"
@@ -62,6 +65,17 @@ idf_component_register(
     REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc esp_adc esp_pm esp_driver_usb_serial_jtag
     PRIV_REQUIRES esp_hw_support esp_common app_update efuse spi_flash
 )
+
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../VERSION" OSM_VERSION_STR LIMIT_COUNT 1)
+string(STRIP "${OSM_VERSION_STR}" OSM_VERSION_STR)
+if(NOT OSM_VERSION_STR)
+    set(OSM_VERSION_STR "0.2.0")
+endif()
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../SECURITY_VERSION" OSM_APP_SECURE_VERSION LIMIT_COUNT 1)
+string(STRIP "${OSM_APP_SECURE_VERSION}" OSM_APP_SECURE_VERSION)
+if(NOT OSM_APP_SECURE_VERSION)
+    set(OSM_APP_SECURE_VERSION "1")
+endif()
 
 execute_process(
     COMMAND git rev-parse --short HEAD
@@ -86,11 +100,15 @@ endif()
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OSM_MCU_BUILD
-    OSM_VERSION_STR="0.2.0"
+    OSM_VERSION_STR="${OSM_VERSION_STR}"
     OSM_BUILD_ID="${OSM_GIT_HASH}"
+    OSM_APP_SECURE_VERSION=${OSM_APP_SECURE_VERSION}
 )
 if(CONFIG_OSM_DEBUG_UI)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_DEBUG_UI=1)
+endif()
+if(CONFIG_OSM_REQUIRE_EFUSE_ROOT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_FW_USE_PROD_KEY=1)
 endif()
 # The shared app code targets LP64 desktop types; xtensa newlib has 32-bit long
 # and 64-bit time_t, so silence format warnings on the shared sources.

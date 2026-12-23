@@ -535,6 +535,33 @@ class OsmProc:
         self.tap(r["cx"], r["cy"])
         return r
 
+    def scroll_into_view(self, query, name_only=True, top=84, bottom=472,
+                         max_swipes=8):
+        """Scroll the active scrollable screen until the widget lies inside
+        the usable viewport (below status/header, above the screen edge)."""
+        r = None
+        for _ in range(max_swipes):
+            r = self.find(query, name_only=name_only)
+            if not r:
+                return None
+            if r["y1"] >= top and r["y2"] <= bottom:
+                return r
+            if r["cy"] > bottom:
+                self.swipe(160, 430, 160, 220, steps=8)
+            else:
+                self.swipe(160, 180, 160, 390, steps=8)
+            time.sleep(0.05)
+        r = self.find(query, name_only=name_only)
+        assert r and r["y1"] >= top and r["y2"] <= bottom, (query, r)
+        return r
+
+    def tap_obj_scroll(self, query, name_only=True, top=84, bottom=472):
+        r = self.scroll_into_view(query, name_only=name_only,
+                                  top=top, bottom=bottom)
+        assert r, f"widget not found on {self.name}: {query!r}"
+        self.tap(r["cx"], r["cy"])
+        return r
+
     def keypos(self, key):
         for l in self.cmd("CMD:KEYPOS:" + key):
             if l.startswith("CMD:RECT:"):

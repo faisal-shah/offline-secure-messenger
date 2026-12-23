@@ -7,8 +7,12 @@ eFuse bits** and must not be provisioned with this guide; see
 
 The factory provisioning steps below establish a unique, non-exportable
 device root key in eFuse HMAC_UP, hardware root of trust (Secure Boot v2),
-encrypted flash, and debug/download lockdown. Once a production unit boots its
-first production image these eFuse changes are one-way.
+encrypted flash, anti-rollback secure version and debug/download lockdown.
+Once a production unit boots its first production image these eFuse changes
+are one-way. Production units receive firmware updates over BLE using signed
+`.osmfw` packages staged on microSD and written to the inactive A/B OTA slot;
+the same production defaults embed only the production Ed25519 update public
+key.
 
 ---
 
@@ -40,7 +44,11 @@ flowchart TD
 - **PIN verification** succeeds only if the authenticated unwrap of `K_vault`
   succeeds. Wrong PIN attempts increment a persistent counter; five failures
   impose a 30 s cooldown that doubles per additional failure up to 5 minutes.
-  The counter/cooldown are persisted in the device-tier lock config.
+  The counter is persisted in the device-tier lock config and `lock_init()`
+  re-arms the computed cooldown after boot, so power-cycling cannot clear the
+  lockout. The 12,000-iteration PBKDF2-HMAC-SHA512 KDF takes several seconds
+  on the ESP32-S3 (with busy progress UI); see Section 8 for the offline PIN
+  guessing threat model.
 - **Storage format** (`osm/src/security/secure_storage.c`): chunked
   XSalsa20-Poly1305 (`crypto_sealedbox_seal/open`) over 4096-byte plaintext
   chunks. Each file has a random 16-byte salt, a `"OSM2"` header, and a nonce
@@ -57,6 +65,23 @@ flowchart TD
   `OSM:MSG` / `OSM:KEY` envelopes are stored encrypted in the device-tier
   locked inbox and processed only after unlock. New pairings get
   `OSM:PAIR_DENIED:locked` without a prompt.
+- **Firmware update trust chain:** production builds embed the production
+  Ed25519 update public key (`OSM_FW_USE_PROD_KEY`; private seed kept offline
+  / in the `OSM_FW_SIGNING_KEY` GitHub Actions secret, never in git).
+  Packages are 256-byte signed `.osmfw` headers (magic, image size, minimum
+  security version, flags, board, version, build, image SHA-512, signature)
+  over the raw app image. The device requires physical approval on the
+  touchscreen, stages bytes on microSD (`/sdcard/osm_fw.part`) while streaming
+  SHA-512, verifies image hash + Ed25519 signature + ESP app descriptor
+  (project `osm_firmware`, matching version and secure version), writes only
+  the inactive A/B OTA slot via `esp_ota_*`, selects it, and removes the
+  staging file before rebooting. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`
+  keeps a new image pending until `app_init()` finishes and calls
+  `esp_ota_mark_app_valid_cancel_rollback()`; otherwise the bootloader returns
+  to the previous slot. Production builds also enable
+  `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` with
+  `CONFIG_BOOTLOADER_APP_SECURE_VERSION` matching repo `SECURITY_VERSION`, and
+  the device rejects packages with a lower header `secure_version`.
 - **microSD** (`firmware/main/hal_sd_esp.c`) uses the ES3C35P 4-bit SDMMC slot
   (CLK GPIO5, CMD GPIO4, D0–D3 GPIO6/7/2/3), mounts an existing FAT32 card at
   `/sdcard` without auto-formatting, and stores an encrypted mirror of message
@@ -104,6 +129,8 @@ Production settings are provided in `firmware/sdkconfig.production.defaults`.
 | Secure Boot v2 | off | on, signed app/bootloader |
 | Flash encryption | off | on, release mode |
 | ROM download / JTAG | open for bring-up | disabled / secure mode per policy |
+| OTA / rollback | dual OTA slots + rollback on | dual OTA slots + rollback + eFuse anti-rollback |
+| Update signing key | checked-in dev key | production pubkey embedded; seed offline/`OSM_FW_SIGNING_KEY` |
 | Friction | none; never burn fuses on dev boards | factory provisioning step, one-way eFuses |
 
 Do not flash a production build on a dev board that has no HMAC_UP eFuse unless
@@ -125,7 +152,8 @@ device. A typical production unit consumes:
 | HMAC_UP device root | one `BLOCK_KEYn`, `KEY_PURPOSE = HMAC_UP` | Unique random 256-bit key per device; read-protected `HMAC_UP` purpose; our firmware finds it with `esp_efuse_find_purpose(ESP_EFUSE_KEY_PURPOSE_HMAC_UP, ...)` and computes key ID from the block index (`0..5`). |
 | Secure Boot v2 digest | one key block / digest slot | IDF burns the public-key digest through its normal Secure Boot v2 first-boot/flash flow; use the standard `idf.py flash`/secure-boot procedure. |
 | Flash encryption XTS key | one key block (AES-128 XTS uses 256 bits) | Generated on first boot in release mode unless pre-burned; standard IDF flow. |
-| Remaining blocks | 3 blocks | Leave unburned/reserved for future OTA/rollback/custom use. |
+| Anti-rollback secure version | eFuse `SECURE_VERSION` field (not a key block; 16 one-way bits) | Starts at `CONFIG_BOOTLOADER_APP_SECURE_VERSION` (currently 1); updated monotonically when an image is confirmed valid (`esp_ota_mark_app_valid_cancel_rollback`) or on initial factory boot. A pending image that fails to confirm rolls back before the counter changes; permits up to 16 increments. |
+| Remaining blocks | 3 blocks | Leave unburned/reserved for future OTA/custom use (not required for updates; signing keys live in firmware/offline storage). |
 
 Rules:
 
@@ -170,6 +198,26 @@ CONFIG_SECURE_BOOT_SIGNING_KEY="/secure/offline/osm_secure_boot_signing_key.pem"
 EOF
 ```
 
+### Step 1b — Offline firmware-update signing key (once per product line)
+
+BLE firmware updates are signed with a separate Ed25519 seed (independent of
+the Secure Boot RSA/ECDSA key). The public key is already embedded in
+`osm/src/fw_update_pubkey.h`; if rotating it, update that header and ship via
+a firmware release signed by the previous key (or physical reflash).
+
+```bash
+uv run --with pynacl --no-project python3 tools/osm_dev/fw_pack.py keygen \
+    --output /secure/offline/osm_fw_update_signing_key.hex --public-hex
+chmod 600 /secure/offline/osm_fw_update_signing_key.hex
+```
+
+Store the seed offline with escrow; configure the same hex value as the
+GitHub Actions repository secret `OSM_FW_SIGNING_KEY` only on a trusted
+release environment. CI signs production `.osmfw` packages with it, but never
+commits or prints the seed. The checked-in
+`tools/osm_dev/dev_fw_signing_key.hex` is a development key and is rejected by
+production firmware (which embeds only the production public key).
+
 ### Step 2 — Per-device HMAC_UP root key
 
 ```bash
@@ -195,22 +243,38 @@ the key value is not readable.
 
 - `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` (reject NVS fallback),
 - `CONFIG_SECURE_BOOT=y`, `CONFIG_SECURE_BOOT_V2_ENABLED=y`,
+  `CONFIG_SECURE_BOOT_FLASH_BOOTLOADER_DEFAULT=y` (so `flash_args` / `idf.py
+  flash` include the signed bootloader at `0x0`; IDF omits it for Secure Boot
+  builds by default),
 - `CONFIG_SECURE_FLASH_ENC_ENABLED=y`,
 - `CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y`,
 - `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 - `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
-  `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_production.csv"`.
+  `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_production.csv"`,
+- `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` and
+  `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (must match repo
+  `SECURITY_VERSION`; the build fails with `#error` in `hal_ota_esp.c` if they
+  diverge).
+
+`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` also enables `OSM_FW_USE_PROD_KEY` in
+`firmware/main/CMakeLists.txt`, so production builds embed only the production
+update public key. Dev builds embed the development key and do not enable
+anti-rollback.
 
 **Partition-table offset is mandatory for production.** Secure Boot v2 plus
-flash encryption grow the bootloader beyond the default `0x8000` (32 KiB)
-offset: measured **0x9f40** bytes unsigned (`0xb000` / 45,056 B signed;
-0x5000 free below `0x10000`). The production defaults therefore move the
-partition table to `0x10000` and use `firmware/partitions_production.csv`,
-which shifts `nvs` to `0x11000`, `otadata` to `0x17000`, `phy_init` to
-`0x19000`, and keeps `factory` at `0x20000` and `storage` at `0x420000` (dev
-builds keep `partitions.csv` at offset `0x8000`). For ESP32-S3FH4R2, layer an
-override with `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb_production.csv"`
-plus the 4 MB/Quad PSRAM settings.
+flash encryption plus anti-rollback grow the bootloader beyond the default
+`0x8000` (32 KiB) offset: measured **0xa8d0** bytes unsigned (`0xc000` /
+49,152 B signed; 16 KiB free below `0x10000`). The production defaults
+therefore move the partition table to `0x10000` and use
+`firmware/partitions_production.csv`: `nvs` at `0x11000`, `otadata` at
+`0x17000`, `phy_init` at `0x19000`, two 2 MB OTA slots `ota_0` at `0x20000`
+and `ota_1` at `0x220000`, and 2 MB LittleFS `storage` at `0x420000` (dev
+builds keep `partitions.csv` at offset `0x8000`; the old 4 MB app slot was
+split into the two OTA slots while storage stayed at `0x420000` to preserve
+data). For ESP32-S3FH4R2, layer an override with
+`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb_production.csv"` plus
+the 4 MB/Quad PSRAM settings; that layout has two `0x170000` OTA slots
+(`0x20000`, `0x190000`) and 1 MiB LittleFS at `0x300000`.
 
 Use a separate build directory and layer the base, production and local
 signing-key defaults (absolute paths keep the list unambiguous):
@@ -229,22 +293,26 @@ idf.py -B build_prod \
 
 Check the generated `build_prod/config/sdkconfig.h` shows
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT 1`, `CONFIG_SECURE_BOOT 1`,
-`CONFIG_SECURE_FLASH_ENC_ENABLED 1`, and that the build output is signed
-(`Generating signed binary image`; expected signed bootloader `0xb000`, signed
-app `0x141000`, `flash_args` writes the partition table at `0x10000`).
-Keep separate build directories for dev (`build/`) and production
+`CONFIG_SECURE_FLASH_ENC_ENABLED 1`,
+`CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK 1`, and that the build output is signed
+(`Generating signed binary image`; expected signed bootloader `0xc000`, signed
+app `0x161000`, `flash_args` writes the partition table at `0x10000`, OTA data
+at `0x17000`, app at `0x20000`). The signed production app fits the 4 MB
+layout's `0x170000` OTA slot with 61,440 B headroom; re-check size before new
+features. Keep separate build directories for dev (`build/`) and production
 (`build_prod/`).
 
-> **Field-update decision — read before enabling download-mode disable.**
+> **Field updates after download-mode lockdown.**
 > `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y` permanently disables UART/USB ROM
-> download on first boot. The current factory layout has **one app slot and no
-> OTA implementation**, so a unit that permanently disables ROM download
-> cannot receive future firmware over USB. For pilot/production units that may
-> need authorized rework, replace it with
-> `CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y` (restricted Secure Download mode,
-> still requires physical access and restrictions, no JTAG) or leave download
-> mode enabled until an OTA/secure-update plan exists. Treat this as a product
-> lifecycle decision and record it in the device manifest.
+> download on first boot. Units still receive signed firmware updates over BLE
+> through the Companion App (`OSM:FW_*` into the inactive OTA slot, staged on
+> microSD, verified with the production Ed25519 key and Secure Boot, with
+> rollback). For authorized USB rework that requires ROM download, a separate
+> pilot/rework image can use `CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y`
+> (restricted Secure Download mode, no JTAG) or leave download mode enabled
+> until final lockdown. Record the choice in the device manifest. If a unit is
+> bricked before any update can install, recovery requires an authorized
+> fixture with matching Secure Boot/flash-encryption keys or replacement.
 
 ### Step 4 — Flash and first boot (per device)
 
@@ -257,7 +325,8 @@ Keep separate build directories for dev (`build/`) and production
 4. Power-cycle / reset normally (physically replug USB-C after the first flash
    over other firmware — the LCD reset is tied to `CHIP_PU`). On first boot
    ESP-IDF writes the Secure Boot v2 public-key digest eFuse, generates the
-   flash-encryption XTS key in a key block, encrypts the flash in place, and
+   flash-encryption XTS key in a key block, encrypts the flash in place, burns
+   the anti-rollback secure version (app descriptor `secure_version=1`), and
    writes the download-disabled bit if configured. Do not interrupt this boot;
    allow it to finish and reboot.
 5. Verify the device with `espefuse.py --chip esp32s3 --port /dev/ttyACM0 summary`:
@@ -265,9 +334,11 @@ Keep separate build directories for dev (`build/`) and production
    - `SPI_BOOT_CRYPT_CNT`/flash encryption enabled,
    - chosen key block purpose `HMAC_UP` with read protection,
    - `DIS_DOWNLOAD_MODE` / JTAG-disabled fields per your policy,
+   - anti-rollback secure version field matches the release (`1` for
+     `SECURITY_VERSION=1`),
    - no unintended key blocks programmed;
-   - partition table sits at `0x10000` (`flash_args` shows it embedded in
-     bootloader/flash layout; `factory` remains at `0x20000`).
+   - signed bootloader sits at `0x0` (included in `flash_args-prod.txt`),
+     partition table at `0x10000`, OTA data at `0x17000`, app at `0x20000`.
 6. Query device diagnostics from the Companion App or serial log to confirm
    firmware version/build and that storage initializes with no fatal root-key
    error. Run the full acceptance tests (Section 5) on a dedicated pilot unit
@@ -284,10 +355,19 @@ Keep separate build directories for dev (`build/`) and production
 - Do not leave test contacts/messages or test PINs on shipped units. With
   Secure Boot v2 + flash encryption release mode + disabled ROM download,
   there is no normal serial "erase-flash" path on a finished unit: rework
-  requires a signed maintenance/OTA image, a controlled fixture with
-  authorized encrypted-flash tooling, or replacement of the unit. Plan pilot
-  testing and factory reset on a separate authorized fixture or on fresh
-  flash before final lockdown rather than on customer-bound units.
+  requires a signed `.osmfw` update, a controlled fixture with authorized
+  encrypted-flash tooling, or replacement of the unit. Plan pilot testing and
+  factory reset on a separate authorized fixture or on fresh flash before
+  final lockdown rather than on customer-bound units.
+- Release packages: CI builds dev firmware and signs
+  `osm_firmware-dev.osmfw`; when `OSM_PRODUCTION_SIGNING_KEY` is set it also
+  builds production firmware, and when `OSM_FW_SIGNING_KEY` is also set it
+  signs `osm_firmware-prod.osmfw` via `tools/ci/pack_firmware.py`, validating
+  the app descriptor, version and `SECURITY_VERSION`. CI publishes the
+  packages plus `manifest.json` (with SHA-256) to GitHub Pages for the
+  Companion App's **Check latest** flow and attaches signed `.osmfw` files and
+  `SHA256SUMS` to releases. Production devices only accept production-key
+  packages; development `.osmfw` files are for dev boards only.
 - Never ship a unit whose eFuse summary shows a development-only configuration
   or missing Secure Boot/flash encryption.
 
@@ -308,8 +388,11 @@ Run these checks on a sample from each production batch (and record results):
 4. **PIN lock**: first-boot Setup requires 6–12 digit PIN and confirmation;
    setup creates vault. Lock via **Lock now**; verify clock/waiting count only,
    no contacts/messages in UI or `CMD:STATE` equivalent, wrong PIN error,
-   correct PIN restores vault, five wrong PINs trigger cooldown. Power-cycle
-   with PIN configured must start locked.
+   correct PIN restores vault, five wrong PINs trigger cooldown and a
+   power-cycle/boot re-applies the persisted cooldown (correct PIN still
+   blocked until it expires). Power-cycle with PIN configured must start
+   locked. Check the brightness slider (Device & Hosts) adjusts backlight,
+   dim scales with selected brightness, and the value persists across reboot.
 5. **Async ciphertext while locked**: pair a host, lock device, send
    encrypted message from host — device logs buffered encrypted item, no
    plaintext appears, pairing a new host returns `PAIR_DENIED:locked`, unlock
@@ -320,7 +403,18 @@ Run these checks on a sample from each production batch (and record results):
    falls back to internal copy.
 7. **Debug lockdown**: `espefuse.py summary` and behavior confirm ROM download
    mode disabled/secure and JTAG disabled per policy; tagged serial/test
-   points not exposing debug UART.
+   points not exposing debug UART; `CONFIG_BOOTLOADER_APP_SECURE_VERSION`
+   matches the anti-rollback eFuse field.
+8. **Signed BLE update**: with a mounted microSD card, install a production
+   `.osmfw` through the Companion App; confirm device prompt metadata, progress,
+   `FW_INSTALLED`, reboot into the other slot (`fw_slot` changes) and a
+   subsequent boot works (pending-verify rollback confirmed). Verify a
+   dev-key package is rejected (`bad_signature`), a tampered image fails
+   `hash_mismatch`, a package with `secure_version` lower than the device is
+   rejected (`security`), a no-card device returns `no_sd`, and a power cut or
+   disconnect during receive leaves the previous firmware bootable and removes
+   `/sdcard/osm_fw.part` on next boot. Try downgrading via physical/flash
+   tooling on a test unit: the bootloader/eFuse anti-rollback must refuse.
 
 ---
 
@@ -332,13 +426,13 @@ Run these checks on a sample from each production batch (and record results):
   native USB-C port. Do not route GPIO26–32 on FH4R2.
 - **ESP32-S3FH4R2 custom PCB**: 4 MB in-package Quad flash + 2 MB Quad PSRAM
   (3.3 V VDD_SPI, –40..85 °C, larger QFN56 EPAD). Use Quad PSRAM mode and
-  `firmware/partitions_4mb_production.csv` (`factory` 2 MB, `storage`
-  1.875 MB; partition table at `0x10000` for the secure bootloader). The
-  measured signed production image is **1,314,816 B (`0x141000`)**, leaving
-  782,336 B (~764 KiB, 37%) in the 2 MB factory slot; verify the production
-  build size before committing a batch. Production bootloader is 45,056 B
-  (`0xb000`), leaving 20,480 B (`0x5000`) below the `0x10000` partition-table
-  offset.
+  `firmware/partitions_4mb_production.csv` (two `0x170000` OTA slots at
+  `0x20000`/`0x190000`, 1 MiB `storage` at `0x300000`; partition table at
+  `0x10000` for the secure bootloader). The measured signed production image
+  is **1,445,888 B (`0x161000`)**, leaving 61,440 B (~60 KiB, 4.0%) in each
+  `0x170000` OTA slot; verify the production build size before committing a
+  batch. Production bootloader is 49,152 B (`0xc000`), leaving 16,384 B
+  (`0x4000`) below the `0x10000` partition-table offset.
   GPIO26–32 are used by in-package flash/PSRAM; route microSD and other
   peripherals only to free GPIOs and adjust `OSM_SD_*` in `osm_board_pins.h`.
   Keep `CONFIG_LV_USE_CLIB_MALLOC=y` and PSRAM budgets as documented in
@@ -356,8 +450,17 @@ Run these checks on a sample from each production batch (and record results):
 - **Lost PIN**: no recovery. The vault key is wrapped by PIN + device root;
   losing the PIN makes vault data inaccessible. Factory reset erases data; it
   cannot decrypt it.
-- **Lost signing key**: cannot sign OTA/firmware updates accepted by existing
-  devices; keep offline backups in escrow according to your security policy.
+- **Lost Secure Boot signing key**: cannot sign physical firmware images
+  accepted by existing devices; keep offline backups in escrow.
+- **Lost firmware-update signing key**: cannot sign `.osmfw` packages accepted
+  by existing devices (which embed its public key); keep offline backups in
+  escrow. Rotating the update key requires a firmware release signed by the
+  old key (or physical reflash) embedding the new public key; plan key epochs
+  and overlap where devices may accept only one key. If the key is compromised,
+  ship a fixed-signing-key release as soon as possible, bump
+  `SECURITY_VERSION`, and use anti-rollback/release notes to guide updates.
+  The release secret `OSM_FW_SIGNING_KEY` and Secure Boot signing key secret
+  `OSM_PRODUCTION_SIGNING_KEY` are separate and should have separate custody.
 - **Lost device / stolen card**: the vault is bound to the device eFuse root
   and PIN; the microSD archive is encrypted with `K_vault` and never holds
   identity keys, so a removed card is useless on another device.
@@ -368,3 +471,89 @@ Run these checks on a sample from each production batch (and record results):
 - **Dev-board keys**: NVS development root (`osmdev/root`) gives no hardware
   protection; treat dev boards as test hardware only and never store real
   secrets on them.
+
+---
+
+## 8. Stolen/Lost Device and Locked-State Threat Model
+
+This section states what the production device does and does not protect
+against when lost, stolen, locked, or analyzed by an attacker with the
+physical unit.
+
+### Protected while locked
+
+- **Vault secrecy in RAM:** `app_lock_device()` clears vault plaintext,
+  identity private key, contacts, messages, outbox, pending keys and
+  `K_vault`, wipes UI text fields/lists/modals and shows only the lock screen
+  (clock/date, waiting ciphertext count, numeric PIN field). An attacker who
+  powers the device on finds it locked once a PIN exists.
+- **At-rest encryption:** vault files and the microSD message mirror are
+  chunked XSalsa20-Poly1305 `OSM2` blobs under `K_vault`; the key is wrapped
+  by PBKDF2-HMAC-SHA512(PIN) combined with the device root. Device-tier files
+  (device settings, paired-host tokens, lock config, encrypted locked inbox)
+  are under `K_device`, derived from the device root. Flash encryption adds a
+  hardware layer for all flash contents when provisioned.
+- **Root key non-exportability:** production root is an eFuse HMAC_UP key
+  read/write-protected and consumed via `esp_hmac_calculate()`; it never
+  appears in RAM/flash in plaintext. Secure Boot v2 and flash encryption
+  release mode protect boot integrity and flash confidentiality; ROM
+  download/JTAG are disabled by policy.
+- **Locked BLE surface:** only already-paired hosts can authenticate
+  (`OSM:HELLO`) while locked. They may receive/queue encrypted `OSM:MSG`/
+  `OSM:KEY` ciphertext in the device-tier locked inbox (max 32), query
+  `OSM:DIAG_REQ`, and send `OSM:TIME`. New pairings are denied
+  (`PAIR_DENIED:locked`), `FW_*` updates are denied while locked, and no
+  plaintext is decrypted or revealed.
+- **PIN brute force:** online guessing is limited by the persisted failure
+  counter + exponential cooldown (30 s after 5 failures, doubling to 5 min,
+  re-armed on boot from persisted `failed`). Wrong PINs never unlock or expose
+  plaintext. The PIN is 6–12 numeric digits; the KDF is 12,000-iteration
+  PBKDF2-HMAC-SHA512 (~7 s on the ESP32-S3, with progress UI).
+- **microSD card:** contains only the encrypted history mirror under
+  `K_vault` (no identity, host tokens or plaintext) and temporarily the signed
+  firmware image staging file during an authorized update (removed on
+  completion/failure/next boot). A cloned or stolen card is useless on another
+  device and cannot decrypt without `K_vault`.
+- **Firmware update integrity:** packages require a valid Ed25519 signature
+  from the embedded key, correct board, image hash, matching app descriptor
+  and `secure_version`; updates write only the inactive OTA slot after user
+  approval; rollback + anti-rollback prevent persistent bad/downgraded images.
+  An attacker cannot push unsigned or lower-security firmware over BLE.
+
+### Residual risks and operational limits
+
+- **Offline PIN guessing if flash is extracted without flash encryption:** a
+  development build (NVS root, no flash encryption) is not theft-resistant.
+  Even with production flash encryption, an attacker who extracts the device
+  root through a hardware vulnerability or authorized debug fixture could
+  attempt offline PIN guessing. 6-digit numeric PINs have only ~20 bits of
+  entropy; for high-value deployments prefer 8–12 digit PINs and treat device
+  physical security + eFuse/Secure Boot/flash encryption as mandatory. The KDF
+  iteration count is deliberately bounded by usable unlock latency on the
+  ESP32-S3 (software SHA-512, no SHA-512 accelerator); do not lower it, and
+  raise it with a stored per-file `iter` migration only after measuring UX on
+  target hardware.
+- **Device-tier metadata while stolen:** `K_device`-protected records (host
+  IDs/names/tokens, device name, active host, encrypted inbox) are designed to
+  remain usable while locked. With flash encryption + Secure Boot + eFuse root
+  they stay confidential at rest; an attacker who unlocks the device root
+  could read/forge host tokens (and must still get past the PIN to read the
+  vault). If that risk is unacceptable, factory-reset does not remove eFuse
+  root but erases storage; physical destruction/disposal policy should match
+  the deployment threat model.
+- **No secure element / anti-tamper:** ESP32-S3 eFuse protections resist
+  software and casual flash/JTAG attacks, not invasive die/EM/fault attacks or
+  a powered-on attacker with a valid unlocked session. There is no hardware
+  tamper mesh, battery-backed RTC, or remote wipe. If a device is suspected
+  compromised, unpair/erase it from the Companion App and rotate contacts/keys.
+- **No PIN recovery:** losing the PIN makes the vault unrecoverable by design;
+  factory reset/reflash erases data (and on a locked production unit requires
+  authorized signed update/rework). Recovery of the firmware-update key is not
+  possible without its offline escrow backup.
+- **Lockout is a denial-of-service tradeoff:** an attacker with physical access
+  can intentionally trigger the persisted cooldown, delaying the legitimate
+  owner (bounded at 5 minutes after each attempt); it does not destroy data.
+- **Updates require microSD and user confirmation:** a device with no card
+  cannot install signed BLE updates (denied `no_sd`); users must keep a card
+  mounted to receive updates. Always verify the prompt metadata and use
+  packages from the signed release/catalog.

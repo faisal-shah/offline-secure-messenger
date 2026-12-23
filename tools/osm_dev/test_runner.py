@@ -31,7 +31,9 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch-driven device UI E2E suites (19)",
+    "touch": "Touch-driven device UI E2E suites (21)",
+    "firmware_update": "Signed firmware update protocol, policy and UI tests",
+    "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "e2e": "TCP protocol / adversarial / lock / SD integration (58)",
     "webui": "Playwright browser UI flows against live simulators",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset",
@@ -42,7 +44,8 @@ SUITE_DESCRIPTIONS = {
 SUITE_GROUPS = {
     "quick": ["tooling", "node", "bridge", "builtin"],
     "ui": ["builtin", "touch", "webui"],
-    "standard": ["tooling", "node", "bridge", "builtin", "touch", "e2e", "webui"],
+    "standard": ["tooling", "node", "bridge", "builtin", "touch",
+                 "firmware_update", "fuzz", "e2e", "webui"],
     "all": ["standard", "asan", "qemu", "ble"],
 }
 
@@ -174,7 +177,8 @@ class Runner:
     def suite_node(self) -> None:
         self.run_checked(
             "node",
-            ["node", "--test", "companion-app/tests/protocol.test.mjs"],
+            ["node", "--test", "companion-app/tests/protocol.test.mjs",
+             "companion-app/tests/firmware.test.mjs"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )
@@ -251,6 +255,26 @@ class Runner:
             env=env,
         )
 
+    def suite_firmware_update(self) -> None:
+        self.ensure_sim()
+        self.run_checked(
+            "firmware-update",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--no-project", "pytest", "tests/fw_update_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(),
+        )
+
+    def suite_fuzz(self) -> None:
+        self.ensure_sim()
+        self.run_checked(
+            "fuzz",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--no-project", "pytest", "tests/fuzz_soak_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(),
+        )
+
     def suite_e2e(self) -> None:
         self.ensure_sim()
         self.run_checked(
@@ -304,6 +328,20 @@ class Runner:
             "asan-e2e",
             ["uv", "run", "--with", "pytest", "--with", "pynacl", "--no-project",
              "pytest", *ASAN_E2E_TESTS, "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(sanitize_env),
+        )
+        self.run_checked(
+            "asan-fw-update",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--no-project", "pytest", "tests/fw_update_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(sanitize_env),
+        )
+        self.run_checked(
+            "asan-fuzz",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--no-project", "pytest", "tests/fuzz_soak_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(sanitize_env),
         )

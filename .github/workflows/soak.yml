@@ -1,0 +1,59 @@
+name: Soak and fuzz
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      soak_iters:
+        description: "Reconnect/fuzz soak iterations"
+        default: "120"
+      fuzz_seed:
+        description: "PRNG seed (0 = use run number)"
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak
+  cancel-in-progress: false
+
+jobs:
+  fuzz-soak:
+    name: Extended protocol fuzz and reconnect soak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install simulator build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libsdl2-dev
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run extended fuzz/soak suite
+        env:
+          OSM_DEV_STATE_DIR: ${{ runner.temp }}/osm-dev-state
+          OSM_SOAK_ITERS: ${{ inputs.soak_iters || '120' }}
+          FUZZ_SEED_INPUT: ${{ inputs.fuzz_seed || '0' }}
+        run: |
+          seed="$FUZZ_SEED_INPUT"
+          if [ "$seed" = "0" ]; then seed=$((GITHUB_RUN_NUMBER * 7919)); fi
+          OSM_FUZZ_SEED="$seed" python3 dev test fuzz
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/osm-dev-state/test-runs/latest/
+          if-no-files-found: ignore
+          retention-days: 14

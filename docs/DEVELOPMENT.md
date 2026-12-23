@@ -161,6 +161,9 @@ introspection protocol and widget names).
 | `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4500` | Simulator battery telemetry override for status-bar/web tests |
 | `OSM_SCREEN_POWER=1` | Enable shared display dim/off state machine on the simulator (no physical backlight) |
 | `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Override simulator screen dim/off timeouts (ms, e.g. for touch tests) |
+| `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` | Override firmware-update prompt (120 s) and chunk receive (30 s) timeouts in desktop tests |
+| `OSM_OTA_SLOT_SIZE` | Override desktop update slot size limit (default 2 MiB) |
+| `OSM_FUZZ_SEED` / `OSM_SOAK_ITERS` | Deterministic fuzz seed and reconnect/fuzz soak iterations for `tests/fuzz_soak_test.py` |
 
 ## Testing
 
@@ -176,18 +179,20 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 16 protocol unit tests (`node --test`) |
+| `node` | 16 protocol + 3 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 19 touch-driven device UI suites (all screens/flows + screen power) |
+| `touch` | 21 touch-driven device UI suites (all screens/flows + brightness + screen power) |
+| `firmware_update` | 5 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
+| `fuzz` | 4 deterministic parser/protocol fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
-| `webui` | Playwright browser flows against two live simulators |
-| `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset |
+| `webui` | Playwright browser flows against two live simulators (pairing, messages, signed firmware update) |
+| `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset + firmware update + fuzz |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
 | `ble` | GATT integration test (skips gracefully without adapter/peripheral) |
 
-Groups: `quick`, `ui`, `standard` (tooling/node/bridge/builtin/touch/e2e/webui),
-`all` (standard + asan + qemu + ble).
+Groups: `quick`, `ui`, `standard` (tooling/node/bridge/builtin/touch/
+firmware_update/fuzz/e2e/webui), `all` (standard + asan + qemu + ble).
 
 Each run writes logs and screenshots under
 `/tmp/osm-dev-$UID/test-runs/<timestamp>/` (symlinked as `latest/`) so tests do
@@ -195,6 +200,38 @@ not dirty tracked `tests/screenshots/`. Build directories are updated
 incrementally unless `--no-build` is passed. Sanitizer runs use the
 `osm/build-asan/` binary and disable leak checking for SDL/LVGL process
 teardown (`ASAN_OPTIONS=detect_leaks=0`) while keeping UBSan fatal.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes to `master`/`main` and `v*` tags,
+pull requests and `workflow_dispatch`:
+
+- `web`: stages the six static app files + runs Node protocol/firmware-package
+  tests and bridge API tests.
+- `simulator`: runs `./dev test quick firmware_update fuzz`.
+- `firmware`: builds ESP-IDF v5.5.5 dev firmware, stages images and packs
+  `osm_firmware-dev.osmfw` with the checked-in dev key; when
+  `OSM_PRODUCTION_SIGNING_KEY` (Secure Boot v2 PEM) is set it also builds and
+  stages production firmware, and when `OSM_FW_SIGNING_KEY` (Ed25519 seed hex)
+  is set it packs `osm_firmware-prod.osmfw` after checking the app descriptor
+  version/secure version.
+- `pages` (master/main): publishes the static app plus
+  `firmware/manifest.json` and signed `.osmfw` catalog for the Companion App's
+  **Check latest** flow.
+- `release` (`v*` tags): publishes firmware binaries/packages, `SHA256SUMS` and
+  notes.
+
+`.github/workflows/soak.yml` runs the fuzz/soak suite every 6 hours and on
+demand with `OSM_SOAK_ITERS=120` and a rotating deterministic seed. Production
+builds compile and sign binaries only; they never burn eFuses. See the README
+CI / CD section for details and secrets. Local pre-flight checks:
+
+```bash
+python3 tools/ci/stage_web.py --out /tmp/osm-site
+uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
+    --profile dev --image firmware/build/osm_firmware.bin --out /tmp/osm-dev.osmfw
+python3 tools/ci/make_release.py --tag v0.2.0 --staged /tmp/stage --out /tmp/release
+```
 
 ## ESP32-S3 hardware development
 
@@ -283,11 +320,15 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
 | `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` |
 | `CMD:SD` | `CMD:SD:mounted=0/1,total=<bytes>,free=<bytes>` |
-| `CMD:POWER` | `CMD:POWER:state=on/dim/off,level=<0..100>,dim_ms=...,off_ms=...,supported=0/1,overlay=0/1` |
+| `CMD:POWER` | `CMD:POWER:state=on/dim/off,level=<effective 0..100>,set=<configured 5..100>,dim_ms=...,off_ms=...,supported=0/1,overlay=0/1` |
+| `CMD:POWER:BRIGHTNESS:<5..100>` | Persist and apply active brightness (`CMD:OK:brightness:<pct>`, out-of-range -> `CMD:ERR:brightness_range`) |
 | `CMD:POWER:ON`, `CMD:POWER:DIM`, `CMD:POWER:OFF` | Force display state (`CMD:OK:power:<state>`) |
 | `CMD:POWER:TIMEOUT:<dim_ms>:<off_ms>` | Override screen dim/off timeouts for hardware tests (`100..86400000`, `off_ms >= dim_ms`) |
 | `CMD:PM` | `CMD:PM:ok=1,max_mhz=160,min_mhz=80,light_sleep=1` (ESP-IDF PM configuration) |
-| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen state) |
+| `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
+| `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
+| `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
+| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
@@ -302,7 +343,16 @@ automatic light sleep resumes when the screen is off.
 `ui_busy_show()` / `ui_busy_show_progress()` / `ui_busy_progress()` feed the
 debug telemetry so a host can confirm the progress overlay appeared and moved
 during multi-second PBKDF2 work without looking at the panel (hardware PBKDF2
-for PIN setup/unlock measured ~7.3-7.6 s; the overlay reports 100%). Use
+for PIN setup/unlock measured ~7.3-7.6 s; the overlay reports 100%).
+
+Low-power bench measurements use the dev-only `low_power.c` commands
+(`CMD:PM:STATS`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, etc.) described in
+[`../firmware/README.md`](../firmware/README.md#power-management-and-screen-timeout).
+Normal dev boards hold `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION` so USB-Serial/JTAG
+stays usable; the bench-only `sdkconfig.lptest.defaults` overlay disables that
+guard (and arms recovery reboot timers) to observe automatic light sleep while
+USB is attached, so a bench build may need a physical USB replug afterwards.
+Never layer it into normal dev or production builds. Use
 `./dev firmware monitor` and type `CMD:...` lines directly, or drive the board
 from a script with the stdlib helper:
 
@@ -446,11 +496,19 @@ BOOT+RESET to enter download mode.
 ```
 
 Layers `sdkconfig.production.defaults` (Secure Boot v2, flash encryption release
-mode, eFuse HMAC_UP root requirement, production partition table at `0x10000`)
-into `firmware/build-prod/` with `firmware/sdkconfig.prod`. The command only
-builds; it never burns fuses. Provisioning, eFuse key burning and first-boot
-acceptance are in [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md).
-Never commit the signing key or flash a production build onto a dev board.
+mode, eFuse HMAC_UP root requirement, eFuse anti-rollback with
+`CONFIG_BOOTLOADER_APP_SECURE_VERSION` matching `SECURITY_VERSION`, production
+partition table at `0x10000`, production Ed25519 update pubkey via
+`OSM_FW_USE_PROD_KEY`) into `firmware/build-prod/` with
+`firmware/sdkconfig.prod`. The command only builds; it never burns fuses. The
+production app is signed (`0x161000`) and fits both the 16 MB 2 MB OTA slots
+and the 4 MB `0x170000` slots (61,440 B headroom). Production `.osmfw`
+packages are built separately with `tools/ci/pack_firmware.py --profile prod`
+using `OSM_FW_SIGNING_KEY` or `--key-file`; never use the checked-in dev key
+for production. Provisioning, eFuse key burning, signed updates, threat model
+and first-boot acceptance are in
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md). Never commit
+private signing keys or flash a production build onto a dev board.
 
 ## ESP32-S3 firmware in QEMU
 
@@ -465,6 +523,8 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
 - power management, tickless idle, ESP_PHY MAC/BB power-down and BLE modem
   sleep disabled for deterministic timing (the hardware dev/default profile
   enables 80/160 MHz DFS, automatic light sleep and BLE modem sleep),
+- `partitions_qemu.csv`: one 4 MB factory slot + 2 MB LittleFS (QEMU does not
+  exercise OTA slot switching; hardware/dev/prod layouts use dual OTA slots),
 - headless LVGL display buffer (all screens/widgets are still built and timers
   run) and an in-memory loopback transport harness,
 - real ESP-IDF NVS + LittleFS storage backend on the emulated flash image.

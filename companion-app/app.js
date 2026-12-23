@@ -9,6 +9,10 @@ import {
   LocalBridgeLink, OsmConnection, WebBluetoothLink,
   getPermittedBluetoothDevices, isWebBluetoothSupported, requestBluetoothDevice,
 } from "./transports.js";
+import {
+  firmwareChunkB64Url, firmwareDeniedMessage, firmwareErrorMessage,
+  firmwareHeaderB64Url, verifyFirmwarePackage,
+} from "./firmware.js";
 
 const STORAGE_KEY = "osm.companion.v1";
 const MAX_NAME_LEN = 63;
@@ -60,6 +64,17 @@ const el = {
   diagSummary: $("diag-summary"),
   diagTasks: $("diag-tasks"),
   diagUpdated: $("diag-updated"),
+  fwCard: $("fw-card"),
+  fwCheckBtn: $("fw-check-btn"),
+  fwLatest: $("fw-latest"),
+  fwLatestText: $("fw-latest-text"),
+  fwLatestBtn: $("fw-latest-btn"),
+  fwFile: $("fw-file"),
+  fwChooseBtn: $("fw-choose-btn"),
+  fwFileName: $("fw-file-name"),
+  fwInfo: $("fw-info"),
+  fwNote: $("fw-note"),
+  fwInstallBtn: $("fw-install-btn"),
   pairingInfo: $("pairing-info"),
   unpairBtn: $("unpair-btn"),
   modalRoot: $("modal-root"),
@@ -198,6 +213,12 @@ function currentDevice() {
 
 /* ---- Runtime connection state ---- */
 const runtime = new Map(); // deviceId -> { conn, link, status, sent:Set }
+
+/* ---- Firmware update state ---- */
+let selectedFirmware = null;
+let fwFileError = "";
+let fwManifestPackages = null;
+let updateSession = null;
 
 function getRuntime(id) {
   let r = runtime.get(id);
@@ -765,6 +786,11 @@ function handleConnectionClosed(deviceId, conn) {
   r.link = null;
   r.status = "disconnected";
   r.sent?.clear();
+  if (updateSession && updateSession.deviceId === deviceId &&
+      updateSession.conn === conn && !updateSession.done &&
+      !updateSession.failed) {
+    failFirmwareUpdate(updateSession, "Connection lost during firmware update.");
+  }
   renderAll();
 }
 
@@ -834,6 +860,14 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
     case "pair_denied":
     case "pair_full":
     case "pair_ok":
+      break;
+    case "fw_ready":
+    case "fw_ack":
+    case "fw_status":
+    case "fw_installed":
+    case "fw_error":
+    case "fw_denied":
+      handleFirmwareEnvelope(deviceId, msg);
       break;
     default:
       break;
@@ -1055,6 +1089,463 @@ function openHostSettings() {
       });
     },
   });
+}
+
+
+/* ---- Firmware update UI/flow ---- */
+function fwSetNote(text, kind = "error") {
+  if (!el.fwNote) return;
+  el.fwNote.textContent = text || "";
+  el.fwNote.classList.toggle("hidden", !text);
+  el.fwNote.classList.toggle("error", kind !== "info");
+  el.fwNote.classList.toggle("info", kind === "info");
+}
+
+function renderFirmwareLatest(dev) {
+  if (!el.fwLatest) return;
+  if (!Array.isArray(fwManifestPackages) || fwManifestPackages.length === 0) {
+    el.fwLatest.classList.add("hidden");
+    return;
+  }
+  const board = dev?.diag?.board || "es3c35p";
+  const key = dev?.diag?.update_key || "dev";
+  const pkg = fwManifestPackages.find((p) => p.board === board &&
+      (p.key || "dev") === key);
+  if (!pkg) {
+    el.fwLatest.classList.add("hidden");
+    return;
+  }
+  const size = Number(pkg.size) || 0;
+  el.fwLatestText.textContent =
+    `Latest package: v${pkg.version} (build ${pkg.build || "?"})` +
+    (size ? ` · ${formatBytes(size)}` : "");
+  el.fwLatestBtn.dataset.file = pkg.file || "";
+  el.fwLatestBtn.dataset.sha256 = typeof pkg.sha256 === "string" ? pkg.sha256 : "";
+  el.fwLatestBtn.disabled = !!updateSession;
+  el.fwLatest.classList.remove("hidden");
+}
+
+async function loadFirmwareManifest(showErrors = false) {
+  fwManifestPackages = null;
+  try {
+    const res = await fetch("./firmware/manifest.json", { cache: "no-store" });
+    if (!res.ok) throw new Error("no catalog");
+    const data = await res.json();
+    const pkgs = Array.isArray(data.packages) ? data.packages.filter((p) =>
+      p && typeof p.file === "string" && typeof p.version === "string" &&
+      typeof p.board === "string") : [];
+    fwManifestPackages = pkgs.length ? pkgs : null;
+  } catch {
+    fwManifestPackages = null;
+    if (showErrors) showToast("No firmware catalog is available at this site.", "error");
+  }
+  renderFirmwareCard();
+}
+
+async function useLatestFirmware() {
+  if (updateSession) return;
+  const file = el.fwLatestBtn.dataset.file || "";
+  const expectedSha = (el.fwLatestBtn.dataset.sha256 || "").toLowerCase();
+  if (!file) return;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(file)) {
+    showToast("Invalid firmware catalog file name.", "error");
+    return;
+  }
+  if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+    showToast("Invalid firmware catalog checksum.", "error");
+    return;
+  }
+  el.fwLatestBtn.disabled = true;
+  try {
+    const url = `./firmware/${encodeURIComponent(file)}`;
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`Could not download firmware (HTTP ${res.status}).`);
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > 4 * 1024 * 1024) {
+      throw new Error("Downloaded firmware file is too large.");
+    }
+    if (!globalThis.crypto?.subtle) throw new Error("WebCrypto unavailable for download verification.");
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+    if (bytesToHex(digest) !== expectedSha) {
+      throw new Error("Downloaded firmware does not match the catalog SHA-256.");
+    }
+    await selectFirmwareArrayBuffer(buf, file);
+  } catch (e) {
+    fwFileError = e?.message || "Could not load latest firmware.";
+    selectedFirmware = null;
+    renderFirmwareCard();
+    showToast(fwFileError, "error");
+  } finally {
+    el.fwLatestBtn.disabled = !!updateSession;
+  }
+}
+
+async function selectFirmwareArrayBuffer(buffer, name) {
+  try {
+    if (!buffer || buffer.byteLength < 256 || buffer.byteLength > 4 * 1024 * 1024) {
+      throw new Error("Unsupported firmware file size.");
+    }
+    const pkg = await verifyFirmwarePackage(new Uint8Array(buffer));
+    selectedFirmware = { ...pkg, name: name || "update.osmfw" };
+    fwFileError = "";
+    renderFirmwareCard();
+    showToast(`Selected firmware v${pkg.version} for ${pkg.board}.`);
+  } catch (e) {
+    selectedFirmware = null;
+    fwFileError = e?.message || "Could not read firmware package.";
+    renderFirmwareCard();
+    showToast(fwFileError, "error");
+  }
+}
+
+function renderFirmwareCard() {
+  if (!el.fwCard || !el.fwInfo) return;
+  const dev = currentDevice();
+  const r = dev ? runtime.get(dev.id) : null;
+  const connected = !!(dev && r?.status === "connected" && r.conn);
+  const diag = dev?.diag || null;
+  renderFirmwareLatest(dev);
+  el.fwFileName.textContent = selectedFirmware
+    ? selectedFirmware.name
+    : (fwFileError ? "No valid update file selected" : "No file selected");
+  el.fwChooseBtn.disabled = !!updateSession;
+  if (!selectedFirmware) {
+    el.fwInfo.classList.add("hidden");
+    el.fwInfo.textContent = "";
+    el.fwInstallBtn.disabled = true;
+    fwSetNote(fwFileError || (updateSession ? "A firmware update is in progress." : ""));
+    return;
+  }
+  const blockers = [];
+  if (updateSession) blockers.push("A firmware update is already in progress.");
+  if (!dev) {
+    blockers.push("Select and connect an OSM device to install.");
+  } else {
+    if (!connected) blockers.push("Connect the OSM device to install the update.");
+    if (!diag) blockers.push("Waiting for device diagnostics…");
+    else {
+      if (diag.ota_supported === 0) blockers.push("This OSM firmware does not support signed updates.");
+      if (diag.locked === 1) blockers.push("Unlock the OSM device before installing.");
+      if (diag.sd_mounted === 0) blockers.push("Insert a microSD card on the OSM device before installing.");
+      if (diag.board && diag.board !== selectedFirmware.board) {
+        blockers.push(`Package is for board ${selectedFirmware.board}, but the device is ${diag.board}.`);
+      }
+    }
+  }
+  const lines = [
+    `Package: v${selectedFirmware.version} · build ${selectedFirmware.build}`,
+    `Board: ${selectedFirmware.board} · ${formatBytes(selectedFirmware.imageSize)}`,
+    `Security version: ${selectedFirmware.secureVersion}`,
+    `SHA-512: ${bytesToHex(selectedFirmware.imageSha512).slice(0, 24)}…`,
+  ];
+  if (diag && diag.fw) {
+    lines.push(`Device firmware: v${diag.fw}${diag.build ? ` (${diag.build})` : ""}`);
+  }
+  el.fwInfo.textContent = lines.join("\n");
+  el.fwInfo.classList.remove("hidden");
+  if (blockers.length) {
+    fwSetNote(blockers.join(" "), "error");
+    el.fwInstallBtn.disabled = true;
+  } else {
+    fwSetNote("", "error");
+    el.fwInstallBtn.disabled = false;
+  }
+}
+
+function setUpdateProgress(update, pct, status, detail) {
+  if (!update) return;
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  if (update.statusEl && status != null) update.statusEl.textContent = status;
+  if (update.detailEl && detail != null) update.detailEl.textContent = detail;
+  if (update.pctEl) update.pctEl.textContent = `${p}%`;
+  if (update.fillEl) update.fillEl.style.width = `${p}%`;
+}
+
+function finishFirmwareModal(update) {
+  if (!update) return;
+  if (update.beginTimer) clearTimeout(update.beginTimer);
+  if (update.ackTimer) clearTimeout(update.ackTimer);
+  update.beginTimer = null;
+  update.ackTimer = null;
+  const modal = update.modal;
+  update.modal = null;
+  if (modal) modal.close();
+  if (updateSession === update) updateSession = null;
+  renderFirmwareCard();
+}
+
+function failFirmwareUpdate(update, message) {
+  if (!update || update.failed || update.done) return;
+  update.failed = true;
+  update.completed = true;
+  update.phase = "error";
+  if (update.beginTimer) clearTimeout(update.beginTimer);
+  if (update.ackTimer) clearTimeout(update.ackTimer);
+  update.beginTimer = null;
+  update.ackTimer = null;
+  if (update.ackReject) {
+    const reject = update.ackReject;
+    update.ackReject = null;
+    update.ackResolve = null;
+    try { reject(new Error(message)); } catch { /* ignore */ }
+  }
+  if (update.statusEl) {
+    update.statusEl.textContent = "Update failed";
+    update.statusEl.classList.remove("ok");
+    update.statusEl.classList.add("failed");
+  }
+  if (update.detailEl) update.detailEl.textContent = message || "Firmware update failed.";
+  if (update.barEl) update.barEl.classList.add("failed");
+  if (update.pctEl) update.pctEl.classList.add("hidden");
+  if (update.cancelBtn) {
+    update.cancelBtn.remove();
+    update.cancelBtn = null;
+  }
+  if (!update.doneBtn && update.actionsEl) {
+    update.doneBtn = makeButton("Close", {
+      kind: "primary",
+      onClick: () => finishFirmwareModal(update),
+    });
+    update.actionsEl.appendChild(update.doneBtn);
+  }
+  showToast(message || "Firmware update failed.", "error");
+  renderFirmwareCard();
+}
+
+function cancelFirmwareUpdate(update) {
+  if (!update || update.completed || update.failed || update.done) return;
+  update.completed = true;
+  update.phase = "cancelled";
+  if (update.conn && !update.conn.closed && !update.conn.disconnected) {
+    try { update.conn.sendEnvelope("OSM:FW_ABORT").catch(() => {}); } catch { /* ignore */ }
+  }
+  finishFirmwareModal(update);
+  showToast("Firmware update cancelled.");
+}
+
+function waitForFwAck(update, expected) {
+  if (update.lastAck >= expected) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    update.ackExpected = expected;
+    update.ackResolve = () => {
+      if (update.lastAck >= update.ackExpected) {
+        if (update.ackTimer) clearTimeout(update.ackTimer);
+        update.ackTimer = null;
+        update.ackResolve = null;
+        update.ackReject = null;
+        resolve();
+      }
+    };
+    update.ackReject = reject;
+    update.ackTimer = setTimeout(() => {
+      failFirmwareUpdate(update, "Timed out waiting for the OSM device to acknowledge firmware data.");
+    }, 30000);
+  });
+}
+
+async function uploadFirmwareImage(update) {
+  try {
+    const image = update.pkg.imageBytes;
+    const total = image.length;
+    const chunkMax = Math.min(Number(update.chunkMax) || 3000, 3000);
+    if (!total || chunkMax <= 0 || total !== update.pkg.imageSize) {
+      throw new Error("Firmware package size mismatch.");
+    }
+    for (let off = 0; off < total; off += chunkMax) {
+      if (update.failed || update.completed || updateSession !== update) return;
+      const chunk = image.subarray(off, off + chunkMax);
+      const envelope = `OSM:FW_CHUNK:${off}:${firmwareChunkB64Url(chunk)}`;
+      await update.conn.sendEnvelope(envelope);
+      await waitForFwAck(update, off + chunk.length);
+      if (update.failed || update.completed || updateSession !== update) return;
+      const sent = off + chunk.length;
+      const pct = Math.min(100, Math.round((sent * 100) / total));
+      setUpdateProgress(update, pct, "Sending update…",
+        `${formatBytes(sent)} of ${formatBytes(total)} sent.`);
+    }
+    if (!update.failed && !update.completed) {
+      setUpdateProgress(update, 100, "Verifying update on device…",
+        "Waiting for the OSM device to verify hash, signature and image.");
+    }
+  } catch (e) {
+    if (!update.failed && !update.completed && updateSession === update) {
+      failFirmwareUpdate(update, e?.message || "Firmware transfer failed.");
+    }
+  }
+}
+
+function createFirmwareUpdateSession(dev, pkg) {
+  const update = {
+    deviceId: dev.id,
+    conn: runtime.get(dev.id)?.conn || null,
+    pkg,
+    modal: null,
+    statusEl: null,
+    detailEl: null,
+    pctEl: null,
+    fillEl: null,
+    barEl: null,
+    actionsEl: null,
+    cancelBtn: null,
+    doneBtn: null,
+    phase: "begin",
+    chunkMax: 0,
+    lastAck: 0,
+    ackExpected: -1,
+    ackResolve: null,
+    ackReject: null,
+    ackTimer: null,
+    beginTimer: null,
+    failed: false,
+    done: false,
+    completed: false,
+  };
+  update.modal = openModal({
+    title: "Firmware update",
+    icon: "i-shield",
+    narrow: true,
+    dismissible: false,
+    build: ({ body, actions }) => {
+      const step = document.createElement("p");
+      step.className = "fw-step";
+      step.textContent = "Preparing update…";
+      const detail = document.createElement("p");
+      detail.className = "fw-detail";
+      detail.textContent = `v${pkg.version} · ${pkg.board} · ${formatBytes(pkg.imageSize)}`;
+      const progress = document.createElement("div");
+      progress.className = "fw-progress";
+      const fill = document.createElement("div");
+      fill.className = "fw-progress-fill";
+      progress.appendChild(fill);
+      const pct = document.createElement("p");
+      pct.className = "fw-detail";
+      pct.textContent = "0%";
+      body.append(step, detail, progress, pct);
+      const cancel = makeButton("Cancel", {
+        onClick: () => cancelFirmwareUpdate(update),
+      });
+      actions.appendChild(cancel);
+      update.statusEl = step;
+      update.detailEl = detail;
+      update.pctEl = pct;
+      update.fillEl = fill;
+      update.barEl = progress;
+      update.actionsEl = actions;
+      update.cancelBtn = cancel;
+    },
+  });
+  return update;
+}
+
+function installSelectedFirmware() {
+  const dev = currentDevice();
+  const pkg = selectedFirmware;
+  if (!dev || !pkg || updateSession) return;
+  const r = runtime.get(dev.id);
+  if (!r || r.status !== "connected" || !r.conn) {
+    showToast("Connect the OSM device first.", "error");
+    return;
+  }
+  const diag = dev.diag || {};
+  if (diag.ota_supported === 0 || diag.locked === 1 || diag.sd_mounted === 0 ||
+      (diag.board && diag.board !== pkg.board)) {
+    renderFirmwareCard();
+    showToast("Resolve the firmware update requirements first.", "error");
+    return;
+  }
+  const update = createFirmwareUpdateSession(dev, pkg);
+  updateSession = update;
+  renderFirmwareCard();
+  setUpdateProgress(update, 0, "Waiting for approval…",
+    "Confirm the firmware update on the OSM device screen.");
+  update.beginTimer = setTimeout(() => {
+    failFirmwareUpdate(update,
+      "Timed out waiting for the OSM device to accept the update request.");
+  }, 130000);
+  (async () => {
+    try {
+      await update.conn.sendEnvelope(`OSM:FW_BEGIN:${firmwareHeaderB64Url(pkg)}`);
+    } catch (e) {
+      failFirmwareUpdate(update, e?.message || "Could not send the update request.");
+    }
+  })();
+}
+
+function handleFirmwareEnvelope(deviceId, msg) {
+  const update = updateSession;
+  if (!update || update.deviceId !== deviceId) return;
+  if (update.failed || update.done || update.completed) return;
+  if (msg.type === "fw_status") {
+    if (msg.stage === "prompt") {
+      setUpdateProgress(update, 0, "Waiting for approval…",
+        "Confirm the firmware update on the OSM device screen.");
+    } else if (msg.stage === "verifying") {
+      update.phase = "verifying";
+      if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
+      setUpdateProgress(update, 100, "Verifying update…",
+        "Checking the image hash, signature and firmware metadata.");
+    } else if (msg.stage === "installing") {
+      update.phase = "installing";
+      if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
+      const pct = Number.isFinite(msg.value) ? msg.value : 0;
+      setUpdateProgress(update, pct, "Installing update…",
+        "Do not power off or remove the microSD card.");
+    }
+    return;
+  }
+  if (msg.type === "fw_ready") {
+    if (update.phase !== "begin") return;
+    if (update.beginTimer) clearTimeout(update.beginTimer);
+    update.beginTimer = null;
+    if (Number(msg.imageSize) !== update.pkg.imageSize) {
+      failFirmwareUpdate(update, "Device reported a different firmware image size.");
+      return;
+    }
+    update.phase = "uploading";
+    update.chunkMax = msg.chunkMax;
+    setUpdateProgress(update, 0, "Sending update…",
+      `0 of ${formatBytes(update.pkg.imageSize)} sent.`);
+    uploadFirmwareImage(update);
+    return;
+  }
+  if (msg.type === "fw_ack") {
+    update.lastAck = Math.max(update.lastAck, msg.received);
+    if (update.ackResolve) update.ackResolve();
+    return;
+  }
+  if (msg.type === "fw_error") {
+    failFirmwareUpdate(update, firmwareErrorMessage(msg.code));
+    return;
+  }
+  if (msg.type === "fw_denied") {
+    failFirmwareUpdate(update, firmwareDeniedMessage(msg.reason));
+    return;
+  }
+  if (msg.type === "fw_installed") {
+    if (update.beginTimer) clearTimeout(update.beginTimer);
+    if (update.ackTimer) clearTimeout(update.ackTimer);
+    update.beginTimer = null;
+    update.ackTimer = null;
+    update.done = true;
+    update.completed = true;
+    update.phase = "installed";
+    if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
+    setUpdateProgress(update, 100, "Update installed",
+      `v${msg.version}${msg.build ? ` · build ${msg.build}` : ""}\nThe OSM device will restart to finish.`);
+    if (update.statusEl) update.statusEl.classList.add("ok");
+    if (!update.doneBtn && update.actionsEl) {
+      update.doneBtn = makeButton("Done", {
+        kind: "primary",
+        onClick: () => finishFirmwareModal(update),
+      });
+      update.actionsEl.appendChild(update.doneBtn);
+    }
+    selectedFirmware = null;
+    fwFileError = "";
+    if (el.fwFile) el.fwFile.value = "";
+    showToast("Firmware installed. Device restarting…");
+    renderFirmwareCard();
+  }
 }
 
 /* ---- Rendering ---- */
@@ -1404,6 +1895,7 @@ function renderOutbox() {
 function renderDeviceTab() {
   const dev = currentDevice();
   if (!dev) return;
+  renderFirmwareCard();
   renderDeviceHeader(dev);
   el.diagRefreshBtn.disabled = deviceStatus(dev) !== "connected";
   const d = dev.diag;
@@ -1648,6 +2140,27 @@ el.diagRefreshBtn.addEventListener("click", () => {
   if (dev) requestDiagnostics(dev.id, false);
 });
 el.queueList.addEventListener("click", () => { /* handled per-button */ });
+el.fwCheckBtn.addEventListener("click", () => loadFirmwareManifest(true));
+el.fwChooseBtn.addEventListener("click", () => {
+  if (!updateSession) el.fwFile.click();
+});
+el.fwFile.addEventListener("change", async (e) => {
+  const file = e.target.files && e.target.files[0];
+  el.fwFile.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 4 * 1024 * 1024) throw new Error("Firmware file is too large.");
+    const buffer = await file.arrayBuffer();
+    await selectFirmwareArrayBuffer(buffer, file.name);
+  } catch (err) {
+    selectedFirmware = null;
+    fwFileError = err?.message || "Could not read firmware file.";
+    renderFirmwareCard();
+    showToast(fwFileError, "error");
+  }
+});
+el.fwInstallBtn.addEventListener("click", installSelectedFirmware);
+el.fwLatestBtn.addEventListener("click", useLatestFirmware);
 
 function closeAllConnectionsOnUnload() {
   for (const r of runtime.values()) {
@@ -1660,6 +2173,7 @@ window.addEventListener("beforeunload", closeAllConnectionsOnUnload);
 /* ---- Boot ---- */
 renderAll();
 refreshBridge();
+loadFirmwareManifest(false);
 if (isLocalHost) {
   setInterval(refreshBridge, 2500);
 }

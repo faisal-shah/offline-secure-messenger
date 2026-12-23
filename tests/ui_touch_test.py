@@ -33,7 +33,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osm_touch_helpers import (  # noqa: E402
-    CHAR_UUID_RX, UI_KB_TOP, OsmProc, TcpClient, b64url_decode, b64url_encode,
+    CHAR_UUID_RX, SCREEN_W, UI_KB_TOP, OsmProc, TcpClient, b64url_decode,
+    b64url_encode,
     complete_pin_setup, encrypt_from_peer, establish_pair_via_ui, free_port,
     make_peer_keys, osm_pubkey, pair_host_via_ui, start_ready, unlock_via_ui,
 )
@@ -1347,7 +1348,7 @@ def test_pairing_multi_host_routing_and_unpair():
         o.screenshot("hosts_05_two_hosts")
 
         # Select Phone as active
-        o.tap_obj(f"host_select:{ca2.host_id}")
+        o.tap_obj_scroll(f"host_select:{ca2.host_id}")
         assert o.state()["active_host"] == ca2.host_id
         assert o.text("status_host") == host_label("Phone")
         assert "Active" in o.text(f"host_status:{ca2.host_id}")
@@ -1367,7 +1368,7 @@ def test_pairing_multi_host_routing_and_unpair():
         o.wait_for(lambda: o.state()["outbox"] == 0, desc="phone ACK clears outbox")
 
         # Switch active back to Laptop via the host row
-        o.tap_obj(f"host_select:{ca1.host_id}")
+        o.tap_obj_scroll(f"host_select:{ca1.host_id}")
         assert o.state()["active_host"] == ca1.host_id
         assert o.text("status_host") == host_label("Laptop")
         o.tap_obj("back_btn")
@@ -1405,13 +1406,13 @@ def test_pairing_multi_host_routing_and_unpair():
         assert rej
 
         # Device unpairs Phone with compact trash confirmation; Phone is told
-        o.tap_obj(f"host_remove:{ca2.host_id}")
+        o.tap_obj_scroll(f"host_remove:{ca2.host_id}")
         assert o.ui_state()["modals"] == "1"
         assert "Unpair Phone?" in o.text("host_remove_prompt")
         o.screenshot("hosts_06_unpair_confirm")
         o.tap_obj("host_remove_cancel_btn")
         assert len(o.state()["hosts"]) == 2
-        o.tap_obj(f"host_remove:{ca2.host_id}")
+        o.tap_obj_scroll(f"host_remove:{ca2.host_id}")
         o.tap_obj("host_remove_confirm_btn")
         o.wait_for(lambda: len(o.state()["hosts"]) == 1, desc="Phone removed")
         unp = ca2.poll_until(
@@ -1665,4 +1666,136 @@ def test_screen_power_dim_off_and_touch_wake(monkeypatch):
             ca.disconnect()
         if o:
             _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Display brightness slider in Device & Hosts
+# ---------------------------------------------------------------------------
+
+def _slider_x(rect, percent, min_v=5, max_v=100):
+    return int(round(rect["x1"] +
+                     (percent - min_v) / (max_v - min_v) *
+                     (rect["x2"] - rect["x1"])))
+
+
+def _drag_slider(o, start_pct, end_pct, steps=10):
+    r = o.find("brightness_slider", name_only=True)
+    assert r, "brightness slider not found"
+    y = r["cy"]
+    x0 = _slider_x(r, start_pct)
+    x1 = _slider_x(r, end_pct)
+    o.touch_down(x0, y)
+    for i in range(1, steps + 1):
+        o.touch_move(x0 + (x1 - x0) * i // steps, y)
+    o.touch_up()
+    return r
+
+
+def test_brightness_slider_bounds_and_persistence():
+    work = tempfile.mkdtemp(prefix="osm_ui_bright_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        d = o.diag()
+        assert d["brightness"] == 65 and d["screen"] == "on", d
+        assert d["screen_level"] == 65, d
+
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.text("brightness_value") == "65%"
+
+        # Live drag preview updates the label and applied brightness before release.
+        r = _drag_slider(o, 65, 30, steps=8)
+        assert o.text("brightness_value").endswith("%")
+        v30 = int(o.text("brightness_value").rstrip("%"))
+        assert 28 <= v30 <= 32, v30
+        assert o.diag()["brightness"] == v30
+
+        # Dragging past the left edge clamps at the 5% minimum.
+        r = o.find("brightness_slider", name_only=True)
+        o.touch_down(_slider_x(r, v30), r["cy"])
+        o.touch_move(0, r["cy"])
+        o.touch_up()
+        assert o.text("brightness_value") == "5%"
+        assert o.diag()["brightness"] == 5
+
+        # Dragging past the right edge clamps at 100%.
+        r = o.find("brightness_slider", name_only=True)
+        o.touch_down(_slider_x(r, 5), r["cy"])
+        o.touch_move(SCREEN_W - 1, r["cy"])
+        o.touch_up()
+        assert o.text("brightness_value") == "100%"
+        assert o.diag()["brightness"] == 100
+
+        # Persist a mid value across restart.
+        r = o.find("brightness_slider", name_only=True)
+        o.touch_down(_slider_x(r, 100), r["cy"])
+        x_end = _slider_x(r, 35)
+        for i in range(1, 9):
+            o.touch_move(_slider_x(r, 100) +
+                         (x_end - _slider_x(r, 100)) * i // 8, r["cy"])
+        o.touch_up()
+        saved = int(o.text("brightness_value").rstrip("%"))
+        assert 33 <= saved <= 37, saved
+        assert o.diag()["brightness"] == saved
+
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        unlock_via_ui(o2)
+        d = o2.diag()
+        assert d["brightness"] == saved and d["screen_level"] == saved, d
+        o2.tap_obj("settings_btn")
+        assert o2.text("brightness_value") == f"{saved}%"
+        r = o2.find("brightness_slider", name_only=True)
+        assert r
+        o2.screenshot("brightness_01_persisted")
+    finally:
+        if o:
+            o.cleanup()
+        if o2:
+            o2.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_screen_power_dim_scales_with_brightness(monkeypatch):
+    monkeypatch.setenv("OSM_SCREEN_POWER", "1")
+    monkeypatch.setenv("OSM_SCREEN_DIM_MS", "600")
+    monkeypatch.setenv("OSM_SCREEN_OFF_MS", "1200")
+    work = tempfile.mkdtemp(prefix="osm_ui_bright_power_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        o.tap_obj("settings_btn")
+        assert o.diag()["screen"] == "on"
+        _drag_slider(o, 65, 20, steps=8)
+        bright = int(o.text("brightness_value").rstrip("%"))
+        assert 18 <= bright <= 22, bright
+        assert o.diag()["screen"] == "on"
+        assert o.diag()["screen_level"] == bright
+
+        o.wait_for(lambda: o.diag()["screen"] == "dim", timeout=2.0,
+                   desc="dim after brightness change")
+        d = o.diag()
+        expected_dim = min(15, max(2, (bright * 15 + 32) // 65))
+        assert d["screen_level"] == expected_dim, (d, expected_dim)
+        assert d["brightness"] == bright
+
+        o.wait_for(lambda: o.diag()["screen"] == "off", timeout=2.0,
+                   desc="off after dim")
+        d = o.diag()
+        assert d["screen"] == "off" and d["screen_level"] == 0, d
+        assert d["brightness"] == bright
+
+        # Touch wake restores the user's active brightness.
+        r = o.find("brightness_slider", name_only=True)
+        o.tap(160, 120)
+        o.wait_for(lambda: o.diag()["screen"] == "on", timeout=2.0,
+                   desc="wake from off")
+        d = o.diag()
+        assert d["screen_level"] == bright and d["brightness"] == bright, d
+    finally:
+        if o:
+            o.cleanup()
         shutil.rmtree(work, ignore_errors=True)

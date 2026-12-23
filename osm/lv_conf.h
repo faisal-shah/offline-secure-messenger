@@ -153,7 +153,7 @@
 #define LV_USE_MSGBOX     1
 #define LV_USE_ROLLER     1
 #define LV_USE_SCALE      0
-#define LV_USE_SLIDER     0
+#define LV_USE_SLIDER     1
 #define LV_USE_SPAN       1
 #define LV_USE_SPINBOX    0
 #define LV_USE_SPINNER    1

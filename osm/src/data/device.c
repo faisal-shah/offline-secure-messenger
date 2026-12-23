@@ -37,6 +37,29 @@ static bool json_get_string(const char *json, const char *key,
     return true;
 }
 
+static bool json_get_u32(const char *json, const char *key, uint32_t *out)
+{
+    if (!json || !key || !out) return false;
+    char pattern[48];
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    const char *p = strstr(json, pattern);
+    if (!p) return false;
+    p += strlen(pattern);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p < '0' || *p > '9') return false;
+    uint32_t v = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (v > 1000000u) return false;
+        v = v * 10u + (uint32_t)(*p - '0');
+        p++;
+    }
+    *out = v;
+    return true;
+}
+
 bool device_valid_name(const char *name, size_t max_len)
 {
     if (!name) return false;
@@ -100,8 +123,11 @@ void device_save(void)
 {
     char buf[512];
     int len = snprintf(buf, sizeof(buf),
-            "{\n  \"id\": \"%s\",\n  \"name\": \"%s\",\n  \"active_host\": \"%s\"\n}\n",
-            g_app.device_id, g_app.device_name, g_app.active_host_id);
+            "{\n  \"id\": \"%s\",\n  \"name\": \"%s\",\n  \"active_host\": \"%s\",\n"
+            "  \"brightness\": %u\n}\n",
+            g_app.device_id, g_app.device_name, g_app.active_host_id,
+            (unsigned)(g_app.screen_brightness ? g_app.screen_brightness
+                                               : HAL_POWER_BRIGHTNESS_DEFAULT));
     if (!secure_storage_write(SEC_TIER_DEVICE, DEVICE_FILE, buf, (size_t)len)) {
         g_app.storage_error = true;
     }
@@ -116,6 +142,8 @@ void device_load(const char *override_name)
     char saved_id[DEVICE_ID_LEN] = "";
     char saved_name[32] = "";
     char saved_active[HOST_ID_LEN] = "";
+    uint32_t saved_brightness = 0;
+    bool has_brightness = false;
 
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_DEVICE, DEVICE_FILE, &len);
@@ -123,7 +151,15 @@ void device_load(const char *override_name)
         json_get_string(buf, "id", saved_id, sizeof(saved_id));
         json_get_string(buf, "name", saved_name, sizeof(saved_name));
         json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
+        has_brightness = json_get_u32(buf, "brightness", &saved_brightness);
         secure_storage_free(buf, len);
+    }
+    if (has_brightness && saved_brightness >= HAL_POWER_BRIGHTNESS_MIN &&
+        saved_brightness <= HAL_POWER_BRIGHTNESS_MAX) {
+        g_app.screen_brightness = (uint8_t)saved_brightness;
+    } else {
+        g_app.screen_brightness = HAL_POWER_BRIGHTNESS_DEFAULT;
+        has_brightness = false;
     }
 
     if (valid_device_id(saved_id)) {
@@ -154,7 +190,7 @@ void device_load(const char *override_name)
             changed = true;
         }
     }
-    if (!valid_device_id(saved_id)) changed = true;
+    if (!valid_device_id(saved_id) || !has_brightness) changed = true;
     if (changed) device_save();
 }
 
@@ -163,6 +199,16 @@ bool device_set_name(const char *name)
     if (!device_valid_name(name, sizeof(g_app.device_name) - 1)) return false;
     if (strcmp(g_app.device_name, name) == 0) return true;
     snprintf(g_app.device_name, sizeof(g_app.device_name), "%s", name);
+    device_save();
+    return true;
+}
+
+bool device_set_brightness(int percent)
+{
+    if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
+    if (percent > HAL_POWER_BRIGHTNESS_MAX) percent = HAL_POWER_BRIGHTNESS_MAX;
+    if (g_app.screen_brightness == (uint8_t)percent) return true;
+    g_app.screen_brightness = (uint8_t)percent;
     device_save();
     return true;
 }

@@ -1,0 +1,8 @@
+# Dev-only low-power bench measurement overlay, layered after sdkconfig.defaults:
+#   idf.py -B build-lptest -DSDKCONFIG=sdkconfig.lptest \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.lptest.defaults" build
+# Disables the USB-Serial/JTAG NO_LIGHT_SLEEP guard so tickless automatic
+# light sleep can be exercised with USB attached; CONFIG_OSM_LP_TEST arms
+# automatic recovery reboots around the self-test.
+# CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION is not set
+CONFIG_OSM_LP_TEST=y

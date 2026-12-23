@@ -38,4 +38,15 @@ config OSM_DEBUG_UI
         touch down/move/up) and reports widget/UI state for hardware UI
         verification. Disable for production builds.
 
+config OSM_LP_TEST
+    bool "Bench low-power measurement safety mode"
+    depends on OSM_DEBUG_UI
+    default n
+    help
+        Used only by the sdkconfig.lptest.defaults overlay. Disables the
+        USB-attached automatic light-sleep guard so tickless light sleep can
+        be measured on a USB-powered board, and arms automatic recovery
+        reboots so a broken USB-Serial/JTAG link after light sleep cannot
+        strand the board. Never enable in production builds.
+
 endmenu

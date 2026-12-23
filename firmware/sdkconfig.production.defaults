@@ -6,19 +6,37 @@
 # Refuse to boot/use storage without a factory-burned eFuse HMAC_UP root key.
 CONFIG_OSM_REQUIRE_EFUSE_ROOT=y
 
-# Secure Boot v2 + flash encryption enlarge the bootloader beyond the default
-# 0x8000 offset (measured 0x9f40). Move the partition table to 0x10000 and use
-# partitions_production.csv (shifted nvs/otadata/phy partitions).
+# Secure Boot v2 + flash encryption + anti-rollback enlarge the bootloader
+# beyond the default 0x8000 offset (measured 0xa8d0 unsigned / 0xc000 signed).
+# Move the partition table to 0x10000 and use partitions_production.csv
+# (shifted nvs/otadata/phy partitions + dual OTA slots).
 CONFIG_PARTITION_TABLE_OFFSET=0x10000
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_production.csv"
 
 # Hardware Secure Boot v2 + encrypted flash in release mode (one-way eFuse bits).
 CONFIG_SECURE_BOOT=y
 CONFIG_SECURE_BOOT_V2_ENABLED=y
+# Include the signed bootloader at 0x0 in flash_args/flash so release and
+# provisioning packages are complete (IDF otherwise omits it for Secure Boot).
+CONFIG_SECURE_BOOT_FLASH_BOOTLOADER_DEFAULT=y
 CONFIG_SECURE_FLASH_ENC_ENABLED=y
 CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y
-# Permanently disable UART/USB ROM download mode on first boot.
-# IMPORTANT: one-way; confirm the field update plan (no OTA in current layout).
+# Permanently disable UART/USB ROM download mode on first boot. Field updates
+# still work through signed BLE updates into the inactive OTA slot.
+# IMPORTANT: one-way; confirm the authorized rework/update plan before burning.
 CONFIG_SECURE_DISABLE_ROM_DL_MODE=y
 
+# eFuse anti-rollback: the bootloader rejects OTA/physical images whose app
+# descriptor secure_version is lower than the eFuse counter. The one-way
+# counter is updated when an image is marked valid/confirmed by the app (or on
+# initial factory boot); a pending image that fails to confirm rolls back
+# before the counter changes. CONFIG_BOOTLOADER_APP_SECURE_VERSION must match
+# SECURITY_VERSION; the build fails with #error in hal_ota_esp.c if they
+# diverge.
+CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
+CONFIG_BOOTLOADER_APP_SECURE_VERSION=1
+
 # CONFIG_OSM_DEBUG_UI is not set
+# Keep production/QEMU builds free of dev-only power-management diagnostics.
+# CONFIG_PM_PROFILING is not set
+# CONFIG_PM_LIGHT_SLEEP_CALLBACKS is not set

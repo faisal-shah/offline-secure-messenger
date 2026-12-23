@@ -115,7 +115,9 @@ graph LR
   also use 12-hour AM/PM. While the screen is off, display refresh invalidation
   is paused and transport/timeout polling runs at a reduced cadence; the first
   touch wakes and is consumed, a pairing prompt wakes the screen, and busy
-  progress operations keep it awake.
+  progress operations keep it awake. Active display brightness is adjustable
+  from 5–100% (default 65%) with a draggable slider in Device & Hosts,
+  persisted across reboots; dim level scales with the selected brightness.
 
 ### Security model and at-rest encryption
 
@@ -156,42 +158,65 @@ graph LR
   to internal storage; a newer authenticated SD archive is synced back to
   internal on load. No identity, private key or host token is written to the
   card, and it is not a backup/import vault.
+- **Signed BLE firmware updates:** the Companion App uploads a signed `.osmfw`
+  package over BLE (or local bridge) to the OSM. The 256-byte header carries
+  board, version, build, image size, security version, image SHA-512 and an
+  Ed25519 signature; the device asks for physical approval on the touchscreen,
+  streams the image to microSD (`/sdcard/osm_fw.part`) while hashing, verifies
+  SHA-512 + Ed25519 + the ESP app descriptor, writes only the inactive OTA
+  slot, selects it and reboots. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` rolls
+  back if the new app does not confirm boot (`hal_ota_boot_complete()`), and
+  production also enables eFuse anti-rollback tied to `SECURITY_VERSION`.
+  Failed/aborted transfers clean up staging and leave current firmware
+  untouched; updates require a mounted microSD card. Dev builds embed the
+  checked-in development update key; production embeds only the production
+  public key (`OSM_FW_SIGNING_KEY` secret signs release packages). Details:
+  [`firmware/README.md`](firmware/README.md#signed-ble-firmware-updates).
 - **Device root key:** production firmware uses a per-device eFuse HMAC_UP key
   (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`) and works with Secure Boot v2 + flash
-  encryption. Development boards burn no fuses: the default build uses a
-  random root key in NVS namespace `osmdev` (desktop uses `device_root.bin`).
-  See [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md).
+  encryption + anti-rollback. Development boards burn no fuses: the default
+  build uses a random root key in NVS namespace `osmdev` (desktop uses
+  `device_root.bin`). The production threat model (stolen/locked device
+  guarantees, residual risks, key custody) is in
+  [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md#8-stolenlost-device-and-locked-state-threat-model).
 
 ## Repository Structure
 
 ```text
 offline-secure-messenger/
 ├── dev                     # unified developer CLI: ./dev --help
+├── VERSION / SECURITY_VERSION # firmware version + anti-rollback/update security version
 ├── tools/
-│   ├── osm_dev/            # CLI modules: build, session, tests, doctor, firmware/JTAG/QEMU
+│   ├── osm_dev/            # CLI modules: build, session, tests, doctor, firmware/JTAG/QEMU, fw_pack.py
+│   ├── ci/                 # stage_web, stage_firmware, pack_firmware, make_catalog, make_release
 │   └── udev/99-osm-esp32s3.rules # USB-Serial/JTAG + USB-JTAG permission rule
 ├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
 │   ├── src/
-│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, battery, power/display, device UID, diagnostics
+│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, battery, power/display, OTA, device UID, diagnostics
 │   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts, locked inbox
 │   │   ├── security/       # PIN lock/key wrapping + chunked authenticated encrypted storage
 │   │   ├── transport/      # common + TCP + BlueZ BLE + NimBLE BLE backends
-│   │   └── screens/        # 320x480 touch UI, keyboard, Lock, Setup PIN, Device & Hosts, Date & Time, Diagnostics
+│   │   └── screens/        # 320x480 touch UI, keyboard, Lock, Setup PIN, Device & Hosts, Date & Time, Diagnostics, Update
+│   ├── src/fw_update.c/.h  # shared signed firmware update engine
 │   └── tests/smoke_test.py
 ├── firmware/               # ESP-IDF v5.5 firmware for the ES3C35P / Hosyond board
 │   ├── components/osm_board/  # ST77922 QSPI display, ST7123 touch, I2C, WS2812
-│   ├── main/               # entry point, flash LittleFS/SD, root key/RNG/log/time/ID/diag HALs, NimBLE + QEMU test harness
+│   ├── main/               # entry point, flash/SD/OTA/root key/RNG/log/time/ID/diag HALs, NimBLE, low-power bench, QEMU harness
+│   ├── partitions*.csv     # dual OTA A/B layouts (16 MB dev/prod, 4 MB dev/prod, QEMU)
 │   └── sdkconfig.qemu.defaults # headless ESP32-S3 QEMU test profile (./dev test qemu)
 ├── companion-app/          # Static web app (no build step)
-│   ├── index.html, styles.css, app.js, protocol.js, transports.js
+│   ├── index.html, styles.css, app.js, protocol.js, transports.js, firmware.js
 │   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
-│   └── tests/              # protocol.test.mjs (Node), bridge_api_test.py, ui_test.py (Playwright)
+│   └── tests/              # protocol/firmware.test.mjs (Node), bridge_api_test.py, ui_test.py (Playwright)
 ├── docs/
 │   ├── DEVELOPMENT.md      # developer CLI, simulation UX, debugging, JTAG and QEMU guide
-│   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption guide
+│   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption/update/threat-model guide
+├── .github/workflows/      # ci.yml (tests, signed builds, Pages catalog, releases) + soak.yml (scheduled fuzz/soak)
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 19 touch-driven UI suites (every screen/feature + screen power)
+│   ├── ui_touch_test.py    # 21 touch-driven UI suites (every screen/feature + brightness + screen power)
+│   ├── fw_update_test.py   # 5 signed firmware update protocol/policy/UI tests
+│   ├── fuzz_soak_test.py   # parser/protocol fuzz, reconnect soak, lock cooldown persistence
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
@@ -215,6 +240,12 @@ offline-secure-messenger/
 - **Browser support:** Safari/iOS and Firefox lack Web Bluetooth; the app
   shows a compatibility banner. The local simulator bridge works in any
   Chromium browser without a Bluetooth adapter.
+- **Signed firmware update:** the Device tab chooses a local `.osmfw` file or
+  downloads the matching dev/prod package from the same-origin signed catalog
+  (`firmware/manifest.json`, SHA-256 verified), shows blockers (locked, no
+  microSD, board mismatch), streams chunks over BLE after touchscreen approval
+  and displays progress/verification/install status and denial/error details.
+  The OSM device performs the authoritative Ed25519 signature and image checks.
 - **Storage:** `localStorage` stores only the host identity, paired device
   records/tokens, received ciphertext queues (with recipient names), pending
   outbound envelopes and the last diagnostics snapshot.
@@ -308,20 +339,76 @@ lockdown) is in [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING
 
 ### GitHub Pages
 
-`.github/workflows/pages.yml` stages only the five static app files from
-`companion-app/` and deploys them with `actions/upload-pages-artifact` +
-`actions/deploy-pages`. Relative asset URLs keep the app working at the
-project-site subpath. In repository settings, Pages Source must be **GitHub
-Actions**. The repository contains firmware, simulator, tests and web app; only
-the staged web files are served.
+`.github/workflows/ci.yml` stages the six static app files from
+`companion-app/` (`index.html`, `styles.css`, `app.js`, `protocol.js`,
+`transports.js`, `firmware.js`) plus the signed firmware catalog
+(`firmware/*.osmfw` + `manifest.json`) with `tools/ci/stage_web.py` /
+`tools/ci/make_catalog.py`, and deploys them with
+`actions/upload-pages-artifact` + `actions/deploy-pages`. The **Check latest**
+button in the Device tab reads `firmware/manifest.json`, verifies the download
+SHA-256 in the browser and offers the matching dev/prod package. Relative
+asset URLs keep the app working at the project-site subpath. In repository
+settings, Pages Source must be **GitHub Actions**. The repository contains
+firmware, simulator, tests and web app; only the staged web files and signed
+update catalog are served.
+
+### CI / CD
+
+`.github/workflows/ci.yml` runs on pushes to `master`/`main` and `v*` tags,
+pull requests and `workflow_dispatch`:
+
+- **web** stages `_site` with `tools/ci/stage_web.py`, runs the Node protocol
+  and firmware package tests (`node --test
+  companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs`)
+  and bridge API tests (`uv run --with pytest --no-project pytest
+  companion-app/tests/bridge_api_test.py -q`), and uploads the `web-app`
+  artifact.
+- **simulator** installs the SDL2 build dependencies and runs `./dev test
+  quick firmware_update fuzz` (tooling, node, bridge, built-in simulator,
+  signed update protocol/policy/UI and fuzz/soak suites); test logs and
+  screenshots stay in `/tmp/osm-dev-$UID/test-runs/`.
+- **firmware** clones ESP-IDF v5.5.5 into `~/esp/esp-idf`, installs the
+  `esp32s3` tools into `~/.espressif`, and caches the IDF source, toolchain,
+  `firmware/managed_components` and ccache. It builds the dev profile with
+  `python3 dev firmware build`, stages `osm_firmware-dev.bin`, bootloader,
+  partition table, `ota_data_initial`, flash arguments and ELF, then packs the
+  signed dev update package `osm_firmware-dev.osmfw`.
+  If the repository secret `OSM_PRODUCTION_SIGNING_KEY` is configured (PEM
+  contents of the Secure Boot v2 signing key), it also runs
+  `python3 dev firmware build --prod --signing-key ...` and stages the `-prod`
+  counterparts; when `OSM_FW_SIGNING_KEY` (Ed25519 update signing seed hex) is
+  present it packs `osm_firmware-prod.osmfw` after validating the app
+  descriptor/version/`SECURITY_VERSION` against `SECURITY_VERSION`. Missing
+  secrets skip only the production steps; production builds never burn eFuses.
+  Artifacts: `firmware-dev` and, when built, `firmware-prod`.
+- **pages** runs on pushes to `master`/`main` after web/simulator/firmware
+  pass: downloads the web app and firmware artifacts, builds
+  `site/firmware/manifest.json` + `.osmfw` packages with
+  `tools/ci/make_catalog.py`, and deploys Pages.
+- **release** runs only for `v*` tags after tests and firmware builds pass. It
+  downloads the firmware artifacts, assembles release assets (including signed
+  `.osmfw` packages), `SHA256SUMS` and release notes with
+  `tools/ci/make_release.py`, and creates or updates the GitHub Release
+  (`contents: write` is scoped to this job).
+
+`.github/workflows/soak.yml` runs a longer fuzz/reconnect soak (`OSM_SOAK_ITERS`
+default 120, rotating PRNG seed) every 6 hours and on `workflow_dispatch`,
+uploading logs as artifacts. No hardware, QEMU, BLE adapter or long end-to-end
+suites are required in GitHub CI. Verify downloads with `sha256sum -c
+SHA256SUMS` and flash with `esptool.py --chip esp32s3 -p /dev/ttyACM0
+write_flash @flash_args-dev.txt` (or `@flash_args-prod.txt` on provisioned
+production hardware only); update existing devices through the Companion App
+using the signed `.osmfw` package.
 
 ## Tests
 
 ```bash
-./dev test                 # standard: tooling + node + bridge + builtin + touch + e2e + webui
+./dev test                 # standard: tooling + node + bridge + builtin + touch + firmware_update + fuzz + e2e + webui
 ./dev test quick           # fast pass: tooling + node + bridge + builtin
 ./dev test ui              # built-in + touch UI + browser UI
-./dev test asan            # ASan/UBSan build: built-in + touch + critical E2E subset
+./dev test firmware_update # signed update protocol/policy/UI tests
+./dev test fuzz            # deterministic fuzz/soak + lock cooldown persistence
+./dev test asan            # ASan/UBSan build: built-in + touch + critical E2E + update + fuzz
 ./dev test qemu            # ESP-IDF firmware tests on ESP32-S3 QEMU
 ./dev test all             # standard + asan + qemu + ble
 ./dev test --list          # list suites/groups
@@ -341,22 +428,30 @@ cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (19 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (21 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
 
-# 4. Companion web protocol unit tests (Node, no deps)
-node --test companion-app/tests/protocol.test.mjs
+# 4. Signed firmware update protocol / security / UI tests (5 tests)
+SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
+    pytest tests/fw_update_test.py -v
 
-# 5. Companion bridge HTTP API boundary tests
+# 5. Deterministic fuzz/soak + lock cooldown persistence (4 tests)
+SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
+    pytest tests/fuzz_soak_test.py -v
+
+# 6. Companion web protocol + firmware package unit tests (Node, no deps; 19 tests)
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
+
+# 7. Companion bridge HTTP API boundary tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
 
-# 6. Companion web browser UI test against real simulators via run_local.py
+# 8. Companion web browser UI test against real simulators via run_local.py
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 
-# 7. BLE integration tests (real BLE adapter + OSM BLE build or firmware)
+# 9. BLE integration tests (real BLE adapter + OSM BLE build or firmware)
 uv run pytest tests/ble_integration_test.py -v
 ```
 
@@ -368,14 +463,18 @@ messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync
 and 12-hour timestamps, status bar host/compact-battery/battery/badges/SD
 layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics, pairing
 approval/denial, locked pairing denial, multi-host routing and bidirectional
-unpair, and screen dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
-at-rest encryption, locked ciphertext queueing, boot locked, cooldown, and
-microSD mirror/fallback. The browser UI
-test drives the static web app against two real simulators through
-`run_local.py`, including pre-pair pending key delivery, clipboard copy,
-localStorage persistence, token reconnect, diagnostics + battery/microSD top-bar
-chips and Device tab SD stats, multiple devices/hosts, routing, unpair/re-pair
-and the unsupported-browser banner.
+unpair, brightness slider persistence/dim scaling, and screen
+dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
+at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
+microSD mirror/fallback, signed BLE firmware updates (prompt, chunk ACK,
+progress, verification, install, denial/retry, bad signature/tamper/version
+mismatch, policy/board/security/no-SD/timeout/disconnect) and parser/protocol
+fuzz + reconnect soak. The browser UI test drives the static web app against
+two real simulators through `run_local.py`, including pre-pair pending key
+delivery, clipboard copy, localStorage persistence, token reconnect,
+diagnostics + battery/microSD top-bar chips and Device tab SD stats, signed
+firmware upload/approve/install with slot image verification, multiple
+devices/hosts, routing, unpair/re-pair and the unsupported-browser banner.
 
 ## Persistent Storage
 
@@ -393,14 +492,16 @@ random and wrapped by PIN (PBKDF2-HMAC-SHA512) + device root.
 | `data_messages.json` | Vault | Message history + timestamps (internal mirror) |
 | `data_outbox.json` | Vault | Queued outbound ciphertext with target host ID and ACK ID |
 | `data_pending_keys.json` | Vault | Incoming anonymous keys awaiting assignment |
-| `data_device.json` | Device | Unique device ID, user-set name, active host ID |
+| `data_device.json` | Device | Unique device ID, user-set name, active host ID, active brightness (5–100, default 65) |
 | `data_hosts.json` | Device | Paired hosts (host ID, name, token, paired timestamp) |
-| `data_lock.json` | Device | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, failed-attempt counter |
+| `data_lock.json` | Device | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, persisted failed-attempt counter (cooldown re-armed on boot) |
 | `data_locked_inbox.json` | Device | Encrypted `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) |
 
 On the microSD card `/sdcard/osm_messages.dat` is the same encrypted format
 for the message-history mirror (encrypted with `K_vault`); there is no
-identity or host data on the card. Each history save carries an authenticated
+identity or host data on the card. During an authorized signed firmware update
+the card temporarily holds `/sdcard/osm_fw.part` (signed image bytes only,
+removed on completion/failure/next boot). Each history save carries an authenticated
 revision: boot chooses the newest authenticated copy (internal on ties), and
 when the SD copy is newer it is immediately synced back to internal storage
 (single source of truth) so ejecting/removing the card never loses the latest
@@ -409,9 +510,11 @@ to it. Load keeps only one decrypted history buffer in RAM at a time. The
 device root key on firmware is the
 eFuse HMAC_UP key in production or a development NVS key (`osmdev/root`);
 desktop emulates it with `device_root.bin` in the working directory and SD with
-`./sdcard/` (`OSM_SD_DISABLE=1` to disable). Firmware stores LittleFS in the
-2 MB `storage` partition (`0x420000`) and clock state (epoch + UTC offset) in
-NVS namespace `osmclock` (immediate on set and at most every 15 minutes). The
+`./sdcard/` (`OSM_SD_DISABLE=1` to disable). Firmware stores LittleFS in the 2 MB `storage` partition (`0x420000`,
+`0x300000` on the 4 MB layout) and clock state (epoch + UTC offset) in NVS
+namespace `osmclock` (immediate on set and at most every 15 minutes).
+Firmware version comes from repo `VERSION` (`0.2.0`) and update/anti-rollback
+security version from `SECURITY_VERSION` (`1`). The
 simulator uses `osm_data.img` (1 MB virtual flash) and an in-process clock
 offset. Delete `osm_data.img` (and `device_root.bin`/`sdcard`) to reset
 simulator state. A corrupt existing `osm_data.img` or wrong-sized

@@ -54,9 +54,22 @@ for approval on the OSM hardware, regardless of transport.
   its status-bar clock and timezone offset.
 - **Diagnostics:** after authentication the app sends `OSM:DIAG_REQ` and renders
   firmware version, build ID, build time, reset reason, uptime, internal heap,
-  PSRAM, app/storage flash usage, device lock state, microSD mount state with
-  total/used/free space, and per-task minimum free stack (`OSM:DIAG`). The
-  Refresh button re-queries the connected device.
+  PSRAM, app/storage flash usage, device lock state, display state/brightness,
+  board/OTA slot/update key, microSD mount state with total/used/free space,
+  and per-task minimum free stack (`OSM:DIAG`). The Refresh button re-queries
+  the connected device.
+- **Signed firmware updates:** Device tab **Firmware update** card selects a
+  local `.osmfw` package (validated in-browser: header fields and image
+  SHA-512 match) or fetches the latest package from the same-origin catalog
+  (`./firmware/manifest.json` + `.osmfw`, SHA-256 verified before selection).
+  The card shows blockers (device locked, no microSD, board mismatch, update
+  in progress) and only enables **Install firmware update** when connected and
+  ready. The modal sends `OSM:FW_BEGIN` (header only), waits for the user to
+  confirm on the OSM touchscreen, then streams 3000-byte chunks with
+  `OSM:FW_CHUNK`/`OSM:FW_ACK` pacing, showing transfer/verification/install
+  progress and error/denial messages. The browser does not share the device's
+  Ed25519 key; the OSM device performs the authoritative hash/signature/image
+  verification before writing the inactive OTA slot and rebooting.
 - **Unpairing:**
   - Unpairing on the web app sends `OSM:UNPAIR` when connected, then deletes
     the local record and queues. If offline, the device keeps its host entry
@@ -103,17 +116,18 @@ session without a display; `./dev down` stops a background session
 (`./dev up -d`). See [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for the
 full UI walkthrough and debugging tools.
 
-The bridge binds only `127.0.0.1`; it serves the five static app files plus
-`/api/devices`, `/api/connect`, `/api/session/<id>/send|poll|disconnect`.
+The bridge binds only `127.0.0.1`; it serves the six static app files
+(including `firmware.js`) plus `/api/devices`, `/api/connect`,
+`/api/session/<id>/send|poll|disconnect`.
 
 ## Tests
 
 ```bash
 # Runs node protocol tests + bridge API tests + Playwright browser flows
-./dev test webui
+./dev test node bridge webui
 
 # Or directly:
-node --test companion-app/tests/protocol.test.mjs
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
 
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
 
@@ -126,11 +140,13 @@ modal focus/validation, host rename sync, device rename broadcast,
 recipient-tagged queue, clipboard copy, localStorage persistence, token
 reconnect, paste/send validation, write-failure recovery, diagnostics +
 battery chip/card, mounted-only microSD top-bar chip + Device tab
-mounted/used/total/free statistics (unmounted simulator shows no chip), multiple
-devices, multiple hosts routing, device-side
-unpair/re-pair, host-side and offline unpair messaging, mobile overflow,
-locked device pairing denial (with unlock guidance) and the unsupported-browser
-banner.
+mounted/used/total/free statistics (unmounted simulator shows no chip), signed
+firmware upload/prompt/approve/install with slot image verification (plus
+invalid package rejection), multiple devices, multiple hosts routing,
+device-side unpair/re-pair, host-side and offline unpair messaging, mobile
+overflow, locked device pairing denial (with unlock guidance) and the
+unsupported-browser banner. `firmware.test.mjs` covers `.osmfw` header parsing,
+hash verification, base64url helpers and error/denial strings.
 
 ## Wire protocol additions
 
@@ -152,7 +168,18 @@ this app:
 | `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ device | Diagnostics request / snapshot |
 | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | device → host | Encrypted message with recipient |
 | `OSM:MSG:<cipher_b64>` | host → device | Encrypted message to decrypt |
+| `OSM:FW_BEGIN:<header_b64url>` | host → device | Request signed firmware update (256-byte `.osmfw` header) |
+| `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Firmware image chunk (<=3000 bytes) |
+| `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
+| `OSM:FW_STATUS:prompt|verifying|installing:<pct>` | device → host | Update stage/progress |
+| `OSM:FW_READY:<chunk_max>:<image_size>` | device → host | Prompt approved; device ready for chunks |
+| `OSM:FW_ACK:<received>` | device → host | Chunk received/streamed to staging |
+| `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |
+| `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `no_sd`, `no_space`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`) |
+| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `sd_write`, `ota_failed`, `timeout`, `disconnected`, `aborted`, `not_receiving`, `unknown`) |
 
 All messages except `OSM:PAIR` / `OSM:HELLO` / `OSM:UNPAIR` require an
-authenticated host session. Names use unpadded base64url so colon-delimited
-parsing stays unambiguous.
+authenticated host session. Firmware update messages additionally require an
+unlocked device and only the initiating host can drive a session. Names and
+update headers/chunks use unpadded base64url so colon-delimited parsing stays
+unambiguous.

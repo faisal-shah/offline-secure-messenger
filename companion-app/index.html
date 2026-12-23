@@ -194,6 +194,36 @@
             <p id="diag-updated" class="muted small"></p>
           </div>
 
+          <div class="card fw-card" id="fw-card">
+            <div class="fw-head">
+              <div>
+                <h4>Firmware update</h4>
+                <p class="muted small">Install a signed <code>.osmfw</code> package over Bluetooth. Requires a mounted microSD card on the OSM and confirmation on its screen.</p>
+              </div>
+              <button id="fw-check-btn" class="btn small" type="button">Check latest</button>
+            </div>
+            <div id="fw-latest" class="fw-latest hidden">
+              <span id="fw-latest-text"></span>
+              <button id="fw-latest-btn" class="btn small primary" type="button">Use latest</button>
+            </div>
+            <div class="fw-row">
+              <input id="fw-file" type="file" accept=".osmfw" class="hidden">
+              <button id="fw-choose-btn" class="btn small" type="button">
+                <svg class="icon"><use href="#i-shield"/></svg>
+                Choose update file
+              </button>
+              <span id="fw-file-name" class="muted small">No file selected</span>
+            </div>
+            <div id="fw-info" class="fw-info hidden"></div>
+            <div id="fw-note" class="fw-alert error hidden" role="alert"></div>
+            <div class="fw-actions">
+              <button id="fw-install-btn" class="btn primary" type="button" disabled>
+                <svg class="icon"><use href="#i-shield"/></svg>
+                Install firmware update
+              </button>
+            </div>
+          </div>
+
           <div class="danger-card">
             <div>
               <h4>Device pairing</h4>
