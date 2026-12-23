@@ -9,6 +9,10 @@
  * - Production builds (OSM_FW_USE_PROD_KEY) embed only the production key;
  *   the private seed lives outside the repository (GitHub Actions secret
  *   OSM_FW_SIGNING_KEY) and never in firmware or git.
+ * - Self-owned builds can supply their own key table at configure time
+ *   (OSM_FW_UPDATE_KEYS_FILE / ./dev firmware build --update-keys-file):
+ *   tools/ci/gen_update_keys.py generates osm_fw_update_keys_generated.h and
+ *   OSM_FW_UPDATE_KEYS_CUSTOM selects it instead of the dev/prod tables.
  * - Key rotation uses a bridge release: ship firmware containing both the
  *   old and new public keys signed by the old key, then switch release signing
  *   to the new key. Devices that accepted the bridge accept new-key packages;
@@ -20,7 +24,9 @@ typedef struct {
     uint8_t key[32];
 } osm_fw_update_key_t;
 
-#ifdef OSM_FW_USE_PROD_KEY
+#if defined(OSM_FW_UPDATE_KEYS_CUSTOM)
+#include "osm_fw_update_keys_generated.h"
+#elif defined(OSM_FW_USE_PROD_KEY)
 static const osm_fw_update_key_t OSM_FW_UPDATE_KEYS[] = {
     {
         "prod",
@@ -46,7 +52,9 @@ static const osm_fw_update_key_t OSM_FW_UPDATE_KEYS[] = {
 };
 #endif
 
+#ifndef OSM_FW_UPDATE_KEY_COUNT
 #define OSM_FW_UPDATE_KEY_COUNT \
     (sizeof(OSM_FW_UPDATE_KEYS) / sizeof(OSM_FW_UPDATE_KEYS[0]))
+#endif
 
 #endif /* FW_UPDATE_PUBKEY_H */

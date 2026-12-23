@@ -25,6 +25,16 @@ ciphertext copy/paste, locked inbox, microSD mirror, hardware-root storage,
 diagnostics, and the verification suite. The walkthrough mixes live simulator
 and web-app captures with annotated architecture slides and voice-over.
 
+## Documentation
+
+- [User Guide](docs/USER_GUIDE.md): setup, pairing, messaging, Device & Hosts tabs, Outbox, microSD, firmware updates, locked/stolen behavior and troubleshooting.
+- [Architecture](docs/ARCHITECTURE.md): system, runtime, security key hierarchy, lock states, OTA update/rollback, outbox routing, screen map, web app and CI/CD diagrams.
+- [Ownership Guide](docs/OWNERSHIP.md): self-owned builds with your own update keys, Secure Boot/flash-encryption/HMAC root, eFuse limits and data-safe ownership transfer.
+- [Development Guide](docs/DEVELOPMENT.md): unified `./dev` CLI, simulator/web bridge, tests, debugging, JTAG and QEMU.
+- [Firmware Guide](firmware/README.md): ESP-IDF board layout, signed updates, partitions and hardware validation checklist.
+- [Companion App Guide](companion-app/README.md): browser support, pairing, protocol envelopes and local bridge.
+- [Production Provisioning](docs/PRODUCTION_PROVISIONING.md): eFuse root, Secure Boot v2, flash encryption, anti-rollback, key rotation and theft threat model.
+
 ## Target Hardware
 
 The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
@@ -222,6 +232,9 @@ offline-secure-messenger/
 │   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
 │   └── tests/              # protocol/firmware.test.mjs (Node), bridge_api_test.py, ui_test.py (Playwright)
 ├── docs/
+│   ├── USER_GUIDE.md       # device + Companion App usage, updates, lock/theft behavior, troubleshooting
+│   ├── OWNERSHIP.md        # self-owned keys/firmware, Secure Boot/root provisioning, transfer limits
+│   ├── ARCHITECTURE.md     # system/runtime/security/update/outbox/web/CI architecture diagrams
 │   ├── DEVELOPMENT.md      # developer CLI, simulation UX, debugging, JTAG and QEMU guide
 │   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption/update/threat-model guide
 ├── .github/workflows/      # ci.yml (tests, signed builds, Pages catalog, releases) + soak.yml (scheduled fuzz/soak)

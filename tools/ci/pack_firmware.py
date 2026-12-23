@@ -103,16 +103,24 @@ def main(argv: list[str] | None = None) -> int:
     validate_image(image, version=version, profile=args.profile,
                    secure_version=secure_version)
 
-    if args.profile == "dev":
-        seed = fw_pack._read_key_text(fw_pack.DEV_KEY_FILE.read_text())
-    else:
-        env = os.environ.get("OSM_FW_SIGNING_KEY", "")
-        if env.strip():
-            seed = fw_pack._read_key_text(env)
-        elif args.key_file:
-            seed = fw_pack._read_key_text(args.key_file.read_text())
+    key_file = args.key_file.expanduser().resolve() if args.key_file else None
+    key_label = args.profile
+    try:
+        if key_file is not None:
+            if not key_file.is_file():
+                ap.error(f"key file not found: {key_file}")
+            seed = fw_pack._read_key_text(key_file.read_text())
+            key_label = "custom"
+        elif args.profile == "dev":
+            seed = fw_pack._read_key_text(fw_pack.DEV_KEY_FILE.read_text())
         else:
-            ap.error("production packages require OSM_FW_SIGNING_KEY or --key-file")
+            env = os.environ.get("OSM_FW_SIGNING_KEY", "")
+            if env.strip():
+                seed = fw_pack._read_key_text(env)
+            else:
+                ap.error("production packages require OSM_FW_SIGNING_KEY or --key-file")
+    except ValueError as exc:
+        ap.error(str(exc))
 
     blob = fw_pack.build_package(
         image.read_bytes(), version=version, build=build_id,
@@ -121,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(blob)
     print(f"Packed {args.profile} package {out} ({len(blob)} bytes, "
-          f"v{version}, build {build_id}, board {args.board}, key {args.profile})")
+          f"v{version}, build {build_id}, board {args.board}, key {key_label})")
     return 0
 
 

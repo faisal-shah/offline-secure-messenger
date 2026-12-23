@@ -1,0 +1,319 @@
+# Device Ownership and Self-Signed Firmware
+
+OSM is designed so a device does not have to remain permanently tied to one
+vendor's signing keys. This document explains the ownership model: how to
+build a fully self-owned device, how to use your own firmware-update keys, what
+can and cannot be changed on an already-provisioned unit, and why changing the
+trust chain does not expose old messages.
+
+## 1. What "owning the device" means
+
+An owner should be able to:
+
+- build firmware from source with their own toolchain and configuration;
+- sign BLE firmware updates with their own Ed25519 key(s), without trusting the
+  vendor's update key;
+- provision the hardware chain of trust themselves (Secure Boot v2 signing key,
+  flash-encryption key, per-device eFuse HMAC_UP device root, anti-rollback
+  policy);
+- keep flash encryption, Secure Boot, PIN lock and at-rest vault encryption
+  active under their own keys;
+- erase the device's data before transferring, selling, retiring or reusing it
+  under the provisioning/recovery limits in Section 4 (a PIN-gated in-device
+  erase flow is not yet implemented).
+
+OSM does not embed a vendor recovery key or a key-escrow backdoor. At rest, the
+production vault is wrapped by the user's PIN plus the device's
+non-exportable eFuse HMAC_UP root; there is no escrow key, and vendor signing
+keys cannot decrypt stored vault or microSD data. At-rest encryption does not
+protect against a boot chain controlled by someone else: on a
+factory-provisioned unit the vendor controls Secure Boot and update signing
+keys, so malicious vendor-signed firmware could execute on-device, observe the
+PIN during unlock or extract wrapped vault data for offline PIN guessing.
+Avoiding that trust requires an owner-provisioned device (or having your own
+keys provisioned during manufacturing).
+
+## 2. Two device trust models
+
+ESP32-S3 security keys are stored in one-way eFuse blocks. Once a Secure Boot
+digest, flash-encryption key, HMAC_UP root or ROM-download lockdown bit is
+burned, it cannot be erased or replaced with a different key.
+
+| Model | Who controls the chain of trust | Can the owner replace all vendor roots later? |
+|---|---|---|
+| **Owner-provisioned / open hardware** | The owner: builds firmware with their own update keys and burns their own Secure Boot, flash-encryption, HMAC_UP and anti-rollback eFuses on a blank device | Yes at provisioning time; afterwards the owner owns all keys (with the usual one-way eFuse limits for later rotation) |
+| **Factory-provisioned device** | The vendor: Secure Boot digest, flash-encryption key, HMAC_UP root and update-key table are established during manufacturing | No, not completely. One-way vendor eFuses cannot be unburned; see Section 4 |
+
+A vendor should offer an **unprovisioned or owner-key edition** for customers
+who want no vendor trust. A customer who wants zero trust in the vendor should
+start from such hardware, build from source, and burn their own keys before
+entering any real data.
+
+## 3. Self-owned device workflow (owner-provisioned)
+
+Start with a blank ESP32-S3 board whose eFuse summary shows no Secure Boot
+digest, no flash-encryption key and no device HMAC_UP key. Never run this
+workflow on a device containing data or on a vendor-provisioned unit: eFuse
+burning is permanent. Review
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) for the full
+hardware warning and eFuse layout.
+
+### 3.1 Generate your own update key table
+
+Firmware updates are verified with Ed25519 public keys embedded in the app.
+The default development/production tables can be replaced at build time with a
+custom table; no source edit is required.
+
+```bash
+mkdir -p ~/osm-owner && chmod 700 ~/osm-owner
+
+# Private update signing seed (keep offline, never commit)
+uv run --with pynacl --no-project python3 tools/osm_dev/fw_pack.py keygen \
+    --output ~/osm-owner/update_signing_key.hex --public-hex \
+    > ~/osm-owner/update_public_key.txt
+chmod 600 ~/osm-owner/update_signing_key.hex
+
+# Public trust table used by the firmware build
+printf 'owner=%s\n' "$(cat ~/osm-owner/update_public_key.txt)" \
+    > ~/osm-owner/update_keys.conf
+```
+
+The trust-table file format is one `label=<64-hex public key>` per line
+(comments start with `#`; up to 8 keys are supported). Multiple keys support
+rotation: build with old and new public keys, sign the bridge release with the
+old private key, then switch signing to the new key and later remove the old
+one. The label `owner` is cosmetic; the device reports the key type as
+`custom` to the Companion App so the public dev/prod catalog is not selected
+by mistake.
+
+### 3.2 Generate your Secure Boot v2 key
+
+```bash
+espsecure.py generate_signing_key --version 2 --scheme rsa3072 \
+    ~/osm-owner/secure_boot_signing_key.pem
+chmod 600 ~/osm-owner/secure_boot_signing_key.pem
+```
+
+Keep the Secure Boot private key offline or in an HSM. It signs the bootloader
+and application image at build/flash time.
+
+### 3.3 Select your eFuse and download policy
+
+The production overlay
+[`firmware/sdkconfig.production.defaults`](../firmware/sdkconfig.production.defaults)
+enables Secure Boot v2, flash encryption in release mode, HMAC_UP-only device
+root (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`), OTA rollback/anti-rollback with the
+repository `SECURITY_VERSION`, the production partition layout
+(`partitions_production.csv`) and `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`
+(permanently disables USB/UART ROM download after first boot).
+
+That download lock is one-way. Before first boot, decide whether you want:
+
+- **Final production lockdown (recommended once tested):** keep
+  `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`. Recovery/update is through your
+  signed `.osmfw` updates only.
+- **Owner bring-up/recovery:** maintain your own copy of the defaults or
+  overlay with ROM download or Secure Download mode enabled until you have
+  tested updates; then burn the lockdown bit deliberately. If you choose
+  re-flashable Secure Boot/flash-encryption configurations, review ESP-IDF's
+  Secure Boot reflashable mode requirements first.
+
+### 3.4 Build firmware with your keys
+
+The manual ESP-IDF flow is the same as in
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md), adding your custom
+update table; the `./dev` shortcut accepts both keys directly:
+
+```bash
+cd firmware
+export IDF_TOOLS_PATH=$HOME/opt/esp-idf-tools
+. ~/opt/esp-idf-v5.5.5/export.sh
+
+# Option A: helper CLI (uses production defaults + signing key + your update table)
+cd ..
+./dev firmware build --prod \
+    --signing-key ~/osm-owner/secure_boot_signing_key.pem \
+    --update-keys-file ~/osm-owner/update_keys.conf
+
+# Option B: explicit IDF command for custom sdkconfig defaults/overlay
+cd firmware
+idf.py -B build-prod \
+    -DSDKCONFIG=/tmp/osm-owner-sdkconfig \
+    -DSDKCONFIG_DEFAULTS="$PWD/sdkconfig.defaults;$PWD/sdkconfig.production.defaults;/path/to/owner-overlay" \
+    -DOSM_FW_UPDATE_KEYS_FILE="$HOME/osm-owner/update_keys.conf" \
+    build
+```
+
+The generated trust table is written into the build directory as
+`osm_fw_update_keys_generated.h`; an invalid key table fails configuration
+with a clear error. Dev profile builds (`./dev firmware build
+--update-keys-file ...`) accept the same override with no Secure Boot/eFuse
+requirements for simulator or bench testing. There is no hidden fallback: if
+`OSM_FW_UPDATE_KEYS_CUSTOM` is set, the checked-in dev/prod keys are not
+compiled in.
+
+### 3.5 Provision the blank board with your own root and boot chain
+
+Use the eFuse procedure in
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md#4-factory-provisioning-procedure)
+with the keys you generated, not vendor keys:
+
+1. Inspect `espefuse.py --chip esp32s3 --port <PORT> summary` and confirm the
+   chip is blank (no Secure Boot digest, no flash key, no HMAC_UP block).
+2. Generate a fresh random 32-byte HMAC_UP key per device and burn it into a
+   verified free key block (`burn_key BLOCK_KEYn ... HMAC_UP`), then delete the
+   temporary copy. Never reuse it across devices.
+3. Flash your `build_prod` image from a clean storage image and let the first
+   boot complete without interruption. Secure Boot v2 burns your public-key
+   digest, flash encryption generates and burns its XTS key and encrypts the
+   partition in place, and anti-rollback programs `SECURITY_VERSION`.
+4. Verify with `espefuse.py summary` that Secure Boot, flash encryption,
+   HMAC_UP purpose/protection, anti-rollback and your chosen ROM-download
+   policy are present and that no unexpected key blocks are used.
+5. Boot the device, complete Setup and confirm `OSM:DIAG` reports
+   `update_key: "custom"` and your firmware version/build.
+
+Only after this point should the device hold real keys, contacts or messages.
+If a board has already been provisioned by someone else, do not burn or flash
+it; use a blank board.
+
+### 3.6 Pack and install updates with your own key
+
+Pack `.osmfw` packages with your 32-byte Ed25519 seed:
+
+```bash
+uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
+    --profile prod --image firmware/build-prod/osm_firmware.bin \
+    --key-file ~/osm-owner/update_signing_key.hex \
+    --out ~/osm-owner/osm_firmware-owner.osmfw
+```
+
+`--key-file` takes precedence over `OSM_FW_SIGNING_KEY` and prints `key custom`
+when used. The build output is `firmware/build-prod/osm_firmware.bin` with
+either build option above.
+
+Upload the `.osmfw` through the Companion App's **Firmware update** card and
+approve physically on the device. The browser checks the package structure and
+SHA-512; the device verifies the image hash, Ed25519 signature against your
+custom table, app descriptor and security/anti-rollback policy before
+selecting the inactive slot. The Companion App's public catalog **Check latest**
+button only matches `dev`/`prod` packages; custom `owner` builds use the local
+file selector.
+
+### 3.7 Rotating your own keys
+
+- **Update key:** build a bridge release containing both old and new public
+  keys in `update_keys.conf` and sign it with the old update key; install it,
+  switch signing to the new key, then ship a later release with only the new
+  public key.
+- **Secure Boot key:** ESP32-S3 Secure Boot v2 supports multiple key digests
+  and revocation bits for controlled migration; plan eFuse block usage and
+  test the migration on a spare device before relying on it. Keep offline
+  backups of every key needed to recover a bricked unit.
+- **HMAC_UP root and flash-encryption key:** a burned HMAC_UP key or flash
+  encryption key cannot be replaced in place. Changing either requires a
+  device re-provisioning and destroys access to old data, or new hardware.
+
+## 4. Factory-provisioned devices and ownership limits
+
+A unit manufactured and provisioned with vendor keys works out of the box and
+accepts vendor-signed `.osmfw` updates. It **cannot** be fully converted into
+a device that trusts only owner keys, because:
+
+- ESP32-S3 Secure Boot eFuse digests, the flash-encryption key and the
+  HMAC_UP device root are one-way. Vendor-provisioned units have them burned
+  before shipment.
+- The immutable ROM/second-stage bootloader verifies the boot image against
+  burned Secure Boot digests. Unsigned or owner-signed firmware does not boot.
+- The app update engine only accepts updates signed by keys embedded in the
+  running firmware; a vendor-signed app can be built with more public keys or
+  a custom key table, but signing and flashing it still requires the vendor's
+  Secure Boot/update keys. That would still leave vendor key control in the
+  boot chain and is not equivalent to ownership.
+- Replacing flash encryption or the HMAC_UP root after data exists would make
+  old data unrecoverable anyway (the vault wrapping key derives from the device
+  root and PIN), and hardware eFuses cannot be unburned.
+
+These limits also mean a factory-provisioned device still trusts the vendor's
+signed firmware chain. The data-safety guarantees below assume an attacker does
+not hold a trusted Secure Boot/update signing key; a malicious vendor-signed
+firmware could execute on-device with access to the HMAC oracle and observe the
+PIN or wrapped vault data.
+
+Practical options for a customer who does not want to trust vendor keys:
+
+1. **Buy/use an owner-provisioned edition** (blank eFuses) and follow Section
+   3 on your own hardware and keys.
+2. **Supply your keys at manufacturing**: a vendor can provision a unit with
+   your Secure Boot digest, flash-encryption/HMAC material, update key table
+   and signed build, but you must trust the factory process and verify the
+   resulting `espefuse.py summary`, firmware build and diagnostics yourself.
+   The manufacturer must not retain your private keys.
+3. **Use factory-provisioned hardware for vendor-trusted operation** and
+   accept that removing vendor trust requires replacing the module/SoC or
+   buying owner-edition hardware.
+
+### Data safety when someone tries to reflash or "own" a provisioned unit
+
+Trying to install custom firmware, replace keys or access flash does not
+provide a path to old encrypted messages:
+
+- Secure Boot v2 rejects unsigned/incorrectly signed bootloaders and apps;
+  the update engine separately verifies `.osmfw` hashes, Ed25519 signatures and
+  the app descriptor before selecting an OTA slot.
+- With flash encryption enabled, raw flash reads and UART download dumps yield
+  ciphertext; the flash-encryption key stays read-protected in eFuse.
+- Vault files are `OSM2` authenticated ciphertext under a random `K_vault`
+  wrapped by PBKDF2(PIN) plus the device root; modifying firmware cannot unwrap
+  it without the PIN. A failed or valid ownership re-provision starts from an
+  erased storage partition, destroying the wrapped key and old data rather than
+  exposing it.
+- If a provisioned device is transferred, retired or serviced, **erase internal
+  storage and discard/erase any microSD card first** (or destroy the hardware).
+  There is no PIN-gated in-device erase UI yet. On a production-locked unit
+  with `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y` and flash encryption release mode
+  there is no normal serial erase path: use a signed wipe/owner firmware update
+  installed with a trusted key, an authorized fixture holding matching keys, or
+  authorized rework. On owner-built hardware where you hold the keys, build a
+  signed wipe image or use the provisioning/reflash procedure before handing it
+  over. The microSD card is an encrypted history mirror, not a transferable
+  identity vault, but erasing it prevents old ciphertext from leaving with the
+  device. Erasing storage is not a full ownership transfer for
+  eFuse-provisioned hardware: old Secure Boot, flash-encryption and HMAC roots
+  remain burned, so a new owner who requires no trust in the previous owner
+  must start from blank hardware or have hardware replaced.
+- A stolen **owner-provisioned** device is only as strong as the owner's
+  provisioning: enabling ROM download mode, leaving `CONFIG_OSM_REQUIRE_EFUSE_ROOT`
+  off, or disabling Secure Boot/flash encryption makes physical attacks easier.
+  Keep the same hardened defaults as production when using real data.
+
+## 5. Current implementation and follow-on roadmap
+
+Already implemented:
+
+- Custom update trust-table generation (`tools/ci/gen_update_keys.py`) and
+  build-time override `OSM_FW_UPDATE_KEYS_FILE` for firmware and simulator
+  builds, including `./dev firmware build --update-keys-file PATH`.
+- Owner-provisioned production builds using `./dev firmware build --prod
+  --signing-key PATH --update-keys-file PATH` with the existing Secure Boot v2,
+  flash encryption, HMAC_UP root, anti-rollback and partition layout.
+- `update_key: "custom"` in diagnostics so owner builds are distinguishable
+  from `dev`/`prod` catalog packages.
+- Data-safe ownership model documented above: self-owned provisioning,
+  rotation guidance and one-way eFuse limits.
+
+Planned/optional follow-on work (not yet required for self-owned builds):
+
+- An `owner-init` helper that generates the complete key bundle, local
+  sdkconfig overlay and printed provisioning checklist in one command.
+- Reproducible builds and signed source/build provenance so an owner can
+  verify a vendor-built image matches their reviewed source.
+- A first-class "open edition" manufacturing/shipment configuration and
+  owner-key enrollment option for customers who do not want to run eFuse
+  provisioning themselves.
+- A PIN-gated "Erase device / release ownership" flow that wipes internal
+  storage and drives user through eFuse/SD retirement (eFuses themselves remain
+  one-way).
+- Optional Secure Boot v2 multi-digest ownership migration on blank/provisioned
+  designs where the key-slot budget and revocation strategy are designed in
+  advance.

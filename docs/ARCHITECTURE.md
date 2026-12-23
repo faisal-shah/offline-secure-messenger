@@ -1,0 +1,352 @@
+# OSM Architecture
+
+This document maps the production system: the ESP32-S3 device firmware, the
+shared desktop simulator application, the browser Companion App, the storage
+and security boundaries, and the firmware-update and delivery flows. For
+operational steps see [`USER_GUIDE.md`](USER_GUIDE.md); for self-owned builds
+and key ownership see [`OWNERSHIP.md`](OWNERSHIP.md); for provisioning and
+threat modeling see
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md).
+
+## 1. System overview
+
+```mermaid
+flowchart TB
+    subgraph DEVICE["OSM device or desktop simulator"]
+        direction LR
+        UI["Touch UI (LVGL 9)<br/>Setup, Contacts, Inbox, Conversation,<br/>Key Exchange, Assign Key, Date & Time,<br/>Device & Hosts tabs, Outbox,<br/>Diagnostics, microSD, Update, Lock"]
+        APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, lock state, fw_update"]
+        HAL["Platform HALs<br/>storage, transport, display/touch,<br/>power, RTC, battery, SD, OTA, RNG"]
+        UI --> APP
+        APP --> HAL
+    end
+
+    subgraph WEB["Companion App (static browser app)"]
+        direction LR
+        WUI["UI + app.js<br/>sidebar, Device tabs,<br/>Queue, Send, diagnostics,<br/>update modal"]
+        PROTO["protocol.js<br/>envelopes, fragments, ACKs"]
+        TRANS["transports.js<br/>OsmConnection,<br/>WebBluetoothLink,<br/>LocalBridgeLink"]
+        FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
+        LS["localStorage<br/>osm.companion.v1"]
+        WUI --> PROTO
+        WUI --> TRANS
+        WUI --> FWJS
+        WUI --> LS
+        TRANS --> PROTO
+    end
+
+    CHANNEL["External channel<br/>Signal, SMS, email, paper"]
+    OTHER["Recipient OSM device + app"]
+    BRIDGE["run_local.py<br/>localhost bridge + static server"]
+
+    HAL <-->|"BLE GATT (real device)"| TRANS
+    TRANS <-->|"HTTP 127.0.0.1:8787<br/>(local simulator)"| BRIDGE
+    BRIDGE <-->|"TCP 19200-19209"| HAL
+    WUI <-->|"copy and paste ciphertext"| CHANNEL
+    CHANNEL <--> OTHER
+```
+
+The OSM device owns the identity private key, vault key, plaintext contacts,
+message history and outbox. The Companion App only moves ciphertext envelopes
+and host pairing metadata; it cannot decrypt messages or verify firmware on the
+device's behalf.
+
+## 2. Firmware runtime and task model
+
+```mermaid
+flowchart TB
+    subgraph LVGLTASK["esp_lvgl_port task (single-threaded app/UI/LVGL state)"]
+        APPTICK["app_tick_cb LVGL timer<br/>20 ms active, 100 ms screen off"]
+        POLL["app_transport_poll()"]
+        DRAIN["transport_poll()<br/>drain transport events"]
+        OUTBOX["outbox_flush / ACK handling"]
+        SCREEN["display dim/off state,<br/>auto-lock check"]
+        FWTICK["fw_update_tick()<br/>timeouts and delayed reboot"]
+        LED["update_status_led()"]
+        RENDER["esp_lvgl_port loop<br/>LVGL rendering, touch input,<br/>on-screen keyboard"]
+        RENDER --> APPTICK
+        APPTICK --> POLL
+        POLL --> DRAIN
+        POLL --> OUTBOX
+        POLL --> SCREEN
+        POLL --> FWTICK
+        APPTICK --> LED
+    end
+
+    RADIO["Transport input<br/>NimBLE BLE radio on device,<br/>TCP / BlueZ on desktop"] -->|"queued events/fragments"| QUEUE["Transport event queue"]
+    QUEUE --> DRAIN
+    DRAIN -->|"TX notifications / ACKs"| RADIO
+    POLL --> HAL["HAL calls: LittleFS, NVS, microSD,<br/>OTA, power, RTC, battery, RNG"]
+    HAL --> HW["QSPI ST77922 display, I2C ST7123 touch,<br/>SDMMC, eFuse/ADC, USB-Serial/JTAG"]
+    SCREEN --> PM["Power policy<br/>80-160 MHz DFS and light sleep idle;<br/>NO_LIGHT_SLEEP while display on/dim;<br/>USJ guard while USB console attached"]
+    LED --> HW
+```
+
+The shared `osm/src` application and LVGL run in one task on firmware, so app
+state, transport events and UI access are single-threaded. NimBLE callbacks
+queue events for `transport_poll()`, and the desktop simulator uses the same
+app/UI code over TCP or BlueZ with SDL2 display/touch emulation. The display
+is fully off before light sleep is allowed; the separate USB-Serial/JTAG guard
+keeps the console responsive while a dev board is attached over USB.
+
+## 3. Security keys, storage tiers and lock states
+
+```mermaid
+flowchart TD
+    EF["Production: per-device eFuse HMAC_UP<br/>root key block"] -->|"HMAC-SHA256 label osm-device-root-v1"| ROOT["Device root secret (RAM only)"]
+    DEV["Development: NVS random root<br/>or desktop device_root.bin<br/>(no eFuse protection)"] --> ROOT
+    ROOT -->|"SHA-512 label osm-device-store-v1"| KDEV["K_device (device tier key)"]
+    ROOT -->|"SHA-512('osm-pin-wrap-v1' + NUL + root)"| BASE["K_wrap base"]
+    PIN["User PIN (6-12 digits)"] -->|"PBKDF2-HMAC-SHA512<br/>12,000 iterations, per-vault salt"| KPIN["PIN key"]
+    BASE --> MIX["Wrapping key = SHA-512('osm-pin-wrap-v1' || base || PIN key)"]
+    KPIN --> MIX
+    MIX -->|"XSalsa20-Poly1305 unwrap"| KVAULT["K_vault (RAM while unlocked)"]
+    KDEV --> DEVDATA["Device-tier OSM2 files:<br/>data_device.json, data_hosts.json,<br/>data_lock.json, data_locked_inbox.json"]
+    KVAULT --> VAULTDATA["Vault-tier OSM2 files:<br/>data_identity.json, data_contacts.json,<br/>data_messages.json, data_outbox.json,<br/>data_pending_keys.json"]
+    KVAULT --> SDMIRROR["Optional microSD<br/>osm_messages.dat encrypted mirror"]
+    PROD["Production provisioning also enables<br/>Secure Boot v2, flash encryption release mode,<br/>anti-rollback and download lockdown<br/>(JTAG lockdown per provisioning policy)"] -.-> EF
+```
+
+All stored files and the microSD mirror use chunked authenticated encryption
+(`OSM2`: 4096-byte chunks with XSalsa20-Poly1305, per-file salt, chunk-index
+nonces and authenticated total length, atomic temp+rename writes). The device
+tier stays readable while locked so encrypted locked-inbox envelopes and lock
+config work; vault files load only after a successful PIN unlock.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Setup: fresh device without PIN
+    Setup --> Unlocked: PIN created and vault unlocked
+    [*] --> Locked: boot with PIN configured
+    Unlocked --> Locked: Lock now / auto-lock (wipe vault+UI RAM)
+    Locked --> Unlocked: correct PIN (immediate, or after cooldown)
+    Locked --> Locked: wrong PIN (counter, 5th starts 30 s, doubles to 5 min)
+    note right of Locked
+        Paired hosts: HELLO, TIME, DIAG, UNPAIR allowed.
+        MSG/KEY go to encrypted locked inbox (max 32).
+        Pairing and firmware updates denied.
+        Boot re-arms persisted failure cooldown.
+    end note
+```
+
+Locking wipes vault plaintext, keys, contacts, messages, outbox, pending keys
+and sensitive modal/input state from RAM, then loads the lock screen. The
+failure counter and cooldown re-arm from persisted device-tier state at boot.
+The on-device Outbox screen is refreshed to empty while locked and reloads the
+persisted queue after unlock.
+
+## 4. Signed firmware update and rollback
+
+### 4.1 Update protocol (Companion App and OSM device)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Companion App
+    participant Dev as OSM device
+    App->>Dev: OSM:FW_BEGIN (256-byte signed header)
+    Note over Dev: Validate magic/version/flags/board/<br/>size/secure version (unlocked only)
+    alt Header rejected, busy or locked
+        Dev-->>App: OSM:FW_DENIED:<reason>
+    else Header valid
+        Dev-->>App: OSM:FW_STATUS:prompt
+        Note over Dev: Prompt shows host, version,<br/>build, board and image size
+        alt User denies or cancels
+            Dev-->>App: OSM:FW_DENIED:user or cancelled
+        else Prompt timeout, lock or disconnect
+            Dev-->>App: OSM:FW_ERROR:timeout or locked
+            Note over Dev: Disconnect clears the session locally,<br/>no message can be sent
+        else User taps Install
+            Dev-->>App: OSM:FW_STATUS:preparing
+            Dev->>Dev: hal_ota_begin() inactive slot
+            Note over Dev: Begin failure sends FW_ERROR:ota_failed<br/>without FW_READY
+            Dev-->>App: OSM:FW_READY:<chunk_max>:<image_size>
+            loop Each chunk until image complete
+                App->>Dev: OSM:FW_CHUNK:<offset>:<base64url>
+                Dev->>Dev: write chunk, SHA-512, keep head
+                Dev-->>App: OSM:FW_ACK:<received>
+            end
+            Dev-->>App: OSM:FW_STATUS:verifying
+            Dev->>Dev: verify hash, Ed25519, descriptor
+            alt Verification passes
+                Dev-->>App: OSM:FW_STATUS:installing:100
+                Dev->>Dev: hal_ota_finish(), then commit()
+                Dev-->>App: OSM:FW_INSTALLED:<version>:<build>
+                Note over Dev: Reboot after 1.5 s, desktop<br/>stays in installed state
+            else Any chunk, flash, hash, signature,<br/>image, finish or commit failure
+                Dev-->>App: OSM:FW_ERROR:<code>
+                Dev->>Dev: hal_ota_abort()
+                Note over Dev: Running slot stays selected
+            end
+        end
+    end
+```
+
+A chunk rejection, flash-write failure, timeout, disconnect or lock inside the
+transfer loop aborts the open slot handle immediately; the chunk/flash lock
+case sends `OSM:FW_ERROR:bad_chunk`/`ota_failed`/`timeout`/`locked` while the
+transfer is connected (a disconnect clears the peer locally and shows the
+`disconnected` error on-device). `OSM:FW_ABORT` during a prompt sends
+`FW_DENIED:cancelled`, during transfer sends `FW_ERROR:aborted`; a chunk sent
+outside a receiving session gets `not_receiving`; `hal_ota_begin()` failure
+sends `ota_failed` before `FW_READY`. `FW_DENIED:unsupported`/`busy`/`board`/
+`security`/`size`/`format`/`locked` cover header and policy failures before a
+prompt opens. `FW_STATUS:verifying` is sent at the start of verification, and
+`FW_STATUS:installing:100` after checks pass before finish/commit.
+
+Packages carry a 256-byte v1 header (magic, image size, minimum security
+version, flags, board/version/build ASCII, image SHA-512, reserved, Ed25519
+signature over `SHA-512(header[0:192] || image)`). Development builds trust the
+checked-in development key, production builds trust the production key table,
+and self-owned builds can supply their own table at configure time
+(`OSM_FW_UPDATE_KEYS_FILE` / `--update-keys-file`); see
+[`OWNERSHIP.md`](OWNERSHIP.md). Key rotation uses a bridge release containing
+both old and new public keys signed by the old key, followed by switching
+release signing and a later cleanup release. Production builds also enforce
+descriptor exact `secure_version` and ESP-IDF bootloader/eFuse anti-rollback.
+Invalid/aborted packages can touch only the inactive slot; the running slot is
+never modified.
+
+### 4.2 Boot confirmation and rollback
+
+```mermaid
+flowchart LR
+    A["FW_INSTALLED<br/>device reboots"] --> B["Bootloader starts new slot<br/>(pending verification)"]
+    B --> C["app_init(): storage, device root,<br/>lock config, UI initialization"]
+    C --> D{"storage_error or<br/>lock_is_corrupt()?"}
+    D -- no --> E["hal_ota_boot_complete()<br/>mark app valid, cancel rollback"]
+    D -- yes --> F["No confirmation:<br/>bootloader rolls back to<br/>previous working slot"]
+```
+
+In production, the ESP-IDF bootloader also enforces anti-rollback against the
+app descriptor secure version; rejected downgrades never become the running
+slot. Valid boot confirmation advances the IDF anti-rollback/secure-version
+state as part of `esp_ota_mark_app_valid_cancel_rollback()`.
+
+## 5. Outbox and host routing
+
+```mermaid
+flowchart TB
+    subgraph DEV["OSM device"]
+        SEND["Send message or add pending contact"] --> ENQ["app_outbox_enqueue()<br/>target host_id = active host if set"]
+        ENQ --> SAVE["Persist encrypted data_outbox.json"]
+        ENQ --> FLUSH["app_outbox_flush()"]
+        HOSTS["Hosts tab<br/>active host select / unpair"] -->|"routes new and empty-host entries,<br/>triggers flush"| FLUSH
+        HOSTS -->|"unpair clears host_id"| QUEUE
+        FLUSH -->|"target connected:<br/>transport_send_message()"| TX["Transport send"]
+        TX -->|"handed to transport, sent=true"| WAIT["Sent, waiting for ACK"]
+        FLUSH -->|"target offline or no host"| QUEUE["Queued for target host,<br/>retried on connect/poll"]
+        QUEUE -->|"poll, connect, unlock"| FLUSH
+        WAIT -->|"matching host ACK id<br/>(on_ca_ack)"| REMOVE["Remove entry, persist,<br/>refresh badges/KEX/Outbox"]
+        WAIT -.->|"disconnect resets sent,<br/>unpair reassigns"| QUEUE
+        OUT["Outbox screen<br/>Device tab row or status badge"] -.->|"inspect"| QUEUE
+        OUT -.->|"inspect"| WAIT
+        OUT -->|"confirmed per-row drop<br/>app_outbox_remove()"| REMOVE
+    end
+    subgraph WEB["Companion App host"]
+        HOST["Queue / Send / ACK"]
+    end
+    TX <-->|"BLE GATT or localhost bridge"| HOST
+```
+
+Outbox envelopes are targeted to a specific paired host. If the active host is
+offline, entries stay queued for that host instead of silently routing to
+another host; selecting a different active host affects new envelopes (and
+entries with no target host) and triggers a flush. Deleting a contact purges
+matching `OSM:MSG` and `OSM:KEY` entries. Dropping a key-exchange envelope
+leaves the pending contact, which re-queues its key on unlock/pairing until
+assigned. While locked, enqueue is disabled, RAM outbox is wiped, and
+`app_outbox_remove()` refuses; unlocking reloads persisted entries.
+
+## 6. Device screen map
+
+```mermaid
+flowchart LR
+    SETUP["Setup"] --> CONTACTS["Contacts"]
+    CONTACTS <--> INBOX["Inbox"]
+    CONTACTS --> CONV["Conversation"]
+    CONTACTS --> KEX["Key Exchange"]
+    INBOX --> CONV
+    CONTACTS --> HOSTS["Device & Hosts<br/>Device / Settings / Hosts tabs"]
+    HOSTS -->|"Device tab"| DIAG["Diagnostics"]
+    HOSTS -->|"Device tab"| SD["microSD Card"]
+    HOSTS -->|"Device tab"| OUTBOX["Outbox"]
+```
+
+```mermaid
+flowchart LR
+    BAR["Status bar"] -->|"outbox badge"| OUTBOX["Outbox"]
+    BAR -->|"pending-keys badge"| ASSIGN["Assign Key"]
+    BAR -->|"clock"| TIME["Date & Time"]
+    BAR -->|"host pill"| HOSTS["Device & Hosts / Hosts tab"]
+    INCOMING["OSM:KEY received while locked,<br/>processed after unlock"] --> ASSIGN
+    TRIGGER["Lock now (Settings)<br/>auto-lock timeout from any unlocked screen"] --> LOCK["Lock screen"]
+    LOCK -->|"correct PIN: normally"| CONTACTS["Contacts"]
+    LOCK -->|"correct PIN: queued key"| ASSIGN
+    MODAL["Pair new host? and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
+```
+
+`Device & Hosts` opens on **Device** from the Contacts gear icon and on
+**Hosts** from the status-bar host indicator. Pairing prompts and the
+firmware-update modal live on `lv_layer_top()` so they appear over any screen;
+auto-lock can fire from any unlocked screen. The UI is portrait 320x480 and
+touch-only with a shared on-screen keyboard.
+
+## 7. Companion App structure
+
+```mermaid
+flowchart TB
+    subgraph BROWSER["Browser (Chrome/Edge or Chromium for local bridge)"]
+        direction LR
+        IDX["index.html + styles.css"] --> APP["app.js<br/>device list, queue/send,<br/>diagnostics, update modal"]
+        APP --> PROTO["protocol.js<br/>envelopes, fragments, ACKs"]
+        APP --> TRANS["transports.js<br/>OsmConnection,<br/>WebBluetoothLink, LocalBridgeLink"]
+        APP --> FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
+        APP --> LS["localStorage<br/>osm.companion.v1"]
+        TRANS --> PROTO
+        TRANS --> BT["Web Bluetooth GATT"]
+        TRANS --> LB["LocalBridgeLink"]
+    end
+    RUNLOCAL["run_local.py<br/>static server + localhost bridge<br/>127.0.0.1:8787"]
+    DEV["OSM device<br/>BLE GATT FE00-FE05"]
+    LB <-->|"HTTP /api/*"| RUNLOCAL
+    BT <-->|"BLE GATT"| DEV
+    RUNLOCAL <-->|"TCP transport<br/>19200-19209"| SIM["OSM simulator process"]
+    RUNLOCAL -.->|"serves app files"| IDX
+```
+
+The same static files (including `transports.js`) are served from GitHub Pages
+for real hardware and from `run_local.py` for simulator sessions. The web app
+verifies `.osmfw` catalog SHA-256 and package structure/image hash before
+upload, but the OSM device is the authoritative verifier for image hash,
+Ed25519 signature, descriptor and flash/rollback state. `localStorage` holds
+host identity, paired device records/tokens, ciphertext queues and the last
+diagnostics snapshot; clearing browser data requires re-pairing locally but
+leaves the device host record until removed on-device.
+
+## 8. Build, test, and release pipeline
+
+```mermaid
+flowchart LR
+    DEV["Local development<br/>./dev build / firmware build<br/>./dev test quick|ui|standard|all"] --> CI["GitHub Actions CI<br/>(push, PR, tags, manual)"]
+    CI --> WEBJOB["web job<br/>stage_web.py, Node tests,<br/>bridge API tests"]
+    CI --> SIMJOB["simulator job<br/>quick + firmware_update + fuzz"]
+    CI --> FWJOB["firmware job<br/>ESP-IDF v5.5.5 build/sign<br/>dev always; prod when<br/>OSM_PRODUCTION_SIGNING_KEY set;<br/>prod .osmfw needs OSM_FW_SIGNING_KEY"]
+    WEBJOB --> PAGES["Pages job (master/main, non-PR):<br/>static app + signed catalog<br/>manifest.json + .osmfw"]
+    SIMJOB --> PAGES
+    FWJOB --> PAGES
+    WEBJOB --> RELEASE["Release job (v* tags):<br/>firmware/package assets,<br/>SHA256SUMS, notes"]
+    SIMJOB --> RELEASE
+    FWJOB --> RELEASE
+    PAGES --> SITE["GitHub Pages<br/>Companion App + signed catalog"]
+    RELEASE --> ASSETS["GitHub Release downloads"]
+    SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
+```
+
+Local `./dev test` wraps the simulator, touch UI, firmware-update, fuzz/soak,
+ASan/UBSan and ESP32-S3 QEMU suites; CI runs the deterministic web/simulator
+checks and builds/signs both dev and (when keys are configured) production
+firmware. No automated path burns eFuses; production and owner provisioning are
+manual offline procedures in
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) and
+[`OWNERSHIP.md`](OWNERSHIP.md).

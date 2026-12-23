@@ -1,0 +1,451 @@
+# OSM User Guide
+
+This guide covers day-to-day use of the Offline Secure Messenger (OSM): the
+touchscreen device (or desktop simulator), the browser Companion App, signed
+firmware updates, locking and theft-resistance behavior, and troubleshooting.
+
+For developer setup, protocol internals and hardware build details see
+[`DEVELOPMENT.md`](DEVELOPMENT.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
+[`../README.md`](../README.md) and
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md).
+
+## 1. What OSM does
+
+OSM is an offline encrypted messenger. The touchscreen device holds the
+identity key, contacts, message history and vault key; the browser Companion
+App only moves ciphertext through its queue and clipboard.
+
+Plaintext never leaves the OSM device. To reach someone:
+
+1. Your OSM encrypts a message into an `OSM:MSG:` ciphertext envelope.
+2. The Companion App queues the envelope for you to copy.
+3. You send that ciphertext through any channel (Signal, SMS, email, paper,
+   etc.).
+4. The recipient pastes it into their Companion App, which forwards it to their
+   OSM device for decryption and storage.
+
+The device and Companion App talk over Bluetooth Low Energy (BLE) or a local
+simulator bridge. No internet connection is required on the OSM device itself.
+
+## 2. First boot and setup
+
+On first boot the device shows the **Setup** wizard:
+
+1. Tap **Generate Keypair**. The device creates its X25519 identity keypair.
+2. Tap **Continue** to open the PIN modal.
+3. Enter a **6–12 digit numeric PIN** and confirm it. Mismatches show the
+   entered digit counts and clear as soon as you edit a field.
+4. Tap the green save button. Creating the encrypted vault runs
+   PBKDF2-HMAC-SHA512 and shows a progress overlay.
+
+The PIN wraps the device's random vault key together with the device root.
+After a PIN exists the device always boots **locked** and requires the PIN to
+unlock.
+
+- **Wrong PIN:** an error appears immediately. Five wrong attempts start a
+  30 s cooldown; each further wrong attempt doubles the cooldown up to 5
+  minutes. The counter and cooldown persist across reboot.
+- **Lost PIN:** there is no recovery from the device UI. Erasing or reflashing
+  the device removes its internal data. The microSD card is an encrypted
+  mirror, not a backup that can be imported into a new identity.
+- **On-screen keyboard:** every text and numeric field uses the built-in
+  keyboard; numbers and symbols have their own pages. Tap a field to open it.
+
+## 3. Device navigation and status bar
+
+The main screen has two bottom tabs: **Contacts** and **Inbox**.
+
+- **Contacts**: `+` adds a contact, the gear opens **Device & Hosts**, tap a
+  contact to open its conversation/key exchange, long-press renames, and
+  swipe right shows an inline delete confirmation.
+- **Inbox**: lists conversations with unread badges and latest message time.
+- **Status bar** (top, 32 px):
+  - Left: unread message count, queued **Outbox** envelopes (tap to open
+    **Outbox**), pending key assignments (tap to open **Assign Key**), a
+    pending pairing indicator, and a green microSD glyph when a card is
+    mounted.
+  - Right: active host name and connection glyph (or slashed glyph when the
+    active host is offline/no host), a 12-hour `H:MM AM/PM` clock (tap to open
+    **Date & Time**), and a compact battery fill gauge with percentage.
+  - Tapping the host indicator opens **Device & Hosts** directly on the
+    **Hosts** tab.
+- **Screen timeout:** the display dims after 20 s of inactivity and turns off
+  after 60 s. The dim level scales with the brightness setting. The first
+  touch while the screen is fully off wakes it and is consumed; a touch while
+  dimmed wakes the screen and activates the control. Incoming pairing prompts
+  wake the screen.
+
+## 4. Pairing with the Companion App
+
+A device can be paired with up to **8 hosts** (browsers/computers/phones).
+Each host has its own persistent ID, editable name and random 32-hex token.
+
+1. Start the Companion App in a supported browser and connect/pair the
+   device (see Section 8).
+2. The device shows a top-layer **Pair new host?** dialog with the host name
+   and shortened host ID, regardless of which screen is open.
+3. Verify the name/ID and tap the green **Approve** checkmark. Tap the **Deny**
+   `X` if you did not start pairing. The warning text reminds you to approve
+   only pairing you initiated.
+4. After approval the device stores the host record and returns a pairing
+   token. The status bar shows the active host name once connected.
+
+Rules and edge cases:
+
+- Pairing is rejected while the device is **locked** (`OSM:PAIR_DENIED:locked`)
+  and while a firmware update is active (`PAIR_DENIED:busy`).
+- A ninth host is refused.
+- Reconnecting uses a `HELLO` token. A stale or wrong token is rejected as
+  unpaired; re-pairing from the same host prompts on the device again and
+  rotates the token.
+- Host names can be renamed from the Companion App; the device updates its
+  stored name on the next authenticated connect.
+- Unpairing works from either side:
+  - **On the device:** **Device & Hosts → Hosts**, tap the red trash icon on
+    the host row, then confirm **Unpair `<name>`?**. The host is notified and
+    its queued unacknowledged envelopes are reassigned to no target host. If
+    the removed host was active, the first remaining paired host becomes
+    active.
+  - **In the Companion App:** choose Unpair. If connected, the device removes
+    the host immediately (`OSM:UNPAIRED`); if offline, the device keeps its
+    record until you remove it on-device or re-pair from the same browser.
+
+## 5. Contacts, key exchange and messaging
+
+### Add a contact and establish keys
+
+1. On **Contacts**, tap `+`.
+2. Type a name (1–31 printable characters) and tap the green checkmark. The
+   device creates a **pending sent** contact and queues an `OSM:KEY` envelope
+   for your own public key. The Key Exchange screen shows its state:
+   **Key queued** / **Sending key...** / **Waiting for key reply**.
+3. Use **Resend key** if you need to queue the key again (for example after
+   connecting the Companion App). Pairing, reconnect and unlock also re-queue
+   pending keys automatically, so a key is not stranded.
+4. Have the other person add you and send back their `OSM:KEY` ciphertext via
+   the Companion App queue and your chosen channel. Paste their key envelope
+   into the Companion App **Send** box.
+5. When the device receives an unknown peer key, **Assign Key** opens (or use
+   the pending-keys badge in the status bar). Assign the key to the pending
+   contact or create a new contact from it. The contact becomes
+   **established**.
+
+### Send and receive messages
+
+1. Open a contact (or start from **Conversation**) and type a message in the
+   reply bar. Sending encrypts it and queues an `OSM:MSG:<recipient>:<cipher>`
+   envelope in the **Outbox**.
+2. The active host's Companion App receives the envelope in its **Queue**
+   with recipient metadata. Copy it (canonical envelope) and send it through
+   any channel to the recipient.
+3. The recipient pastes the envelope (or bare ciphertext) into their
+   Companion App **Send** tab and sends it to their OSM device. If their
+   device is locked, the already-encrypted envelope is buffered in the
+   encrypted locked inbox and processed after unlock.
+4. Incoming messages appear in **Inbox** with unread counts; open a
+   conversation to read, reply, tap a bubble to delete one message, or use the
+   header trash to delete the thread.
+5. Deleting a contact removes its messages and any still-queued `OSM:MSG` and
+   `OSM:KEY` envelopes addressed to that contact, and updates the outbox
+   badge immediately.
+
+### Outbox screen
+
+Open **Outbox** by tapping the blue outbox pill in the status bar or the
+**Outbox** row on **Device & Hosts → Device**. It is a read-and-drop queue
+view; message plaintext and keys are never shown or decoded there.
+
+Each row shows:
+
+- **Title:** `Message to <contact>` or `Key exchange to <contact>` (or just
+  `Message`/`Key exchange` for envelopes without recipient metadata).
+- **Detail:** delivery state (`Queued`, or `Sent, waiting for ACK`), envelope
+  size in bytes/KB, and target route (`via <host>`, `via active host <name>`,
+  or `via no target host`).
+- A red trash button that opens **Remove this queued message/key exchange?**
+  confirmation. Confirming **Remove** drops only that envelope from RAM and
+  persistent storage, updates KEX/status badges and refreshes the list.
+
+Important behavior:
+
+- Queued envelopes are bound to their target host. If that host is offline
+  they wait rather than silently switching to another host. Selecting a
+  different active host on the **Hosts** tab routes new envelopes (and entries
+  with no assigned target); existing targeted entries keep their host until
+  delivered or dropped.
+- Queue changes (sends, ACKs, disconnects, host removal) refresh the Outbox
+  screen live.
+- Dropping a queued **key exchange** removes that envelope, but the contact is
+  still pending; it may be re-queued automatically on the next unlock or
+  pairing, or you can use **Resend key** on the Key Exchange screen.
+- Locking the device clears the outbox from RAM and wipes the Outbox screen
+  rows. Unlocking reloads the persisted queue from the encrypted vault.
+
+## 6. Device & Hosts screen
+
+Open it from the Contacts gear icon (lands on **Device**) or by tapping the
+status bar host indicator (lands on **Hosts**). The header has Back and three
+tabs.
+
+### Device tab
+
+- **THIS DEVICE** card: tap the name row to rename the device (1–31 printable
+  characters). Shows the unique device ID (`OSM-<12 hex>`) and firmware
+  version/build ID. Device renames broadcast `OSM:DEV_NAME` to connected hosts.
+- **Diagnostics**: full-screen health view (firmware, build time, reset
+  reason, uptime, internal heap, PSRAM, app/storage flash usage, task stack
+  high-water marks). Refreshes while open; Back returns here.
+- **Outbox**: live count (`Empty`, `1 queued`, `N queued`) and entry to the
+  Outbox screen.
+- **microSD Card**: mount state and free-space summary; opens the microSD
+  menu (Section 7).
+
+### Settings tab
+
+- **SECURITY** (shown when a PIN exists):
+  - **Lock now** (red): immediately wipes vault plaintext/keys from RAM and
+    shows the lock screen.
+  - **Auto-lock**: cycles `5 min → 15 min → Off → 1 min → 5 min`. Auto-lock
+    runs even while the display is off.
+- **DISPLAY**:
+  - **Brightness** slider: 5–100%, default 65%. Dragging previews the change
+    live; releasing persists it in `data_device.json`. The dim level scales
+    with the selected active brightness.
+
+### Hosts tab
+
+Lists paired hosts with status (`Active, Connected`, `Connected`,
+`Offline`, or `Active, Offline`). Tap a host row to make it the **active
+host** used for new outbound envelopes. Tap the red trash icon to unpair with
+a confirmation dialog. The host you unpair is notified, and any remaining
+active host is selected automatically.
+
+## 7. microSD card (optional)
+
+The card is optional at all times; the device runs normally without one.
+
+- Existing FAT volumes are mounted at `/sdcard`; the device never
+  auto-formats a card at boot.
+- The card holds only an encrypted mirror of message history
+  (`/sdcard/osm_messages.dat`, under the vault key). Internal LittleFS history
+  is always kept as the source of truth. No identity private key, host token
+  or plaintext is written to the card. Firmware updates do not use the card
+  (streaming directly to the inactive OTA slot; startup removes any stale
+  legacy `osm_fw.part`).
+- On **Device & Hosts → Device → microSD Card**:
+  - **Mount/Remount** mounts an existing FAT card and syncs current history
+    to the encrypted mirror.
+  - **Format card (FAT32)** is destructive: after the explicit erases-ALL
+    confirmation it formats the card, shows step progress and syncs history.
+    It does not touch internal contacts, keys, pairings or history.
+  - **Eject safely** ensures the internal copy is current and unmounts the
+    card.
+- Missing, foreign, unformatted or corrupted cards fail closed to internal
+  storage. A newer authenticated card mirror is copied back to internal
+  storage when loaded.
+- The card is not a backup, import vault or transferable identity. A cloned or
+  stolen card cannot be decrypted without that device's vault key.
+
+## 8. Companion App
+
+The Companion App is a static web app with no build step. It can run from
+GitHub Pages (HTTPS) or locally through the bridge.
+
+### Browser requirements
+
+- **Real OSM hardware:** Chrome/Edge desktop or Android with Web Bluetooth,
+  served over HTTPS or localhost.
+- **Local simulator:** any Chromium browser via `./companion-app/run_local.py`.
+- Safari/iOS and Firefox lack Web Bluetooth; the app shows a compatibility
+  banner but still works against simulators through the local bridge.
+- No device tokens or keys are sent to any server.
+
+### Local simulator mode
+
+```bash
+./dev up
+# or:
+./dev run --name Alice
+./companion-app/run_local.py
+```
+
+Open `http://127.0.0.1:8787/`. The bridge lists running simulators; click
+**Pair** and approve the prompt on the simulator's touch UI. The bridge binds
+only `127.0.0.1`. Simulator state persists under `/tmp/osm-dev-$UID/devices/`
+until reset.
+
+### Queue, Send and Device tab
+
+- **Queue:** ciphertext received from the OSM appears with recipient metadata
+  and a Copy button; copy the canonical envelope. Items can be dismissed.
+  Duplicate resends are deduplicated by message ID.
+- **Send:** paste an `OSM:MSG:`/`OSM:KEY:` envelope or bare ciphertext (wrapped
+  as `OSM:MSG:`); it queues locally while offline and clears on transport ACK.
+- **Device tab:** shows firmware/build, reset reason, uptime, heap/PSRAM,
+  app/storage flash, lock/display/brightness state, battery, microSD
+  mounted/used/total/free, task stacks, **Refresh**, and the **Firmware
+  update** card. Diagnostics are queried automatically after authentication.
+- Top bar: battery chip (when battery telemetry is present) and a green
+  microSD chip when the selected device has a mounted card.
+- **Local storage:** browser `localStorage` stores the host identity, paired
+  device records/tokens, queued ciphertext with recipient names, pending
+  outbound envelopes and the last diagnostics snapshot. Clearing site data
+  loses local host pairing state and queues; the device keeps its host record
+  until removed on-device or re-paired.
+
+## 9. Signed firmware updates
+
+Firmware updates are uploaded from the Companion App and always require
+physical confirmation on the OSM touchscreen. No microSD card is required.
+
+### What the package is
+
+A `.osmfw` file is a 256-byte signed header plus the raw ESP32-S3 app image.
+The header carries magic/version, image size, minimum security version,
+flags, board ID, version string, build string, image SHA-512, reserved bytes
+and a 64-byte Ed25519 signature over `SHA-512(header[0:192] || image)`.
+Development builds trust the checked-in development public key; production
+builds trust only the production public key table (multi-key bridge releases
+allow key rotation without changing the package header). Use a package built
+for your device type: production firmware rejects development-signed packages,
+and development firmware rejects packages signed by an untrusted key.
+Owner-built firmware with its own update trust table reports
+`update_key: "custom"` and accepts only packages signed by its configured
+keys; use **Choose file** rather than the public catalog for those builds (see
+[`OWNERSHIP.md`](OWNERSHIP.md)).
+
+### Update flow
+
+1. In the Companion App Device tab, select a local `.osmfw` or tap **Check
+   latest** to download the same-origin catalog package (SHA-256 verified).
+   The browser checks the file header and image SHA-512 before selection.
+2. Resolve any blockers shown in the card: device locked, board mismatch,
+  OTA unsupported, or another update in progress.
+3. Tap **Install firmware update**. The app sends `OSM:FW_BEGIN` with the
+   header only and shows **Waiting for approval**.
+4. On the OSM screen, verify the host, version, build, board and size in the
+   **Firmware Update** prompt and tap **Install** (or **Cancel**).
+5. The device shows progress stages: **Preparing** the inactive slot,
+   **Receiving update...** with byte count/progress and chunk ACKs,
+   **Verifying update...**, then **Installing update...** and **Update
+   installed**.
+6. The device verifies image SHA-512, Ed25519 signature (against its trusted
+   key table), board, version, security version and ESP app descriptor while
+   streaming bytes directly into the inactive A/B OTA slot. It validates the
+   written image (`esp_ota_end`), selects the slot only after validation, and
+   reboots after 1.5 s. If the new app fails to confirm a healthy
+   storage/root-key/lock initialization, the bootloader rolls back to the
+   previous slot.
+7. On firmware, production builds also enforce eFuse anti-rollback tied to
+   `SECURITY_VERSION`; packages with a lower security version are rejected.
+
+If the user denies, connection drops, the prompt/receive timeout fires
+(120 s prompt, 30 s chunk wait) or any chunk/flash/verification step fails,
+the open inactive-slot write is aborted and the current firmware remains
+selected. Invalid or test packages can consume flash write cycles in the
+inactive slot only; the running slot is never modified.
+
+### Update errors and denials
+
+| Message | Meaning |
+|---|---|
+| `FW_DENIED:locked` | Unlock the device first |
+| `FW_DENIED:busy` | Another update is already active |
+| `FW_DENIED:board` | Package was built for a different board |
+| `FW_DENIED:security` | Package security version is lower than the device requires |
+| `FW_DENIED:size` | Image is too small or larger than the OTA slot |
+| `FW_DENIED:format` | Malformed header, metadata, flags or reserved bytes |
+| `FW_DENIED:unsupported` | No inactive OTA slot available |
+| `FW_DENIED:user` / `cancelled` | User denied or cancelled on the device |
+| `FW_ERROR:hash_mismatch` | Received image does not match the signed hash |
+| `FW_ERROR:bad_signature` | Signature is not valid for any trusted update key |
+| `FW_ERROR:bad_image` | Not an ESP app image, descriptor mismatch, or incomplete |
+| `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
+| `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
+| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted; current firmware stays bootable |
+| `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
+
+Older companion builds may still display legacy `no_sd`, `no_space` or
+`sd_write` messages from prior firmware; current firmware streams directly to
+the inactive slot and does not return those codes.
+
+Production key handling, bridge-release rotation and eFuse provisioning are
+in [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md). Never burn
+eFuses on a development board.
+
+## 10. Locked and stolen-device behavior
+
+### When locked
+
+- The device boots locked whenever a PIN exists, and **Lock now**/auto-lock
+  locks it immediately.
+- Locking wipes vault plaintext, identity private key, contacts, messages,
+  outbox and pending keys from RAM, clears input fields and hides modals, and
+  shows only the lock screen: clock/date, waiting-ciphertext count, numeric
+  PIN field and error/cooldown message.
+- Already-paired hosts can still authenticate (`OSM:HELLO`), sync the clock
+  (`OSM:TIME`) and request diagnostics (`OSM:DIAG_REQ`) while locked.
+- Incoming `OSM:MSG`/`OSM:KEY` envelopes from paired hosts are stored as
+  ciphertext in the encrypted device-tier locked inbox (up to 32 entries) and
+  processed after unlock. No plaintext is decrypted or logged.
+- New pairings are denied; firmware update messages are denied with
+  `FW_DENIED:locked`; the lock screen hides host/contact/message UI.
+- Wrong PIN attempts are rate-limited by the persisted failure counter and
+  doubling cooldown. Power-cycling does not reset the counter or cooldown.
+
+### At rest and device theft
+
+- On production hardware the device root is a non-exportable ESP32-S3 eFuse
+  HMAC_UP key; vault files and the device-tier files are additionally
+  authenticated-encrypted (`OSM2` chunks under keys derived from that root
+  and the PIN), and production enables Secure Boot v2, flash encryption and
+  anti-rollback. ROM download/JTAG lockdown is a provisioning choice described
+  in [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md).
+- **Development boards are not theft-resistant:** they burn no fuses and use
+  a software NVS root key. Treat them as test hardware only.
+- There is no remote wipe, secure element or battery-backed tamper mesh. If a
+  device is lost or stolen, treat it as compromised: rotate contacts/keys,
+  unpair it from your Companion App and change how you exchange ciphertext.
+- A removed microSD card is useless on another device without that device's
+  vault key, but the card is not an independent encrypted backup.
+
+## 11. Diagnostics and troubleshooting
+
+### Diagnostics
+
+- **On device:** **Device & Hosts → Device → Diagnostics**. Shows firmware
+  version/build ID, build time, reset reason, uptime, free/min/total internal
+  heap, PSRAM, app/storage flash usage and per-task minimum free stack.
+- **In Companion App:** Device tab snapshot and **Refresh** button. Works while
+  locked for paired hosts over diagnostics only.
+
+### Common issues
+
+| Symptom | What to check |
+|---|---|
+| Screen is black/unresponsive | Tap once to wake; verify brightness is not at minimum, check battery, and inspect Diagnostics after connecting the Companion App |
+| Pairing prompt does not appear | Device may be locked (unlock first), a firmware update may be active, or the 8-host limit may be full |
+| Browser cannot pair over Bluetooth | Use Chrome/Edge over HTTPS or localhost; Safari/Firefox lack Web Bluetooth. For simulators use `./companion-app/run_local.py` |
+| Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
+| Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
+| Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
+| Forgot PIN | No recovery from the UI; erasing/reflashing the device removes internal data. The microSD card is not an identity backup |
+| microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card and retry Format card, or eject and run on internal storage |
+| Firmware update fails | Verify the device is unlocked, board matches, package comes from the signed catalog/release, and the device stays nearby. See the error table in Section 9; the current firmware remains bootable |
+| Device appears stuck on a black screen while updating | Wait; the device reboots after install. On desktop/simulator, restart the simulator process if needed; check `fw_update_test`/`Diagnostics` logs |
+
+## 12. Defaults and limits
+
+| Setting | Default / limit |
+|---|---|
+| PIN | 6–12 numeric digits; no recovery |
+| Unlock cooldown | 30 s after 5 failures, doubling to 5 min max; persisted across reboot |
+| Auto-lock | 5 min default; cycle 5 → 15 → Off → 1 min; runs while display is off |
+| Brightness | 5–100%, default 65%, persisted; dim after 20 s, display off after 60 s |
+| Paired hosts | Up to 8 |
+| Contacts / messages | Up to 32 contacts / 256 messages |
+| Outbox / locked inbox | Up to 32 queued envelopes / 32 encrypted locked inbox entries |
+| Firmware package | 256-byte header + raw app image, <= OTA slot size (2 MB dev slots, 4 MB layout slots `0x170000`) |
+| Update timing | 120 s prompt timeout, 30 s receive timeout, 3000-byte chunks, 1.5 s reboot delay |
+| microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup |
+| Dev signing key | Checked-in development key only; production rejects dev-signed packages |

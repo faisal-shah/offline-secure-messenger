@@ -132,6 +132,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prod", action="store_true", help="layered production Secure Boot + flash encryption build")
     p.add_argument("--qemu", action="store_true", help="headless ESP32-S3 QEMU test profile build")
     p.add_argument("--signing-key", default=None, help="RSA3072 Secure Boot signing key PEM (production)")
+    p.add_argument("--update-keys-file", default=None,
+                   help="custom Ed25519 update public key table (label=64-hex lines)")
     p.add_argument("--clean", action="store_true", help="remove profile build directory first")
     p.add_argument("--fresh-config", action="store_true", help="delete profile sdkconfig and regenerate defaults")
     p.add_argument("--verbose", action="store_true")
