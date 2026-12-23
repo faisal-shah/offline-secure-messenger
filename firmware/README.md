@@ -428,8 +428,9 @@ offset, no `TZ` dependency.
   fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
   INFO/status bar.
 - `version.c`: version from repo `VERSION` (`0.2.0`), git short hash + `-dirty`
-  from CMake `OSM_BUILD_ID`, `__DATE__ " " __TIME__` build timestamp; security
-  version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
+  from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
+  in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
+  security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
 - `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv`,
   `screen` (`on`/`dim`/`off`), `brightness` (configured active %),
   `screen_level` (effective output %), `board`, `ota_supported`, `fw_slot`
@@ -609,7 +610,7 @@ Flash layout (`idf.py flash` / `./dev firmware flash`):
 
 | Offset | Contents |
 |---|---|
-| `0x0` | bootloader (dev `0x5760`; production Secure Boot v2 + flash encryption + anti-rollback unsigned `0xa8d0` / signed `0xc000`, fits below `0x10000`) |
+| `0x0` | bootloader (dev `0x5760`; production Secure Boot v2 + flash encryption + anti-rollback unsigned `0xa890` / signed `0xc000`, fits below `0x10000`) |
 | `0x8000` (dev) / `0x10000` (prod) | partition table (`partitions.csv` / `partitions_production.csv`) |
 | `0xf000` (dev) / `0x17000` (prod) | OTA data (`otadata`, supports two OTA slots) |
 | `0x20000` | OSM app `ota_0` (2 MB slot on 16 MB layouts; `0x170000` slot on 4 MB layouts) |
