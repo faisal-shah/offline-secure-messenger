@@ -796,7 +796,21 @@ def test_status_bar_battery_badges_and_long_name():
         assert r_icon["x1"] < r_fill["x1"] <= r_fill["x2"] < r_icon["x2"]
         assert r_icon["y1"] < r_fill["y1"] <= r_fill["y2"] < r_icon["y2"]
         assert r_icon["x2"] < r_batt["x1"]
-        assert r_batt["x2"] - r_icon["x1"] + 1 <= 44
+        assert r_batt["x2"] - r_icon["x1"] + 1 <= 54
+        # Status-bar text rows share the vertical center of the 32 px bar.
+        r_host_lbl = o.find("status_host", name_only=True)
+        r_clock_lbl = o.find("status_clock", name_only=True)
+        assert r_host_lbl and r_clock_lbl
+        assert r_host_lbl["y1"] == r_clock_lbl["y1"] == r_batt["y1"]
+        assert r_host_lbl["y2"] == r_clock_lbl["y2"] == r_batt["y2"]
+        assert abs(r_host_lbl["cy"] - 15) <= 1
+        assert abs(r_icon["cy"] - 15) <= 1
+        r_host_btn0 = o.find("status_host_btn", name_only=True)
+        r_clk_btn0 = o.find("status_clock_btn", name_only=True)
+        assert r_host_btn0 and r_clk_btn0
+        assert r_host_lbl["cx"] == r_host_btn0["cx"]
+        assert r_clock_lbl["cx"] == r_clk_btn0["cx"]
+        assert r_fill["cx"] == r_icon["cx"]
         assert o.find("status_sd_icon", name_only=True)
 
         # Device name lives in Device & Hosts only; right-side items stay
@@ -825,6 +839,8 @@ def test_status_bar_battery_badges_and_long_name():
         o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
                    desc="pairing approval prompt")
         assert o.find("status_pair_badge", name_only=True)
+        r_pair = o.find("status_pair_badge", name_only=True)
+        assert r_pair and abs(r_pair["cy"] - 15) <= 1
         o.tap_obj("pair_approve_btn")
         assert ca._wait_auth(b"OSM:PAIR_OK:", 3.0)
         msgs = ca.poll_until(
@@ -854,6 +870,14 @@ def test_status_bar_battery_badges_and_long_name():
                    desc="unread count")
         assert o.find("status_unread_badge", name_only=True)
         assert (o.text("status_unread_badge") or "") == SYM_ENVELOPE + " 1"
+        r_host_btn = o.find("status_host_btn", name_only=True)
+        r_clk_btn = o.find("status_clock_btn", name_only=True)
+        r_unread = o.find("status_unread_badge", name_only=True)
+        assert r_host_btn and r_clk_btn and r_unread
+        assert abs(r_host_btn["cy"] - 15) <= 1
+        assert abs(r_clk_btn["cy"] - 15) <= 1
+        assert abs(r_unread["cy"] - 15) <= 1
+        assert r_unread["x2"] < r_host_btn["x1"]
         o.screenshot("status_04_battery_badges")
     finally:
         if ca:

@@ -238,17 +238,19 @@ offset, no `TZ` dependency.
 ### Status bar, battery and 12-hour clock
 
 - Device status bar layout: no device name (it lives only in Device & Hosts);
-  left notification pills for unread (`status_unread_badge`), queued outbox
-  (`status_outbox_badge`), pending keys (`pending_keys_badge`), pairing
-  request (`status_pair_badge`) and a green microSD glyph when mounted
-  (`status_sd_icon`, hidden when absent/unmounted/ejected). Right group:
-  active host/connection glyph (`status_host`, green Bluetooth + host name up
-  to 150 px when connected, slashed glyph when offline/no host; storage
-  FULL/STOR overrides), clock (`status_clock`, middle), and a compact vertical
-  battery gauge (`status_battery_icon`/`status_battery_fill`) with percent
-  (`status_battery`, font 14) at far right. Host width shrinks if needed so
-  badges never overlap the right group; low battery turns the gauge and percent
-  amber/red.
+  left notification pills (height 26, font 14) for unread
+  (`status_unread_badge`), queued outbox (`status_outbox_badge`), pending keys
+  (`pending_keys_badge`), pairing request (`status_pair_badge`) and a green
+  microSD glyph when mounted (`status_sd_icon`, font 14, hidden when
+  absent/unmounted/ejected). Right group: active host/connection glyph
+  (`status_host`, font 16, green Bluetooth + host name up to 150 px with 6 px
+  padding when connected, slashed glyph when offline/no host; storage
+  FULL/STOR overrides), clock (`status_clock`, width 72, font 16, middle),
+  and a compact vertical battery gauge (`status_battery_icon` 10x22 with
+  `status_battery_fill` up to 6x15) with percent (`status_battery`, font 16)
+  at far right. Host/clock/battery text rows share the same vertical center
+  and y extents; host width shrinks if needed so badges never overlap the
+  right group. Low battery turns the gauge and percent amber/red.
 - Pending-sent key exchange wording: Contacts/Key Exchange show **Key queued
   (not sent)** while the key is locally queued, **Sending key...** while
   awaiting transport ACK, and **Waiting for key reply** / **Key sent -
@@ -278,8 +280,8 @@ offset, no `TZ` dependency.
   runtime `hal_sd_format()`/remount and SD archive writes succeed. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,304,272 B app binary
-  (`0x13e6d0`, ~69% free in 4 MB app partition; ~793 KB free in 2 MB slot);
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,304,352 B app binary
+  (`0x13e720`, ~69% free in 4 MB app partition; ~793 KB free in 2 MB slot);
   static `.ext_ram.bss`/PSRAM budget unchanged, plus the 2 KiB DMA buffer;
   flash image total ~1.30 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
@@ -414,7 +416,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13e6d0` (1,304,272 B); 792,880 B (~774 KiB, 37.8%) free |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13e720` (1,304,352 B); 792,800 B (~774 KiB, 37.8%) free |
 | `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):

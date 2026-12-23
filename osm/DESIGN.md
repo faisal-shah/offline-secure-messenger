@@ -94,13 +94,15 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
   (shown only in Device & Hosts), measured notification pills
   (`status_unread_badge`, `status_outbox_badge`, `pending_keys_badge`,
   `status_pair_badge`, `status_sd_icon` mounted-only), host/connection
-  indicator (`status_host`: green Bluetooth glyph + active host name when
-  connected, width up to 150 px and shrunk as needed; slashed glyph with
+  indicator (`status_host`: font 16 green Bluetooth glyph + active host name
+  when connected, width up to 150 px and shrunk as needed; slashed glyph with
   `status_host_slash` when offline/no host; storage FULL/STOR overrides),
-  12-hour AM/PM clock (`status_clock`, between host and battery) and compact
-  vertical battery gauge (`status_battery_icon` 9x20 with terminal/outline/
-  proportional `status_battery_fill`) + percent (`status_battery`, far right,
-  font 14). Refreshed when clock minute, connected-host count, active host,
+  12-hour AM/PM clock (`status_clock`, width 72, font 16, between host and
+  battery) and compact vertical battery gauge (`status_battery_icon` 10x22
+  with terminal/outline/proportional `status_battery_fill`) + percent
+  (`status_battery`, far right, font 16); all text rows vertically centered
+  in the 32 px bar. Refreshed when clock minute, connected-host count, active
+  host,
   pending keys, storage flags, outbox/unread/pairing changes or battery
   telemetry change; `hal_time_tick()` and `scr_diag_tick()` run in
   `app_transport_poll()`.
