@@ -10,7 +10,7 @@ pixel-identical SDL2 simulator on desktop) with the static web Companion App
 - [1. Hardware Targets](#1-hardware-targets)
 - [2. UI Architecture](#2-ui-architecture)
 - [3. Data Structures & RAM Footprint](#3-data-structures--ram-footprint)
-- [4. Persistence](#4-persistence)
+- [4. Persistence](#4-persistence--encrypted-tiers)
 - [5. Transport Layer & Host Pairing](#5-transport-layer--host-pairing)
 - [6. Crypto](#6-crypto)
 - [7. Firmware Resource Map & Diagnostics](#7-firmware-resource-map--diagnostics)
@@ -241,7 +241,9 @@ src/transport/
 
 Fragment header `[flags:1][seq:2]`, START adds `[total_len:2]` (LE), <=200
 bytes, max reassembled 4096. Reassembly enforces START/seq/total bounds; on END
-computes ACK id = first 8 bytes SHA-512, sends ACK, delivers envelope.
+computes ACK id = first 8 bytes SHA-512, delivers envelope via `on_message`,
+and sends ACK only if the app accepts/handles it (transient queue-full
+rejections get no ACK so the host retries).
 
 ### Host sessions & pairing (app layer, `app.c`)
 
@@ -297,7 +299,8 @@ returns TX fragments). Same `OsmConnection` and UI for both.
 - Base64url helpers (`crypto_b64url_encode/decode`) for name/recipient metadata
   (no padding, URL alphabet, colon-delimited fields safe).
 - Private key zeroed on shutdown; RNG self-test at boot.
-- Pairing tokens: 16 bytes from HAL RNG → 32 hex chars; compared as strings.
+- Pairing tokens: 16 bytes from HAL RNG → 32 hex chars; compared in constant
+  time with `token_equal()`.
 - Host must authenticate before data/clock/diag envelopes; device approval
   physically authenticates new hosts. Plaintext never leaves OSM.
 - At-rest security: `crypto_sealedbox_seal/open` (XSalsa20-Poly1305 with
@@ -319,8 +322,8 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,377,280 B (`0x150400`) -> 34.3% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
-| Static internal DIRAM | 148,163 / 341,760 B (43.35%, ~189 KB free before heap allocations for dev build with debug console) |
+| App binary | 1,377,824 B (`0x150620`) -> 34.3% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| Static internal DIRAM | 148,323 / 341,760 B (43.4%, 188.9 KiB free before heap allocations for dev build with debug console) |
 | `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
 | LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
@@ -422,7 +425,7 @@ via normal touch interaction.
    reconnect soak and lock-cooldown persistence tests; scheduled CI soak runs
    120 iterations every 6 hours.
 5. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs
-   companion-app/tests/firmware.test.mjs` (19 protocol/package unit tests) and
+   companion-app/tests/firmware.test.mjs` (20 protocol/transport/package unit tests) and
    `companion-app/tests/ui_test.py` (Playwright against two real simulators
    through `run_local.py`: pairing approval, pre-pair pending key delivery,
    recipient queue/copy, localStorage persistence, token reconnect,

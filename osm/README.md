@@ -252,7 +252,7 @@ exits 0. Python suites:
 - `tests/fuzz_soak_test.py` — 4 fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
   extends the soak loop)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
-- `companion-app/tests/protocol.test.mjs` + `firmware.test.mjs` — 19 Node unit tests
+- `companion-app/tests/protocol.test.mjs` + `firmware.test.mjs` — 20 Node unit tests
 - `companion-app/tests/ui_test.py` — browser UI E2E against simulators (includes
   signed firmware update flow)
 - `tests/ble_integration_test.py` — BLE GATT client tests

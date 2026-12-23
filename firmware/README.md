@@ -48,7 +48,7 @@ firmware/
 ├── partitions_production.csv   # ES3C35P production layout (table at 0x10000, two 2 MB OTA slots + 2 MB LittleFS)
 ├── partitions_4mb.csv          # reference 4 MB dev layout: two 1.4375 MiB OTA slots + 1 MiB LittleFS
 ├── partitions_4mb_production.csv # 4 MB production layout (Secure Boot v2 + flash encryption)
-├── partitions_qemu.csv         # QEMU-only single factory slot + 2 MB LittleFS
+├── partitions_qemu.csv         # QEMU 1 MB factory + dual 2 MB OTA + 2 MB LittleFS
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
 └── main/
@@ -498,8 +498,9 @@ offset, no `TZ` dependency.
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,377,280 B app binary (`0x150400`, 34.3% free in each 2 MB
-  OTA slot; 67.2% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
+  update engine): 1,377,824 B app binary (`0x150620`, 34.3% free in each 2 MB
+  OTA slot; QEMU profile app 859,392 B / `0xd1d00` fits its 1 MB factory slot
+  with 18% free); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
   The Secure Boot v2 + flash encryption + anti-rollback production app is
   1,445,888 B (`0x161000`, 31% free in a 2 MB slot, fits the 4 MB layout's
@@ -597,7 +598,9 @@ replaces the ES3C35P display/touch with a headless LVGL display and replaces
 NimBLE with an in-memory loopback transport harness. It runs real ESP-IDF NVS,
 LittleFS, PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox
 ACK and encrypted-at-rest raw-flash checks across a software reboot
-(39 phase-1 + 56 phase-2 + 11 phase-3 checks, 106 total; phase 2 runs
+(46 phase-1 + 64 phase-2 + 12 phase-3 checks, 122 total; real A/B OTA copies
+run factory→`ota_0` then `ota_0`→`ota_1` through `hal_ota_begin/write/finish/
+commit`, with boot confirmation and committed-slot verification; phase 2 runs
 `hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,
 and runs `app_factory_erase()`; phase 3 verifies the fresh boot after that real
 erase/reboot). `./dev firmware qemu` launches the same image
@@ -622,7 +625,9 @@ Production layout (`partitions_production.csv` +
 `0x17000` and `phy_init` to `0x19000` because the secure bootloader exceeds
 the dev `0x8000` offset; `partitions_4mb.csv` and
 `partitions_4mb_production.csv` are the matching 4 MB FH4R2 dual-OTA layouts.
-QEMU uses `partitions_qemu.csv` (single 4 MB factory slot + 2 MB LittleFS).
+QEMU uses `partitions_qemu.csv` (1 MB factory + two 2 MB OTA slots + 2 MB
+LittleFS at `0x620000`) and exercises real A/B OTA slot switching and boot
+confirmation.
 See [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
 
 ## Migration to ESP32-S3FH4R2 (4 MB flash / 2 MB PSRAM)
@@ -649,7 +654,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,377,280 B (`0x150400`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,377,824 B (`0x150620`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):

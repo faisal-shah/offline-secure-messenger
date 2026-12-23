@@ -21,6 +21,7 @@
 #include "data/messages.h"
 #include "hal/hal_diag.h"
 #include "hal/hal_rng.h"
+#include "hal/hal_ota.h"
 #include "hal/hal_storage.h"
 #include "hal/hal_time.h"
 #include "security/lock.h"
@@ -29,6 +30,8 @@
 #include "transport_qemu.h"
 
 #include "esp_attr.h"
+#include "esp_image_format.h"
+#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "nvs.h"
@@ -55,6 +58,7 @@ static char s_tampered[MAX_CIPHER_LEN];
 static char s_pt[MAX_TEXT_LEN];
 static char s_locked_ct[MAX_CIPHER_LEN];
 static char s_locked_env[MAX_LOCKED_ENVELOPE_LEN];
+static uint8_t s_ota_buf[4096];
 
 static const char *const TEST_HOST_ID =
     "11111111-2222-3333-4444-555555555555";
@@ -149,6 +153,52 @@ static void print_result(void)
            s_rtc_fail_total == 0 ? "PASS" : "FAIL",
            (unsigned)s_rtc_pass_total, (unsigned)s_rtc_fail_total);
     fflush(stdout);
+}
+
+static bool qemu_ota_copy_running(const char *from_label,
+                                  const char *to_label)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    char expect[64];
+    snprintf(expect, sizeof(expect), "OTA source slot is %s", from_label);
+    qemu_check(run && strcmp(run->label, from_label) == 0, expect);
+    qemu_check(hal_ota_supported() && hal_ota_slot_size() >= 0x200000u,
+               "inactive OTA slot available");
+
+    esp_image_metadata_t meta;
+    memset(&meta, 0, sizeof(meta));
+    esp_partition_pos_t pos = {
+        .offset = run ? run->address : 0,
+        .size = run ? run->size : 0,
+    };
+    bool meta_ok = run && esp_image_get_metadata(&pos, &meta) == ESP_OK &&
+                   meta.image_len > 0 && meta.image_len <= hal_ota_slot_size();
+    qemu_check(meta_ok, "running app image metadata valid for OTA");
+
+    char err[128] = "";
+    bool ota_ok = meta_ok && hal_ota_begin(meta.image_len, err, sizeof(err));
+    for (size_t off = 0; ota_ok && off < meta.image_len;) {
+        size_t n = meta.image_len - off;
+        if (n > sizeof(s_ota_buf)) n = sizeof(s_ota_buf);
+        if (esp_partition_read(run, off, s_ota_buf, n) != ESP_OK ||
+            !hal_ota_write(s_ota_buf, n, err, sizeof(err))) {
+            ota_ok = false;
+            break;
+        }
+        off += n;
+    }
+    if (ota_ok) ota_ok = hal_ota_finish(err, sizeof(err));
+    qemu_check(ota_ok, "image streamed and validated in inactive OTA slot");
+
+    const esp_partition_t *boot_before = esp_ota_get_boot_partition();
+    qemu_check(boot_before && strcmp(boot_before->label, from_label) == 0,
+               "boot slot unchanged before OTA commit");
+    bool committed = ota_ok && hal_ota_commit(err, sizeof(err));
+    qemu_check(committed, "hal_ota_commit selected inactive slot");
+    const esp_partition_t *boot_after = esp_ota_get_boot_partition();
+    snprintf(expect, sizeof(expect), "boot slot set to %s", to_label);
+    qemu_check(boot_after && strcmp(boot_after->label, to_label) == 0, expect);
+    return committed;
 }
 
 static bool phase1(void)
@@ -354,6 +404,11 @@ static bool phase1(void)
     hosts_save();
     qemu_check(!g_app.storage_error, "no storage errors during phase 1");
 
+    /* Real ESP-IDF A/B OTA: copy the running factory image to ota_0 and
+     * commit it; phase 2 verifies rebooting from ota_0 with data intact. */
+    if (s_fail == 0)
+        qemu_ota_copy_running("factory", "ota_0");
+
     if (s_fail != 0) {
         print_result();
         return false;
@@ -382,6 +437,8 @@ static bool phase2(void)
     qemu_check(!app_factory_erase(),
                "factory erase refused while locked and vault not ready");
     qemu_check(g_app.current_screen == SCR_LOCK, "lock screen active on reboot");
+    qemu_check(strcmp(hal_ota_running_slot(), "ota_0") == 0,
+               "reboot boots committed ota_0 slot");
     qemu_check(!secure_storage_vault_ready(), "vault key absent while locked");
     qemu_check(g_app.message_count == 0 && g_app.contact_count == 0 &&
                !g_app.identity.valid,
@@ -592,6 +649,11 @@ static bool phase2(void)
                "blank LittleFS mounts after retried recovery");
 
     if (s_fail == 0) {
+        /* Second OTA update from ota_0 to ota_1; phase 3 verifies the
+         * committed slot survives the factory erase/reboot. */
+        qemu_ota_copy_running("ota_0", "ota_1");
+    }
+    if (s_fail == 0) {
         /* Final integration check: run the real app-level factory erase with
          * unlocked vault state and reboot into phase 3 fresh boot. */
         qemu_check(secure_storage_write(SEC_TIER_VAULT, "erase_probe.bin",
@@ -630,6 +692,8 @@ static bool phase3(void)
                "factory erase boot has empty RAM state");
     qemu_check(strcmp(g_app.device_id, s_rtc_device_id) == 0,
                "hardware device ID survives factory erase");
+    qemu_check(strcmp(hal_ota_running_slot(), "ota_1") == 0,
+               "factory erase preserves committed ota_1 slot");
     qemu_check(!secure_storage_exists(SEC_TIER_VAULT, "erase_probe.bin") &&
                !secure_storage_exists(SEC_TIER_VAULT, "data_contacts.json") &&
                !secure_storage_exists(SEC_TIER_VAULT, "data_messages.json"),

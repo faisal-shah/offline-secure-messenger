@@ -124,7 +124,7 @@ full UI walkthrough and debugging tools.
 The bridge binds only `127.0.0.1`; it serves the six static app files
 (including `firmware.js`) plus `/api/devices`, `/api/connect`,
 `/api/session/<id>/send|poll|disconnect`. Requests must carry a loopback
-`Host` and same-origin `Origin`/`Referer` when present; POSTs require
+`Host` and loopback `Origin`/`Referer` on the bridge port when present; POSTs require
 `Content-Type: application/json`, active sessions are capped, and sessions
 report `overflow: true` if a slow client's replay buffer was pruned so the app
 reconnects instead of silently losing fragments.
@@ -167,7 +167,7 @@ this app:
 |---|---|---|
 | `OSM:PAIR:<host_id>:<name_b64url>` | host → device | Request pairing |
 | `OSM:PAIR_OK:<device_id>:<device_name_b64>:<token>:<host_id>:<fw>:<build>` | device → host | Pairing approved |
-| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`) / 8-host limit |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`, `busy` during an update) / 8-host limit |
 | `OSM:HELLO:<host_id>:<token>:<name_b64url>` | host → device | Authenticated reconnect / host rename |
 | `OSM:HELLO_OK:<device_id>:<device_name_b64>:<fw>:<build>` | device → host | Session authenticated |
 | `OSM:UNPAIR:<host_id>:<token>` | host → device | Host removes pairing |
@@ -185,7 +185,7 @@ this app:
 | `OSM:FW_ACK:<received>` | device → host | Chunk received/written to inactive OTA slot |
 | `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |
 | `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`; legacy firmware may send `no_sd`/`no_space`) |
-| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `timeout`, `disconnected`, `aborted`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
+| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
 
 All messages except `OSM:PAIR` / `OSM:HELLO` / `OSM:UNPAIR` require an
 authenticated host session. Firmware update messages additionally require an

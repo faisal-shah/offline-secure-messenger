@@ -392,6 +392,7 @@ inactive slot only; the running slot is never modified.
 | `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
 | `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 5-minute total transfer limit); current firmware stays bootable |
 | `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
+| `FW_ERROR:unknown` | Unknown/unrecognized firmware command |
 
 Older companion builds may still display legacy `no_sd`, `no_space` or
 `sd_write` messages from prior firmware; current firmware streams directly to

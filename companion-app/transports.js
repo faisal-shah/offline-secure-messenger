@@ -159,7 +159,15 @@ export class WebBluetoothLink {
     this._onGattDisconnected = () => this.onDisconnect?.();
     this.btDevice.addEventListener("gattserverdisconnected", this._onGattDisconnected);
     this._disconnectBound = true;
+    try {
+      await this._connectInner();
+    } catch (err) {
+      this.disconnect();
+      throw err;
+    }
+  }
 
+  async _connectInner() {
     const server = await this.btDevice.gatt.connect();
     this._assertOpen();
     const service = await server.getPrimaryService(SERVICE_UUID);
@@ -265,7 +273,10 @@ export class LocalBridgeLink {
     if (this.closed) {
       /* Handshake was abandoned while /api/connect was in flight. */
       fetch(`./api/session/${encodeURIComponent(data.session)}/disconnect`, {
-        method: "POST", keepalive: true,
+        method: "POST",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
       }).catch(() => {});
       return;
     }

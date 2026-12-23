@@ -242,8 +242,10 @@ image, package hashes also differ by that signature salt even when the
 unsigned payload is identical. Dirty tracked sources add `-dirty` to the build
 id, and different toolchain/IDF versions can change code generation.
 Owners can compare a rebuilt unsigned image (or signed-image payload prefix)
-with a vendor-published unsigned SHA-256 before trusting a factory-provisioned
-device.
+against the vendor's published build; current release tooling publishes signed
+images/packages and `SHA256SUMS`, so a vendor should also publish the unsigned
+SHA-256 (or owners can compare the signed payload prefix to a local rebuild)
+before trusting a factory-provisioned device.
 
 ### 3.8 Rotating your own keys
 
@@ -317,8 +319,8 @@ provide a path to old encrypted messages:
   internal data and erase/format or discard any microSD card separately**.
   On an unlocked device with a configured PIN and ready vault, **Device &
   Hosts → Settings → RESET → Erase all data** (confirmed) destructively
-  erases the internal LittleFS storage partition and NVS on firmware
-  (removing the dev root fallback, clock and lock/device/host files) or
+  erases the internal LittleFS storage partition (lock/device/host/vault
+  files) and NVS (dev root fallback, clock and marker) on firmware or
   deletes `osm_data.img` on desktop (keeping `device_root.bin` as the
   simulator analog of the one-way hardware root), wipes RAM/UI vault/device/
   host/outbox/locked-inbox state, zeroizes static storage/lock keys and

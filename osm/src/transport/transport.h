@@ -57,7 +57,7 @@ typedef struct {
 #endif
 } transport_client_t;
 
-/* ACK message ID: first 8 bytes of SHA-256 of reassembled payload */
+/* ACK message ID: first 8 bytes of SHA-512 of reassembled payload */
 #define TRANSPORT_ACK_ID_LEN  8
 
 /* Callbacks */
@@ -131,7 +131,7 @@ void transport_set_callbacks(transport_t *t, transport_callbacks_t cbs);
 /* Set the device name exposed via BLE INFO / advertising */
 void transport_set_device_name(transport_t *t, const char *name);
 
-/* Compute message ID (first 8 bytes of SHA-256 of payload) */
+/* Compute message ID (first 8 bytes of SHA-512 of payload) */
 void transport_compute_msg_id(const uint8_t *data, size_t len,
                               uint8_t out[TRANSPORT_ACK_ID_LEN]);
 
