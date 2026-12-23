@@ -63,7 +63,10 @@ typedef struct {
 /* Callbacks */
 typedef void (*transport_on_connect_cb)(int client_idx);
 typedef void (*transport_on_disconnect_cb)(int client_idx);
-typedef void (*transport_on_message_cb)(int client_idx, uint16_t char_uuid,
+/* Return true when the message was accepted/handled (send transport ACK);
+ * false asks the sender to keep the item queued and retry after reconnect
+ * (e.g. transient storage/queue-full conditions). */
+typedef bool (*transport_on_message_cb)(int client_idx, uint16_t char_uuid,
                                        const uint8_t *data, size_t len);
 typedef void (*transport_on_ack_cb)(int client_idx,
                                     const uint8_t msg_id[TRANSPORT_ACK_ID_LEN]);
