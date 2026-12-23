@@ -184,21 +184,21 @@ lv_obj_t *ui_textarea_create(lv_obj_t *parent, int32_t w, int32_t h,
 #define SB_CHILD_SD           8
 
 #define SB_LEFT_X         6
-#define SB_CLOCK_W        68
-#define SB_HOST_MIN_W     24
+#define SB_CLOCK_W        72
+#define SB_HOST_MIN_W     26
 #define SB_HOST_MAX_W     150
-#define SB_BATTERY_ICON_W 9
-#define SB_BATTERY_ICON_H 20
+#define SB_BATTERY_ICON_W 10
+#define SB_BATTERY_ICON_H 22
 #define SB_BATTERY_GAP    3
 #define SB_BATTERY_BODY_Y 3
-#define SB_BATTERY_BODY_H 17
-#define SB_BATTERY_FILL_W 5
-#define SB_BATTERY_FILL_MAX_H 13
-#define SB_BATTERY_FILL_BOTTOM_Y 18
-#define SB_RIGHT_MARGIN   4
-#define SB_GAP            4
-#define SB_BADGE_H        24
-#define SB_BADGE_GAP      2
+#define SB_BATTERY_BODY_H 19
+#define SB_BATTERY_FILL_W 6
+#define SB_BATTERY_FILL_MAX_H 15
+#define SB_BATTERY_FILL_BOTTOM_Y 20
+#define SB_RIGHT_MARGIN   6
+#define SB_GAP            5
+#define SB_BADGE_H        26
+#define SB_BADGE_GAP      3
 
 static void pending_keys_tap_cb(lv_event_t *e)
 {
@@ -240,7 +240,7 @@ static lv_obj_t *status_badge_create(lv_obj_t *bar, uint32_t color,
     lv_obj_t *lbl = lv_label_create(b);
     lv_label_set_text(lbl, "0");
     lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
     lv_obj_center(lbl);
     ui_set_name(b, name);
     return b;
@@ -275,9 +275,9 @@ static int status_badge_set(lv_obj_t *b, const char *prefix, uint32_t count,
     lv_obj_t *lbl = lv_obj_get_child(b, 0);
     if (lbl) lv_label_set_text(lbl, buf);
     lv_point_t sz = { 0, 0 };
-    lv_text_get_size(&sz, buf, &lv_font_montserrat_12, 0, 0,
+    lv_text_get_size(&sz, buf, &lv_font_montserrat_14, 0, 0,
                      LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    int w = sz.x + 8;
+    int w = sz.x + 10;
     if (w < SB_BADGE_H) w = SB_BADGE_H;
     lv_obj_set_size(b, w, SB_BADGE_H);
     return w;
@@ -319,7 +319,9 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_t *clock_lbl = lv_label_create(clock_btn);
     lv_label_set_text(clock_lbl, "--:--");
     lv_obj_set_style_text_color(clock_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(clock_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(clock_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(clock_lbl, SB_CLOCK_W);
+    lv_obj_set_style_text_align(clock_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(clock_lbl);
     ui_set_name(clock_lbl, "status_clock");
 
@@ -344,10 +346,10 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_t *host_lbl = lv_label_create(host_btn);
     lv_label_set_text(host_lbl, LV_SYMBOL_BLUETOOTH);
     lv_obj_set_style_text_color(host_lbl, lv_color_hex(UI_COL_MUTED), 0);
-    lv_obj_set_style_text_font(host_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_width(host_lbl, SB_HOST_MIN_W - 2);
+    lv_obj_set_style_text_font(host_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(host_lbl, SB_HOST_MIN_W - 4);
+    lv_obj_set_height(host_lbl, 18);
     lv_label_set_long_mode(host_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(host_lbl, 20);
     lv_obj_set_style_text_align(host_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(host_lbl);
     ui_set_name(host_lbl, "status_host");
@@ -374,7 +376,7 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     ui_set_name(batt_icon, "status_battery_icon");
 
     lv_obj_t *batt_term = lv_obj_create(batt_icon);
-    lv_obj_set_size(batt_term, 5, 2);
+    lv_obj_set_size(batt_term, 6, 2);
     lv_obj_set_pos(batt_term, 2, 0);
     lv_obj_set_style_bg_color(batt_term, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(batt_term, LV_OPA_COVER, 0);
@@ -399,8 +401,8 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     ui_set_name(batt_body, "status_battery_body");
 
     lv_obj_t *batt_fill = lv_obj_create(batt_icon);
-    lv_obj_set_size(batt_fill, SB_BATTERY_FILL_W, 9);
-    lv_obj_set_pos(batt_fill, 2, SB_BATTERY_FILL_BOTTOM_Y - 9);
+    lv_obj_set_size(batt_fill, SB_BATTERY_FILL_W, 10);
+    lv_obj_set_pos(batt_fill, 2, SB_BATTERY_FILL_BOTTOM_Y - 10);
     lv_obj_set_style_bg_color(batt_fill, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(batt_fill, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(batt_fill, 0, 0);
@@ -414,9 +416,8 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_t *battery = lv_label_create(bar);
     lv_label_set_text(battery, "");
     lv_obj_set_style_text_color(battery, lv_color_white(), 0);
-    lv_obj_set_style_text_font(battery, &lv_font_montserrat_14, 0);
-    lv_obj_set_width(battery, 32);
-    lv_obj_set_height(battery, 22);
+    lv_obj_set_style_text_font(battery, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(battery, 36);
     lv_obj_align(battery, LV_ALIGN_RIGHT_MID, -SB_RIGHT_MARGIN, 0);
     lv_obj_add_flag(battery, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(battery, "status_battery");
@@ -437,8 +438,8 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_t *sd_icon = lv_label_create(bar);
     lv_label_set_text(sd_icon, LV_SYMBOL_SD_CARD);
     lv_obj_set_style_text_color(sd_icon, lv_color_hex(UI_COL_GREEN_TXT), 0);
-    lv_obj_set_style_text_font(sd_icon, &lv_font_montserrat_12, 0);
-    lv_obj_set_height(sd_icon, 20);
+    lv_obj_set_style_text_font(sd_icon, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_align(sd_icon, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(sd_icon, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(sd_icon, "status_sd_icon");
 
@@ -518,9 +519,9 @@ void ui_status_bar_refresh(lv_obj_t *bar)
             lv_label_set_text(host_lbl, hbuf);
             lv_obj_set_style_text_color(host_lbl, lv_color_hex(color), 0);
             lv_point_t hsz = { 0, 0 };
-            lv_text_get_size(&hsz, hbuf, &lv_font_montserrat_12, 0, 0,
+            lv_text_get_size(&hsz, hbuf, &lv_font_montserrat_16, 0, 0,
                              LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-            host_needed_w = hsz.x + 6;
+            host_needed_w = hsz.x + 12;
             if (host_needed_w < SB_HOST_MIN_W)
                 host_needed_w = SB_HOST_MIN_W;
         }
@@ -562,7 +563,7 @@ void ui_status_bar_refresh(lv_obj_t *bar)
             if (batt_term)
                 lv_obj_set_style_bg_color(batt_term, lv_color_hex(color), 0);
             lv_point_t bsz = { 0, 0 };
-            lv_text_get_size(&bsz, bbuf, &lv_font_montserrat_14, 0, 0,
+            lv_text_get_size(&bsz, bbuf, &lv_font_montserrat_16, 0, 0,
                              LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             lv_obj_set_width(battery, bsz.x);
             battery_w = SB_BATTERY_ICON_W + SB_BATTERY_GAP + bsz.x;
@@ -601,7 +602,7 @@ void ui_status_bar_refresh(lv_obj_t *bar)
             lv_obj_clear_flag(sd_icon, LV_OBJ_FLAG_HIDDEN);
             lv_point_t sdsz = { 0, 0 };
             lv_text_get_size(&sdsz, LV_SYMBOL_SD_CARD,
-                             &lv_font_montserrat_12, 0, 0,
+                             &lv_font_montserrat_14, 0, 0,
                              LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             w_sd = sdsz.x + 2;
             lv_obj_set_width(sd_icon, w_sd);
@@ -648,8 +649,10 @@ void ui_status_bar_refresh(lv_obj_t *bar)
         lv_obj_set_size(host_btn, host_w, 32);
         lv_obj_align(host_btn, LV_ALIGN_LEFT_MID, host_x, 0);
     }
-    if (host_lbl)
-        lv_obj_set_width(host_lbl, host_w > 2 ? host_w - 2 : 1);
+    if (host_lbl) {
+        lv_obj_set_width(host_lbl, host_w > 4 ? host_w - 4 : 1);
+        lv_obj_center(host_lbl);
+    }
 
     int x = SB_LEFT_X;
     for (int i = 0; i < 5; i++) {

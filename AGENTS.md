@@ -703,23 +703,26 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   56, row 68, keyboard 208 (top y=272).
 - Status bar (dynamic layout in `ui_status_bar_refresh()`): device name is
   not shown (only in Device & Hosts); left starts at x=6 with measured
-  notification pills (height 24, font 12, optically centered:
-  `status_unread_badge` red envelope count, `status_outbox_badge` blue upload
-  count, `pending_keys_badge` amber count tappable to Assign Key,
-  `status_pair_badge` green Bluetooth when a pairing prompt is pending,
-  `status_sd_icon` green microSD glyph when a card is mounted, hidden when
-  absent/unmounted/ejected — mounted-only: no card-detect GPIO, and ejected
-  cards remain physically inserted). Right group:
-  `status_host_btn`/`status_host` (green Bluetooth glyph + active host name
-  when connected, up to 150 px and dynamically shrunk to avoid the left
-  badges; glyph-only with `status_host_slash` diagonal line when offline/no
-  active host; storage `FULL`/`STOR` warnings override),
-  `status_clock_btn`/`status_clock` (width 68, font 14, 12-hour `H:MM AM/PM`)
+  notification pills (height 26, font 14, measured text+10, optically
+  centered: `status_unread_badge` red envelope count,
+  `status_outbox_badge` blue upload count, `pending_keys_badge` amber count
+  tappable to Assign Key, `status_pair_badge` green Bluetooth when a pairing
+  prompt is pending, `status_sd_icon` green microSD glyph font 14 when a card
+  is mounted, hidden when absent/unmounted/ejected — mounted-only: no
+  card-detect GPIO, and ejected cards remain physically inserted). Right
+  group: `status_host_btn`/`status_host` (font 16, green Bluetooth glyph +
+  active host name when connected, up to 150 px with 6 px padding and
+  dynamically shrunk to avoid the left badges; glyph-only with
+  `status_host_slash` diagonal line when offline/no active host; storage
+  `FULL`/`STOR` warnings override; fixed 18 px label height for LVGL 9 DOTS
+  ellipsis, vertically centered in the 32 px bar),
+  `status_clock_btn`/`status_clock` (width 72, font 16, 12-hour `H:MM AM/PM`)
   in the middle-right, and a compact vertical battery gauge at far right
-  (`status_battery_icon` 9x20 with `status_battery_terminal`,
-  `status_battery_body` outline and proportional `status_battery_fill`;
-  `status_battery` percent label font 14 measured width; both hidden when
-  invalid; low amber <=35 / red <=15). Refreshed on clock minute,
+  (`status_battery_icon` 10x22 with `status_battery_terminal` 6x2,
+  `status_battery_body` outline and proportional `status_battery_fill` 6 px
+  wide / 15 px max; `status_battery` percent label font 16 measured width;
+  both hidden when invalid; low amber <=35 / red <=15). Text rows share the
+  same vertical center and y extents in the bar. Refreshed on clock minute,
   connected-host count, active host, pending keys, storage flags,
   outbox/unread/pairing changes and battery telemetry; clock formatting uses
   shared `format_clock_12h()`.
@@ -870,8 +873,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~143 KB free internal heap, ~111 KB minimum, ~7.24 MB free PSRAM.
-- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,304,272 B
-  (`0x13e6d0`, 68.9% free of 4 MB app partition); 2 KiB static internal DMA
+- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,304,352 B
+  (`0x13e720`, 68.9% free of 4 MB app partition); 2 KiB static internal DMA
   bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss` 966,932 B in PSRAM
   (~944 KB incl. lock inbox), leaving ~1,130,220 B (~1.08 MiB) PSRAM heap.
   Largest transient `messages_save` buffer 557,312 B; `messages_load` parses
@@ -884,7 +887,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
   Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
-  1,304,272 B (`0x13e6d0`, 792,880 B free in 2 MB app slot), signed production
+  1,304,352 B (`0x13e720`, 792,800 B free in 2 MB app slot), signed production
   image fits the 2 MB slot with production partition
   table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
   966,932 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
