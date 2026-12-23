@@ -19,7 +19,9 @@ test("pair/hello/unpair/time envelope builders", () => {
   assert.equal(buildPairEnvelope("host-1", "My Laptop"), "OSM:PAIR:host-1:TXkgTGFwdG9w");
   assert.match(buildHelloEnvelope("host-1", "abc123", "Laptop"), /^OSM:HELLO:host-1:abc123:/);
   assert.equal(buildUnpairEnvelope("host-1", "abc123"), "OSM:UNPAIR:host-1:abc123");
-  assert.equal(buildTimeSyncEnvelope(1966632000 * 1000), "OSM:TIME:1966632000:-300");
+  const timeMs = 1966632000 * 1000;
+  const tzMinutes = -new Date(timeMs).getTimezoneOffset();
+  assert.equal(buildTimeSyncEnvelope(timeMs), `OSM:TIME:1966632000:${tzMinutes}`);
 });
 
 test("parse pairing and metadata envelopes", () => {
