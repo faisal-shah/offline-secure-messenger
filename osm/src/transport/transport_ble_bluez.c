@@ -295,7 +295,8 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
                 uint8_t *buf;
                 int count;
                 dbus_message_iter_get_fixed_array(&arr, &buf, &count);
-                if (count > 0 && g_transport) {
+                if (count > 0 && g_transport &&
+                    g_transport->clients[0].state == CLIENT_CONNECTED) {
                     transport_process_fragment(g_transport, 0, CHAR_UUID_RX, buf, (size_t)count);
                 }
             }

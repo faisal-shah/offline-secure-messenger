@@ -4,7 +4,8 @@ import {
   Reassembler, b64urlDecode, b64urlEncode, buildAckFragment, buildHelloEnvelope,
   buildPairEnvelope, buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex,
   formatBytes, formatUptime, fragmentMessage, isValidHostName,
-  normalizeOutboundPaste, parseEnvelope, sha512Short, utf8Encode,
+  MAX_ENVELOPE_SIZE, normalizeOutboundPaste, parseEnvelope, sha512Short,
+  utf8Encode,
 } from "../protocol.js";
 import { OsmConnection, WebBluetoothLink } from "../transports.js";
 
@@ -151,17 +152,27 @@ test("malformed metadata envelopes do not throw", () => {
   assert.deepEqual(parseEnvelope("OSM:PAIR_FULL:extra"), { type: "pair_full" });
 });
 
-test("outbound paste validates empty payloads and UTF-8 byte lengths", () => {
+test("outbound paste validates device envelope limits and characters", () => {
   assert.equal(normalizeOutboundPaste("OSM:MSG:").ok, false);
   assert.equal(normalizeOutboundPaste("OSM:KEY:").ok, false);
-  assert.equal(normalizeOutboundPaste("OSM:MSG:" + "A".repeat(4088)).ok, true);
-  assert.equal(normalizeOutboundPaste("OSM:MSG:" + "A".repeat(4089)).ok, false);
-  // Multi-byte characters count as UTF-8 bytes, not UTF-16 code units.
-  assert.equal(normalizeOutboundPaste("é".repeat(2045)).ok, false);
+  const prefix = "OSM:MSG:";
+  assert.equal(MAX_ENVELOPE_SIZE, 2047);
+  assert.equal(
+    normalizeOutboundPaste(prefix + "A".repeat(MAX_ENVELOPE_SIZE - prefix.length)).ok,
+    true);
+  assert.equal(
+    normalizeOutboundPaste(prefix + "A".repeat(MAX_ENVELOPE_SIZE - prefix.length + 1)).ok,
+    false);
+  assert.equal(normalizeOutboundPaste("A".repeat(MAX_ENVELOPE_SIZE - prefix.length)).ok, true);
+  assert.equal(normalizeOutboundPaste("A".repeat(MAX_ENVELOPE_SIZE - prefix.length + 1)).ok, false);
+  assert.equal(normalizeOutboundPaste('OSM:MSG:has"quote').ok, false);
+  assert.equal(normalizeOutboundPaste("OSM:MSG:has\\slash").ok, false);
+  // Device rejects non-ASCII envelopes; multi-byte input is still rejected.
+  assert.equal(normalizeOutboundPaste("é".repeat(10)).ok, false);
   // Huge pasted input is rejected cheaply instead of encoding megabytes.
   const huge = normalizeOutboundPaste("A".repeat(2 * 1024 * 1024));
   assert.equal(huge.ok, false);
-  assert.equal(huge.error, "Envelope is too long.");
+  assert.match(huge.error, /too long/);
   assert.equal(normalizeOutboundPaste(null).ok, false);
 });
 

@@ -17,6 +17,9 @@ typedef struct {
     bool    valid;
 } crypto_identity_t;
 
+/* Volatile wipe for key/plaintext buffers (cannot be optimized away). */
+void crypto_wipe(void *p, size_t n);
+
 /* Generate X25519 keypair */
 void crypto_generate_keypair(crypto_identity_t *id);
 

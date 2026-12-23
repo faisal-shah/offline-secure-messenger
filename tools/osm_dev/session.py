@@ -206,8 +206,13 @@ def start_session(
     if reset and devices_root.exists():
         info(f"Resetting simulator state under {devices_root}")
         shutil.rmtree(devices_root)
-    devices_root.mkdir(parents=True, exist_ok=True)
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    devices_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    logs_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for safe_dir in (devices_root, logs_dir, root):
+        try:
+            safe_dir.chmod(0o700)
+        except OSError:
+            pass
     session_path().unlink(missing_ok=True)
 
     ports = _find_free_port_range(count, port_base)
@@ -228,6 +233,10 @@ def start_session(
         if entry.get("role") != "web":
             info(f"Starting {entry['name']} on TCP {entry['port']}…")
         with open(log_path, "w", encoding="utf-8") as log:
+            try:
+                os.chmod(log_path, 0o600)
+            except OSError:
+                pass
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(cwd),
@@ -247,7 +256,11 @@ def start_session(
             name = DEVICE_NAMES[idx]
             slug = name.lower()
             state_dir = devices_root / slug
-            state_dir.mkdir(parents=True, exist_ok=True)
+            state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+            try:
+                state_dir.chmod(0o700)
+            except OSError:
+                pass
             port = ports[idx]
             log_path = logs_dir / f"{slug}.log"
             entry: dict[str, Any] = {
@@ -536,7 +549,11 @@ def run_single(
         raise ToolError("--zoom must be between 1 and 3")
     binary = ensure_sim(variant, build=not no_build)
     workdir = Path(data_dir).expanduser().resolve() if data_dir else state_root() / "run"
-    workdir.mkdir(parents=True, exist_ok=True)
+    workdir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        workdir.chmod(0o700)
+    except OSError:
+        pass
     if reset:
         info(f"Resetting simulator state in {workdir}")
         run_command(["rm", "-rf", "osm_data.img", "device_root.bin", "sdcard",

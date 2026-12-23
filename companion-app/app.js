@@ -15,7 +15,10 @@ import {
 } from "./firmware.js";
 
 const STORAGE_KEY = "osm.companion.v1";
+const DEVICE_ID_RE = /^OSM-[0-9A-Fa-f]{12}$/;
+const HOST_TOKEN_RE = /^[0-9a-f]{32}$/;
 const MAX_NAME_LEN = 63;
+let storageWarning = "";
 const isLocalHost = ["localhost", "127.0.0.1", "::1", ""].includes(location.hostname);
 
 /* ---- DOM references ---- */
@@ -171,14 +174,27 @@ function normalizeState(raw) {
 }
 
 function loadState() {
+  let raw = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
+    raw = localStorage.getItem(STORAGE_KEY);
+  } catch (e) {
+    storageWarning = `Could not read local data: ${e?.message || "storage unavailable"}.`;
+  }
+  if (raw) {
+    try {
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.version === 1 && parsed.host) return normalizeState(parsed);
+      if (!parsed || parsed.version !== 1 || !parsed.host) {
+        throw new Error("unrecognized local data format");
+      }
+      return normalizeState(parsed);
+    } catch (e) {
+      /* Preserve the original payload for manual recovery instead of
+       * silently overwriting paired tokens and queued ciphertext. */
+      try {
+        localStorage.setItem(`${STORAGE_KEY}.corrupt`, raw);
+      } catch { /* best effort */ }
+      storageWarning = "Saved local data was corrupt; a backup was kept as osm.companion.v1.corrupt and a fresh host was created.";
     }
-  } catch {
-    /* Corrupt or unavailable storage: start fresh. */
   }
   const fresh = {
     version: 1,
@@ -186,7 +202,11 @@ function loadState() {
     devices: [],
     selectedDeviceId: null,
   };
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh)); } catch {}
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+  } catch (e) {
+    storageWarning = storageWarning || `Could not save local data: ${e?.message || "storage unavailable"}.`;
+  }
   return fresh;
 }
 
@@ -198,8 +218,10 @@ function saveState() {
   state.selectedDeviceId = selectedDeviceId;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
   } catch (e) {
-    showToast(`Could not save local data: ${e.message}`, "error");
+    showToast(`Could not save local data: ${e?.message || "storage unavailable"}.`, "error");
+    return false;
   }
 }
 
@@ -213,6 +235,7 @@ function currentDevice() {
 
 /* ---- Runtime connection state ---- */
 const runtime = new Map(); // deviceId -> { conn, link, status, sent:Set }
+let pendingUnpairResolve = null;
 
 /* ---- Firmware update state ---- */
 let selectedFirmware = null;
@@ -534,6 +557,10 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         }
         if (msg.type === "pair_full") return fail("The OSM already has the maximum of 8 paired hosts.");
         if (msg.type === "unpaired") {
+          if (msg.hostId && msg.hostId !== state.host.id) {
+            return fail("Unexpected response from the OSM device.");
+          }
+          if (existing) markUnpaired(existing.id, msg.reason, false);
           return fail(msg.reason === "unknown"
             ? "The OSM no longer recognizes this browser. Pair again."
             : "The OSM unpaired this browser.");
@@ -569,12 +596,17 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
 
     const finishPair = (msg) => {
       if (settled) return;
+      if (!DEVICE_ID_RE.test(msg.deviceId || "") ||
+          !HOST_TOKEN_RE.test(msg.token || "") ||
+          msg.hostId !== state.host.id) {
+        return fail("Unexpected response from the OSM device.");
+      }
       let dev = findDevice(msg.deviceId);
       if (!dev) {
         dev = createDeviceRecord(msg.deviceId);
         state.devices.push(dev);
       }
-      dev.name = msg.deviceName || dev.name || msg.deviceId;
+      dev.name = validDeviceName(msg.deviceName, dev.name || msg.deviceId);
       dev.token = msg.token;
       dev.paired = true;
       dev.fw = msg.version || dev.fw || "";
@@ -587,11 +619,10 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
 
     const finishHello = (msg) => {
       if (settled) return;
-      let dev = findDevice(msg.deviceId) || existing;
-      if (!dev) return fail("Unexpected response from the device.");
-      if (existing && dev.id !== existing.id) {
+      if (!existing || msg.deviceId !== existing.id) {
         return fail("Connected to a different OSM device.");
       }
+      const dev = existing;
       dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
       dev.fw = msg.version || dev.fw || "";
       dev.build = msg.buildId || dev.build || "";
@@ -854,7 +885,15 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
     case "unpaired":
       /* "ok" confirms this browser's own unpair request; unpairDevice()
        * removes the local record and reports success itself. */
-      if (msg.reason === "ok") break;
+      if (msg.reason === "ok") {
+        if (msg.hostId === state.host.id && pendingUnpairResolve) {
+          const resolve = pendingUnpairResolve;
+          pendingUnpairResolve = null;
+          resolve(true);
+        }
+        break;
+      }
+      if (msg.hostId && msg.hostId !== state.host.id) break;
       markUnpaired(deviceId, msg.reason);
       break;
     case "pair_denied":
@@ -874,7 +913,7 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
   }
 }
 
-function markUnpaired(deviceId, reason) {
+function markUnpaired(deviceId, reason, notify = true) {
   const dev = findDevice(deviceId);
   if (!dev) return;
   dev.paired = false;
@@ -889,9 +928,11 @@ function markUnpaired(deviceId, reason) {
     try { conn.close(); } catch {}
   }
   renderAll();
-  showToast(reason === "removed"
-    ? "Unpaired on the OSM device."
-    : "The OSM no longer recognizes this browser.", "error");
+  if (notify) {
+    showToast(reason === "removed"
+      ? "Unpaired on the OSM device."
+      : "The OSM no longer recognizes this browser.", "error");
+  }
 }
 
 function handleAck(deviceId, msgId) {
@@ -929,10 +970,21 @@ async function flushOutbox(deviceId) {
 
 async function queueOutbound(deviceId, envelope) {
   const dev = findDevice(deviceId);
-  if (!dev) return;
-  const msgId = bytesToHex(await sha512Short(utf8Encode(envelope)));
-  dev.toDevice.push({ id: randomId(), msgId, envelope, ts: Date.now() });
-  saveState();
+  if (!dev) return false;
+  let msgId;
+  try {
+    msgId = bytesToHex(await sha512Short(utf8Encode(envelope)));
+  } catch (e) {
+    showToast(`Could not prepare envelope: ${e?.message || "hashing unavailable"}.`, "error");
+    return false;
+  }
+  const item = { id: randomId(), msgId, envelope, ts: Date.now() };
+  dev.toDevice.push(item);
+  if (!saveState()) {
+    dev.toDevice = dev.toDevice.filter((x) => x !== item);
+    renderOutbox();
+    return false;
+  }
   renderOutbox();
   const r = runtime.get(deviceId);
   if (r?.status === "connected") {
@@ -940,6 +992,7 @@ async function queueOutbound(deviceId, envelope) {
   } else {
     showToast("Device offline. Queued until it reconnects.");
   }
+  return true;
 }
 
 async function requestDiagnostics(deviceId, silent = false) {
@@ -961,12 +1014,25 @@ async function unpairDevice(deviceId) {
   if (!dev) return;
   const r = runtime.get(deviceId);
   const canNotify = r?.status === "connected" && r.conn && dev.paired && dev.token;
-  let notified = false;
+  let confirmed = false;
   if (canNotify) {
     try {
-      await r.conn.sendEnvelope(buildUnpairEnvelope(state.host.id, dev.token));
-      await new Promise((resolve) => setTimeout(resolve, 140));
-      notified = true;
+      confirmed = await new Promise((resolve) => {
+        let timer = setTimeout(() => {
+          if (pendingUnpairResolve === done) pendingUnpairResolve = null;
+          resolve(false);
+        }, 2000);
+        const done = (ok) => {
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        pendingUnpairResolve = done;
+        r.conn.sendEnvelope(buildUnpairEnvelope(state.host.id, dev.token))
+          .catch(() => {
+            if (pendingUnpairResolve === done) pendingUnpairResolve = null;
+            done(false);
+          });
+      });
     } catch { /* device offline or link failed */ }
   }
   if (r?.conn) {
@@ -979,9 +1045,11 @@ async function unpairDevice(deviceId) {
   }
   saveState();
   renderAll();
-  showToast(notified
-    ? "Unpair request sent to the OSM device."
-    : "Removed locally. Unpair this host on the OSM device too.");
+  showToast(confirmed
+    ? "Unpaired from the OSM device."
+    : (canNotify
+      ? "Device did not confirm unpair; removed locally. Unpair this host on the OSM device too."
+      : "Removed locally. Unpair this host on the OSM device too."));
 }
 
 function confirmUnpairDevice(dev) {
@@ -1189,7 +1257,7 @@ async function selectFirmwareArrayBuffer(buffer, name) {
     selectedFirmware = { ...pkg, name: name || "update.osmfw" };
     fwFileError = "";
     renderFirmwareCard();
-    showToast(`Selected firmware v${pkg.version} for ${pkg.board}.`);
+    showToast(`Selected firmware v${pkg.version} for ${pkg.board}. Image hash verified; signature is checked on the device after approval.`);
   } catch (e) {
     selectedFirmware = null;
     fwFileError = e?.message || "Could not read firmware package.";
@@ -1236,6 +1304,7 @@ function renderFirmwareCard() {
     `Board: ${selectedFirmware.board} · ${formatBytes(selectedFirmware.imageSize)}`,
     `Security version: ${selectedFirmware.secureVersion}`,
     `SHA-512: ${bytesToHex(selectedFirmware.imageSha512).slice(0, 24)}…`,
+    "Signature: checked on the OSM device after approval",
   ];
   if (diag && diag.fw) {
     lines.push(`Device firmware: v${diag.fw}${diag.build ? ` (${diag.build})` : ""}`);
@@ -1274,7 +1343,7 @@ function finishFirmwareModal(update) {
 }
 
 function failFirmwareUpdate(update, message) {
-  if (!update || update.failed || update.done) return;
+  if (!update || update.failed || update.done || update.completed) return;
   update.failed = true;
   update.completed = true;
   update.phase = "error";
@@ -1311,12 +1380,30 @@ function failFirmwareUpdate(update, message) {
   renderFirmwareCard();
 }
 
+let pendingFwAbort = Promise.resolve();
+
 function cancelFirmwareUpdate(update) {
   if (!update || update.completed || update.failed || update.done) return;
   update.completed = true;
   update.phase = "cancelled";
+  if (update.beginTimer) clearTimeout(update.beginTimer);
+  if (update.ackTimer) clearTimeout(update.ackTimer);
+  update.beginTimer = null;
+  update.ackTimer = null;
+  if (update.ackReject) {
+    const reject = update.ackReject;
+    update.ackReject = null;
+    update.ackResolve = null;
+    try { reject(new Error("Firmware update cancelled.")); } catch { /* ignore */ }
+  }
   if (update.conn && !update.conn.closed && !update.conn.disconnected) {
-    try { update.conn.sendEnvelope("OSM:FW_ABORT").catch(() => {}); } catch { /* ignore */ }
+    try {
+      const p = update.conn.sendEnvelope("OSM:FW_ABORT").catch(() => {});
+      const tracked = p.finally(() => {
+        if (pendingFwAbort === tracked) pendingFwAbort = Promise.resolve();
+      });
+      pendingFwAbort = tracked;
+    } catch { /* ignore */ }
   }
   finishFirmwareModal(update);
   showToast("Firmware update cancelled.");
@@ -1324,6 +1411,9 @@ function cancelFirmwareUpdate(update) {
 
 function waitForFwAck(update, expected) {
   if (update.lastAck >= expected) return Promise.resolve();
+  if (update.completed || update.failed) {
+    return Promise.reject(new Error("Firmware update cancelled."));
+  }
   return new Promise((resolve, reject) => {
     update.ackExpected = expected;
     update.ackResolve = () => {
@@ -1355,6 +1445,7 @@ async function uploadFirmwareImage(update) {
       const chunk = image.subarray(off, off + chunkMax);
       const envelope = `OSM:FW_CHUNK:${off}:${firmwareChunkB64Url(chunk)}`;
       await update.conn.sendEnvelope(envelope);
+      if (update.failed || update.completed || updateSession !== update) return;
       await waitForFwAck(update, off + chunk.length);
       if (update.failed || update.completed || updateSession !== update) return;
       const sent = off + chunk.length;
@@ -1463,6 +1554,8 @@ function installSelectedFirmware() {
   }, 130000);
   (async () => {
     try {
+      await pendingFwAbort;
+      if (updateSession !== update || update.failed || update.completed) return;
       await update.conn.sendEnvelope(`OSM:FW_BEGIN:${firmwareHeaderB64Url(pkg)}`);
     } catch (e) {
       failFirmwareUpdate(update, e?.message || "Could not send the update request.");
@@ -1525,6 +1618,11 @@ function handleFirmwareEnvelope(deviceId, msg) {
     return;
   }
   if (msg.type === "fw_installed") {
+    if (msg.version !== update.pkg.version ||
+        (msg.build && update.pkg.build && msg.build !== update.pkg.build)) {
+      failFirmwareUpdate(update, "Device reported installed firmware that does not match the selected package.");
+      return;
+    }
     if (update.beginTimer) clearTimeout(update.beginTimer);
     if (update.ackTimer) clearTimeout(update.ackTimer);
     update.beginTimer = null;
@@ -2126,8 +2224,8 @@ el.sendBtn.addEventListener("click", async () => {
     return;
   }
   el.sendHint.classList.remove("error");
-  el.pasteInput.value = "";
-  await queueOutbound(dev.id, norm.envelope);
+  const queued = await queueOutbound(dev.id, norm.envelope);
+  if (queued) el.pasteInput.value = "";
 });
 el.pasteInput.addEventListener("input", () => {
   el.sendHint.classList.remove("error");
@@ -2174,6 +2272,7 @@ window.addEventListener("pagehide", closeAllConnectionsOnUnload);
 window.addEventListener("beforeunload", closeAllConnectionsOnUnload);
 
 /* ---- Boot ---- */
+if (storageWarning) showToast(storageWarning, "error");
 renderAll();
 refreshBridge();
 loadFirmwareManifest(false);

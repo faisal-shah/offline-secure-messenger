@@ -169,10 +169,18 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 if(CONFIG_OSM_DEBUG_UI)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_DEBUG_UI=1)
 endif()
-if("${OSM_BUILD_PROFILE}" STREQUAL "prod" OR CONFIG_OSM_REQUIRE_EFUSE_ROOT)
-    if("${OSM_BUILD_PROFILE}" STREQUAL "prod" AND NOT CONFIG_OSM_REQUIRE_EFUSE_ROOT)
+if("${OSM_BUILD_PROFILE}" STREQUAL "prod"
+   OR CONFIG_OSM_REQUIRE_EFUSE_ROOT
+   OR CONFIG_SECURE_BOOT
+   OR CONFIG_SECURE_FLASH_ENC_ENABLED
+   OR CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
+    if(("${OSM_BUILD_PROFILE}" STREQUAL "prod"
+        OR CONFIG_SECURE_BOOT
+        OR CONFIG_SECURE_FLASH_ENC_ENABLED
+        OR CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
+       AND NOT CONFIG_OSM_REQUIRE_EFUSE_ROOT)
         message(FATAL_ERROR
-            "Production build requires CONFIG_OSM_REQUIRE_EFUSE_ROOT=y; "
+            "Production/hardened build requires CONFIG_OSM_REQUIRE_EFUSE_ROOT=y; "
             "use --prod and sdkconfig.production.defaults")
     endif()
     foreach(_osm_req

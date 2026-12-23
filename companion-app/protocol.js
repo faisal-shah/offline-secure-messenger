@@ -11,6 +11,8 @@ export const FRAG_FLAG_END = 0x02;
 export const FRAG_FLAG_ACK = 0x04;
 export const MTU = 200;
 export const MAX_MSG_SIZE = 4096;
+/* Device-side envelope buffer is MAX_CIPHER_LEN=2048 including NUL. */
+export const MAX_ENVELOPE_SIZE = 2047;
 export const ACK_ID_LEN = 8;
 
 const encoder = new TextEncoder();
@@ -255,7 +257,7 @@ export function normalizeOutboundPaste(text) {
   if (typeof text !== "string") text = text == null ? "" : String(text);
   /* Reject obviously oversized clipboard contents before trim/UTF-8 encoding
    * so a multi-megabyte paste cannot freeze the page. */
-  if (text.length > MAX_MSG_SIZE * 2 + 1024) {
+  if (text.length > MAX_ENVELOPE_SIZE * 2 + 1024) {
     return { ok: false, error: "Envelope is too long." };
   }
   const trimmed = text.trim();
@@ -263,12 +265,15 @@ export function normalizeOutboundPaste(text) {
   if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
     return { ok: false, error: "Envelope must not contain whitespace or control characters." };
   }
+  if (/[^\x21-\x7e]/.test(trimmed) || trimmed.includes('"') || trimmed.includes("\\")) {
+    return { ok: false, error: "Envelope contains unsupported characters." };
+  }
   if (trimmed.startsWith("OSM:MSG:") || trimmed.startsWith("OSM:KEY:")) {
     if (trimmed === "OSM:MSG:" || trimmed === "OSM:KEY:") {
       return { ok: false, error: "Envelope has no payload." };
     }
-    if (utf8Encode(trimmed).length > MAX_MSG_SIZE) {
-      return { ok: false, error: "Envelope is too long." };
+    if (utf8Encode(trimmed).length > MAX_ENVELOPE_SIZE) {
+      return { ok: false, error: "Envelope is too long for the OSM device." };
     }
     return { ok: true, envelope: trimmed };
   }
@@ -276,8 +281,8 @@ export function normalizeOutboundPaste(text) {
     return { ok: false, error: "Only OSM:MSG: or OSM:KEY: envelopes can be sent to the device." };
   }
   const envelope = `OSM:MSG:${trimmed}`;
-  if (utf8Encode(envelope).length > MAX_MSG_SIZE) {
-    return { ok: false, error: "Envelope is too long." };
+  if (utf8Encode(envelope).length > MAX_ENVELOPE_SIZE) {
+    return { ok: false, error: "Envelope is too long for the OSM device." };
   }
   return { ok: true, envelope };
 }

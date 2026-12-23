@@ -100,6 +100,10 @@ static void confirm_new_cb(lv_event_t *e)
 
     const char *pubkey = g_app.pending_keys[current_pending_idx].pubkey_b64;
 
+    if (contacts_find_by_name(name)) {
+        lv_label_set_text(new_contact_error_lbl, "Name already exists");
+        return;
+    }
     contact_t *c = contacts_add(name);
     if (!c) {
         lv_label_set_text(new_contact_error_lbl, "Contact list is full (32)");

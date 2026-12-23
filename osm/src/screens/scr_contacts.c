@@ -58,6 +58,10 @@ static void add_contact_confirm_cb(lv_event_t *e)
                           "Use 1-63 chars without quotes or \\");
         return;
     }
+    if (contacts_find_by_name(name)) {
+        lv_label_set_text(name_error_lbl, "Name already exists");
+        return;
+    }
     contact_t *c = contacts_add(name);
     if (!c) {
         lv_label_set_text(name_error_lbl, "Contact list is full (32)");
@@ -120,6 +124,11 @@ static void rename_confirm_cb(lv_event_t *e)
     if (!contact_valid_name(new_name)) {
         lv_label_set_text(rename_error_lbl,
                           "Use 1-63 chars without quotes or \\");
+        return;
+    }
+    contact_t *dup = contacts_find_by_name(new_name);
+    if (dup && dup->id != rename_contact_id) {
+        lv_label_set_text(rename_error_lbl, "Name already exists");
         return;
     }
     if (!contacts_rename(rename_contact_id, new_name)) {

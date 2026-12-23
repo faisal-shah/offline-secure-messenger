@@ -51,8 +51,8 @@ static void derive_from_root(const char *label, const uint8_t root[32],
     uint8_t hash[64];
     crypto_hash_sha512(hash, buf, (unsigned long long)(llen + 1 + 32));
     memcpy(out, hash, 32);
-    memset(buf, 0, sizeof(buf));
-    memset(hash, 0, sizeof(hash));
+    crypto_wipe(buf, sizeof(buf));
+    crypto_wipe(hash, sizeof(hash));
 }
 
 bool secure_storage_derive_device_key(const char *label, uint8_t out[32])
@@ -61,16 +61,16 @@ bool secure_storage_derive_device_key(const char *label, uint8_t out[32])
     uint8_t root[32];
     if (!hal_device_root_key(root)) return false;
     derive_from_root(label, root, out);
-    memset(root, 0, sizeof(root));
+    crypto_wipe(root, sizeof(root));
     return true;
 }
 
 bool secure_storage_init(void)
 {
     if (s_inited) return true;
-    memset(s_device_key, 0, sizeof(s_device_key));
+    crypto_wipe(s_device_key, sizeof(s_device_key));
     s_vault_ready = false;
-    memset(s_vault_key, 0, sizeof(s_vault_key));
+    crypto_wipe(s_vault_key, sizeof(s_vault_key));
     if (!secure_storage_derive_device_key("osm-device-store-v1", s_device_key))
         return false;
     s_inited = true;
@@ -97,8 +97,7 @@ bool secure_storage_set_vault_key(const uint8_t key[32])
 
 static void sec_wipe(void *p, size_t n)
 {
-    volatile uint8_t *v = (volatile uint8_t *)p;
-    while (n--) *v++ = 0;
+    crypto_wipe(p, n);
 }
 
 void secure_storage_lock(void)
@@ -118,7 +117,7 @@ void secure_storage_wipe_keys(void)
 void secure_storage_free(void *p, size_t len)
 {
     if (p) {
-        if (len) memset(p, 0, len);
+        if (len) crypto_wipe(p, len);
         free(p);
     }
 }
@@ -313,8 +312,8 @@ static bool write_impl(bool on_sd, sec_tier_t tier, const char *name,
     }
 
 done:
-    memset(plain, 0, SEC_CHUNK_SIZE);
-    memset(cipher, 0, SEC_SEALED_SIZE);
+    crypto_wipe(plain, SEC_CHUNK_SIZE);
+    crypto_wipe(cipher, SEC_SEALED_SIZE);
     free(plain);
     free(cipher);
     return ok;
@@ -419,16 +418,16 @@ done:
     if (fp) fclose(fp);
     if (lf_open) lfs_file_close(lfs(), &lf);
     if (block) {
-        memset(block, 0, SEC_CHUNK_SIZE);
+        crypto_wipe(block, SEC_CHUNK_SIZE);
         free(block);
     }
     if (cipher) {
-        memset(cipher, 0, SEC_SEALED_SIZE);
+        crypto_wipe(cipher, SEC_SEALED_SIZE);
         free(cipher);
     }
     if (!ok) {
         if (plain) {
-            memset(plain, 0, (size_t)total + 1);
+            crypto_wipe(plain, (size_t)total + 1);
             free(plain);
         }
         plain = NULL;

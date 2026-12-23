@@ -474,8 +474,13 @@ Only one backend is compiled per target; `transport_common.c` is always used.
 App-level targeted sending uses `transport_send_message(&g_app.transport,
 client_idx, ...)`; `transport_broadcast_message()` is no longer used for app
 outbox routing. NimBLE specifics:
-- NimBLE callbacks enqueue events into a 48-entry FreeRTOS queue;
-  `transport_poll()` drains on LVGL task.
+- NimBLE callbacks enqueue RX fragments in a 48-entry queue and
+  connect/disconnect state in a separate 16-entry state queue so state events
+  cannot be lost behind a write flood; each event carries the BLE
+  `conn_handle`, and `transport_poll()` applies state events first and drops
+  RX events whose handle/slot no longer matches the active connection. A
+  fallback reconcile pass runs if a state queue overflows.
+  `transport_poll()` drains on the LVGL task.
 - Host callbacks in `transport_ble_nimble.c` can arrive in any order: when a
   central uses cached GATT handles, MTU/subscribe/RX events may precede
   `BLE_GAP_EVENT_CONNECT` (which NimBLE delivers after remote version/feature
@@ -667,6 +672,12 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   skips saves), and reboots/exits; `FAILED` still reboots fail-closed for boot
   recovery. Lock/storage init fails closed (`locked=1, corrupt=1`) when
   LittleFS or the device root is unavailable instead of showing Setup.
+- Input/output bounds: the Companion App enforces the device envelope limit
+  (`MAX_ENVELOPE_SIZE=2047` bytes, printable ASCII without quotes/backslash)
+  before queueing; contacts reject duplicate names; HELLO/UNPAIR token
+  comparisons are constant-time; `app_load_vault()` fails closed on a
+  corrupt/missing identity when vault data exists; lock/write/key buffers use
+  volatile `crypto_wipe()`; outbox/voice logs etc unchanged.
 - Tests: `tests/fw_update_test.py` (7; includes irregular chunk splits, commit preservation and transfer deadline),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
@@ -838,8 +849,8 @@ dim/off/wake-overlay/pairing-wake behavior
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs   # 19 tests
-uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 3 bridge API tests
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs   # 20 tests
+uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 5 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 ```
@@ -1197,7 +1208,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,375,808 B (`0x14fe40`, 34.4% free in each 2 MB OTA
+  engine): app binary 1,377,136 B (`0x150370`, 34.3% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1214,7 +1225,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,375,808 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,377,136 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak

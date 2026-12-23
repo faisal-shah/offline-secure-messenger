@@ -256,7 +256,7 @@ void app_unpair_host(const char *host_id);
 bool app_setup_device_pin(const char *pin);
 void app_lock_device(void);
 lock_result_t app_unlock_device(const char *pin);
-void app_load_vault(void);
+bool app_load_vault(void);
 void app_clear_vault(void);
 void app_process_locked_inbox(void);
 bool app_is_locked(void);

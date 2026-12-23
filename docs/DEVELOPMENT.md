@@ -194,8 +194,8 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 16 protocol + 3 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
-| `bridge` | 3 local bridge HTTP API tests |
+| `node` | 10 protocol + 5 firmware-package + 5 transport unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
+| `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
 | `touch` | 24 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data release flow) |
 | `firmware_update` | 7 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |

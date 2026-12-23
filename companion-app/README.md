@@ -123,7 +123,11 @@ full UI walkthrough and debugging tools.
 
 The bridge binds only `127.0.0.1`; it serves the six static app files
 (including `firmware.js`) plus `/api/devices`, `/api/connect`,
-`/api/session/<id>/send|poll|disconnect`.
+`/api/session/<id>/send|poll|disconnect`. Requests must carry a loopback
+`Host` and same-origin `Origin`/`Referer` when present; POSTs require
+`Content-Type: application/json`, active sessions are capped, and sessions
+report `overflow: true` if a slow client's replay buffer was pruned so the app
+reconnects instead of silently losing fragments.
 
 ## Tests
 

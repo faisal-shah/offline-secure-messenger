@@ -132,7 +132,14 @@ class BleTcpProxy:
         client = BleakClient(device,
                              disconnected_callback=self._on_disconnect)
         await client.connect()
-        await client.start_notify(TX_UUID, self._on_notify)
+        try:
+            await client.start_notify(TX_UUID, self._on_notify)
+        except Exception:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            raise
         self.ble = client
         self.device_label = f"{device.name} [{device.address}]"
         print(f"BLE connected: {self.device_label}", flush=True)

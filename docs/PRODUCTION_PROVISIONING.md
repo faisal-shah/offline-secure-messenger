@@ -587,6 +587,15 @@ physical unit.
   flow erases internal storage/NVS and wipes RAM vault state but does not
   remove the eFuse root; physical destruction/disposal policy should match
   the deployment threat model.
+- **BLE link layer and bearer tokens:** the NimBLE GATT link currently uses
+  the protocol's own pairing token (`OSM:PAIR_OK`/`OSM:HELLO`) over an
+  unencrypted BLE connection rather than requiring LE Secure Connections
+  bonding. A passive radio sniffer within range could capture the bearer token
+  and impersonate a paired host; message payloads remain end-to-end encrypted
+  under the vault key, but pairing/HELLO/UNPAIR control traffic and queued
+  ciphertext metadata are exposed to a nearby radio attacker. Keep real-data
+  deployments within a trusted radio environment until LE Secure Connections
+  bonding is enabled and validated on hardware.
 - **No secure element / anti-tamper:** ESP32-S3 eFuse protections resist
   software and casual flash/JTAG attacks, not invasive die/EM/fault attacks or
   a powered-on attacker with a valid unlocked session. There is no hardware

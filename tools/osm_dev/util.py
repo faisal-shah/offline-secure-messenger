@@ -165,7 +165,18 @@ def build_env(extra: dict[str, str] | None = None) -> dict[str, str]:
 def state_root() -> Path:
     override = os.environ.get("OSM_DEV_STATE_DIR")
     root = Path(override) if override else Path(f"/tmp/osm-dev-{os.getuid()}")
-    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink():
+        raise ToolError(f"State directory must not be a symlink: {root}")
+    if root.exists():
+        st = root.stat()
+        if not root.is_dir() or st.st_uid != os.getuid():
+            raise ToolError(f"State directory is not owned by this user: {root}")
+    else:
+        root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        root.chmod(0o700)
+    except OSError:
+        pass
     return root
 
 

@@ -142,10 +142,21 @@ void contacts_save(void)
     secure_storage_free(buf, buf_size);
 }
 
+static bool contact_name_in_use(const char *name, uint32_t exclude_id)
+{
+    for (uint32_t i = 0; i < g_app.contact_count; i++) {
+        if (g_app.contacts[i].id != exclude_id &&
+            strcmp(g_app.contacts[i].name, name) == 0)
+            return true;
+    }
+    return false;
+}
+
 contact_t *contacts_add(const char *name)
 {
     if (!contact_valid_name(name)) return NULL;
     if (g_app.contact_count >= MAX_CONTACTS) return NULL;
+    if (contact_name_in_use(name, 0)) return NULL;
 
     contact_t *c = &g_app.contacts[g_app.contact_count];
     memset(c, 0, sizeof(*c));
@@ -162,6 +173,7 @@ bool contacts_rename(uint32_t id, const char *name)
     if (!contact_valid_name(name)) return false;
     contact_t *c = contacts_find_by_id(id);
     if (!c) return false;
+    if (contact_name_in_use(name, id)) return false;
     snprintf(c->name, sizeof(c->name), "%s", name);
     return true;
 }

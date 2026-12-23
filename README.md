@@ -482,7 +482,7 @@ SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/fuzz_soak_test.py -v
 
-# 6. Companion web protocol + firmware package unit tests (Node, no deps; 19 tests)
+# 6. Companion web protocol + firmware package unit tests (Node, no deps; 20 tests)
 node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
 
 # 7. Companion bridge HTTP API boundary tests
