@@ -1030,6 +1030,14 @@ def test_full_kex_and_multi_message():
         ca_bob.send_message(CHAR_UUID_RX, envelope_ws)
         time.sleep(0.3)
 
+        # -- Replay of an identical ciphertext must not append a duplicate --
+        cipher_dup = encrypt_msg("Replay duplicate test", bob_pk, alice_sk)
+        envelope_dup = f"OSM:MSG:{cipher_dup}".encode()
+        ca_bob.send_message(CHAR_UUID_RX, envelope_dup)
+        time.sleep(0.2)
+        ca_bob.send_message(CHAR_UUID_RX, envelope_dup)
+        time.sleep(0.2)
+
         # -- Verify --
         alice_state = osm_alice.send_cmd("CMD:STATE")
         bob_state = osm_bob.send_cmd("CMD:STATE")
@@ -1066,6 +1074,7 @@ def test_full_kex_and_multi_message():
         assert "Hi Alice, replying!" in alice_state, "Reply not decrypted"
         assert "Bob's second reply" in alice_state, "Second reply not decrypted"
         assert "Whitespace test" in bob_state, "Whitespace-trimmed msg not decrypted"
+        assert bob_state.count("Replay duplicate test") == 1, "Duplicate replay was stored"
         # Plaintext must not leak to logs
         for txt in ("Hello Bob, first msg!", "Hi Alice, replying!", "Whitespace test"):
             assert txt not in stderr_bob and txt not in stderr_alice, \
