@@ -398,7 +398,9 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 
 - `version.c/h` exposes `osm_get_version()` from repo `VERSION` (`0.2.0`),
   `osm_get_build_id()` (git short hash + `-dirty` from CMake compile definition
-  `OSM_BUILD_ID`), `osm_get_build_date()` (`__DATE__ " " __TIME__`).
+  `OSM_BUILD_ID`), `osm_get_build_date()` (`OSM_BUILD_DATE` from
+  `SOURCE_DATE_EPOCH`/git commit time in reproducible production builds,
+  otherwise `__DATE__ " " __TIME__`).
   `SECURITY_VERSION` (`1`) feeds `OSM_APP_SECURE_VERSION` and update/rollback
   policy.
 - `hal_diag.h` + `hal_diag_posix.c` / `firmware/main/hal_diag_esp.c`:
@@ -1168,7 +1170,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (compile-error checked against
   `OSM_APP_SECURE_VERSION`), `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
   `partitions_production.csv` (Secure Boot v2 + flash encryption +
-  anti-rollback bootloader is 0xa8d0 unsigned / 0xc000 signed, exceeding dev
+  anti-rollback bootloader is 0xa890 unsigned / 0xc000 signed, exceeding dev
   offset 0x8000);
   `sdkconfig.qemu.defaults` layers `OSM_QEMU_TEST`, UART0 console, unicore
   FreeRTOS and DIO flash for QEMU. Desktop `hal_secret_posix.c`/

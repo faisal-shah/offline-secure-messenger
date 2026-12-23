@@ -7,7 +7,7 @@
 CONFIG_OSM_REQUIRE_EFUSE_ROOT=y
 
 # Secure Boot v2 + flash encryption + anti-rollback enlarge the bootloader
-# beyond the default 0x8000 offset (measured 0xa8d0 unsigned / 0xc000 signed).
+# beyond the default 0x8000 offset (measured 0xa890 unsigned / 0xc000 signed).
 # Move the partition table to 0x10000 and use partitions_production.csv
 # (shifted nvs/otadata/phy partitions + dual OTA slots).
 CONFIG_PARTITION_TABLE_OFFSET=0x10000
@@ -35,6 +35,12 @@ CONFIG_SECURE_DISABLE_ROM_DL_MODE=y
 # diverge.
 CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y
 CONFIG_BOOTLOADER_APP_SECURE_VERSION=1
+
+# Reproducible production builds: remove build time/path variance (IDF
+# CONFIG_APP_REPRODUCIBLE_BUILD) and derive OSM_BUILD_DATE from SOURCE_DATE_EPOCH
+# or the git commit timestamp in main/CMakeLists.txt. Keep the same ESP-IDF and
+# toolchain versions when comparing hashes.
+CONFIG_APP_REPRODUCIBLE_BUILD=y
 
 # CONFIG_OSM_DEBUG_UI is not set
 # Keep production/QEMU builds free of dev-only power-management diagnostics.

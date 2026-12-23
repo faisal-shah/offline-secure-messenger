@@ -263,9 +263,13 @@ the key value is not readable.
 - `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` and
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (must match repo
   `SECURITY_VERSION`; CMake fails a `--prod` configure/build if eFuse root,
-  Secure Boot v2, release flash encryption, anti-rollback or matching secure
-  version are missing, and `hal_ota_esp.c` also has a compile-time `#error`
-  guard if the version diverges).
+  Secure Boot v2, release flash encryption, anti-rollback, reproducible build
+  or matching secure version are missing, and `hal_ota_esp.c` also has a
+  compile-time `#error` guard if the version diverges),
+- `CONFIG_APP_REPRODUCIBLE_BUILD=y` with `OSM_BUILD_DATE` derived from
+  `SOURCE_DATE_EPOCH` or the git commit time, giving byte-identical unsigned
+  production images (Secure Boot signed files differ only in RSA-PSS
+  signature salt).
 
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y` also enables `OSM_FW_USE_PROD_KEY` in
 `firmware/main/CMakeLists.txt`, so production builds embed only the production
@@ -274,7 +278,7 @@ anti-rollback.
 
 **Partition-table offset is mandatory for production.** Secure Boot v2 plus
 flash encryption plus anti-rollback grow the bootloader beyond the default
-`0x8000` (32 KiB) offset: measured **0xa8d0** bytes unsigned (`0xc000` /
+`0x8000` (32 KiB) offset: measured **0xa890** bytes unsigned (`0xc000` /
 49,152 B signed; 16 KiB free below `0x10000`). The production defaults
 therefore move the partition table to `0x10000` and use
 `firmware/partitions_production.csv`: `nvs` at `0x11000`, `otadata` at

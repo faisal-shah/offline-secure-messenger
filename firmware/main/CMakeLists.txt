@@ -132,6 +132,34 @@ if(OSM_FW_UPDATE_KEYS_FILE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE OSM_FW_UPDATE_KEYS_CUSTOM=1)
 endif()
 
+if(CONFIG_APP_REPRODUCIBLE_BUILD)
+    if(DEFINED ENV{SOURCE_DATE_EPOCH} AND NOT "$ENV{SOURCE_DATE_EPOCH}" STREQUAL "")
+        set(OSM_BUILD_EPOCH "$ENV{SOURCE_DATE_EPOCH}")
+    else()
+        execute_process(
+            COMMAND git log -1 --format=%ct
+            WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../.."
+            OUTPUT_VARIABLE OSM_BUILD_EPOCH
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+    endif()
+    if(NOT OSM_BUILD_EPOCH)
+        set(OSM_BUILD_DATE "reproducible")
+    else()
+        set(_osm_prev_sde "$ENV{SOURCE_DATE_EPOCH}")
+        set(ENV{SOURCE_DATE_EPOCH} "${OSM_BUILD_EPOCH}")
+        string(TIMESTAMP OSM_BUILD_DATE "%b %d %Y %H:%M:%S" UTC)
+        if(DEFINED _osm_prev_sde)
+            set(ENV{SOURCE_DATE_EPOCH} "${_osm_prev_sde}")
+        else()
+            unset(ENV{SOURCE_DATE_EPOCH})
+        endif()
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        OSM_BUILD_DATE="${OSM_BUILD_DATE}")
+endif()
+
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OSM_MCU_BUILD
     OSM_VERSION_STR="${OSM_VERSION_STR}"
@@ -152,7 +180,8 @@ if("${OSM_BUILD_PROFILE}" STREQUAL "prod" OR CONFIG_OSM_REQUIRE_EFUSE_ROOT)
             CONFIG_SECURE_BOOT_V2_ENABLED
             CONFIG_SECURE_FLASH_ENC_ENABLED
             CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE
-            CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
+            CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK
+            CONFIG_APP_REPRODUCIBLE_BUILD)
         set(_osm_val "${${_osm_req}}")
         if(NOT _osm_val)
             message(FATAL_ERROR

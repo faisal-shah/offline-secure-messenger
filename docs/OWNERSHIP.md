@@ -223,7 +223,29 @@ selecting the inactive slot. The Companion App's public catalog **Check latest**
 button only matches `dev`/`prod` packages; custom `owner` builds use the local
 file selector.
 
-### 3.7 Rotating your own keys
+### 3.7 Reproducible production builds
+
+Production builds require `CONFIG_APP_REPRODUCIBLE_BUILD=y` and derive
+`osm_get_build_date()` from `SOURCE_DATE_EPOCH` (if set) or the current git
+commit timestamp instead of compile time. With the same ESP-IDF version,
+compiler/toolchain and source commit, rebuilding with
+`./dev firmware build --prod --clean --fresh-config --signing-key ... \
+--update-keys-file ...` produces byte-identical unsigned images:
+`firmware/build-prod/osm_firmware-unsigned.bin` and
+`firmware/build-prod/bootloader/bootloader-unsigned.bin`. The Secure Boot
+signed `osm_firmware.bin` / `bootloader.bin` append an RSA-PSS signature
+sector whose random salt makes the signed file hash differ between builds;
+its payload prefix matches the reproducible unsigned image exactly (`cmp -n
+$(stat -c%s osm_firmware-unsigned.bin) osm_firmware.bin
+osm_firmware-unsigned.bin`). Because `.osmfw` packages contain the signed app
+image, package hashes also differ by that signature salt even when the
+unsigned payload is identical. Dirty tracked sources add `-dirty` to the build
+id, and different toolchain/IDF versions can change code generation.
+Owners can compare a rebuilt unsigned image (or signed-image payload prefix)
+with a vendor-published unsigned SHA-256 before trusting a factory-provisioned
+device.
+
+### 3.8 Rotating your own keys
 
 - **Update key:** build a bridge release containing both old and new public
   keys in `update_keys.conf` and sign it with the old update key; install it,
@@ -350,6 +372,11 @@ Already implemented:
   interrupted erase (boot recovery failure refuses to boot until a later reset
   succeeds). Leaves eFuse roots and microSD card untouched; the hardware-derived
   device ID persists across erase on firmware.
+- Reproducible production builds (`CONFIG_APP_REPRODUCIBLE_BUILD=y` plus
+  deterministic `OSM_BUILD_DATE` from `SOURCE_DATE_EPOCH`/git commit time)
+  producing byte-identical unsigned app/bootloader images for vendor-commit
+  verification (signed Secure Boot images differ only in the randomized
+  RSA-PSS signature sector).
 - Data-safe ownership model documented above: self-owned provisioning,
   rotation guidance and one-way eFuse limits.
 
@@ -358,8 +385,6 @@ Planned/optional follow-on work (not yet required for self-owned builds):
 - Extend `owner_init.py` with an optional local sdkconfig overlay/automated
   provisioning commands (currently it prints the checklist and never touches
   serial/eFuse).
-- Reproducible builds and signed source/build provenance so an owner can
-  verify a vendor-built image matches their reviewed source.
 - A first-class "open edition" manufacturing/shipment configuration and
   owner-key enrollment option for customers who do not want to run eFuse
   provisioning themselves.
