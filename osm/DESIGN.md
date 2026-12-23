@@ -41,7 +41,7 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 | Metric | Value |
 |---|---|
 | Resolution | 320x480 portrait (native orientation, no rotation) |
-| Status bar | 32 px — device name (ellipsized), unread/outbox/pending-key/pairing badges, host connection glyph, 12-hour AM/PM clock, battery icon+% |
+| Status bar | 32 px — notification badges, mounted-only microSD glyph, active-host connection glyph/name, 12-hour AM/PM clock, compact vertical battery fill gauge + % (no device name) |
 | Header | 48 px — Back icon (44x44), title, per-screen actions |
 | Tab bar | 56 px — Contacts / Inbox (148x46 buttons) |
 | List row | 68 px (Contacts) / 72 px (Inbox) |
@@ -51,7 +51,7 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 ### Screens
 
 `SETUP, CONTACTS, KEY_EXCHANGE, ASSIGN_KEY, INBOX, CONVERSATION, TIME, HOSTS,
-DIAG, LOCK` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) and Diagnostics
+DIAG, SD, LOCK` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) and Diagnostics
 (`scr_diag.c`) are reached from the Contacts gear icon or status-bar host pill;
 Date & Time (`scr_time.c`) from the status-bar clock. Lock (`scr_lock.c`)
 appears at boot when a PIN exists and after Lock now/auto-lock; Setup opens a
@@ -90,17 +90,20 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
   (`scr_diag_tick()` from `app_transport_poll`), showing version/build/built,
   reset reason, uptime, heap min/free/total, PSRAM, app/storage flash usage and
   per-task minimum free stack rows (`diag_task:0..15`).
-- Status bar (`ui_status_bar_refresh`): dynamic layout with `status_title`
-  (device name capped/ellipsized), measured notification pills
+- Status bar (`ui_status_bar_refresh`): dynamic layout with no device name
+  (shown only in Device & Hosts), measured notification pills
   (`status_unread_badge`, `status_outbox_badge`, `pending_keys_badge`,
-  `status_pair_badge`), host/connection indicator (`status_host`: green
-  Bluetooth glyph + name when connected, slashed glyph with
+  `status_pair_badge`, `status_sd_icon` mounted-only), host/connection
+  indicator (`status_host`: green Bluetooth glyph + active host name when
+  connected, width up to 150 px and shrunk as needed; slashed glyph with
   `status_host_slash` when offline/no host; storage FULL/STOR overrides),
-  12-hour AM/PM clock (`status_clock`, between host and battery) and battery
-  (`status_battery`, far right). Refreshed when clock minute, connected-host
-  count, active host, pending keys, storage flags, outbox/unread/pairing
-  changes or battery telemetry change; `hal_time_tick()` and
-  `scr_diag_tick()` run in `app_transport_poll()`.
+  12-hour AM/PM clock (`status_clock`, between host and battery) and compact
+  vertical battery gauge (`status_battery_icon` 9x20 with terminal/outline/
+  proportional `status_battery_fill`) + percent (`status_battery`, far right,
+  font 14). Refreshed when clock minute, connected-host count, active host,
+  pending keys, storage flags, outbox/unread/pairing changes or battery
+  telemetry change; `hal_time_tick()` and `scr_diag_tick()` run in
+  `app_transport_poll()`.
 - Ellipsis: LVGL 9 `LV_LABEL_LONG_DOT` requires fixed width **and height**
   (otherwise it wraps/expands); all truncating labels set explicit height.
 - Contacts rows have no buttons: tap navigates, long-press rename, swipe right
@@ -164,10 +167,14 @@ header with no plaintext length, atomic temp+rename, zeroed buffers). Tiers:
   processes locked inbox, navigates Contacts/Assign Key. Five wrong PINs
   trigger 30 s cooldown doubling to 5 min max (persisted). Auto-lock checks
   `last_activity_ms` in `app_transport_poll()`, default 5 min.
-- **microSD:** existing FAT32 only (no auto-format); missing/foreign/corrupt
-  card fails auth -> internal fallback; SD holds no identity/host data and is
-  not a backup/import mechanism. Device-tier root is per-device, vault key
-  requires PIN.
+- **microSD:** optional encrypted mirror (existing FAT volume mounted at boot;
+  no auto-format; FatFs LFN heap + persistent 2 KiB DMA bounce buffer for
+  hardware reliability). SD menu (`SCR_SD`) provides destructive explicit
+  FAT32 Format with confirmation + multi-step progress, Mount/Remount sync,
+  and safe Eject. Missing/foreign/corrupt card falls back to internal; newer
+  valid SD archive is synced back to internal immediately. SD holds no
+  identity/host data and is not an identity vault/backup. Device-tier root is
+  per-device, vault key requires PIN.
 - Saves rewrite whole files; `messages_save()`/`app_outbox_save()` allocate
   output buffer on heap (~557 KB / ~70 KB) and zero/free after. Small files use
   stack buffers. LittleFS NOSPC sets `storage_full` (red `! FULL`); other
@@ -327,12 +334,12 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 17 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 18 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
    wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now,
    all screens, icon-only compact dialogs, clock manual/sync/timestamps
    (12-hour AM/PM status bar and message/inbox times), status bar
-   battery/badges/long-name layout, device ID/rename persistence, diagnostics
+   host/compact-battery/badges/SD layout, device ID/rename persistence, diagnostics
    screen (incl. lock/SD), manual pairing prompt
    approve/deny, locked pairing denial, multi-host active routing,
    wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
@@ -341,9 +348,10 @@ via normal touch interaction.
    (16 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
    against two real simulators through `run_local.py`: pairing approval,
    pre-pair pending key delivery, recipient queue/copy, localStorage
-   persistence, token reconnect, paste/send+ACK, diagnostics + battery chip,
-   multi-device, multi-host routing, unpair/
-   re-pair, locked pairing denial, unsupported browser; PNGs `web_*.png`).
+   persistence, token reconnect, paste/send+ACK, diagnostics + battery/microSD
+   top-bar chips + Device tab microSD stats, multi-device, multi-host routing,
+   unpair/re-pair, locked pairing denial, unsupported browser; PNGs
+   `web_*.png`).
 5. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
    client scan/service/INFO/TX/RX/ACK against BlueZ build or firmware.
 6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;

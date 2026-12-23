@@ -97,6 +97,7 @@ test("formatters", () => {
   assert.equal(formatBytes(512), "512 B");
   assert.equal(formatBytes(2048), "2.0 KB");
   assert.equal(formatBytes(2 * 1024 * 1024), "2.00 MB");
+  assert.equal(formatBytes(128 * 1024 * 1024 * 1024), "128.00 GB");
   assert.equal(formatUptime(90061), "1d 01:01:01");
 });
 

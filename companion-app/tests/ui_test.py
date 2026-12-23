@@ -85,13 +85,21 @@ def main():
     page_errors = []
     old_batt = os.environ.get("OSM_BATTERY_PERCENT")
     os.environ["OSM_BATTERY_PERCENT"] = "67"
+    old_sd = os.environ.get("OSM_SD_DISABLE")
 
     def screenshot(page, name):
         page.screenshot(path=str(SHOTS / name))
 
     try:
         sim_a = start_ready("Alice", work_dir=sim_a_dir, port=port_a, auto_pair=False)
-        sim_b = start_ready("Bob", work_dir=sim_b_dir, port=port_b, auto_pair=False)
+        os.environ["OSM_SD_DISABLE"] = "1"
+        try:
+            sim_b = start_ready("Bob", work_dir=sim_b_dir, port=port_b, auto_pair=False)
+        finally:
+            if old_sd is None:
+                os.environ.pop("OSM_SD_DISABLE", None)
+            else:
+                os.environ["OSM_SD_DISABLE"] = old_sd
         # Pending key exchange created before pairing must reach the web queue
         # once the host pairs (regression for back-to-back PAIR_OK/OSM:KEY).
         sim_a.cmd("CMD:UI_ADD_CONTACT:PrePair")
@@ -120,6 +128,7 @@ def main():
             assert_eq(page.locator("#mode-pill").inner_text(), "Simulator bridge")
             assert page.locator("#empty-state").is_visible()
             assert not page.locator("#unsupported-banner").is_visible()
+            assert page.locator("#sd-chip.hidden").count() == 1
             assert_eq(page.locator(".sim-row").count(), 2)
             screenshot(page, "web_01_initial.png")
             print("PASS: initial page, bridge detection")
@@ -146,9 +155,12 @@ def main():
             kex_card.wait_for(timeout=5000)
             assert kex_card.locator(".cipher-box").inner_text().startswith("OSM:KEY:")
             assert_eq(page.locator("#queue-count").inner_text(), "1")
-            # Battery telemetry from diagnostics appears in the top bar.
+            # Battery and microSD telemetry from diagnostics appear in top bar.
             page.wait_for_selector("#battery-chip:not(.hidden)", timeout=5000)
             assert_eq(page.locator("#battery-chip-text").inner_text(), "67%")
+            page.wait_for_selector("#sd-chip:not(.hidden)", timeout=5000)
+            sd_title = page.locator("#sd-chip").get_attribute("title") or ""
+            assert "microSD mounted" in sd_title and "free of" in sd_title, sd_title
             screenshot(page, "web_03_device_connected.png")
             # Dismiss the KEX card and remove the pre-pair contact.
             kex_card.locator("button[title='Remove from queue']").click()
@@ -307,6 +319,9 @@ def main():
             assert "SIMULATOR" in diag_upper
             assert "INTERNAL HEAP" in diag_upper
             assert "FLASH — STORAGE" in diag_upper
+            assert "MICROSD" in diag_upper
+            assert "Mounted ·" in diag_text and "free" in diag_text.lower()
+            assert "encrypted mirror" in diag_text.lower()
             assert "TASKS" in diag_upper
             assert "Desk Browser" in diag_text
             assert "BATTERY" in diag_upper and "67%" in diag_text
@@ -328,6 +343,14 @@ def main():
             page.wait_for_function(
                 "document.getElementById('dev-state').textContent === 'Connected'",
                 timeout=4000)
+            # Bob has no card: no top-bar SD icon and diagnostics say not mounted.
+            assert page.locator("#sd-chip.hidden").count() == 1
+            page.locator("#tab-device").click()
+            page.wait_for_selector("#diag-content:not(.hidden)", timeout=3000)
+            bob_diag = page.locator("#panel-device").inner_text()
+            assert "Not mounted" in bob_diag
+            assert "Internal encrypted history in use" in bob_diag
+            page.locator("#tab-queue").click()
             sim_b.cmd(f"CMD:ADD_CONTACT:Carol:2:{base64.b64encode(peer_pk).decode()}")
             sim_b.cmd("CMD:SEND:Carol:for bob device")
             page.wait_for_selector(".queue-card:has-text('For Carol')", timeout=4000)
@@ -468,6 +491,10 @@ def main():
             os.environ.pop("OSM_BATTERY_PERCENT", None)
         else:
             os.environ["OSM_BATTERY_PERCENT"] = old_batt
+        if old_sd is None:
+            os.environ.pop("OSM_SD_DISABLE", None)
+        else:
+            os.environ["OSM_SD_DISABLE"] = old_sd
 
 
 if __name__ == "__main__":

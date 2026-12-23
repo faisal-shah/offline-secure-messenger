@@ -5,6 +5,7 @@
  */
 #include "scr_hosts.h"
 #include "scr_diag.h"
+#include "scr_sd.h"
 #include "scr_contacts.h"
 #include "scr_key_exchange.h"
 #include "scr_inbox.h"
@@ -16,6 +17,7 @@
 #include "../app.h"
 #include "../version.h"
 #include "../security/lock.h"
+#include "../hal/hal_sd.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -29,6 +31,7 @@ static lv_obj_t *hint_lbl;
 static lv_obj_t *auto_lock_lbl;
 static lv_obj_t *lock_row;
 static lv_obj_t *name_error_lbl;
+static lv_obj_t *sd_btn_hdr;
 
 static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
@@ -206,6 +209,12 @@ static void diag_open_cb(lv_event_t *e)
     scr_diag_open(SCR_HOSTS);
 }
 
+static void sd_open_cb(lv_event_t *e)
+{
+    (void)e;
+    scr_sd_open(SCR_HOSTS);
+}
+
 static void lock_now_cb(lv_event_t *e)
 {
     (void)e;
@@ -238,6 +247,9 @@ void scr_hosts_create(void)
     status_bar = ui_status_bar_create(scr);
     lv_obj_t *header = ui_header_create(scr, "Device & Hosts");
     ui_back_button_create(header, back_cb);
+    sd_btn_hdr = ui_icon_button_create(header, LV_SYMBOL_SD_CARD, 44, 44,
+                                       UI_COL_CARD, sd_open_cb, NULL, "sd_btn");
+    lv_obj_align(sd_btn_hdr, LV_ALIGN_RIGHT_MID, -8, 0);
 
     body = lv_obj_create(scr);
     lv_obj_set_size(body, DEVICE_HOR_RES, DEVICE_VER_RES - UI_STATUS_H - UI_HEADER_H);
@@ -495,6 +507,14 @@ void scr_hosts_refresh(void)
     lv_label_set_text_fmt(device_id_lbl, "ID  %s", g_app.device_id);
     lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
                           osm_get_version(), osm_get_build_id());
+    if (sd_btn_hdr) {
+        lv_obj_t *sd_lbl = lv_obj_get_child(sd_btn_hdr, 0);
+        if (sd_lbl) {
+            bool mounted = hal_sd_is_mounted();
+            lv_obj_set_style_text_color(sd_lbl,
+                lv_color_hex(mounted ? UI_COL_GREEN_TXT : UI_COL_AMBER), 0);
+        }
+    }
     if (lock_row) {
         if (lock_has_pin()) lv_obj_clear_flag(lock_row, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(lock_row, LV_OBJ_FLAG_HIDDEN);

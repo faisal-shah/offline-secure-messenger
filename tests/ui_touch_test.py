@@ -43,7 +43,6 @@ SYM_CLOSE = "\uf00d"
 SYM_TRASH = "\uf2ed"
 SYM_LEFT = "\uf053"
 SYM_PLUS = "\uf067"
-SYM_BATTERY_3 = "\uf241"
 SYM_ENVELOPE = "\uf0e0"
 SYM_BLUETOOTH = "\uf293"
 
@@ -80,7 +79,8 @@ def test_setup_wizard_and_persistence():
         assert st["keyboard"] == "0" and st["modals"] == "0"
         assert o.find("generate_keypair_btn")
         assert o.find("setup_continue_btn") is None  # hidden until keygen
-        assert o.find("status_title")
+        assert o.find("status_host_btn")
+        assert o.find("status_title", name_only=True) is None
         o.screenshot("01_setup_wizard")
 
         # Before a PIN exists, Device & Hosts must not offer no-op lock controls.
@@ -139,7 +139,8 @@ def test_setup_wizard_and_persistence():
         o2.screenshot("04_lock_screen")
         unlock_via_ui(o2)
         assert osm_pubkey(o2) == pub
-        assert "Alice" in (o2.text("status_title") or "")
+        assert o2.device_info()["name"] == "Alice"
+        assert o2.find("status_title", name_only=True) is None
         o2.screenshot("04_contacts_after_restart")
     finally:
         if o:
@@ -751,7 +752,7 @@ def test_status_bar_connection_indicator():
         txt = o.text("status_host") or ""
         assert txt == SYM_BLUETOOTH, txt
         assert o.find("status_host_slash", name_only=True)
-        assert "Alice" in (o.text("status_title") or "")
+        assert o.find("status_title", name_only=True) is None
         o.screenshot("status_01_disconnected")
 
         ca = TcpClient(o.port, "Laptop")
@@ -787,20 +788,29 @@ def test_status_bar_battery_badges_and_long_name():
     o = ca = None
     try:
         o = start_ready("Alice", work_dir=work, auto_pair=False)
-        batt = o.text("status_battery") or ""
-        assert SYM_BATTERY_3 in batt and "67%" in batt, batt
+        assert (o.text("status_battery") or "") == "67%"
+        r_icon = o.find("status_battery_icon", name_only=True)
+        r_fill = o.find("status_battery_fill", name_only=True)
+        r_batt = o.find("status_battery", name_only=True)
+        assert r_icon and r_fill and r_batt
+        assert r_icon["x1"] < r_fill["x1"] <= r_fill["x2"] < r_icon["x2"]
+        assert r_icon["y1"] < r_fill["y1"] <= r_fill["y2"] < r_icon["y2"]
+        assert r_icon["x2"] < r_batt["x1"]
+        assert r_batt["x2"] - r_icon["x1"] + 1 <= 44
+        assert o.find("status_sd_icon", name_only=True)
 
-        # Long device name is capped and ellipsized; right-side items stay
-        # ordered without overlapping.
+        # Device name lives in Device & Hosts only; right-side items stay
+        # ordered without overlapping and the compact battery fits tightly.
         o.cmd("CMD:SET_NAME:AVeryLongDeviceNameForTopBar")
-        r_title = o.find("status_title", name_only=True)
+        assert o.device_info()["name"] == "AVeryLongDeviceNameForTopBar"
+        assert o.find("status_title", name_only=True) is None
+        r_icon = o.find("status_battery_icon", name_only=True)
         r_batt = o.find("status_battery", name_only=True)
         r_host = o.find("status_host_btn", name_only=True)
         r_clock = o.find("status_clock_btn", name_only=True)
-        assert r_title and r_batt and r_host and r_clock
-        assert r_title["x2"] - r_title["x1"] + 1 <= 112, r_title
-        assert r_title["x2"] < r_host["x1"] <= r_host["x2"] < r_clock["x1"]
-        assert r_clock["x2"] <= r_batt["x1"] <= r_batt["x2"]
+        assert r_icon and r_batt and r_host and r_clock
+        assert r_host["x2"] < r_clock["x1"] <= r_clock["x2"] < r_icon["x1"]
+        assert r_icon["x2"] < r_batt["x1"] <= r_batt["x2"]
 
         # Pending contact before pairing: local queued wording, outbox badge,
         # and a pairing badge while the approval modal is pending.
@@ -854,6 +864,111 @@ def test_status_bar_battery_badges_and_long_name():
             os.environ.pop("OSM_BATTERY_PERCENT", None)
         else:
             os.environ["OSM_BATTERY_PERCENT"] = old_batt
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_sd_card_menu_format_eject_and_no_card_fallback():
+    work = tempfile.mkdtemp(prefix="osm_ui_sd_")
+    old_disable = os.environ.pop("OSM_SD_DISABLE", None)
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        sd_root = os.path.join(work, "sdcard")
+        assert os.path.isdir(sd_root), "emulated card missing on clean start"
+        _, peer_pk = make_peer_keys()
+        o.cmd("CMD:ADD_CONTACT:Peer:2:" + base64.b64encode(peer_pk).decode())
+        o.cmd("CMD:SEND:Peer:sd-history")
+        mirror = os.path.join(sd_root, "osm_messages.dat")
+        assert os.path.exists(mirror)
+        junk = os.path.join(sd_root, "junk.txt")
+        with open(junk, "w") as f:
+            f.write("junk")
+
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.find("sd_btn", name_only=True)
+        o.tap_obj("sd_btn")
+        assert o.ui_state()["screen"] == "SD"
+        assert "Mounted" in (o.text("sd_state") or "")
+        assert "free" in (o.text("sd_usage") or "").lower()
+        assert "1 / 256" in (o.text("sd_history") or "")
+        assert o.find("status_sd_icon", name_only=True)
+        o.screenshot("sd_01_menu_mounted")
+
+        # Destructive format requires confirmation and cancels safely.
+        o.tap_obj("sd_format_btn")
+        assert o.ui_state()["modals"] == "1"
+        warn = o.text("sd_format_warning") or ""
+        assert "erases ALL" in warn and "not affected" in warn, warn
+        o.screenshot("sd_02_format_warning")
+        o.tap_obj("sd_format_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert os.path.exists(junk)
+
+        o.tap_obj("sd_format_btn")
+        o.tap_obj("sd_format_confirm_btn")
+        o.wait_for(lambda: "formatted" in (o.text("sd_message") or ""),
+                   desc="card format complete")
+        assert not os.path.exists(junk)
+        assert os.path.exists(mirror)
+        assert "Mounted" in (o.text("sd_state") or "")
+        assert "1 / 256" in (o.text("sd_history") or "")
+        assert any(m["text"] == "sd-history" for m in o.state()["messages"])
+        o.screenshot("sd_03_after_format")
+
+        # Eject keeps history internal; new history is saved internally, then
+        # remounting migrates everything back to the card mirror.
+        o.tap_obj("sd_eject_btn")
+        o.wait_for(lambda: "ejected" in (o.text("sd_message") or ""),
+                   desc="card ejected")
+        assert "Not mounted" in (o.text("sd_state") or "")
+        assert o.find("sd_eject_btn", name_only=True) is None
+        assert o.find("status_sd_icon", name_only=True) is None
+        o.cmd("CMD:SEND:Peer:internal-after-eject")
+        assert any(m["text"] == "internal-after-eject"
+                   for m in o.state()["messages"])
+        o.tap_obj("sd_mount_btn")
+        o.wait_for(lambda: "mounted" in (o.text("sd_message") or "").lower(),
+                   desc="card remounted")
+        assert "Mounted" in (o.text("sd_state") or "")
+        assert "2 / 256" in (o.text("sd_history") or "")
+        assert o.find("status_sd_icon", name_only=True)
+        assert os.path.exists(mirror)
+        raw = open(mirror, "rb").read()
+        assert raw.startswith(b"OSM2")
+        assert b"internal-after-eject" not in raw
+        o.screenshot("sd_04_remounted")
+
+        # Reboot with no card: internal encrypted history remains available;
+        # SD menu reports not mounted and format fails safely.
+        o.stop()
+        o = None
+        os.environ["OSM_SD_DISABLE"] = "1"
+        o2 = OsmProc(name="", work_dir=work, clean=False, auto_pair=False).start()
+        assert o2.ui_state()["screen"] == "LOCK"
+        unlock_via_ui(o2)
+        assert any(m["text"] == "internal-after-eject"
+                   for m in o2.state()["messages"])
+        o2.tap_obj("settings_btn")
+        o2.tap_obj("sd_btn")
+        assert o2.ui_state()["screen"] == "SD"
+        assert "Not mounted" in (o2.text("sd_state") or "")
+        assert o2.find("status_sd_icon", name_only=True) is None
+        o2.screenshot("sd_05_no_card")
+        o2.tap_obj("sd_format_btn")
+        o2.tap_obj("sd_format_confirm_btn")
+        o2.wait_for(lambda: "failed" in (o2.text("sd_message") or "").lower(),
+                    desc="format fails without card")
+        assert "Not mounted" in (o2.text("sd_state") or "")
+    finally:
+        if old_disable is None:
+            os.environ.pop("OSM_SD_DISABLE", None)
+        else:
+            os.environ["OSM_SD_DISABLE"] = old_disable
+        if o:
+            o.cleanup()
+        if o2:
+            o2.cleanup()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -1123,7 +1238,7 @@ def test_device_identity_settings_diagnostics():
         assert o.ui_state()["keyboard"] == "0"
         assert o.device_info()["name"] == "Living Room"
         assert o.text("device_name_value") == "Living Room"
-        assert "Living" in (o.text("status_title") or "")
+        assert o.find("status_title", name_only=True) is None
         o.screenshot("hosts_02_renamed")
 
         # Diagnostics screen + CLI snapshot agree
@@ -1152,7 +1267,7 @@ def test_device_identity_settings_diagnostics():
         assert o2.ui_state()["screen"] == "CONTACTS"
         assert o2.device_info()["id"] == info["id"]
         assert o2.device_info()["name"] == "Living Room"
-        assert "Living" in (o2.text("status_title") or "")
+        assert o2.find("status_title", name_only=True) is None
         o2.tap_obj("settings_btn")
         assert o2.text("device_name_value") == "Living Room"
     finally:
@@ -1328,7 +1443,7 @@ def test_host_reconnect_rename_and_device_broadcast():
             lambda ms: any(d.startswith(b"OSM:DEV_NAME:") for _, d in ms), timeout=2)
         devmsg = [d for _, d in msgs if d.startswith(b"OSM:DEV_NAME:")][0]
         assert b64url_decode(devmsg.decode()[len("OSM:DEV_NAME:"):]) == "Desk Unit"
-        assert "Desk" in (o.text("status_title") or "")
+        assert o.find("status_title", name_only=True) is None
         assert o.device_info()["name"] == "Desk Unit"
 
         # Device unpair while connected; stale token reconnect is rejected

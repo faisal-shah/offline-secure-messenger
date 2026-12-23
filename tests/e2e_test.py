@@ -5450,6 +5450,9 @@ def test_sd_encrypted_mirror_and_fallback():
     osm3 = None
     osm_new = None
     osm_stale = None
+    osm_sd = None
+    osm_adopt = None
+    osm_migrated = None
     ca = None
     try:
         osm = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
@@ -5511,6 +5514,37 @@ def test_sd_encrypted_mirror_and_fallback():
         osm.stop()
         osm = None
 
+        # A newer authenticated SD archive is adopted on load and immediately
+        # synced back to internal storage, so removing the card keeps it.
+        internal_img = os.path.join(work_dir, "osm_data.img")
+        img_at_secret = open(internal_img, "rb").read()
+        osm_sd = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                            env_overrides={"OSM_SD_DISABLE": "0"})
+        assert osm_sd.start(clean=False)
+        assert "CMD:OK:send:SDContact:" in osm_sd.send_cmd(
+            "CMD:SEND:SDContact:sd-newer-only")
+        assert "sd-newer-only" in osm_sd.send_cmd("CMD:STATE")
+        osm_sd.stop()
+        osm_sd = None
+        with open(internal_img, "wb") as f:
+            f.write(img_at_secret)
+        osm_adopt = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                               env_overrides={"OSM_SD_DISABLE": "0"})
+        assert osm_adopt.start(clean=False)
+        adopt_state = osm_adopt.send_cmd("CMD:STATE")
+        assert secret in adopt_state and "sd-newer-only" in adopt_state, (
+            "newer SD archive was not adopted at boot")
+        osm_adopt.stop()
+        osm_adopt = None
+        osm_migrated = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
+                                  env_overrides={"OSM_SD_DISABLE": "1"})
+        assert osm_migrated.start(clean=False)
+        migrated_state = osm_migrated.send_cmd("CMD:STATE")
+        assert secret in migrated_state and "sd-newer-only" in migrated_state, (
+            "newer SD archive was not synced back to internal storage")
+        osm_migrated.stop()
+        osm_migrated = None
+
         # A stale but valid SD mirror must not override newer internal history.
         sd_stale = open(sd_file, "rb").read()
         osm_stale = OsmProcess(PORT_A, "OSM-SD", work_dir=work_dir,
@@ -5563,6 +5597,9 @@ def test_sd_encrypted_mirror_and_fallback():
         if osm: osm.stop()
         if osm_stale: osm_stale.stop()
         if osm_new: osm_new.stop()
+        if osm_sd: osm_sd.stop()
+        if osm_adopt: osm_adopt.stop()
+        if osm_migrated: osm_migrated.stop()
         if osm2: osm2.stop()
         if osm3: osm3.stop()
         shutil.rmtree(work_dir, ignore_errors=True)

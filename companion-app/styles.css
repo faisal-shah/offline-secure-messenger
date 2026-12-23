@@ -95,6 +95,13 @@ code, .mono { font-family: var(--mono); }
 .battery-chip .icon { width: 15px; height: 15px; color: var(--green); }
 .battery-chip.medium .icon, .battery-chip.medium { color: var(--amber); }
 .battery-chip.low .icon, .battery-chip.low { color: var(--red); }
+.sd-chip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 29px; border-radius: 999px;
+  color: var(--green); background: var(--green-soft);
+  border: 1px solid rgba(0, 230, 118, 0.28);
+}
+.sd-chip .icon { width: 16px; height: 16px; }
 .host-chip {
   display: flex; align-items: center; gap: 9px;
   padding: 6px 11px 6px 7px;

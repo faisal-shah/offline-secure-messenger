@@ -96,13 +96,16 @@ graph LR
   app/storage flash usage, battery voltage/percent and per-task minimum free
   stack in a **Diagnostics** screen and over the protocol (`OSM:DIAG_REQ` /
   `OSM:DIAG:<json>`), queried automatically by the web app on connect and via
-  **Refresh**. The web app also shows the selected device's battery percent in
-  its top bar.
-- Status bar: device name at left (ellipsized), notification count badges
-  (unread messages, queued outbox envelopes, pending key assignments, pairing
-  request), host connection glyph (Bluetooth + host name when connected;
-  slashed glyph only when offline/no host), 12-hour `H:MM AM/PM` clock, and
-  battery icon+percent at top right. Tapping the clock opens **Date &
+  **Refresh**. The web app Device tab shows microSD mounted/not mounted with
+  total/used/free space and a mounted-only SD icon chip appears in its top bar
+  alongside the selected device's battery percent.
+- Status bar: left notification count badges (unread messages, queued outbox
+  envelopes, pending key assignments, pairing request) and a green microSD
+  glyph (`status_sd_icon`, mounted only, hidden when absent/unmounted/ejected);
+  right group active host name with Bluetooth glyph (host name up to 150 px;
+  slashed glyph only when offline/no host), 12-hour `H:MM AM/PM` clock, and a
+  compact vertical battery fill gauge + percent at top right (device name is
+  not in the status bar; it appears in Device & Hosts). Tapping the clock opens **Date &
   Time** for manual 24-hour `HH:MM` / `YYYY-MM-DD` entry; tapping the host
   indicator opens Device & Hosts. The web app automatically sends
   `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware
@@ -138,12 +141,17 @@ graph LR
   `OSM:MSG`/`OSM:KEY` envelopes are stored in the encrypted device-tier
   locked inbox (up to 32 entries) and processed after unlock. New pairings are
   denied with `OSM:PAIR_DENIED:locked` and no prompt.
-- **microSD:** an existing FAT32 card is mounted on the ES3C35P SDMMC slot
-  (no auto-format) and holds an encrypted message-history mirror encrypted
-  with the vault key; the internal LittleFS copy is always maintained. A
-  missing, foreign or corrupted card fails authentication and falls back to
-  internal storage. No identity, private key or host token is written to the
-  card, and it is not an auto-loading identity vault or backup.
+- **microSD:** an existing FAT volume is mounted on the ES3C35P SDMMC slot
+  (no auto-format at boot; LFN heap enabled for `osm_messages.dat`) and holds
+  an encrypted message-history mirror under the vault key; the internal
+  LittleFS copy is always maintained. Device & Hosts has a header SD button
+  opening the **microSD Card** menu: status/usage, Mount/Remount (syncs
+  history to the card), destructive Format card (explicit erases-ALL
+  confirmation, multi-step progress, FAT32 format then sync), and Eject safely
+  (history remains internal). A missing, foreign or corrupted card falls back
+  to internal storage; a newer authenticated SD archive is synced back to
+  internal on load. No identity, private key or host token is written to the
+  card, and it is not a backup/import vault.
 - **Device root key:** production firmware uses a per-device eFuse HMAC_UP key
   (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`) and works with Secure Boot v2 + flash
   encryption. Development boards burn no fuses: the default build uses a
@@ -179,7 +187,7 @@ offline-secure-messenger/
 │   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption guide
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 17 touch-driven UI suites (every screen/feature)
+│   ├── ui_touch_test.py    # 18 touch-driven UI suites (every screen/feature)
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
@@ -329,7 +337,7 @@ cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (17 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (18 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
@@ -353,16 +361,17 @@ The device touch tests drive the real LVGL pointer path (`CMD:TAP`,
 keyboard, and cover Setup + PIN setup, lock screen/wrong PIN/unlock, Contacts
 UX, icon-only confirmations and compact modals, KEX, Assign Key,
 messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync
-and 12-hour timestamps, status bar battery/badges/long-name layout, device
-naming, diagnostics, pairing approval/denial, locked pairing denial,
-multi-host routing and bidirectional unpair. Protocol tests additionally cover
+and 12-hour timestamps, status bar host/compact-battery/battery/badges/SD
+layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics, pairing
+approval/denial, locked pairing denial, multi-host routing and bidirectional
+unpair. Protocol tests additionally cover
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown, and
 microSD mirror/fallback. The browser UI
 test drives the static web app against two real simulators through
 `run_local.py`, including pre-pair pending key delivery, clipboard copy,
-localStorage persistence, token reconnect, diagnostics/battery chip,
-multiple devices/hosts, routing, unpair/re-pair and the unsupported-browser
-banner.
+localStorage persistence, token reconnect, diagnostics + battery/microSD top-bar
+chips and Device tab SD stats, multiple devices/hosts, routing, unpair/re-pair
+and the unsupported-browser banner.
 
 ## Persistent Storage
 
@@ -388,9 +397,12 @@ random and wrapped by PIN (PBKDF2-HMAC-SHA512) + device root.
 On the microSD card `/sdcard/osm_messages.dat` is the same encrypted format
 for the message-history mirror (encrypted with `K_vault`); there is no
 identity or host data on the card. Each history save carries an authenticated
-revision: boot chooses the newest authenticated copy (internal on ties), so a
-stale valid SD mirror can never override newer internal messages, and load
-keeps only one decrypted history buffer in RAM at a time. The device root key on firmware is the
+revision: boot chooses the newest authenticated copy (internal on ties), and
+when the SD copy is newer it is immediately synced back to internal storage
+(single source of truth) so ejecting/removing the card never loses the latest
+history. Mounting/remounting or formatting a card copies the current history
+to it. Load keeps only one decrypted history buffer in RAM at a time. The
+device root key on firmware is the
 eFuse HMAC_UP key in production or a development NVS key (`osmdev/root`);
 desktop emulates it with `device_root.bin` in the working directory and SD with
 `./sdcard/` (`OSM_SD_DISABLE=1` to disable). Firmware stores LittleFS in the

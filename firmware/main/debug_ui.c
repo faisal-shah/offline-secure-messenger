@@ -21,6 +21,7 @@
 #include "screens/ui_common.h"
 #include "security/lock.h"
 #include "hal/hal_time.h"
+#include "hal/hal_sd.h"
 #include "version.h"
 
 #include "esp_lvgl_port.h"
@@ -84,6 +85,11 @@ void debug_ui_busy_progress(uint32_t pct)
     s_busy_visible = true;
     s_busy_last_pct = pct;
     if (pct > s_busy_max_pct) s_busy_max_pct = pct;
+}
+
+void debug_ui_busy_set_label(const char *label)
+{
+    snprintf(s_busy_label, sizeof(s_busy_label), "%s", label ? label : "");
 }
 
 void debug_ui_busy_hide(void)
@@ -328,7 +334,7 @@ static void handle_command(char *cmd)
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
-              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,BATTERY,PING");
+              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -453,7 +459,7 @@ static void handle_command(char *cmd)
     } else if (strcmp(cmd, "UI_STATE") == 0) {
         static const char *const scr_names[] = {
             "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
-            "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "LOCK"
+            "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "LOCK"
         };
         const char *scr_name = ((unsigned)g_app.current_screen < SCR_COUNT)
                                    ? scr_names[g_app.current_screen]
@@ -613,9 +619,13 @@ static void handle_command(char *cmd)
         }
         reply("CMD:OK:unpair_all");
     } else if (strcmp(cmd, "STATE") == 0) {
+        uint64_t sd_total = 0, sd_free = 0;
+        if (hal_sd_is_mounted())
+            hal_sd_get_usage(&sd_total, &sd_free);
         reply("CMD:STATE:contacts=%u,pending=%u,outbox=%u,hosts=%u,"
               "connected_hosts=%d,active_host=%s,storage_error=%d,"
-              "storage_full=%d,battery_valid=%d,battery_pct=%u,battery_mv=%u",
+              "storage_full=%d,battery_valid=%d,battery_pct=%u,battery_mv=%u,"
+              "sd_mounted=%d,sd_total=%llu,sd_free=%llu",
               (unsigned)g_app.contact_count,
               (unsigned)g_app.pending_key_count,
               (unsigned)g_app.outbox_count,
@@ -626,7 +636,10 @@ static void handle_command(char *cmd)
               g_app.storage_full ? 1 : 0,
               g_app.battery_valid ? 1 : 0,
               (unsigned)g_app.battery_pct,
-              (unsigned)g_app.battery_mv);
+              (unsigned)g_app.battery_mv,
+              hal_sd_is_mounted() ? 1 : 0,
+              (unsigned long long)sd_total,
+              (unsigned long long)sd_free);
         for (uint32_t i = 0; i < g_app.contact_count; i++) {
             contact_t *c = &g_app.contacts[i];
             reply(";contact:%s:%d:%u", c->name, (int)c->status,
@@ -643,10 +656,21 @@ static void handle_command(char *cmd)
                   e->host_id[0] ? e->host_id : "-", e->sent ? 1 : 0,
                   (unsigned)strlen(e->data), e->data);
         }
+    } else if (strcmp(cmd, "DIAG") == 0) {
+        static char json[2200];
+        app_build_diag_json(json, sizeof(json));
+        reply("CMD:DIAG:%s", json);
     } else if (strcmp(cmd, "BATTERY") == 0) {
         reply("CMD:BATTERY:valid=%d,pct=%u,mv=%u",
               g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
               (unsigned)g_app.battery_mv);
+    } else if (strcmp(cmd, "SD") == 0) {
+        uint64_t total = 0, free_b = 0;
+        bool mounted = hal_sd_is_mounted();
+        if (mounted) hal_sd_get_usage(&total, &free_b);
+        reply("CMD:SD:mounted=%d,total=%llu,free=%llu",
+              mounted ? 1 : 0, (unsigned long long)total,
+              (unsigned long long)free_b);
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;

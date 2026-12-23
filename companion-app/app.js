@@ -21,6 +21,7 @@ const el = {
   hostAvatar: $("host-avatar"),
   hostNameChip: $("host-name-chip"),
   modePill: $("mode-pill"),
+  sdChip: $("sd-chip"),
   batteryChip: $("battery-chip"),
   batteryChipText: $("battery-chip-text"),
   unsupportedBanner: $("unsupported-banner"),
@@ -1187,11 +1188,30 @@ function renderBatteryChip(dev) {
   else if (pct <= 35) el.batteryChip.classList.add("medium");
 }
 
+function renderSdChip(dev) {
+  const d = dev?.diag;
+  const mounted = d && (d.sd_mounted === 1 || d.sd_mounted === true);
+  if (!mounted) {
+    el.sdChip.classList.add("hidden");
+    return;
+  }
+  const total = Math.max(0, Number(d.sd_total) || 0);
+  const free = Math.max(0, Math.min(
+    total || Number.MAX_SAFE_INTEGER, Number(d.sd_free) || 0));
+  const detail = total > 0
+    ? `${formatBytes(free)} free of ${formatBytes(total)}`
+    : `${formatBytes(free)} free`;
+  el.sdChip.title = `microSD mounted · ${detail}`;
+  el.sdChip.setAttribute("aria-label", `microSD card mounted, ${detail}`);
+  el.sdChip.classList.remove("hidden");
+}
+
 function renderDeviceHeader(dev) {
   const status = deviceStatus(dev);
   const r = runtime.get(dev.id);
   el.devName.textContent = dev.name;
   el.devId.textContent = `ID ${dev.id}`;
+  renderSdChip(dev);
   renderBatteryChip(dev);
   const versionBits = [];
   if (dev.fw) versionBits.push(`v${dev.fw}`);
@@ -1447,14 +1467,25 @@ function renderDeviceTab() {
     d.locked === 1 ? "Locked" : d.locked === 0 ? "Unlocked" : "—",
     "PIN vault / at-rest encryption",
   );
+  const sdKnown = d && (d.sd_mounted === 1 || d.sd_mounted === 0 ||
+    d.sd_mounted === true || d.sd_mounted === false);
+  const sdMounted = d && (d.sd_mounted === 1 || d.sd_mounted === true);
+  const sdTotal = Math.max(0, Number(d.sd_total) || 0);
+  const sdFree = Math.max(0, Math.min(
+    sdTotal || Number.MAX_SAFE_INTEGER, Number(d.sd_free) || 0));
+  const sdUsed = Math.max(0, sdTotal - sdFree);
   addStat(
     "microSD",
-    d.sd_mounted === 1
-      ? `${formatBytes(d.sd_free)} free`
-      : d.sd_mounted === 0 ? "Not mounted" : "—",
-    d.sd_mounted === 1
-      ? `of ${formatBytes(d.sd_total)} · encrypted message mirror`
-      : "Internal encrypted mirror in use",
+    sdMounted
+      ? `${formatBytes(sdFree)} free`
+      : sdKnown ? "Not mounted" : "—",
+    sdMounted
+      ? (sdTotal > 0
+        ? `Mounted · ${formatBytes(sdUsed)} used / ${formatBytes(sdTotal)} · encrypted mirror`
+        : "Mounted · encrypted message mirror")
+      : sdKnown
+        ? "Internal encrypted history in use"
+        : "SD status not reported",
   );
   const batteryValid = d.battery_valid === 1 || d.battery_valid === true;
   addStat(
@@ -1511,6 +1542,7 @@ function renderDeviceTab() {
 function renderMain() {
   const dev = currentDevice();
   if (!dev) {
+    renderSdChip(null);
     renderBatteryChip(null);
     el.emptyState.classList.remove("hidden");
     el.devicePanel.classList.add("hidden");

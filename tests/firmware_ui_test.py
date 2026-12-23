@@ -51,11 +51,12 @@ def ui():
 def test_debug_console_reports_state(ui):
     assert ui.ping().startswith("CMD:PONG:debug_ui:")
     assert ui.cmd("CMD:BATTERY").startswith("CMD:BATTERY:valid=")
+    assert ui.cmd("CMD:SD").startswith("CMD:SD:mounted=")
     assert ui.cmd("CMD:STATE").startswith("CMD:STATE:contacts=")
     st = ui.ui_state()
     assert st["screen"] in {
         "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
-        "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "LOCK",
+        "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "LOCK",
     }, st
     lk = ui.lock_state()
     for key in ("locked", "pin", "corrupt", "inbox", "failed",

@@ -17,6 +17,7 @@ void debug_ui_start(void);
 /* Busy-overlay hooks used by ui_common.c when OSM_DEBUG_UI is defined. */
 void debug_ui_busy_show(const char *label, bool has_progress);
 void debug_ui_busy_progress(uint32_t pct);
+void debug_ui_busy_set_label(const char *label);
 void debug_ui_busy_hide(void);
 
 #ifdef __cplusplus

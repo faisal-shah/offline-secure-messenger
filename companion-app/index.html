@@ -24,6 +24,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
   <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="16.5" height="10" rx="2"/><path d="M21.5 10v4"/></symbol>
+  <symbol id="i-sd" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M10.5 7v4M13 7v4M15.5 7v4"/></symbol>
 </svg>
 
 <header class="topbar">
@@ -36,6 +37,9 @@
   </div>
   <div class="topbar-actions">
     <span id="mode-pill" class="mode-pill hidden">Simulator bridge</span>
+    <span id="sd-chip" class="sd-chip hidden" role="img" title="microSD card mounted">
+      <svg class="icon" aria-hidden="true"><use href="#i-sd"/></svg>
+    </span>
     <span id="battery-chip" class="battery-chip hidden" title="OSM battery status">
       <svg class="icon"><use href="#i-battery"/></svg>
       <span id="battery-chip-text">—</span>

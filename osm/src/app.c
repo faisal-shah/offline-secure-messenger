@@ -11,6 +11,7 @@
 #include "screens/scr_time.h"
 #include "screens/scr_hosts.h"
 #include "screens/scr_diag.h"
+#include "screens/scr_sd.h"
 #include "screens/scr_lock.h"
 #include "screens/ui_common.h"
 #include "security/secure_storage.h"
@@ -1374,6 +1375,7 @@ void app_init(lv_display_t *disp,
     scr_time_create();
     scr_hosts_create();
     scr_diag_create();
+    scr_sd_create();
     scr_lock_create();
 
     if (g_app.mouse)
@@ -2278,7 +2280,7 @@ static void process_stdin_command(char *cmd)
     else if (strcmp(cmd, "CMD:STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","LOCK"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
@@ -2841,7 +2843,7 @@ static void process_stdin_command(char *cmd)
     else if (strcmp(cmd, "CMD:UI_STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","LOCK"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
