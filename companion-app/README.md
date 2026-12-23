@@ -62,14 +62,15 @@ for approval on the OSM hardware, regardless of transport.
   local `.osmfw` package (validated in-browser: header fields and image
   SHA-512 match) or fetches the latest package from the same-origin catalog
   (`./firmware/manifest.json` + `.osmfw`, SHA-256 verified before selection).
-  The card shows blockers (device locked, no microSD, board mismatch, update
-  in progress) and only enables **Install firmware update** when connected and
-  ready. The modal sends `OSM:FW_BEGIN` (header only), waits for the user to
-  confirm on the OSM touchscreen, then streams 3000-byte chunks with
-  `OSM:FW_CHUNK`/`OSM:FW_ACK` pacing, showing transfer/verification/install
-  progress and error/denial messages. The browser does not share the device's
-  Ed25519 key; the OSM device performs the authoritative hash/signature/image
-  verification before writing the inactive OTA slot and rebooting.
+  The card shows blockers (device locked, board mismatch, update in progress;
+  no microSD card is required for current firmware) and only enables **Install
+  firmware update** when connected and ready. The modal sends `OSM:FW_BEGIN`
+  (header only), waits for the user to confirm on the OSM touchscreen, then
+  streams 3000-byte chunks with `OSM:FW_CHUNK`/`OSM:FW_ACK` pacing, showing
+  preparing/receiving/verification/install progress and error/denial messages.
+  The browser does not share the device's Ed25519 key; the OSM device performs
+  the authoritative hash/signature/image verification while streaming into the
+  inactive OTA slot and reboots after commit.
 - **Unpairing:**
   - Unpairing on the web app sends `OSM:UNPAIR` when connected, then deletes
     the local record and queues. If offline, the device keeps its host entry
@@ -171,12 +172,12 @@ this app:
 | `OSM:FW_BEGIN:<header_b64url>` | host → device | Request signed firmware update (256-byte `.osmfw` header) |
 | `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Firmware image chunk (<=3000 bytes) |
 | `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
-| `OSM:FW_STATUS:prompt|verifying|installing:<pct>` | device → host | Update stage/progress |
+| `OSM:FW_STATUS:prompt|preparing|verifying|installing:<pct>` | device → host | Update stage/progress (`installing:100` while validating/committing) |
 | `OSM:FW_READY:<chunk_max>:<image_size>` | device → host | Prompt approved; device ready for chunks |
-| `OSM:FW_ACK:<received>` | device → host | Chunk received/streamed to staging |
+| `OSM:FW_ACK:<received>` | device → host | Chunk received/written to inactive OTA slot |
 | `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |
-| `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `no_sd`, `no_space`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`) |
-| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `sd_write`, `ota_failed`, `timeout`, `disconnected`, `aborted`, `not_receiving`, `unknown`) |
+| `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`; legacy firmware may send `no_sd`/`no_space`) |
+| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `timeout`, `disconnected`, `aborted`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
 
 All messages except `OSM:PAIR` / `OSM:HELLO` / `OSM:UNPAIR` require an
 authenticated host session. Firmware update messages additionally require an

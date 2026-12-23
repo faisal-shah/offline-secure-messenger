@@ -162,15 +162,17 @@ graph LR
   package over BLE (or local bridge) to the OSM. The 256-byte header carries
   board, version, build, image size, security version, image SHA-512 and an
   Ed25519 signature; the device asks for physical approval on the touchscreen,
-  streams the image to microSD (`/sdcard/osm_fw.part`) while hashing, verifies
-  SHA-512 + Ed25519 + the ESP app descriptor, writes only the inactive OTA
-  slot, selects it and reboots. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` rolls
-  back if the new app does not confirm boot (`hal_ota_boot_complete()`), and
-  production also enables eFuse anti-rollback tied to `SECURITY_VERSION`.
-  Failed/aborted transfers clean up staging and leave current firmware
-  untouched; updates require a mounted microSD card. Dev builds embed the
-  checked-in development update key; production embeds only the production
-  public key (`OSM_FW_SIGNING_KEY` secret signs release packages). Details:
+  streams the image directly into the inactive OTA slot while hashing (no
+  microSD card required), verifies SHA-512 + Ed25519 + the ESP app descriptor,
+  validates it with `esp_ota_end`, selects the slot and reboots.
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` rolls back if the new app does not
+  confirm boot (`hal_ota_boot_complete()`, called only after critical init
+  and lock config succeed), and production also enables eFuse anti-rollback tied to
+  `SECURITY_VERSION`. Failed/aborted transfers abort the inactive slot write
+  and leave the running slot selected. Dev builds embed the checked-in
+  development update key; production embeds only the production public key
+  table (multi-key bridge releases support key rotation; `OSM_FW_SIGNING_KEY`
+  secret signs release packages). Details:
   [`firmware/README.md`](firmware/README.md#signed-ble-firmware-updates).
 - **Device root key:** production firmware uses a per-device eFuse HMAC_UP key
   (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`) and works with Secure Boot v2 + flash
@@ -213,9 +215,9 @@ offline-secure-messenger/
 │   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption/update/threat-model guide
 ├── .github/workflows/      # ci.yml (tests, signed builds, Pages catalog, releases) + soak.yml (scheduled fuzz/soak)
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
-│   ├── e2e_test.py         # 58 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 21 touch-driven UI suites (every screen/feature + brightness + screen power)
-│   ├── fw_update_test.py   # 5 signed firmware update protocol/policy/UI tests
+│   ├── e2e_test.py         # 59 protocol / adversarial / lock / SD integration tests
+│   ├── ui_touch_test.py    # 22 touch-driven UI suites (every screen/feature + brightness + screen power)
+│   ├── fw_update_test.py   # 6 signed firmware update protocol/policy/UI tests
 │   ├── fuzz_soak_test.py   # parser/protocol fuzz, reconnect soak, lock cooldown persistence
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
@@ -242,9 +244,9 @@ offline-secure-messenger/
   Chromium browser without a Bluetooth adapter.
 - **Signed firmware update:** the Device tab chooses a local `.osmfw` file or
   downloads the matching dev/prod package from the same-origin signed catalog
-  (`firmware/manifest.json`, SHA-256 verified), shows blockers (locked, no
-  microSD, board mismatch), streams chunks over BLE after touchscreen approval
-  and displays progress/verification/install status and denial/error details.
+  (`firmware/manifest.json`, SHA-256 verified), shows blockers (locked, board
+  mismatch), streams chunks over BLE after touchscreen approval and displays
+  progress/verification/install status and denial/error details.
   The OSM device performs the authoritative Ed25519 signature and image checks.
 - **Storage:** `localStorage` stores only the host identity, paired device
   records/tokens, received ciphertext queues (with recipient names), pending
@@ -423,17 +425,17 @@ files. The underlying commands remain available for focused debugging:
 cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
 SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
 
-# 2. Protocol / adversarial / lock / SD E2E tests (58 tests, TCP)
+# 2. Protocol / adversarial / lock / SD E2E tests (59 tests, TCP)
 cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (21 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (22 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
 
-# 4. Signed firmware update protocol / security / UI tests (5 tests)
+# 4. Signed firmware update protocol / security / UI tests (6 tests)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/fw_update_test.py -v
 
@@ -466,10 +468,12 @@ approval/denial, locked pairing denial, multi-host routing and bidirectional
 unpair, brightness slider persistence/dim scaling, and screen
 dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
-microSD mirror/fallback, signed BLE firmware updates (prompt, chunk ACK,
-progress, verification, install, denial/retry, bad signature/tamper/version
-mismatch, policy/board/security/no-SD/timeout/disconnect) and parser/protocol
-fuzz + reconnect soak. The browser UI test drives the static web app against
+microSD mirror/fallback, signed BLE firmware updates (prompt, direct-to-slot
+chunk ACK/progress, verification, install, denial/retry, bad signature/tamper/
+version mismatch, no-SD operation, write/finish/commit failure injection,
+policy/board/security/timeout/disconnect) and parser/protocol fuzz + reconnect
+soak. Touch tests also verify deleting a contact purges its queued outbox
+envelopes and updates the status badge. The browser UI test drives the static web app against
 two real simulators through `run_local.py`, including pre-pair pending key
 delivery, clipboard copy, localStorage persistence, token reconnect,
 diagnostics + battery/microSD top-bar chips and Device tab SD stats, signed
@@ -499,9 +503,9 @@ random and wrapped by PIN (PBKDF2-HMAC-SHA512) + device root.
 
 On the microSD card `/sdcard/osm_messages.dat` is the same encrypted format
 for the message-history mirror (encrypted with `K_vault`); there is no
-identity or host data on the card. During an authorized signed firmware update
-the card temporarily holds `/sdcard/osm_fw.part` (signed image bytes only,
-removed on completion/failure/next boot). Each history save carries an authenticated
+identity or host data on the card, and firmware updates stream directly to
+the inactive OTA slot without using the card (startup removes a legacy
+`osm_fw.part` left by older firmware). Each history save carries an authenticated
 revision: boot chooses the newest authenticated copy (internal on ties), and
 when the SD copy is newer it is immediately synced back to internal storage
 (single source of truth) so ejecting/removing the card never loses the latest

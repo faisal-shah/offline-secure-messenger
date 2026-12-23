@@ -134,7 +134,7 @@ export function firmwareErrorMessage(code) {
     case "sd": return "The OSM device could not access its microSD card.";
     case "no_sd": return "No microSD card is mounted on the OSM device.";
     case "no_space": return "Not enough free space on the OSM device's microSD card.";
-    case "ota_failed": return "The OSM device could not install the update (flash write failed).";
+    case "ota_failed": return "The OSM device could not install the update (flash write or validation failed).";
     case "timeout": return "The update timed out. Keep the device nearby and try again.";
     case "disconnected": return "The update was cancelled because the connection was lost.";
     case "aborted": return "The update was cancelled.";

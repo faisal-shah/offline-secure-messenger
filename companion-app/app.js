@@ -1226,7 +1226,6 @@ function renderFirmwareCard() {
     else {
       if (diag.ota_supported === 0) blockers.push("This OSM firmware does not support signed updates.");
       if (diag.locked === 1) blockers.push("Unlock the OSM device before installing.");
-      if (diag.sd_mounted === 0) blockers.push("Insert a microSD card on the OSM device before installing.");
       if (diag.board && diag.board !== selectedFirmware.board) {
         blockers.push(`Package is for board ${selectedFirmware.board}, but the device is ${diag.board}.`);
       }
@@ -1447,7 +1446,7 @@ function installSelectedFirmware() {
     return;
   }
   const diag = dev.diag || {};
-  if (diag.ota_supported === 0 || diag.locked === 1 || diag.sd_mounted === 0 ||
+  if (diag.ota_supported === 0 || diag.locked === 1 ||
       (diag.board && diag.board !== pkg.board)) {
     renderFirmwareCard();
     showToast("Resolve the firmware update requirements first.", "error");
@@ -1479,6 +1478,10 @@ function handleFirmwareEnvelope(deviceId, msg) {
     if (msg.stage === "prompt") {
       setUpdateProgress(update, 0, "Waiting for approval…",
         "Confirm the firmware update on the OSM device screen.");
+    } else if (msg.stage === "preparing") {
+      update.phase = "preparing";
+      setUpdateProgress(update, 0, "Preparing update…",
+        "Preparing the inactive firmware slot. Do not power off.");
     } else if (msg.stage === "verifying") {
       update.phase = "verifying";
       if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
@@ -1489,12 +1492,12 @@ function handleFirmwareEnvelope(deviceId, msg) {
       if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
       const pct = Number.isFinite(msg.value) ? msg.value : 0;
       setUpdateProgress(update, pct, "Installing update…",
-        "Do not power off or remove the microSD card.");
+        "Do not power off the OSM device.");
     }
     return;
   }
   if (msg.type === "fw_ready") {
-    if (update.phase !== "begin") return;
+    if (update.phase !== "begin" && update.phase !== "preparing") return;
     if (update.beginTimer) clearTimeout(update.beginTimer);
     update.beginTimer = null;
     if (Number(msg.imageSize) !== update.pkg.imageSize) {

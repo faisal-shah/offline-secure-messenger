@@ -4,14 +4,14 @@
  *   host -> device  OSM:FW_BEGIN:<header_b64url>
  *   device UI       confirmation prompt (version/build/size/board)
  *   host -> device  OSM:FW_CHUNK:<offset>:<b64url image bytes>
- *   device          streams image to microSD staging file + SHA-512
+ *   device          streams image to the inactive OTA slot while hashing
  *   device          verifies SHA-512, Ed25519 signature, board/version,
- *                   writes inactive OTA slot, selects it, reboots (MCU)
+ *                   finishes platform validation, selects the slot, reboots
  *
- * The startup partition table has two OTA slots; the old firmware remains
- * bootable until the new image is fully verified and selected. The staging
- * file lives on the removable microSD card so an interrupted transfer never
- * touches flash and its size is bounded by the OTA slot size. */
+ * The startup partition table has two OTA slots; the running slot remains
+ * bootable until the new image is fully verified and committed. A failure,
+ * timeout, disconnect or lock aborts the inactive slot write without touching
+ * boot selection. No microSD card is required. */
 #include "app.h"
 #include "fw_update.h"
 #include "fw_update_pubkey.h"
@@ -27,12 +27,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FW_HDR_MAGIC_0 'O'
-#define FW_HDR_MAGIC_1 'S'
-#define FW_HDR_MAGIC_2 'M'
-#define FW_HDR_MAGIC_3 'F'
-#define FW_HDR_MAGIC_4 'W'
-#define FW_HDR_MAGIC_5 '1'
 #define FW_HDR_VERSION 1u
 #define FW_HDR_OFF_MAGIC 0
 #define FW_HDR_OFF_VERSION 8
@@ -49,8 +43,8 @@
 #define FW_RECEIVE_TIMEOUT_MS 30000u
 #define FW_REBOOT_DELAY_MS 1500u
 #define FW_MIN_IMAGE_SIZE 512u
-#define FW_SD_FREE_MARGIN (64u * 1024u)
-#define FW_STAGING_BASENAME "osm_fw.part"
+#define FW_IMAGE_HEAD_SIZE 288u /* ESP image header + app descriptor */
+#define FW_LEGACY_STAGING_BASENAME "osm_fw.part"
 
 typedef enum {
     FW_ST_IDLE = 0,
@@ -73,10 +67,10 @@ static struct {
     char version[33];
     char build[33];
     char board[33];
-    char staging_path[256];
-    FILE *file;
     crypto_sha512_ctx_t hash;
     crypto_sha512_ctx_t image_hash;
+    uint8_t image_head[FW_IMAGE_HEAD_SIZE];
+    uint32_t image_head_len;
     uint32_t received;
     uint32_t last_activity_ms;
     uint32_t last_ui_ms;
@@ -120,7 +114,7 @@ static void fmt_size(size_t bytes, char *out, size_t out_len)
 }
 
 static bool field_string(const uint8_t *field, size_t field_len,
-                         char *out, size_t out_len, const char *what)
+                         char *out, size_t out_len)
 {
     if (!out || out_len == 0 || !field || field_len == 0) return false;
     const uint8_t *nul = memchr(field, 0, field_len);
@@ -135,7 +129,6 @@ static bool field_string(const uint8_t *field, size_t field_len,
     }
     memcpy(out, field, len);
     out[len] = '\0';
-    (void)what;
     return true;
 }
 
@@ -163,20 +156,9 @@ static void send_client(const char *fmt, ...)
     app_send_to_client(s_fw.client_idx, env);
 }
 
-static void close_staging(bool remove_file)
-{
-    if (s_fw.file) {
-        fflush(s_fw.file);
-        fclose(s_fw.file);
-        s_fw.file = NULL;
-    }
-    if (remove_file && s_fw.staging_path[0])
-        remove(s_fw.staging_path);
-}
-
 static void clear_session(void)
 {
-    close_staging(true);
+    hal_ota_abort();
     s_fw.state = FW_ST_IDLE;
     s_fw.client_idx = -1;
     s_fw.client_host_id[0] = '\0';
@@ -186,7 +168,7 @@ static void clear_session(void)
     s_fw.version[0] = '\0';
     s_fw.build[0] = '\0';
     s_fw.board[0] = '\0';
-    s_fw.staging_path[0] = '\0';
+    s_fw.image_head_len = 0;
     s_fw.received = 0;
     s_fw.last_ui_ms = 0;
     s_fw.last_ui_pct = -1;
@@ -194,6 +176,7 @@ static void clear_session(void)
     s_fw.error_code[0] = '\0';
     s_fw.error_message[0] = '\0';
     memset(s_fw.header, 0, sizeof(s_fw.header));
+    memset(s_fw.image_head, 0, sizeof(s_fw.image_head));
     memset(&s_fw.hash, 0, sizeof(s_fw.hash));
     memset(&s_fw.image_hash, 0, sizeof(s_fw.image_hash));
 }
@@ -207,7 +190,7 @@ static void fail_update(const char *code, const char *fmt, ...)
     va_end(ap);
 
     bool was_sending = session_valid(s_fw.client_idx);
-    close_staging(true);
+    hal_ota_abort();
     s_fw.state = FW_ST_ERROR;
     s_fw.reboot_at_ms = 0;
     snprintf(s_fw.error_code, sizeof(s_fw.error_code), "%s", code ? code : "failed");
@@ -221,15 +204,6 @@ static void fail_update(const char *code, const char *fmt, ...)
         app_send_to_client(s_fw.client_idx, env);
     }
     app_log("Update", msg);
-}
-
-static bool sd_space_ok(uint32_t image_size)
-{
-    if (!hal_sd_is_mounted()) return false;
-    uint64_t total = 0, free_b = 0;
-    if (!hal_sd_get_usage(&total, &free_b)) return false;
-    (void)total;
-    return free_b >= (uint64_t)image_size + FW_SD_FREE_MARGIN;
 }
 
 static bool validate_header(const uint8_t raw[FW_UPDATE_HEADER_SIZE],
@@ -255,9 +229,9 @@ static bool validate_header(const uint8_t raw[FW_UPDATE_HEADER_SIZE],
             HDR_FAIL("format", "Invalid update package header.");
     }
     char board[33], version[33], build[33];
-    if (!field_string(raw + FW_HDR_OFF_BOARD, 32, board, sizeof(board), "board") ||
-        !field_string(raw + FW_HDR_OFF_VERSION_STR, 32, version, sizeof(version), "version") ||
-        !field_string(raw + FW_HDR_OFF_BUILD_STR, 32, build, sizeof(build), "build"))
+    if (!field_string(raw + FW_HDR_OFF_BOARD, 32, board, sizeof(board)) ||
+        !field_string(raw + FW_HDR_OFF_VERSION_STR, 32, version, sizeof(version)) ||
+        !field_string(raw + FW_HDR_OFF_BUILD_STR, 32, build, sizeof(build)))
         HDR_FAIL("format", "Invalid update package metadata.");
     if (strcmp(board, hal_ota_board_id()) != 0)
         HDR_FAIL("board", "This update is for a different board.");
@@ -306,13 +280,6 @@ static void handle_begin(int client_idx, const char *b64)
         app_send_to_client(client_idx, env);
         return;
     }
-    if (!sd_space_ok(s_fw.image_size)) {
-        clear_session();
-        app_send_to_client(client_idx,
-                           hal_sd_is_mounted() ? "OSM:FW_DENIED:no_space"
-                                               : "OSM:FW_DENIED:no_sd");
-        return;
-    }
     client_session_t *sess = &g_app.client_sessions[client_idx];
     s_fw.client_idx = client_idx;
     snprintf(s_fw.client_host_id, sizeof(s_fw.client_host_id), "%s", sess->host_id);
@@ -328,7 +295,28 @@ static void handle_begin(int client_idx, const char *b64)
     app_log("Update", "Firmware update approval requested");
 }
 
-static void begin_install_after_verify(void);
+static bool verify_signature(const uint8_t digest[64],
+                             char *matched_label, size_t label_len)
+{
+    uint8_t signed_msg[128];
+    /* TweetNaCl crypto_sign_open writes the full signed input (signature ||
+     * message = 128 bytes) into out before stripping the 64-byte signature. */
+    uint8_t out[128];
+    for (size_t i = 0; i < OSM_FW_UPDATE_KEY_COUNT; i++) {
+        memcpy(signed_msg, s_fw.header + FW_HDR_OFF_SIG, 64);
+        memcpy(signed_msg + 64, digest, 64);
+        unsigned long long out_len = 0;
+        if (crypto_sign_open(out, &out_len, signed_msg, sizeof(signed_msg),
+                             OSM_FW_UPDATE_KEYS[i].key) == 0 &&
+            out_len == 64 && memcmp(out, digest, 64) == 0) {
+            if (matched_label && label_len)
+                snprintf(matched_label, label_len, "%s",
+                         OSM_FW_UPDATE_KEYS[i].label);
+            return true;
+        }
+    }
+    return false;
+}
 
 static void handle_receiving_complete(void)
 {
@@ -338,16 +326,6 @@ static void handle_receiving_complete(void)
                              "Checking image hash and signature", 100);
     send_client("OSM:FW_STATUS:verifying");
 
-    if (s_fw.file) {
-        int flush_rc = fflush(s_fw.file);
-        int close_rc = fclose(s_fw.file);
-        s_fw.file = NULL;
-        if (flush_rc != 0 || close_rc != 0) {
-            fail_update("sd_write", "Could not finish writing update to microSD.");
-            return;
-        }
-    }
-
     uint8_t image_digest[64];
     crypto_sha512_final(&s_fw.image_hash, image_digest);
     if (memcmp(image_digest, s_fw.header + FW_HDR_OFF_IMAGE_HASH, 64) != 0) {
@@ -355,33 +333,26 @@ static void handle_receiving_complete(void)
                     "Update verification failed: image hash mismatch.");
         return;
     }
+    if (s_fw.image_head_len < FW_IMAGE_HEAD_SIZE) {
+        fail_update("bad_image", "The update image is incomplete.");
+        return;
+    }
     uint8_t digest[64];
     crypto_sha512_final(&s_fw.hash, digest);
-    uint8_t signed_msg[128];
-    /* TweetNaCl crypto_sign_open writes the full signed input (signature ||
-     * message = 128 bytes) into out before stripping the 64-byte signature. */
-    uint8_t out[128];
-    unsigned long long out_len = 0;
-    memcpy(signed_msg, s_fw.header + FW_HDR_OFF_SIG, 64);
-    memcpy(signed_msg + 64, digest, 64);
-    if (crypto_sign_open(out, &out_len, signed_msg, sizeof(signed_msg),
-                         OSM_FW_UPDATE_PUBKEY) != 0 ||
-        out_len != sizeof(digest) || memcmp(out, digest, sizeof(digest)) != 0) {
+    char key_label[16] = "";
+    if (!verify_signature(digest, key_label, sizeof(key_label))) {
         fail_update("bad_signature",
                     "Update verification failed: invalid signature.");
         return;
     }
+    char logbuf[64];
+    snprintf(logbuf, sizeof(logbuf), "Verified with update key %s",
+             key_label[0] ? key_label : "?");
+    app_log("Update", logbuf);
 
     /* Basic ESP application image + descriptor consistency checks. The
-     * platform OTA layer performs full image validation before switching. */
-    uint8_t img[288];
-    FILE *f = fopen(s_fw.staging_path, "rb");
-    if (!f || fread(img, 1, sizeof(img), f) != sizeof(img)) {
-        if (f) fclose(f);
-        fail_update("bad_image", "The update image could not be read.");
-        return;
-    }
-    fclose(f);
+     * platform OTA layer performs full ESP image validation before commit. */
+    const uint8_t *img = s_fw.image_head;
     if (img[0] != 0xE9) {
         fail_update("bad_image", "The update image is not a firmware image.");
         return;
@@ -407,64 +378,49 @@ static void handle_receiving_complete(void)
     memcpy(project, proj_field, plen);
     project[plen] = '\0';
     uint32_t desc_sec = rd_u32(desc + 4);
+#ifdef OSM_FW_USE_PROD_KEY
+    /* Production bootloader anti-rollback requires the exact descriptor
+     * security version; development builds have no anti-rollback eFuse and
+     * emit descriptor secure_version 0. */
+    if (desc_sec != s_fw.secure_version) {
+        fail_update("bad_image",
+                    "The update security version does not match the image.");
+        return;
+    }
+#else
     if (desc_sec != 0 && desc_sec != s_fw.secure_version) {
         fail_update("bad_image",
                     "The update security version does not match the image.");
         return;
     }
+#endif
     if (strcmp(desc_ver, s_fw.version) != 0 ||
         strcmp(project, "osm_firmware") != 0) {
         fail_update("bad_image",
                     "The update version does not match the image.");
         return;
     }
-    begin_install_after_verify();
-}
 
-static void install_progress_cb(uint32_t done, uint32_t total, void *ctx)
-{
-    (void)ctx;
-    if (s_fw.state != FW_ST_INSTALLING) return;
-    uint32_t pct = total ? (uint32_t)(((uint64_t)done * 100u) / total) : 0;
-    if (pct > 100) pct = 100;
-    uint32_t now = hal_get_ms();
-    if (pct == (uint32_t)s_fw.last_ui_pct && now - s_fw.last_ui_ms < 150u) return;
-    s_fw.last_ui_pct = (int)pct;
-    s_fw.last_ui_ms = now;
-    app_note_activity();
-    char detail[96];
-    char done_s[24], total_s[24];
-    fmt_size(done, done_s, sizeof(done_s));
-    fmt_size(total, total_s, sizeof(total_s));
-    snprintf(detail, sizeof(detail), "%s of %s written\nDo not power off.",
-             done_s, total_s);
-    scr_update_set_progress("Installing update...", detail, (int)pct);
-    char env[96];
-    snprintf(env, sizeof(env), "OSM:FW_STATUS:installing:%u", (unsigned)pct);
-    app_send_to_client(s_fw.client_idx, env);
-}
-
-static void begin_install_after_verify(void)
-{
     s_fw.state = FW_ST_INSTALLING;
     s_fw.last_activity_ms = hal_get_ms();
-    s_fw.last_ui_ms = 0;
-    s_fw.last_ui_pct = -1;
-    char total_s[24], detail[96];
-    fmt_size(s_fw.image_size, total_s, sizeof(total_s));
-    snprintf(detail, sizeof(detail), "0 B of %s written\nDo not power off.", total_s);
-    scr_update_show_progress("Installing update...", detail, 0);
-    send_client("OSM:FW_STATUS:installing:0");
+    scr_update_show_progress("Installing update...",
+                             "Validating image and selecting new slot.\nDo not power off.",
+                             100);
+    send_client("OSM:FW_STATUS:installing:100");
+    app_note_activity();
 
     char err[96] = "";
-    bool ok = hal_ota_install(s_fw.staging_path, s_fw.image_size,
-                              install_progress_cb, NULL, err, sizeof(err));
-    if (!ok) {
-        fail_update("ota_failed", "Could not install update: %s",
-                    err[0] ? err : "flash error");
+    if (!hal_ota_finish(err, sizeof(err))) {
+        fail_update("ota_failed", "Could not validate update image: %s",
+                    err[0] ? err : "flash validation failed");
         return;
     }
-    close_staging(true);
+    if (!hal_ota_commit(err, sizeof(err))) {
+        fail_update("ota_failed", "Could not select update slot: %s",
+                    err[0] ? err : "flash commit failed");
+        return;
+    }
+
     s_fw.state = FW_ST_INSTALLED;
     s_fw.reboot_at_ms = hal_get_ms() + FW_REBOOT_DELAY_MS;
     s_fw.last_activity_ms = hal_get_ms();
@@ -518,10 +474,17 @@ static void handle_chunk(int client_idx, const char *rest)
         fail_update("bad_chunk", "Firmware data chunk rejected.");
         return;
     }
-    if (!s_fw.file ||
-        fwrite(s_chunk_buf, 1, dlen, s_fw.file) != dlen) {
-        fail_update("sd_write", "Could not write update to microSD card.");
+    char err[96] = "";
+    if (!hal_ota_write(s_chunk_buf, dlen, err, sizeof(err))) {
+        fail_update("ota_failed", "Could not write update to flash: %s",
+                    err[0] ? err : "flash write failed");
         return;
+    }
+    if (s_fw.image_head_len < FW_IMAGE_HEAD_SIZE) {
+        size_t room = FW_IMAGE_HEAD_SIZE - s_fw.image_head_len;
+        size_t take = dlen < room ? dlen : room;
+        memcpy(s_fw.image_head + s_fw.image_head_len, s_chunk_buf, take);
+        s_fw.image_head_len += (uint32_t)take;
     }
     crypto_sha512_update(&s_fw.hash, s_chunk_buf, dlen);
     crypto_sha512_update(&s_fw.image_hash, s_chunk_buf, dlen);
@@ -539,7 +502,7 @@ static void handle_chunk(int client_idx, const char *rest)
         fmt_size(s_fw.received, done_s, sizeof(done_s));
         fmt_size(s_fw.image_size, total_s, sizeof(total_s));
         snprintf(detail, sizeof(detail),
-                 "%s of %s\nDo not power off or remove microSD.", done_s, total_s);
+                 "%s of %s\nDo not power off.", done_s, total_s);
         scr_update_set_progress("Receiving update...", detail, (int)pct);
         app_note_activity();
     }
@@ -592,27 +555,21 @@ void fw_update_user_approve(void)
         fail_update("disconnected", "Update cancelled: connection lost.");
         return;
     }
-    if (!sd_space_ok(s_fw.image_size)) {
-        fail_update(hal_sd_is_mounted() ? "no_space" : "no_sd",
-                    hal_sd_is_mounted()
-                        ? "Not enough free space on microSD card."
-                        : "No microSD card. Insert a card and try again.");
-        return;
-    }
-    int n = snprintf(s_fw.staging_path, sizeof(s_fw.staging_path),
-                     "%s/%s", hal_sd_root(), FW_STAGING_BASENAME);
-    if (n <= 0 || (size_t)n >= sizeof(s_fw.staging_path)) {
-        fail_update("sd_write", "microSD path is too long.");
-        return;
-    }
-    s_fw.file = fopen(s_fw.staging_path, "wb");
-    if (!s_fw.file) {
-        fail_update("sd_write", "Could not create the update file on microSD.");
+    scr_update_show_progress("Preparing update...",
+                             "Preparing the inactive firmware slot.\nDo not power off.",
+                             0);
+    send_client("OSM:FW_STATUS:preparing");
+    app_note_activity();
+    char err[96] = "";
+    if (!hal_ota_begin(s_fw.image_size, err, sizeof(err))) {
+        fail_update("ota_failed", "Could not prepare update: %s",
+                    err[0] ? err : "flash unavailable");
         return;
     }
     crypto_sha512_init(&s_fw.hash);
     crypto_sha512_update(&s_fw.hash, s_fw.header, FW_UPDATE_PREFIX_SIZE);
     crypto_sha512_init(&s_fw.image_hash);
+    s_fw.image_head_len = 0;
     s_fw.received = 0;
     s_fw.state = FW_ST_RECEIVING;
     s_fw.last_activity_ms = hal_get_ms();
@@ -620,8 +577,7 @@ void fw_update_user_approve(void)
     s_fw.last_ui_pct = -1;
     char total_s[24], detail[96];
     fmt_size(s_fw.image_size, total_s, sizeof(total_s));
-    snprintf(detail, sizeof(detail), "0 B of %s\nDo not power off or remove microSD.",
-             total_s);
+    snprintf(detail, sizeof(detail), "0 B of %s\nDo not power off.", total_s);
     scr_update_show_progress("Receiving update...", detail, 0);
     char env[80];
     snprintf(env, sizeof(env), "OSM:FW_READY:%u:%u",
@@ -630,7 +586,7 @@ void fw_update_user_approve(void)
         fail_update("disconnected", "Update cancelled: connection lost.");
         return;
     }
-    app_log("Update", "Update approved; receiving image");
+    app_log("Update", "Update approved; receiving image into inactive slot");
 }
 
 void fw_update_user_deny(void)
@@ -667,7 +623,6 @@ void fw_update_on_lock(void)
     if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_RECEIVING) {
         bool client_ok = session_valid(s_fw.client_idx);
         int cidx = s_fw.client_idx;
-        close_staging(true);
         clear_session();
         scr_update_hide();
         if (client_ok && cidx >= 0)
@@ -755,10 +710,11 @@ void fw_update_init(void)
     s_fw.recv_timeout_ms = env_timeout_ms("OSM_FW_RECV_TIMEOUT_MS",
                                           s_fw.recv_timeout_ms);
 #endif
+    /* Clean up a leftover staging file from pre-direct-OTA firmware. */
     if (hal_sd_is_mounted()) {
         char path[256];
         int n = snprintf(path, sizeof(path), "%s/%s", hal_sd_root(),
-                         FW_STAGING_BASENAME);
+                         FW_LEGACY_STAGING_BASENAME);
         if (n > 0 && (size_t)n < sizeof(path)) remove(path);
     }
 }

@@ -1,8 +1,10 @@
-/* ESP32-S3 firmware-update HAL: writes the staged, app-verified image into
- * the inactive OTA slot with esp_ota_*, validates it with esp_ota_end, and
- * selects it for the next boot. With CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE,
- * the new app must call hal_ota_boot_complete() after successful boot or the
- * bootloader rolls back to the previous working slot. */
+/* ESP32-S3 firmware-update HAL: streams the verified image into the inactive
+ * OTA slot with esp_ota_* sequential writes, validates it with esp_ota_end,
+ * and selects it for the next boot only after the OSM package signature,
+ * image hash and descriptor have been verified. With
+ * CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE, the new app must call
+ * hal_ota_boot_complete() after successful boot or the bootloader rolls back
+ * to the previous working slot. */
 #include "hal/hal_ota.h"
 #include "hal/hal_log.h"
 #include "sdkconfig.h"
@@ -20,6 +22,23 @@
 #error "CONFIG_BOOTLOADER_APP_SECURE_VERSION must match SECURITY_VERSION"
 #endif
 #endif
+
+typedef enum {
+    OTA_PHASE_IDLE = 0,
+    OTA_PHASE_OPEN,
+    OTA_PHASE_READY,
+} ota_phase_t;
+
+static ota_phase_t s_phase;
+static esp_ota_handle_t s_handle;
+static const esp_partition_t *s_part;
+static size_t s_expected;
+static size_t s_written;
+
+static void fmt_err(char *err, size_t err_len, const char *msg, int code)
+{
+    if (err && err_len) snprintf(err, err_len, "%s (%d)", msg, code);
+}
 
 bool hal_ota_supported(void)
 {
@@ -43,10 +62,12 @@ const char *hal_ota_running_slot(void)
     return (p && p->label[0]) ? p->label : "-";
 }
 
-bool hal_ota_install(const char *image_path, size_t image_size,
-                     hal_ota_progress_cb_t cb, void *ctx,
-                     char *err, size_t err_len)
+bool hal_ota_begin(size_t image_size, char *err, size_t err_len)
 {
+    if (s_phase != OTA_PHASE_IDLE) {
+        if (err && err_len) snprintf(err, err_len, "Update already in progress");
+        return false;
+    }
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (!part) {
         if (err && err_len) snprintf(err, err_len, "No inactive OTA slot");
@@ -56,58 +77,109 @@ bool hal_ota_install(const char *image_path, size_t image_size,
         if (err && err_len) snprintf(err, err_len, "Image too large for OTA slot");
         return false;
     }
-    FILE *f = fopen(image_path, "rb");
-    if (!f) {
-        if (err && err_len) snprintf(err, err_len, "Cannot open staged image");
-        return false;
+#ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    {
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+        if (running &&
+            esp_ota_get_state_partition(running, &state) == ESP_OK &&
+            state == ESP_OTA_IMG_PENDING_VERIFY) {
+            if (err && err_len)
+                snprintf(err, err_len,
+                         "Current firmware boot is not confirmed yet");
+            return false;
+        }
     }
+#endif
+    /* Sequential writes erase sectors incrementally so an aborted transfer
+     * does not erase the whole inactive slot up front. */
     esp_ota_handle_t handle = 0;
-    esp_err_t rc = esp_ota_begin(part, image_size, &handle);
+    esp_err_t rc = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle);
     if (rc != ESP_OK) {
-        fclose(f);
-        if (err && err_len) snprintf(err, err_len, "OTA begin failed (%d)", (int)rc);
+        fmt_err(err, err_len, "OTA begin failed", (int)rc);
         return false;
     }
-    uint8_t buf[4096];
-    size_t done = 0;
-    bool ok = true;
-    if (cb) cb(0, (uint32_t)image_size, ctx);
-    while (done < image_size) {
-        size_t want = image_size - done;
-        if (want > sizeof(buf)) want = sizeof(buf);
-        size_t n = fread(buf, 1, want, f);
-        if (n == 0) {
-            ok = false;
-            if (err && err_len) snprintf(err, err_len, "Staged image truncated");
-            break;
-        }
-        rc = esp_ota_write(handle, buf, n);
-        if (rc != ESP_OK) {
-            ok = false;
-            if (err && err_len) snprintf(err, err_len, "OTA write failed (%d)", (int)rc);
-            break;
-        }
-        done += n;
-        if (cb) cb((uint32_t)done, (uint32_t)image_size, ctx);
-        if ((done & 0x3fffu) == 0) vTaskDelay(1);
+    s_handle = handle;
+    s_part = part;
+    s_expected = image_size;
+    s_written = 0;
+    s_phase = OTA_PHASE_OPEN;
+    return true;
+}
+
+bool hal_ota_write(const uint8_t *data, size_t len, char *err, size_t err_len)
+{
+    if (s_phase != OTA_PHASE_OPEN) {
+        if (err && err_len) snprintf(err, err_len, "No open update slot");
+        return false;
     }
-    fclose(f);
-    if (ok) {
-        rc = esp_ota_end(handle);
-        if (rc != ESP_OK) {
-            ok = false;
-            if (err && err_len) snprintf(err, err_len, "Image validation failed (%d)", (int)rc);
-        }
-    } else {
-        (void)esp_ota_abort(handle);
+    if (!data && len) {
+        if (err && err_len) snprintf(err, err_len, "Invalid update data");
+        return false;
     }
-    if (!ok) return false;
-    rc = esp_ota_set_boot_partition(part);
+    if (len == 0) return true;
+    if (s_written > s_expected || len > s_expected - s_written) {
+        if (err && err_len) snprintf(err, err_len, "Image exceeds declared size");
+        return false;
+    }
+    size_t prev_sectors = s_written / 16384u;
+    esp_err_t rc = esp_ota_write(s_handle, data, len);
     if (rc != ESP_OK) {
-        if (err && err_len) snprintf(err, err_len, "Could not select boot slot (%d)", (int)rc);
+        fmt_err(err, err_len, "OTA write failed", (int)rc);
+        return false;
+    }
+    s_written += len;
+    if (s_written / 16384u != prev_sectors) vTaskDelay(1);
+    return true;
+}
+
+bool hal_ota_finish(char *err, size_t err_len)
+{
+    if (s_phase != OTA_PHASE_OPEN) {
+        if (err && err_len) snprintf(err, err_len, "No open update slot");
+        return false;
+    }
+    if (s_written != s_expected) {
+        if (err && err_len) snprintf(err, err_len, "Update image incomplete");
+        return false;
+    }
+    esp_err_t rc = esp_ota_end(s_handle);
+    s_handle = 0;
+    s_phase = OTA_PHASE_IDLE;
+    if (rc != ESP_OK) {
+        s_part = NULL;
+        fmt_err(err, err_len, "Image validation failed", (int)rc);
+        return false;
+    }
+    s_phase = OTA_PHASE_READY;
+    return true;
+}
+
+bool hal_ota_commit(char *err, size_t err_len)
+{
+    if (s_phase != OTA_PHASE_READY || !s_part) {
+        if (err && err_len) snprintf(err, err_len, "Update not ready to commit");
+        return false;
+    }
+    esp_err_t rc = esp_ota_set_boot_partition(s_part);
+    s_part = NULL;
+    s_phase = OTA_PHASE_IDLE;
+    if (rc != ESP_OK) {
+        fmt_err(err, err_len, "Could not select boot slot", (int)rc);
         return false;
     }
     return true;
+}
+
+void hal_ota_abort(void)
+{
+    if (s_phase == OTA_PHASE_OPEN && s_handle != 0)
+        (void)esp_ota_abort(s_handle);
+    s_handle = 0;
+    s_part = NULL;
+    s_expected = 0;
+    s_written = 0;
+    s_phase = OTA_PHASE_IDLE;
 }
 
 bool hal_ota_reboot(void)

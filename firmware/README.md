@@ -218,42 +218,52 @@ physical confirmation on its touchscreen.
 - **Keys:** development builds embed the checked-in development update public
   key (`tools/osm_dev/dev_fw_signing_key.hex` signs local packages); production
   builds (`OSM_FW_USE_PROD_KEY`, enabled by `CONFIG_OSM_REQUIRE_EFUSE_ROOT`)
-  embed only the production public key in `osm/src/fw_update_pubkey.h`. The
-  production private seed is kept out of git (local
+  embed only the production public key table in
+  `osm/src/fw_update_pubkey.h`. Verification tries each trusted key in the
+  table, allowing bridge releases for rotation: ship old+new public keys
+  signed by the old key, switch release signing to the new key, then remove
+  the old key in a later cleanup release (package header v1 is unchanged).
+  The production private seed is kept out of git (local
   `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
   Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
   `tools/ci/pack_firmware.py` for release builds.
 - **Protocol:** host sends `OSM:FW_BEGIN:<header_b64url>`; device validates
   the header (magic/version/flags/board/image size within OTA slot/security
-  version), checks microSD free space, shows a confirmation prompt with host,
-  version, build, board and size, and replies `OSM:FW_STATUS:prompt`. After the
-  user taps Install it creates `/sdcard/osm_fw.part` and replies
-  `OSM:FW_READY:<chunk_max=3000>:<image_size>`. Host sends
-  `OSM:FW_CHUNK:<offset>:<b64url bytes>`; device writes to microSD, streams
-  SHA-512, updates progress and replies `OSM:FW_ACK:<received>`. The device
-  replies `OSM:FW_DENIED:<reason>` for rejections/cancellations
-  (`locked`, `busy`, `no_sd`, `no_space`, `board`, `security`, `size`,
-  `format`, `unsupported`, `user`, `cancelled`) and
-  `OSM:FW_ERROR:<code>` for transfer/verification/install failures
-  (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `sd_write`,
-  `no_sd`, `no_space`, `ota_failed`, `timeout`, `disconnected`, `aborted`,
-  `locked`, `not_receiving`). `OSM:FW_ABORT` cancels a prompt/transfer;
-  progress messages are `OSM:FW_STATUS:verifying`,
-  `OSM:FW_STATUS:installing:<pct>` and `OSM:FW_INSTALLED:<version>:<build>`.
-  Only the initiating authenticated host can drive a session; other hosts are
-  ignored and same-host concurrent requests get `busy`. Pairing is denied
-  with `PAIR_DENIED:busy` while an update is active, and firmware messages are
-  ignored while locked. Prompt timeout 120 s, receive timeout 30 s; any
-  failure or disconnect removes the staging file. Startup and prompt init
-  also remove stale `osm_fw.part`.
-- **Verification & install:** after the full image is received, the device
-  checks SHA-512 against the header, verifies the Ed25519 signature and signed
-  digest, checks the ESP app descriptor (magic `0xABCD5432`, project
-  `osm_firmware`, version matches header, secure version matches when nonzero),
-  then writes the staged image to the inactive OTA partition with
-  `esp_ota_begin/write/end`, validates it and selects it with
-  `esp_ota_set_boot_partition`. The staging file is removed and the device
-  reboots after 1.5 s.
+  version), shows a confirmation prompt with host, version, build, board and
+  size, and replies `OSM:FW_STATUS:prompt`. After the user taps Install it
+  replies `OSM:FW_STATUS:preparing`, opens the inactive OTA slot with
+  `hal_ota_begin()` and replies `OSM:FW_READY:<chunk_max=3000>:<image_size>`.
+  Host sends `OSM:FW_CHUNK:<offset>:<b64url bytes>`; device writes each chunk
+  into the inactive OTA slot with sequential flash writes, streams SHA-512,
+  retains the first 288 image bytes for descriptor checks, updates progress
+  and replies `OSM:FW_ACK:<received>`. The device replies
+  `OSM:FW_DENIED:<reason>` for rejections/cancellations (`locked`, `busy`,
+  `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`)
+  and `OSM:FW_ERROR:<code>` for transfer/verification/install failures
+  (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`,
+  `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`). Older
+  companion builds still map legacy `no_sd` / `no_space` / `sd_write` errors
+  from prior firmware. `OSM:FW_ABORT` cancels a prompt/transfer; progress
+  messages are `OSM:FW_STATUS:verifying`, `OSM:FW_STATUS:installing:100` and
+  `OSM:FW_INSTALLED:<version>:<build>`. Only the initiating authenticated host
+  can drive a session; other hosts are ignored and same-host concurrent
+  requests get `busy`. Pairing is denied with `PAIR_DENIED:busy` while an
+  update is active, and firmware messages are ignored while locked. Prompt
+  timeout 120 s, receive timeout 30 s; any failure, timeout, disconnect or lock
+  aborts the open OTA handle without touching boot selection. Startup removes
+  any legacy `/sdcard/osm_fw.part` left by older firmware/firmware-update
+  builds.
+- **Verification & install (no microSD required):** after the full image is
+  received, the device checks SHA-512 against the header, verifies the Ed25519
+  signature against every trusted key in `OSM_FW_UPDATE_KEYS`, checks the ESP
+  app descriptor (magic `0xABCD5432`, project `osm_firmware`, version matches
+  header, secure version matches — production requires exact equality; dev
+  allows descriptor 0 because dev builds burn no anti-rollback fuses), then
+  calls `hal_ota_finish()` (`esp_ota_end`, with sequential erases) and only on
+  success `hal_ota_commit()` (`esp_ota_set_boot_partition`). The device reboots
+  after 1.5 s; failed hash/signature/descriptor/write/finish/commit never
+  changes the active boot slot. The update path does not require a microSD
+  card (microSD remains optional for the encrypted message-history mirror).
 - **A/B slots & rollback:** `partitions.csv` / `partitions_production.csv`
   provide two 2 MB OTA slots, so the current firmware keeps running until a
   verified image is written to the other slot. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`
@@ -269,15 +279,21 @@ physical confirmation on its touchscreen.
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION` matching `SECURITY_VERSION` (compile
   error in `hal_ota_esp.c` if they diverge), so the bootloader/eFuse counter
   rejects lower-version images as well. A signed package's header version must
-  match its embedded app descriptor.
+  match its embedded app descriptor (production exact match; dev descriptor 0
+  allowed).
 - **Dual flash layouts:** the 16 MB ES3C35P uses 2 MB OTA slots (`0x20000` and
   `0x220000`) with LittleFS still at `0x420000` (existing data survives the
   layout migration). The 4 MB ESP32-S3FH4R2 uses two `0x170000` (1.4375 MiB)
   OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at `0x300000`;
   measured signed Secure Boot production app `0x161000` fits with 61,440 B
-  headroom. Updates require a mounted microSD card with enough free space for
-  the packaged image plus 64 KiB margin; if the card is absent the device
-  denies with `no_sd` and old firmware continues running.
+  headroom. Updates stream directly into the inactive OTA slot; no microSD
+  card, free-space check, or staging file is required. The active slot remains
+  unchanged until commit; an aborted transfer leaves the previous firmware
+  bootable and consumes only writes already performed in the inactive slot.
+- **Boot confirmation:** `app_init()` calls `hal_ota_boot_complete()` only if
+  critical storage/root-key/lock initialization succeeded (`!storage_error`
+  and `!lock_is_corrupt()`); otherwise the bootloader rolls back. Updates are
+  refused if the running image is still `ESP_OTA_IMG_PENDING_VERIFY`.
 
 ### Storage, PIN lock and encrypted microSD
 
@@ -316,9 +332,8 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   block exists; a provisioned HMAC_UP block whose HMAC call fails, or a
   corrupt/wrong-sized NVS dev root, also fails closed without generating a new
   root (see `main/Kconfig.projbuild`, `sdkconfig.production.defaults`).
-- **microSD (`hal_sd_esp.c`):** optional, card never required (except as the
-  temporary staging area for signed firmware updates, `osm_fw.part`, which is
-  always removed after success/abort/boot). Mounts an
+- **microSD (`hal_sd_esp.c`):** optional, card never required (firmware updates
+  no longer use it; startup removes any legacy `osm_fw.part`). Mounts an
   existing FAT volume on SDMMC slot 1 (4-bit, pins in `osm_board_pins.h`) at
   `/sdcard` with `format_if_mount_failed=false`; FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal
@@ -438,9 +453,9 @@ offset, no `TZ` dependency.
   hardware. FatFs uses `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names,
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults, with signed BLE update
-  engine): 1,361,264 B app binary (`0x14c570`, 34.7% free in each 2 MB OTA
-  slot; 67.5% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
+- Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
+  update engine): 1,362,480 B app binary (`0x14c630`, 35.1% free in each 2 MB
+  OTA slot; 67.5% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
   The Secure Boot v2 + flash encryption + anti-rollback production app is
   1,445,888 B (`0x161000`, 31% free in a 2 MB slot, fits the 4 MB layout's
@@ -587,7 +602,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,361,264 B (`0x14c570`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,362,480 B (`0x14c630`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -711,15 +726,17 @@ remaining:
     `CMD:PM:STATS`/`CMD:LP:*` on a bench build to quantify light-sleep duty
     cycle. Audio stays untouched (speaker amp shutdown GPIO1 held HIGH); USB
     serial logs heap free internal/PSRAM every 300 s.
-13. Firmware update: with a mounted microSD card on a dev board, use the
-    Companion App **Install firmware update** with a dev-signed `.osmfw` built
-    by `fw_pack.py` (or select the catalog's latest dev package on Pages).
-    Confirm the prompt shows host/version/build/board, deny/cancel works,
-    malformed or wrong-key packages fail with the expected UI error and clean
-    up `/sdcard/osm_fw.part`, approved updates show progress and `FW_INSTALLED`,
-    reboot into the opposite slot (`CMD:DIAG` `fw_slot`), and keep working
-    (boot rollback confirmation). On a production sample verify a
-    device-signed production `.osmfw` installs, a dev-key package is rejected,
-    and a lower `SECURITY_VERSION` package is rejected by the device/anti-
-    rollback eFuse. Verify power loss during receive/install leaves the
-    previous slot bootable and that removing the card denies with `no_sd`.
+13. Firmware update: with and without a mounted microSD card on a dev board,
+    use the Companion App **Install firmware update** with a dev-signed
+    `.osmfw` built by `fw_pack.py` (or select the catalog's latest dev package
+    on Pages). Confirm the prompt shows host/version/build/board, deny/cancel
+    works, malformed/wrong-key/tampered packages fail with the expected UI error
+    without committing the inactive slot, approved updates show `preparing`,
+    chunks progress and `FW_INSTALLED`, reboot into the opposite slot
+    (`CMD:DIAG` `fw_slot`), and keep working (boot rollback confirmation). On a
+    production sample verify a device-signed production `.osmfw` installs, a
+    dev-key package is rejected, and a lower `SECURITY_VERSION` package is
+    rejected by the device/anti-rollback eFuse. Verify power loss during
+    transfer/finish/commit leaves the previous slot bootable and that no SD
+    card is required for updates. Verify a bridge release accepts both old- and
+    new-key packages, then a cleanup release rejects the old key.

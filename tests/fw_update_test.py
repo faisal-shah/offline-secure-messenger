@@ -8,10 +8,11 @@
 """Firmware-update protocol/security/UI integration tests (desktop simulator).
 
 Uses real Ed25519-signed .osmfw packages built with tools/osm_dev/fw_pack.py.
-The desktop OTA HAL copies verified images to fw_slot_image.bin instead of
-rebooting, so the complete handshake, confirmation prompt, chunked transfer,
-signature verification, progress UI, error handling and cleanup are exercised
-against the real app/transport code.
+The desktop OTA HAL streams chunks to fw_slot_image.bin.tmp and commits them
+atomically to fw_slot_image.bin instead of rebooting, so the complete
+handshake, confirmation prompt, chunked transfer into the inactive slot,
+signature verification, progress UI, error handling, rollback/abort and
+cleanup are exercised against the real app/transport code.
 """
 from __future__ import annotations
 
@@ -139,7 +140,8 @@ def test_fw_update_full_flow_prompt_progress_and_install():
         assert "0.2.1" in (o.text("update_version") or "")
         meta = o.text("update_meta") or ""
         assert "rel-42" in meta and "es3c35p" in meta and "KB" in meta
-        assert "microSD" in (o.text("update_warning") or "")
+        warning = (o.text("update_warning") or "")
+        assert "inactive" in warning.lower() and "microSD" not in warning
 
         # Chunks before the user approves are rejected without aborting prompt.
         ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
@@ -203,6 +205,7 @@ def test_fw_update_deny_cancel_and_retry():
         wait_text(o, "update_detail", "rejected")
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
         o.tap_obj("update_close_btn")
         assert o.find("update_card") is None
 
@@ -241,6 +244,7 @@ def test_fw_update_rejects_bad_signature_and_tamper():
                          desc="bad signature error")
         assert err == b"OSM:FW_ERROR:bad_signature", err
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
         o.tap_obj("update_close_btn")
 
@@ -343,22 +347,32 @@ def test_fw_update_header_and_policy_rejections():
 
 
 def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
-    # No microSD card -> immediate no_sd denial.
+    # No microSD card is required: the update streams to inactive OTA slot.
     work = tempfile.mkdtemp(prefix="osm_fw_nosd_")
     o = ca = None
     pending = []
     try:
         monkeypatch.setenv("OSM_SD_DISABLE", "1")
         o = start_ready("Alice", work_dir=work)
+        assert "sd=0" in " ".join(o.cmd("CMD:LOCK_STATE"))
         ca = TcpClient(o.port, "Laptop")
         assert ca.connect(pair=True, timeout=5)
-        blob, _, _ = make_package(version="0.2.1")
-        begin_update(ca, blob)
-        resp = poll_until(ca, pending,
-                          lambda d: d.startswith(b"OSM:FW_DENIED:"),
-                          desc="no_sd denial")
-        assert resp == b"OSM:FW_DENIED:no_sd", resp
-        assert o.find("update_card") is None
+        blob, image, _ = make_package(version="0.2.1")
+        start_update_prompt(ca, pending, blob)
+        assert o.find("update_card") is not None
+        o.tap_obj("update_install_btn")
+        ready = poll_until(ca, pending,
+                           lambda d: d.startswith(b"OSM:FW_READY:"),
+                           desc="ready without microSD")
+        chunk_max = int(ready.decode().split(":")[2])
+        send_chunks(ca, pending, image, chunk_max)
+        installed = poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+            timeout=10.0, desc="installed without microSD")
+        assert installed == b"OSM:FW_INSTALLED:0.2.1:testbuild"
+        slot = os.path.join(work, "fw_slot_image.bin")
+        assert os.path.isfile(slot) and open(slot, "rb").read() == image
+        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
     finally:
         cleanup(o, ca, work)
 
@@ -408,6 +422,8 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
                          timeout=3.0, desc="chunk timeout")
         assert err == b"OSM:FW_ERROR:timeout", err
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
         o.tap_obj("update_close_btn")
     finally:
         cleanup(o, ca, work)
@@ -434,6 +450,105 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
         ca.disconnect()
         wait_text(o, "update_detail", "connection lost", timeout=4.0)
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
         o.tap_obj("update_close_btn")
     finally:
         cleanup(o, ca, work)
+
+
+def _start_failing_update(monkeypatch, env_name, env_value):
+    work = tempfile.mkdtemp(prefix="osm_fw_fail_")
+    monkeypatch.setenv(env_name, str(env_value))
+    o = start_ready("Alice", work_dir=work)
+    ca = TcpClient(o.port, "Laptop")
+    assert ca.connect(pair=True, timeout=5)
+    blob, image, _ = make_package(version="0.2.1", build="failtest")
+    pending = []
+    start_update_prompt(ca, pending, blob)
+    return work, o, ca, pending, blob, image
+
+
+def _expect_ota_failure(o, ca, pending, error_desc):
+    err = poll_until(ca, pending,
+                     lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                     timeout=6.0, desc=error_desc)
+    assert err == b"OSM:FW_ERROR:ota_failed", err
+    wait_text(o, "update_title", "Update Failed")
+    return err
+
+
+def test_fw_update_failure_injection_leaves_slot_untouched(monkeypatch):
+    # Begin failure.
+    work, o, ca, pending, blob, image = _start_failing_update(
+        monkeypatch, "OSM_OTA_FAIL_BEGIN", "1")
+    try:
+        o.tap_obj("update_install_btn")
+        _expect_ota_failure(o, ca, pending, "begin failure")
+        wait_text(o, "update_detail", "prepare")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+        monkeypatch.delenv("OSM_OTA_FAIL_BEGIN", raising=False)
+
+    # Write failure part-way through the second chunk.
+    work, o, ca, pending, blob, image = _start_failing_update(
+        monkeypatch, "OSM_OTA_FAIL_WRITE_AT", "3500")
+    try:
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready before write failure")
+        first = image[:3000]
+        ca.send_message(CHAR_UUID_RX,
+                        f"OSM:FW_CHUNK:0:{base64.urlsafe_b64encode(first).rstrip(b'=').decode()}".encode())
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:3000",
+                   desc="first chunk ack before write failure")
+        second = image[3000:]
+        ca.send_message(CHAR_UUID_RX,
+                        f"OSM:FW_CHUNK:3000:{base64.urlsafe_b64encode(second).rstrip(b'=').decode()}".encode())
+        _expect_ota_failure(o, ca, pending, "write failure")
+        wait_text(o, "update_detail", "flash")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+        monkeypatch.delenv("OSM_OTA_FAIL_WRITE_AT", raising=False)
+
+    # Finish/validation failure after all chunks.
+    work, o, ca, pending, blob, image = _start_failing_update(
+        monkeypatch, "OSM_OTA_FAIL_FINISH", "1")
+    try:
+        o.tap_obj("update_install_btn")
+        ready = poll_until(ca, pending,
+                           lambda d: d.startswith(b"OSM:FW_READY:"),
+                           desc="ready before finish failure")
+        send_chunks(ca, pending, image, int(ready.decode().split(":")[2]))
+        _expect_ota_failure(o, ca, pending, "finish failure")
+        wait_text(o, "update_detail", "validate")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+        monkeypatch.delenv("OSM_OTA_FAIL_FINISH", raising=False)
+
+    # Commit failure after validation; old boot selection remains.
+    work, o, ca, pending, blob, image = _start_failing_update(
+        monkeypatch, "OSM_OTA_FAIL_COMMIT", "1")
+    try:
+        o.tap_obj("update_install_btn")
+        ready = poll_until(ca, pending,
+                           lambda d: d.startswith(b"OSM:FW_READY:"),
+                           desc="ready before commit failure")
+        send_chunks(ca, pending, image, int(ready.decode().split(":")[2]))
+        _expect_ota_failure(o, ca, pending, "commit failure")
+        wait_text(o, "update_detail", "select")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+        monkeypatch.delenv("OSM_OTA_FAIL_COMMIT", raising=False)

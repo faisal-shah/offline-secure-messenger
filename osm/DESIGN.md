@@ -270,8 +270,9 @@ returns TX fragments). Same `OsmConnection` and UI for both.
   Production uses eFuse HMAC_UP device root, Secure Boot v2, flash encryption
   and anti-rollback (`docs/PRODUCTION_PROVISIONING.md`); dev builds burn no
   fuses. Signed BLE firmware updates (`.osmfw`, Ed25519 + SHA-512 + ESP app
-  descriptor, staged on microSD, written to inactive OTA slot with rollback)
-  use the production public key only in production builds; see
+  descriptor, streamed directly into the inactive OTA slot with rollback and
+  no microSD requirement) use the production public key table (multi-key
+  bridge releases for key rotation) only in production builds; see
   `osm/src/fw_update.c` and `firmware/README.md`.
 
 ## 7. Firmware Resource Map & Diagnostics
@@ -280,7 +281,7 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,361,264 B (`0x14c570`) -> 34.7% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| App binary | 1,362,480 B (`0x14c630`) -> 35.1% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
 | Static internal DIRAM | 148,163 / 341,760 B (43.35%, ~189 KB free before heap allocations for dev build with debug console) |
 | `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
@@ -351,7 +352,7 @@ via normal touch interaction.
 1. **Built-in C tests** (`./secure_communicator --test`): 99 checks covering
    widgets/navigation/CRUD/crypto/transport; saves 33 screenshots 320x480.
    `osm/tests/smoke_test.py` validates exit code, results, BMP sizes, LittleFS.
-2. **Protocol E2E** (`tests/e2e_test.py`): 58 tests over TCP — KEX, encryption,
+2. **Protocol E2E** (`tests/e2e_test.py`): 59 tests over TCP — KEX, encryption,
    fragmentation, outbox/ACK/reconnect using same paired host token,
    adversarial/corrupt frames, persistence across kills/restart, active-host
    routing across two paired hosts with recipient metadata, pairing
@@ -359,21 +360,23 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 21 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 22 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
    wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now and
    brightness slider bounds/persistence/dim scaling, all screens, icon-only
    compact dialogs, clock manual/sync/timestamps (12-hour AM/PM status bar and
    message/inbox times), status bar host/compact-battery/badges/SD layout,
    device ID/rename persistence, diagnostics screen (incl. lock/SD), manual
-   pairing prompt approve/deny, locked pairing denial, multi-host active
-   routing, wrong-token rejection, device/host unpair, HELLO reconnect/host
-   rename/device-name broadcast, and screen dim/off/wake-overlay/pairing wake.
-   PNGs in `tests/screenshots/` when run raw (`./dev test` isolates them).
+   pairing prompt approve/deny, locked pairing denial, deleting a contact
+   purges its queued outbox envelopes, multi-host active routing, wrong-token
+   rejection, device/host unpair, HELLO reconnect/host rename/device-name
+   broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
+   `tests/screenshots/` when run raw (`./dev test` isolates them).
 4. **Firmware update & fuzz/soak** (`tests/fw_update_test.py`,
-   `tests/fuzz_soak_test.py`): 5 signed update protocol/policy/UI tests
-   (approval, chunk ACK/progress, install, denial/retry, bad signature/tamper/
-   version mismatch, policy/board/security/no-SD/timeout/disconnect) and 4
+   `tests/fuzz_soak_test.py`): 6 signed update protocol/policy/UI tests
+   (approval, direct-to-slot chunk ACK/progress, install, denial/retry, bad
+   signature/tamper/version mismatch, no-SD operation, write/finish/commit
+   failure injection, policy/board/security/timeout/disconnect) and 4
    deterministic parser/protocol fuzz, reconnect soak and lock-cooldown
    persistence tests; scheduled CI soak runs 120 iterations every 6 hours.
 5. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs

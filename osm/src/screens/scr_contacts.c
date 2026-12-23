@@ -162,10 +162,7 @@ static void do_delete_contact_async(void *user_data)
 {
     uint32_t id = (uint32_t)(uintptr_t)user_data;
     ui_busy_show("Deleting contact...");
-    messages_delete_for_contact(id);
-    contacts_delete(id);
-    contacts_save();
-    messages_save();
+    app_delete_contact(id);
     ui_busy_hide();
     scr_contacts_refresh();
 }
