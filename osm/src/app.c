@@ -783,8 +783,8 @@ static void handle_unpair_request(int client_idx, const char *arg)
 }
 
 /*---------- Lock / vault lifecycle ----------*/
-static void handle_key_exchange_msg(const char *pubkey_b64);
-static void handle_encrypted_msg(const char *ciphertext);
+static bool handle_key_exchange_msg(const char *pubkey_b64);
+static bool handle_encrypted_msg(const char *ciphertext);
 static void app_unpair_host_impl(const char *host_id, bool notify_host);
 static void wipe_mem(void *p, size_t n)
 {
@@ -1238,7 +1238,7 @@ static void on_ca_ack(int client_idx,
     }
 }
 
-static void handle_key_exchange_msg(const char *pubkey_b64)
+static bool handle_key_exchange_msg(const char *pubkey_b64)
 {
     /* Device->host envelopes carry a recipient b64url field before the
      * payload: OSM:KEY:<recipient_b64>:<pubkey_b64>. Host->device may use
@@ -1248,14 +1248,14 @@ static void handle_key_exchange_msg(const char *pubkey_b64)
     uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES];
     if (!crypto_b64_to_pubkey(pubkey_b64, peer_pubkey)) {
         app_log("CA->OSM", "Malformed KEX message (bad pubkey)");
-        return;
+        return true;
     }
 
     /* Check for duplicate — is this pubkey already on a contact? */
     for (uint32_t i = 0; i < g_app.contact_count; i++) {
         if (strcmp(g_app.contacts[i].public_key, pubkey_b64) == 0) {
             app_log("CA->OSM", "KEX pubkey already known, ignoring");
-            return;
+            return true;
         }
     }
 
@@ -1263,14 +1263,14 @@ static void handle_key_exchange_msg(const char *pubkey_b64)
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
         if (strcmp(g_app.pending_keys[i].pubkey_b64, pubkey_b64) == 0) {
             app_log("CA->OSM", "KEX pubkey already pending, ignoring");
-            return;
+            return true;
         }
     }
 
     /* Store in pending queue for user to assign */
     if (!app_pending_key_add(pubkey_b64)) {
-        app_log("CA->OSM", "Pending key queue full, dropping");
-        return;
+        app_log("CA->OSM", "Pending key queue full, deferring");
+        return false;
     }
 
     app_log("CA->OSM", "KEX queued for assignment");
@@ -1283,9 +1283,10 @@ static void handle_key_exchange_msg(const char *pubkey_b64)
         app_navigate_to(SCR_ASSIGN_KEY);
         scr_assign_key_refresh();
     }
+    return true;
 }
 
-static void handle_encrypted_msg(const char *ciphertext)
+static bool handle_encrypted_msg(const char *ciphertext)
 {
     /* Strip optional recipient metadata: OSM:MSG:<recipient_b64>:<cipher> */
     const char *sep = strchr(ciphertext, ':');
@@ -1297,7 +1298,7 @@ static void handle_encrypted_msg(const char *ciphertext)
         if (g_app.messages[i].ciphertext[0] &&
             strcmp(g_app.messages[i].ciphertext, ciphertext) == 0) {
             app_log("CA->OSM", "Duplicate ciphertext ignored");
-            return;
+            return true;
         }
     }
     /* Try to decrypt with each established contact's pubkey */
@@ -1332,14 +1333,17 @@ static void handle_encrypted_msg(const char *ciphertext)
                 else if (g_app.current_screen == SCR_CONVERSATION)
                     scr_conversation_refresh();
             } else {
-                app_log("CA->OSM", "Message list full — incoming message dropped");
+                app_log("CA->OSM", "Message list full — incoming message deferred");
+                secure_zero(plaintext, sizeof(plaintext));
+                return false;
             }
             secure_zero(plaintext, sizeof(plaintext));
-            return;
+            return true;
         }
         secure_zero(plaintext, sizeof(plaintext));
     }
     app_log("CA->OSM", "Could not decrypt (unknown sender or bad key)");
+    return true;
 }
 
 static void handle_time_msg(const char *arg)
@@ -1453,30 +1457,29 @@ bool app_send_diag_to_client(int client_idx)
     return send_envelope_to_client(client_idx, env);
 }
 
-static void on_ca_message(int client_idx, uint16_t char_uuid,
+static bool on_ca_message(int client_idx, uint16_t char_uuid,
                           const uint8_t *data, size_t len)
 {
-    (void)client_idx;
-    if (char_uuid != CHAR_UUID_RX || len == 0) return;
+    if (char_uuid != CHAR_UUID_RX || len == 0) return false;
 
     if (len >= 7 && memcmp(data, "OSM:FW_", 7) == 0) {
         if (!session_is_authed(client_idx)) {
             app_log("CA->OSM", "Ignored unauthenticated firmware message");
-            return;
+            return false;
         }
         if (g_app.locked) {
             app_log("CA->OSM", "Firmware update ignored while locked");
             app_send_to_client(client_idx, "OSM:FW_DENIED:locked");
-            return;
+            return true;
         }
         app_log("CA->OSM", "Firmware update envelope");
         fw_update_handle_message(client_idx, data, len);
-        return;
+        return true;
     }
 
     if (len >= MAX_CIPHER_LEN) {
         app_log("CA->OSM", "Dropped oversized envelope");
-        return;
+        return false;
     }
     char buf[MAX_CIPHER_LEN];
     memcpy(buf, data, len);
@@ -1487,7 +1490,7 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
                        buf[len - 1] == ' '  || buf[len - 1] == '\t')) {
         buf[--len] = '\0';
     }
-    if (len == 0) return;
+    if (len == 0) return false;
 
     if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0 ||
         strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0 ||
@@ -1500,20 +1503,20 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
     /* Pairing / authentication control messages are allowed before auth. */
     if (strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0) {
         handle_pair_request(client_idx, buf + strlen(MSG_PREFIX_PAIR));
-        return;
+        return true;
     }
     if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0) {
         handle_hello(client_idx, buf + strlen(MSG_PREFIX_HELLO));
-        return;
+        return true;
     }
     if (strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0) {
         handle_unpair_request(client_idx, buf + strlen(MSG_PREFIX_UNPAIR));
-        return;
+        return true;
     }
 
     if (!session_is_authed(client_idx)) {
         app_log("CA->OSM", "Ignored unauthenticated message");
-        return;
+        return false;
     }
 
     if (g_app.locked) {
@@ -1530,34 +1533,39 @@ static void on_ca_message(int client_idx, uint16_t char_uuid,
                          (unsigned)g_app.locked_inbox_count);
                 app_log("Lock", logbuf);
                 if (g_app.current_screen == SCR_LOCK) scr_lock_refresh();
-            } else {
-                app_log("Lock", "Locked inbox full or invalid envelope — dropping");
+                return true;
             }
-            return;
+            app_log("Lock", "Locked inbox full or invalid envelope — not acknowledged");
+            return false;
         }
         if (strncmp(buf, MSG_PREFIX_TIME, strlen(MSG_PREFIX_TIME)) == 0) {
             handle_time_msg(buf + strlen(MSG_PREFIX_TIME));
-            return;
+            return true;
         }
         if (strcmp(buf, MSG_PREFIX_DIAG_REQ) == 0) {
             app_send_diag_to_client(client_idx);
-            return;
+            return true;
         }
         app_log("CA->OSM", "Message ignored while locked");
-        return;
+        return true;
     }
 
     if (strncmp(buf, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0) {
-        handle_key_exchange_msg(buf + strlen(MSG_PREFIX_KEY));
-    } else if (strncmp(buf, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
-        handle_encrypted_msg(buf + strlen(MSG_PREFIX_MSG));
-    } else if (strncmp(buf, MSG_PREFIX_TIME, strlen(MSG_PREFIX_TIME)) == 0) {
-        handle_time_msg(buf + strlen(MSG_PREFIX_TIME));
-    } else if (strcmp(buf, MSG_PREFIX_DIAG_REQ) == 0) {
-        app_send_diag_to_client(client_idx);
-    } else {
-        app_log("CA->OSM", "Unknown message format (no OSM: prefix)");
+        return handle_key_exchange_msg(buf + strlen(MSG_PREFIX_KEY));
     }
+    if (strncmp(buf, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
+        return handle_encrypted_msg(buf + strlen(MSG_PREFIX_MSG));
+    }
+    if (strncmp(buf, MSG_PREFIX_TIME, strlen(MSG_PREFIX_TIME)) == 0) {
+        handle_time_msg(buf + strlen(MSG_PREFIX_TIME));
+        return true;
+    }
+    if (strcmp(buf, MSG_PREFIX_DIAG_REQ) == 0) {
+        app_send_diag_to_client(client_idx);
+        return true;
+    }
+    app_log("CA->OSM", "Unknown message format (no OSM: prefix)");
+    return true;
 }
 
 /*---------- App lifecycle ----------*/
@@ -3438,7 +3446,7 @@ static int s_tt_rx_count;
 static size_t s_tt_rx_len;
 static char s_tt_rx_buf[64];
 
-static void test_transport_msg_cb(int client_idx, uint16_t char_uuid,
+static bool test_transport_msg_cb(int client_idx, uint16_t char_uuid,
                                   const uint8_t *data, size_t len)
 {
     (void)client_idx;
@@ -3449,6 +3457,7 @@ static void test_transport_msg_cb(int client_idx, uint16_t char_uuid,
         memcpy(s_tt_rx_buf, data, len);
         s_tt_rx_buf[len] = '\0';
     }
+    return true;
 }
 
 static void test_pass(const char *msg)

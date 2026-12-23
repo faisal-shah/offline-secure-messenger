@@ -75,12 +75,14 @@ void transport_process_fragment(transport_t *t, int client_idx,
         if (complete) {
             uint8_t ack_id[TRANSPORT_ACK_ID_LEN];
             transport_compute_msg_id(c->rx_buf, c->rx_len, ack_id);
-            transport_send_ack(t, client_idx, ack_id);
             size_t msg_len = c->rx_len;
             c->rx_active = false;
+            bool accepted = true;
             if (t->callbacks.on_message)
-                t->callbacks.on_message(client_idx, char_uuid,
-                                        c->rx_buf, msg_len);
+                accepted = t->callbacks.on_message(client_idx, char_uuid,
+                                                   c->rx_buf, msg_len);
+            if (accepted)
+                (void)transport_send_ack(t, client_idx, ack_id);
             c->rx_len = 0;
         } else {
             c->rx_active = false;
