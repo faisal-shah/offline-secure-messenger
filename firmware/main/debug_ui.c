@@ -22,6 +22,8 @@
 #include "security/lock.h"
 #include "hal/hal_time.h"
 #include "hal/hal_sd.h"
+#include "low_power.h"
+#include "fw_update.h"
 #include "version.h"
 
 #include "esp_lvgl_port.h"
@@ -52,7 +54,7 @@ typedef struct {
 
 static QueueHandle_t s_cmd_queue;
 static SemaphoreHandle_t s_resp_sem;
-static char s_resp_buf[1536];
+static char s_resp_buf[3072];
 static size_t s_resp_len;
 
 static lv_indev_t *s_synth_indev;
@@ -345,7 +347,8 @@ static void handle_command(char *cmd)
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
               "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,"
-              "POWER,PM,PING");
+              "POWER,PM,PM:STATS,LP:STATS,LP:RESET,LP:TEST,LP:RESULT,"
+              "LP:CLEAR,FW_STATE,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -689,13 +692,24 @@ static void handle_command(char *cmd)
     } else if (strcmp(cmd, "POWER") == 0) {
         uint32_t dim_ms = 0, off_ms = 0;
         app_screen_get_timeouts(&dim_ms, &off_ms);
-        reply("CMD:POWER:state=%s,level=%d,dim_ms=%u,off_ms=%u,"
+        reply("CMD:POWER:state=%s,level=%d,set=%d,dim_ms=%u,off_ms=%u,"
               "supported=%d,overlay=%d",
               hal_power_screen_name(app_screen_get_state()),
               app_screen_brightness_percent(),
+              app_screen_brightness_setting(),
               (unsigned)dim_ms, (unsigned)off_ms,
               hal_power_screen_supported() ? 1 : 0,
               ui_wake_overlay_is_visible() ? 1 : 0);
+    } else if (strncmp(cmd, "POWER:BRIGHTNESS:", 17) == 0) {
+        int pct = 0;
+        if (sscanf(cmd + 17, "%d", &pct) != 1 ||
+            pct < HAL_POWER_BRIGHTNESS_MIN ||
+            pct > HAL_POWER_BRIGHTNESS_MAX) {
+            reply("CMD:ERR:brightness_range");
+        } else {
+            app_screen_set_brightness(pct, true);
+            reply("CMD:OK:brightness:%d", pct);
+        }
     } else if (strcmp(cmd, "POWER:ON") == 0 ||
                strcmp(cmd, "POWER:DIM") == 0 ||
                strcmp(cmd, "POWER:OFF") == 0) {
@@ -724,6 +738,54 @@ static void handle_command(char *cmd)
 #else
         reply("CMD:PM:ok=0,max_mhz=0,min_mhz=0,light_sleep=0");
 #endif
+    } else if (strcmp(cmd, "PM:STATS") == 0) {
+        char buf[1024];
+        if (low_power_format_pm_stats(buf, sizeof(buf)))
+            reply("CMD:PM:STATS:%s", buf);
+        else
+            reply("CMD:ERR:pm_stats");
+    } else if (strcmp(cmd, "PM:RAW") == 0) {
+        static char raw[2048];
+        if (low_power_format_pm_raw(raw, sizeof(raw)))
+            reply("CMD:PM:RAW:%s", raw);
+        else
+            reply("CMD:ERR:pm_raw");
+    } else if (strcmp(cmd, "LP:STATS") == 0) {
+        char buf[512];
+        if (low_power_format_stats(buf, sizeof(buf)))
+            reply("CMD:LP:STATS:%s", buf);
+        else
+            reply("CMD:ERR:lp_stats");
+    } else if (strcmp(cmd, "LP:RESET") == 0) {
+        low_power_reset_stats();
+        reply("CMD:OK:lp_reset");
+    } else if (strcmp(cmd, "LP:CLEAR") == 0) {
+        low_power_clear_result();
+        reply("CMD:OK:lp_clear");
+    } else if (strcmp(cmd, "LP:RESULT") == 0) {
+        char buf[1024];
+        if (low_power_format_result(buf, sizeof(buf)))
+            reply("CMD:LP:RESULT:%s", buf);
+        else
+            reply("CMD:ERR:lp_result");
+    } else if (strncmp(cmd, "LP:TEST:", 8) == 0) {
+        unsigned off_ms = 0;
+        if (sscanf(cmd + 8, "%u", &off_ms) != 1 ||
+            off_ms < 1000u || off_ms > 300000u) {
+            reply("CMD:ERR:lp_test_range");
+        } else {
+            char err[32] = "";
+            if (low_power_start_test((uint32_t)off_ms, err, sizeof(err)))
+                reply("CMD:OK:lp_test:off_ms=%u", off_ms);
+            else
+                reply("CMD:ERR:lp_test:%s", err[0] ? err : "failed");
+        }
+    } else if (strcmp(cmd, "FW_STATE") == 0) {
+        char buf[256];
+        if (fw_update_debug_state(buf, sizeof(buf)))
+            reply("CMD:FW_STATE:%s", buf);
+        else
+            reply("CMD:ERR:fw_state");
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;
@@ -742,6 +804,7 @@ static void debug_timer_cb(lv_timer_t *timer)
     }
     debug_cmd_t msg;
     if (!s_cmd_queue || xQueueReceive(s_cmd_queue, &msg, 0) != pdTRUE) return;
+    low_power_note_activity();
     s_resp_len = 0;
     s_resp_buf[0] = '\0';
     handle_command(msg.line);
@@ -767,7 +830,7 @@ static void debug_serial_task(void *arg)
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
         /* On battery/USB disconnect there is no console input. Sleep instead
          * of polling the VFS every 10 ms so automatic light sleep works. */
-        if (!usb_serial_jtag_is_connected()) {
+        if (!usb_serial_jtag_is_connected() || low_power_serial_quiet()) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             line_len = 0;
             overflow = false;
@@ -820,12 +883,16 @@ void debug_ui_lvgl_init(void)
     if (s_synth_indev) {
         lv_indev_set_type(s_synth_indev, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(s_synth_indev, synth_read_cb);
+        /* Commands call lv_indev_read() explicitly; EVENT mode stops the
+         * default 33 ms poll timer from waking light sleep while idle. */
+        lv_indev_set_mode(s_synth_indev, LV_INDEV_MODE_EVENT);
         lv_indev_add_event_cb(s_synth_indev, synth_activity_cb,
                               LV_EVENT_PRESSED, NULL);
     }
     s_synth_point.x = 0;
     s_synth_point.y = 0;
     s_synth_pressed = false;
+    low_power_init();
     lv_timer_create(debug_timer_cb, 10, NULL);
 }
 

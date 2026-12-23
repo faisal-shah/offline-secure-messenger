@@ -11,8 +11,8 @@ Two-component secure messaging system:
 - **OSM Companion** — static web app in `companion-app/` (vanilla JS/CSS, no
   build step). Uses Web Bluetooth on GitHub Pages/real hardware and a local
   Python bridge (`companion-app/run_local.py`) to the simulator TCP transport.
-  Published from this repo by `.github/workflows/pages.yml` (stages only the
-  five static app files).
+  Published from this repo by `.github/workflows/ci.yml` (stages the six
+  static app files plus the signed firmware catalog).
 
 Plaintext never leaves the OSM. The web app handles only ciphertext envelopes
 plus pairing metadata, clock sync and diagnostics. Its only persistent state
@@ -101,6 +101,9 @@ The web app and bridge implement the same framing/ACK logic (`protocol.js`,
 | `OSM:HELLO_OK:<device_id>:<name_b64>:<fw>:<build>` | OSM → host | Authenticated |
 | `OSM:UNPAIR:<host_id>:<token>` / `OSM:UNPAIRED:<host_id>:<reason>` | host ↔ OSM | Host unpair / removal notification or bad-token rejection (reasons `ok`, `removed`, `unknown`) |
 | `OSM:DEV_NAME:<name_b64url>` | OSM → all hosts | Device rename broadcast |
+| `OSM:FW_BEGIN:<header_b64url>` / `OSM:FW_CHUNK:<offset>:<b64url>` / `OSM:FW_ABORT` | host → OSM | Signed firmware update request (256-byte header), image chunk (<=3000 B), cancel |
+| `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:<chunk_max>:<size>` / `OSM:FW_ACK:<received>` | OSM → host | Prompt/verifying/installing progress, chunk flow control, bytes received |
+| `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`no_sd`,`no_space`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_chunk`,`sd_write`,`ota_failed`,`timeout`,`disconnected`,`aborted`,`not_receiving`,`unknown`) |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → OSM | Clock sync (requires auth) |
 | `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics request / snapshot (requires auth) |
 | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | OSM → host | Message with recipient contact name |
@@ -132,8 +135,10 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   12000))` with 16-byte salt, 6–12 digit numeric PIN; random 32-byte `K_vault`
   wrapped by XSalsa20-Poly1305 under `K_wrap` in `data_lock.json`. Unlock
   authenticates the unwrap; five wrong PINs start a 30 s persisted cooldown
-  doubling per extra failure up to 5 min. `lock_change_pin()` supports
-  rewrapping; UI provides setup PIN, unlock, auto-lock cycle and Lock now.
+  doubling per extra failure up to 5 min, and `lock_init()` re-arms the
+  computed cooldown from the persisted failed count at boot so power-cycling
+  cannot clear it. `lock_change_pin()` supports rewrapping; UI provides setup
+  PIN, unlock, auto-lock cycle and Lock now.
 - **File format (`OSM2`):** 32-byte header `magic|version u32|random salt 16|
   random 8`, then sealed 4096-byte plaintext chunks (`4112 B` each). Chunk
   plaintext = `total_len u32 LE || payload (up to 4092 B) || zeros`; nonce =
@@ -205,11 +210,14 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 ### Display power management
 
 - Shared screen manager in `app.c` + `hal_power` HAL (`osm/src/hal/hal_power.h`,
-  `hal_power_posix.c`, `firmware/main/hal_power_esp.c`): active backlight 65%,
-  dim 15% after 20 s idle, off (backlight 0 + `DISPOFF`/`DISPON` panel output)
-  after 60 s. Desktop/QEMU auto-dim is disabled unless `OSM_SCREEN_POWER=1`
-  (QEMU stub unsupported); hardware debug commands can force states and
-  override timeouts.
+  `hal_power_posix.c`, `firmware/main/hal_power_esp.c`): active backlight
+  5–100% (default 65%, persisted as `"brightness"` in `data_device.json` and
+  set by the draggable Device & Hosts slider `brightness_slider`), dim after
+  20 s idle at `min(15, max(2, brightness*15/65))` (`hal_power_dim_brightness`),
+  off (backlight 0 + `DISPOFF`/`DISPON` panel output) after 60 s. Desktop/QEMU
+  auto-dim is disabled unless `OSM_SCREEN_POWER=1` (QEMU stub unsupported);
+  hardware debug commands can force states, set brightness and override
+  timeouts.
 - `ui_wake_overlay` on `lv_layer_top()` is transparent, full-screen, clickable
   and shown only while the display is off. The first touch wakes the screen
   (`app_note_activity`) and is consumed (overlay hidden on press, active object
@@ -220,11 +228,14 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `app_screen_poll()` skips timeout transitions while busy, so PBKDF2/SD
   format/long storage ops never dim, lock mid-operation, or immediately time
   out on completion.
-- While off: LVGL display invalidation + refresh timer are paused and
-  `app_transport_poll()` skips status-bar/lock/diag UI ticks (transport,
-  battery, storage and auto-lock still run); touch read timer slows from
+- While off: LVGL display invalidation + refresh timer are paused (a display
+  `LV_EVENT_REFR_REQUEST` callback re-pauses the refresh timer if LVGL tries to
+  resume it on layout changes) and `app_transport_poll()` skips
+  status-bar/lock/diag UI ticks (transport, battery, storage, firmware-update
+  tick and auto-lock still run); touch read timer slows from
   `LV_DEF_REFR_PERIOD` (33 ms) to 50 ms; app tick timer slows 20 ms -> 100 ms
-  and debug console timer 10 ms -> 100 ms. Widget state changes still occur in
+  and debug console timer 10 ms -> 100 ms. Dev synthetic indev uses
+  `LV_INDEV_MODE_EVENT` so its 33 ms poll timer does not wake light sleep. Widget state changes still occur in
   memory (status-bar refresh is skipped while off); wake re-enables rendering,
   refreshes all status bars plus Lock/Diagnostics if current, and invalidates
   the active screen/top/sys layers for a full redraw. Manual/auto lock while
@@ -245,12 +256,22 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   works on GPIO0-21, while touch INT is GPIO47 (non-RTC, polled); deep sleep
   would also drop BLE/locked-inbox reception and touch wake. Screen-off light
   sleep with automatic wake on the 50 ms touch poll is used instead.
+- Dev low-power bench diagnostics (`firmware/main/low_power.c/.h`,
+  `CONFIG_OSM_DEBUG_UI` only): PM callbacks count light-sleep entries/duration
+  (`CMD:PM:STATS`/`PM:RAW`, `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`), and
+  `sdkconfig.lptest.defaults` disables the USJ auto-LS guard for bench runs
+  with a recovery reboot timer (`CONFIG_OSM_LP_TEST`). Production/QEMU disable
+  PM profiling/callbacks and compile out the debug console. A bench build with
+  the USJ guard disabled can wedge USB-Serial/JTAG after light sleep; a
+  physical USB replug recovers it.
 
 ### Device Identity, Names, Host Routing
 
-- `data/device.c` owns `data_device.json` (`id`, `name`, `active_host`) and
-  `data_hosts.json` (id, name, token, paired timestamp). Device names max 31
-  printable chars (no quotes/backslash); host names max 63.
+- `data/device.c` owns `data_device.json` (`id`, `name`, `active_host`,
+  `brightness` 5–100 default 65; corrupt/invalid brightness falls back without
+  losing other fields) and `data_hosts.json` (id, name, token, paired
+  timestamp). Device names max 31 printable chars (no quotes/backslash); host
+  names max 63.
 - `SCR_SD` (`scr_sd.c`, opened from `sd_btn` in the Device & Hosts header):
   shows mounted/not mounted + card usage + internal message count, Mount/
   Remount (`sd_mount_btn`, syncs history via `messages_save()`), Format card
@@ -293,9 +314,11 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 
 ### Diagnostics & Version
 
-- `version.c/h` exposes `osm_get_version()` (`0.2.0`), `osm_get_build_id()`
-  (git short hash + `-dirty` from CMake compile definition `OSM_BUILD_ID`),
-  `osm_get_build_date()` (`__DATE__ " " __TIME__`).
+- `version.c/h` exposes `osm_get_version()` from repo `VERSION` (`0.2.0`),
+  `osm_get_build_id()` (git short hash + `-dirty` from CMake compile definition
+  `OSM_BUILD_ID`), `osm_get_build_date()` (`__DATE__ " " __TIME__`).
+  `SECURITY_VERSION` (`1`) feeds `OSM_APP_SECURE_VERSION` and update/rollback
+  policy.
 - `hal_diag.h` + `hal_diag_posix.c` / `firmware/main/hal_diag_esp.c`:
   reset reason (`esp_reset_reason()`), uptime, internal heap free/min/total,
   PSRAM free/total, LittleFS storage used/total, app partition used
@@ -306,8 +329,11 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 - `app_build_diag_json()` builds the `OSM:DIAG:<json>` object:
   `fw,build,built,reset,uptime,heap_free,heap_min,heap_total,psram_free,
   psram_total,storage_used,storage_total,app_used,app_total,locked,screen,
+  brightness,screen_level,board,ota_supported,fw_slot,update_key,
   sd_mounted,sd_total,sd_free,battery_valid,battery_pct,battery_mv,
-  tasks[{name,stack_free,stack_total,prio}]`. `screen` is `on`/`dim`/`off`.
+  tasks[{name,stack_free,stack_total,prio}]`. `screen` is `on`/`dim`/`off`;
+  `brightness` is the configured active %, `screen_level` the effective output
+  %, `update_key` is `dev`/`prod`.
   `OSM:DIAG_REQ` responses refresh battery telemetry first and go directly to
   the requesting client (not outbox).
 - `scr_diag.c` (`SCR_DIAG`) shows the same snapshot on device (auto-refresh
@@ -411,7 +437,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
 ./dev up [--count N] [--reset] [--detach] [--headless] [--no-open] [--no-web] [--web-port P] [--port-base P]
 ./dev status | logs [service] [-f] [-n N] | down
 ./dev debug [--break SYMBOL] [--port P] [--name NAME] [--reset] [--headless]
-./dev test [quick|ui|standard|all|tooling|node|bridge|builtin|touch|e2e|webui|asan|qemu|ble] [--list] [--keep-going] [--no-build]
+./dev test [quick|ui|standard|all|tooling|node|bridge|builtin|touch|firmware_update|fuzz|e2e|webui|asan|qemu|ble] [--list] [--keep-going] [--no-build]
 ./dev firmware doctor|build|flash|flash-monitor|monitor|erase|size|menuconfig|openocd|gdb|qemu|qemu-test
 ./dev clean [--sim|--firmware|--state|--all]
 ```
@@ -431,10 +457,13 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   built-in summaries, and redirects touch/web screenshots via
   `OSM_SCREENSHOT_DIR` so tracked `tests/screenshots/` is not dirtied. Groups:
   `quick` = tooling,node,bridge,builtin; `ui` = builtin,touch,webui;
-  `standard` (default) = tooling,node,bridge,builtin,touch,e2e,webui;
-  `all` = standard,asan,qemu,ble. `OSM_SIM_BINARY` points Python test helpers
-  at `osm/build-asan/secure_communicator` for the sanitizer suite (built-in,
-  touch, 4 critical E2E tests). `tests/dev_tool_test.py` covers CLI/help,
+  `standard` (default) = tooling,node,bridge,builtin,touch,firmware_update,
+  fuzz,e2e,webui; `all` = standard,asan,qemu,ble. `OSM_SIM_BINARY` points
+  Python test helpers at `osm/build-asan/secure_communicator` for the
+  sanitizer suite (built-in, touch, 4 critical E2E tests, firmware update and
+  fuzz). `.github/workflows/ci.yml` runs web/node/bridge, `./dev test quick
+  firmware_update fuzz`, firmware builds/signing, Pages catalog/release;
+  `.github/workflows/soak.yml` runs extended fuzz/soak every 6 hours. `tests/dev_tool_test.py` covers CLI/help,
   simulator CLI/data-dir, udev rule syntax, firmware helper defaults and a live
   two-simulator + web bridge session start/status/logs/stop.
 - Firmware commands auto-detect `~/opt/esp-idf-v5.5.5` and
@@ -476,6 +505,43 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   stack is 8 KB. `qemu` profile is supplemental; it does not emulate ST77922/
   ST7123, SD, BLE or fuses. `idf_tools.py install qemu-xtensa` installs QEMU.
 
+### Signed firmware updates (shared + firmware)
+
+- Shared engine `osm/src/fw_update.c/.h` + modal `osm/src/screens/scr_update.c/.h`:
+  256-byte `.osmfw` header (`OSMFW1\0\0`, version, image size, secure version,
+  flags, board/version/build ASCII, image SHA-512, reserved, Ed25519 signature
+  over `SHA-512(header[0:192] || image)`), streaming SHA-512 (`crypto.c`),
+  staging `/sdcard/osm_fw.part`, verification of hash + signature
+  (`OSM_FW_UPDATE_PUBKEY` in `fw_update_pubkey.h`: dev key in dev builds,
+  production key when `OSM_FW_USE_PROD_KEY`), ESP app descriptor checks
+  (magic `0xABCD5432`, project `osm_firmware`, version match, secure_version
+  match when nonzero), then `hal_ota_install()`.
+- Protocol: `FW_BEGIN` -> prompt -> `FW_READY` -> `FW_CHUNK`/`FW_ACK` ->
+  `FW_STATUS:verifying` -> `FW_STATUS:installing:<pct>` -> `FW_INSTALLED` ->
+  reboot; errors `FW_DENIED`/`FW_ERROR`; only the initiating authed host can
+  drive a session, other hosts ignored, `PAIR_DENIED:busy` while active,
+  firmware messages denied while locked. Prompt timeout 120 s, receive 30 s
+  (desktop env overrides `OSM_FW_PROMPT_TIMEOUT_MS`/`OSM_FW_RECV_TIMEOUT_MS`),
+  reboot 1.5 s; staging removed on any failure/disconnect/init.
+- Firmware HAL `firmware/main/hal_ota_esp.c` writes inactive OTA slot via
+  `esp_ota_begin/write/end/set_boot_partition`; `app_init()` calls
+  `hal_ota_boot_complete()` -> `esp_ota_mark_app_valid_cancel_rollback()`
+  after init; `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` rolls back boot if not
+  confirmed. Production also sets `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` +
+  `CONFIG_BOOTLOADER_APP_SECURE_VERSION` matching `SECURITY_VERSION` (compile
+  error if mismatched). Desktop HAL writes `fw_slot_image.bin` atomically and
+  `hal_ota_reboot()` returns false.
+- Signing tooling: `tools/osm_dev/fw_pack.py` (`pack`/`keygen`/`inspect`,
+  dev seed checked in, strict header validation), `tools/ci/pack_firmware.py`
+  validates app descriptor/version/secure version before signing; production
+  seed via `OSM_FW_SIGNING_KEY` secret/local
+  `~/.config/osm/fw_prod_signing_key.hex` (never committed);
+  `tools/ci/make_catalog.py` publishes Pages catalog `manifest.json` with
+  SHA-256; Pages/CI workflows and soak workflow cover tests/builds/releases.
+- Tests: `tests/fw_update_test.py` (5), `tests/fuzz_soak_test.py` (4; parser +
+  device FW/protocol fuzz, reconnect soak, lock cooldown persists across
+  reboot), `companion-app/tests/firmware.test.mjs` (3), web UI test flow.
+
 ## Building & Running
 
 ### OSM — Desktop simulator (TCP default)
@@ -501,10 +567,11 @@ cmake .. && make -j$(nproc)
 
 No build step. Production URL from GitHub Pages:
 `https://faisal-shah.github.io/offline-secure-messenger/`.
-Workflow `.github/workflows/pages.yml` stages only `index.html`, `styles.css`,
-`app.js`, `protocol.js`, `transports.js` into `_site` and deploys with
-`actions/upload-pages-artifact` + `actions/deploy-pages` (Pages source must be
-GitHub Actions). `run_local.py` serves static files + sim bridge on
+Workflow `.github/workflows/ci.yml` stages `index.html`, `styles.css`,
+`app.js`, `protocol.js`, `transports.js`, `firmware.js` plus the signed
+firmware catalog (`firmware/manifest.json` + `.osmfw`) via `tools/ci/` and
+deploys with `actions/upload-pages-artifact` + `actions/deploy-pages` (Pages
+source must be GitHub Actions). `run_local.py` serves static files + sim bridge on
 `127.0.0.1:8787`:
 
 ```bash
@@ -544,10 +611,12 @@ LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
 `CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY`, plus `CMD:UNPAIR_ALL`,
 `CMD:RESET` (`esp_restart()`), `CMD:STATE` (contacts/hosts/outbox/active host/
 storage/battery/SD summary), `CMD:DIAG` (heap/PSRAM/reset reason JSON),
-`CMD:BATTERY`, `CMD:SD`, `CMD:POWER` (query state/level/timeouts/overlay;
-`POWER:ON|DIM|OFF`, `POWER:TIMEOUT:<dim_ms>:<off_ms>`) and `CMD:PM`
-(PM config max/min frequency + light_sleep) on the USB-Serial/JTAG
-console for hardware UI automation and reset/persistence checks
+`CMD:BATTERY`, `CMD:SD`, `CMD:POWER` (query state/level/configured brightness/
+timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
+`POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM:STATS`/`PM:RAW`,
+`CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR` and `CMD:FW_STATE` on the
+USB-Serial/JTAG console for hardware UI automation, low-power bench and
+reset/persistence checks
 (`tools/osm_dev/hw_ui.py`,
 `tests/firmware_ui_test.py`, `tests/firmware_storage_test.py`); disabled in
 production and QEMU defaults. See `docs/DEVELOPMENT.md`.
@@ -565,9 +634,11 @@ Docs: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 Preferred unified runner (isolated artifacts, no repo churn):
 
 ```bash
-./dev test                  # standard: tooling,node,bridge,builtin,touch,e2e,webui
+./dev test                  # standard: tooling,node,bridge,builtin,touch,firmware_update,fuzz,e2e,webui
 ./dev test quick            # tooling,node,bridge,builtin
-./dev test asan             # sanitizer build + builtin/touch/critical E2E subset
+./dev test firmware_update  # 5 signed firmware update protocol/policy/UI tests
+./dev test fuzz             # 4 fuzz/soak/lock-cooldown regressions
+./dev test asan             # sanitizer build + builtin/touch/critical E2E/fw-update/fuzz
 ./dev test qemu             # ESP-IDF firmware in ESP32-S3 QEMU
 ./dev test all              # standard + asan + qemu + ble
 ```
@@ -609,7 +680,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 19 suites (~60 s)
+    pytest tests/ui_touch_test.py -v     # 21 suites (~90 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -625,14 +696,15 @@ icon layout, clock manual set + 12h timestamps + sync, SD menu format/mount/ejec
 fallback, device ID/rename/diagnostics persistence, manual pairing
 approval/deny, locked pairing denial, multi-host active routing/recipient
 metadata, wrong-token rejection, device-side and host-side unpair, HELLO
-reconnect + host rename + device-name broadcast, and screen dim/off/wake-overlay/
-pairing-wake behavior (`OSM_SCREEN_POWER=1`). Saves PNGs to
-`tests/screenshots/`.
+reconnect + host rename + device-name broadcast, brightness slider clamping/
+persistence/dim scaling, and screen dim/off/wake-overlay/pairing-wake behavior
+(`OSM_SCREEN_POWER=1`). Saves PNGs to `tests/screenshots/` when run raw
+(`./dev test` isolates artifacts).
 
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs   # 16 protocol unit tests
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs   # 19 tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 3 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
@@ -645,7 +717,10 @@ paste/send validation + ACK, diagnostics + top-bar battery/microSD chips,
 multiple devices/queues, second host routing, device unpair + Pair again,
 host unpair, unsupported-browser banner. Saves `tests/screenshots/web_*.png`. Requires `/usr/bin/google-chrome` or
 Playwright Chromium; `uv` provides Playwright/PyNaCl/Pillow. Covers locked
-device pairing denial message as well as the pairing/queue/diag flow.
+device pairing denial message as well as the pairing/queue/diag flow, and
+signed firmware file selection/upload/device approval/install with slot image
+verification. `npm test` = `node --test companion-app/tests/protocol.test.mjs
+companion-app/tests/firmware.test.mjs`.
 
 ### Tooling tests (`tests/dev_tool_test.py`)
 
@@ -750,7 +825,11 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 `setup_pin_input`, `setup_pin_confirm`, `setup_pin_error`,
 `setup_pin_cancel_btn`, `setup_pin_save_btn`, `lock_title`, `lock_clock`,
 `lock_date`, `lock_inbox_count`, `lock_pin_input`, `lock_error`,
-`unlock_btn`, `lock_now_btn`, `auto_lock_btn`, `kb_popup`,
+`unlock_btn`, `lock_now_btn`, `auto_lock_btn`, `display_card`,
+`brightness_slider`, `brightness_value`, `update_card`, `update_title`,
+`update_host`, `update_version`, `update_meta`, `update_warning`,
+`update_stage`, `update_percent`, `update_progress`, `update_detail`,
+`update_install_btn`, `update_cancel_btn`, `update_close_btn`, `kb_popup`,
 `kb_popup_label`. Use `ui_set_name()` / `ui_set_name_fmt()` for new widgets.
 
 ## UI Conventions
@@ -844,9 +923,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   Desktop tests set `SDL_VIDEODRIVER=dummy`.
 - Persistent storage (LittleFS encrypted tiers): vault = `data_identity.json`,
   `data_contacts.json`, `data_messages.json`, `data_outbox.json` (includes
-  `"host"`), `data_pending_keys.json`; device = `data_device.json`,
-  `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json`. microSD
-  encrypted mirror: `/sdcard/osm_messages.dat`. Clock NVS namespace `osmclock`
+  `"host"`), `data_pending_keys.json`; device = `data_device.json` (includes
+  `brightness`), `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json`.
+  microSD encrypted mirror: `/sdcard/osm_messages.dat`; temporary signed
+  firmware staging `/sdcard/osm_fw.part` (removed on success/failure/boot). Clock NVS namespace `osmclock`
   and dev root NVS `osmdev/root` on firmware only.
 - Desktop-only code guarded by `#ifndef OSM_MCU_BUILD`. Test-only env
   `OSM_AUTO_PAIR=1` auto-approves pair requests; `OSM_AUTO_UNLOCK_PIN` creates/
@@ -866,7 +946,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   innerHTML (use textContent); localStorage versioned `osm.companion.v1`.
   `run_local.py` binds 127.0.0.1 only, serves static root safely, and bridges
   fragments over TCP with same 200-byte fragment framing. GitHub Actions Pages
-  stages only the five static files (tests/run_local not published).
+  stages the six static files (`firmware.js` included) plus the signed firmware
+  catalog (tests/run_local not published).
 - No user touch calibration: ST7123 capacitive TDDI is factory calibrated and
   driver reports logical coordinates from controller max-X/Y; only verify
   orientation/edges on hardware.
@@ -884,7 +965,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 | Device root secret | `hal_secret.h` | `hal_secret_posix.c` (`device_root.bin` in cwd) | `firmware/main/hal_secret_esp.c` (eFuse HMAC_UP via `esp_hmac_calculate`; dev fallback random NVS `osmdev/root`; fails closed with `CONFIG_OSM_REQUIRE_EFUSE_ROOT`) |
 | Battery | `hal_battery.h` | `hal_battery_posix.c` (`OSM_BATTERY_PERCENT`/`OSM_BATTERY_MV` test override; else unavailable) | `firmware/main/hal_battery_esp.c` (ADC1_CH7/GPIO8 oneshot + curve/line calibration, 2:1 divider, Li-ion percent curve; QEMU stub unavailable) |
 | microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`, simulated format) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT volume `/sdcard` with LFN heap, no auto-format at boot, 2 KiB persistent DMA bounce buffer, progress-aware `hal_sd_format` using f_fdisk/explicit FAT32 f_mkfs + custom diskio + progress callback yield + remount, `esp_vfs_fat_info` stats; QEMU stub) |
-| Display power | `hal_power.h` | `hal_power_posix.c` (state/brightness query; auto dim/off only when `OSM_SCREEN_POWER=1`; no-op panel) | `firmware/main/hal_power_esp.c` (backlight 65/15/0%, panel `DISPOFF`/`DISPON`, speaker amp GPIO1 shutdown HIGH, `ESP_PM_NO_LIGHT_SLEEP` lock while lit; QEMU stub unsupported) |
+| Display power | `hal_power.h` | `hal_power_posix.c` (state/brightness query, 5–100% active + scaled dim; auto dim/off only when `OSM_SCREEN_POWER=1`; no-op panel) | `firmware/main/hal_power_esp.c` (backlight 5–100% active / scaled dim / 0% off, panel `DISPOFF`/`DISPON`, speaker amp GPIO1 shutdown HIGH, `ESP_PM_NO_LIGHT_SLEEP` lock while lit; QEMU stub unsupported) |
+| OTA/update | `hal_ota.h` | `hal_ota_posix.c` (atomic `fw_slot_image.bin`, slot size env) | `firmware/main/hal_ota_esp.c` (`esp_ota_*` inactive slot, validate, set boot partition, rollback confirmation) |
 | Version | `version.h` | `version.c` with CMake `OSM_BUILD_ID` (git short hash + dirty) | same shared `version.c` + firmware CMake definitions |
 
 `hal_storage_util.h` provides inline `hal_storage_read_file()` /
@@ -909,20 +991,26 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   PRIV_REQUIRES `esp_hw_support esp_common
   app_update efuse spi_flash`; includes shared `data/device.c`,
   `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
-  `hal_time_util.c`, `version.c`, screens `scr_hosts.c`, `scr_lock.c`,
-  `scr_diag.c`, firmware `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`,
-  `hal_diag_esp.c`, `hal_battery_esp.c`, `hal_power_esp.c`; includes screen
-  `scr_sd.c`. `osm_board` PRIV_REQUIRES `esp_timer` for the wall-clock LVGL
+  `fw_update.c`, `hal_time_util.c`, `version.c`, screens `scr_hosts.c`,
+  `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_update.c`, firmware
+  `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`, `hal_diag_esp.c`,
+  `hal_battery_esp.c`, `hal_power_esp.c`, `hal_ota_esp.c`, and dev-only
+  `low_power.c`/`debug_ui.c` when `CONFIG_OSM_DEBUG_UI`; VERSION and
+  SECURITY_VERSION are read at configure time into `OSM_VERSION_STR` and
+  `OSM_APP_SECURE_VERSION`. `osm_board` PRIV_REQUIRES `esp_timer` for the wall-clock LVGL
   tick.
   `Kconfig.projbuild` defines
-  `OSM_REQUIRE_EFUSE_ROOT` and `OSM_QEMU_TEST`. When `CONFIG_OSM_QEMU_TEST` is
-  set, CMake swaps `transport_ble_nimble.c` for `transport_qemu.c` and adds
-  `qemu_test.c`; `main.c` uses a headless LVGL display and `hal_sd_esp.c`/
+  `OSM_REQUIRE_EFUSE_ROOT`, `OSM_QEMU_TEST` and `OSM_LP_TEST`. When
+  `CONFIG_OSM_QEMU_TEST` is set, CMake swaps `transport_ble_nimble.c` for
+  `transport_qemu.c` and adds `qemu_test.c` and uses `partitions_qemu.csv`; `main.c` uses a headless LVGL display and `hal_sd_esp.c`/
   `hal_battery_esp.c` stub SDMMC/ADC.
   `sdkconfig.production.defaults` layers production security flags,
-  `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
-  `partitions_production.csv` (Secure Boot v2 + flash encryption bootloader is
-  0x9f40 unsigned / 0xb000 signed, exceeding dev offset 0x8000);
+  `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` with
+  `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (compile-error checked against
+  `OSM_APP_SECURE_VERSION`), `CONFIG_PARTITION_TABLE_OFFSET=0x10000` and
+  `partitions_production.csv` (Secure Boot v2 + flash encryption +
+  anti-rollback bootloader is 0xa8d0 unsigned / 0xc000 signed, exceeding dev
+  offset 0x8000);
   `sdkconfig.qemu.defaults` layers `OSM_QEMU_TEST`, UART0 console, unicore
   FreeRTOS and DIO flash for QEMU. Desktop `hal_secret_posix.c`/
   `hal_sd_posix.c` are excluded by ESP-IDF component discovery. QEMU tests are
@@ -947,22 +1035,27 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
-- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,323,760 B
-  (`0x1432f0`, 68.4% free of 4 MB app partition); 2 KiB static internal DMA
-  bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss` 966,932 B in PSRAM
-  (~944 KB incl. lock inbox), leaving ~1,130,220 B (~1.08 MiB) PSRAM heap.
-  Largest transient `messages_save` buffer 557,312 B; `messages_load` parses
-  internal and SD copies one at a time (same one-buffer peak ~1.53 MB / 2 MB
-  PSRAM, ~0.54 MB headroom). Update this line if changing config.
+- Firmware build sizes (IDF 5.5.5, dev defaults with signed update engine):
+  app binary 1,361,264 B (`0x14c570`, 34.7% free in each 2 MB OTA slot); 2 KiB
+  static internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss`
+  ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving ~1,130,212 B
+  (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
+  `messages_load` parses internal and SD copies one at a time (same one-buffer
+  peak ~1.53 MB / 2 MB PSRAM, ~0.54 MB headroom). Production Secure Boot v2 +
+  flash encryption + anti-rollback signed app is 1,445,888 B (`0x161000`),
+  61,440 B headroom in the 4 MB layout's `0x170000` OTA slots; production
+  signed bootloader 0xc000 fits below 0x10000. Update these lines if changing
+  config.
 - Hardware-only checks in `firmware/README.md`: power-cycle/`CMD:RESET`
   persistence, touch orientation/edges, real BLE/MTU with Chrome/Android Web
   Bluetooth, diagnostics values/reset reason, pairing persistence across
   reboot.
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
-  (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
-  Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
-  1,323,760 B (`0x1432f0`, 773,392 B free in 2 MB app slot), signed production
-  image fits the 2 MB slot with production partition
-  table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
-  966,932 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`
-  migration section and `docs/PRODUCTION_PROVISIONING.md`.
+  (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
+  OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,361,264 B, signed
+  production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
+  headroom; production partition table at `0x10000` (secure bootloader
+  `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak
+  ~1.53 MB / 2 MB. See `firmware/README.md` migration section and
+  `docs/PRODUCTION_PROVISIONING.md`.

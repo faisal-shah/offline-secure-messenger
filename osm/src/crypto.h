@@ -79,4 +79,20 @@ bool crypto_pbkdf2_sha512(const char *password,
                           const uint8_t *salt, size_t salt_len,
                           uint32_t iterations, uint8_t out[32]);
 
+
+/* Streaming SHA-512 (used for signed firmware images and integrity checks).
+ * Matches crypto_hash_sha512 / FIPS 180-4. */
+typedef struct {
+    uint64_t state[8];
+    uint64_t len_lo;
+    uint64_t len_hi;
+    uint8_t  buf[128];
+    size_t   buf_len;
+} crypto_sha512_ctx_t;
+
+void crypto_sha512_init(crypto_sha512_ctx_t *ctx);
+void crypto_sha512_update(crypto_sha512_ctx_t *ctx,
+                          const void *data, size_t len);
+void crypto_sha512_final(crypto_sha512_ctx_t *ctx, uint8_t out[64]);
+
 #endif /* CRYPTO_H */

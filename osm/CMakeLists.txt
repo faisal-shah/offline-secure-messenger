@@ -23,6 +23,17 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE "RelWithDebInfo" CACHE STRING "Build type" FORCE)
 endif()
 
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" OSM_VERSION_STR LIMIT_COUNT 1)
+string(STRIP "${OSM_VERSION_STR}" OSM_VERSION_STR)
+if(NOT OSM_VERSION_STR)
+    set(OSM_VERSION_STR "0.2.0")
+endif()
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../SECURITY_VERSION" OSM_APP_SECURE_VERSION LIMIT_COUNT 1)
+string(STRIP "${OSM_APP_SECURE_VERSION}" OSM_APP_SECURE_VERSION)
+if(NOT OSM_APP_SECURE_VERSION)
+    set(OSM_APP_SECURE_VERSION "1")
+endif()
+
 # Firmware/simulator build identity (git short hash + dirty marker)
 execute_process(
     COMMAND git rev-parse --short HEAD
@@ -95,8 +106,9 @@ if(TRANSPORT_BLE)
 endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    OSM_VERSION_STR="0.2.0"
+    OSM_VERSION_STR="${OSM_VERSION_STR}"
     OSM_BUILD_ID="${OSM_GIT_HASH}"
+    OSM_APP_SECURE_VERSION=${OSM_APP_SECURE_VERSION}
 )
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-unused-parameter)
 

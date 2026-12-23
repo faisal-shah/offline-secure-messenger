@@ -178,6 +178,47 @@ export function parseEnvelope(payload) {
   if (payload.startsWith("OSM:KEY:")) {
     return parseDataEnvelope(payload, "OSM:KEY:", "key");
   }
+  if (payload.startsWith("OSM:FW_DENIED:")) {
+    return { type: "fw_denied", reason: payload.slice("OSM:FW_DENIED:".length) };
+  }
+  if (payload.startsWith("OSM:FW_ERROR:")) {
+    return { type: "fw_error", code: payload.slice("OSM:FW_ERROR:".length) };
+  }
+  if (payload.startsWith("OSM:FW_READY:")) {
+    const parts = payload.slice("OSM:FW_READY:".length).split(":");
+    const chunkMax = Number(parts[0]);
+    const imageSize = Number(parts[1]);
+    if (!Number.isInteger(chunkMax) || chunkMax <= 0 || chunkMax > 4096 ||
+        !Number.isInteger(imageSize) || imageSize <= 0) {
+      return { type: "invalid", raw: payload };
+    }
+    return { type: "fw_ready", chunkMax, imageSize };
+  }
+  if (payload.startsWith("OSM:FW_ACK:")) {
+    const received = Number(payload.slice("OSM:FW_ACK:".length));
+    if (!Number.isInteger(received) || received < 0) {
+      return { type: "invalid", raw: payload };
+    }
+    return { type: "fw_ack", received };
+  }
+  if (payload.startsWith("OSM:FW_STATUS:")) {
+    const parts = payload.slice("OSM:FW_STATUS:".length).split(":");
+    const stage = parts[0] || "";
+    let value = null;
+    if (parts.length > 1 && parts[1] !== "") {
+      const n = Number(parts[1]);
+      value = Number.isFinite(n) ? n : parts[1];
+    }
+    return { type: "fw_status", stage, value };
+  }
+  if (payload.startsWith("OSM:FW_INSTALLED:")) {
+    const parts = payload.slice("OSM:FW_INSTALLED:".length).split(":");
+    return {
+      type: "fw_installed",
+      version: parts[0] || "",
+      build: parts.slice(1).join(":") || "",
+    };
+  }
   return { type: "unknown", raw: payload };
 }
 

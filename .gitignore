@@ -28,3 +28,14 @@ device_root.bin
 sdcard/
 # Local simulator screenshots outside tracked tests/screenshots/
 /screenshots/
+
+# CI staging and release outputs
+/_site/
+/dist/
+/release/
+/release-download/
+
+# Local low-power bench firmware config/build
+firmware/build-lptest/
+firmware/sdkconfig.lptest
+firmware/sdkconfig.lptest.old

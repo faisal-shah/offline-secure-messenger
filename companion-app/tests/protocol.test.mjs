@@ -57,6 +57,22 @@ test("parse pairing and metadata envelopes", () => {
   const diag = parseEnvelope(`OSM:DIAG:{"fw":"0.2.0","reset":"Power-on"}`);
   assert.equal(diag.type, "diag");
   assert.equal(diag.data.reset, "Power-on");
+  assert.deepEqual(parseEnvelope("OSM:FW_DENIED:no_sd"),
+    { type: "fw_denied", reason: "no_sd" });
+  assert.deepEqual(parseEnvelope("OSM:FW_ERROR:bad_signature"),
+    { type: "fw_error", code: "bad_signature" });
+  assert.deepEqual(parseEnvelope("OSM:FW_READY:3000:4096"),
+    { type: "fw_ready", chunkMax: 3000, imageSize: 4096 });
+  assert.deepEqual(parseEnvelope("OSM:FW_ACK:1234"),
+    { type: "fw_ack", received: 1234 });
+  assert.deepEqual(parseEnvelope("OSM:FW_STATUS:installing:42"),
+    { type: "fw_status", stage: "installing", value: 42 });
+  assert.deepEqual(parseEnvelope("OSM:FW_STATUS:verifying"),
+    { type: "fw_status", stage: "verifying", value: null });
+  assert.deepEqual(parseEnvelope("OSM:FW_INSTALLED:0.2.1:abc123"),
+    { type: "fw_installed", version: "0.2.1", build: "abc123" });
+  assert.equal(parseEnvelope("OSM:FW_READY:bad:1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:FW_ACK:-1").type, "invalid");
 });
 
 test("outbound paste normalization", () => {

@@ -231,11 +231,16 @@ Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 19 touch-driven UI suites (screenshots in
-  `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR` overrides)
+- `tests/ui_touch_test.py` — 21 touch-driven UI suites including brightness
+  (~90 s; screenshots in `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR`
+  overrides)
+- `tests/fw_update_test.py` — 5 signed firmware update protocol/policy/UI tests
+- `tests/fuzz_soak_test.py` — 4 fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
+  extends the soak loop)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
-- `companion-app/tests/protocol.test.mjs` — web protocol unit tests (`node --test`)
-- `companion-app/tests/ui_test.py` — browser UI E2E against simulators
+- `companion-app/tests/protocol.test.mjs` + `firmware.test.mjs` — 19 Node unit tests
+- `companion-app/tests/ui_test.py` — browser UI E2E against simulators (includes
+  signed firmware update flow)
 - `tests/ble_integration_test.py` — BLE GATT client tests
 - `./dev test asan` / `./dev test qemu` — sanitizer and ESP32-S3 QEMU firmware suites
 

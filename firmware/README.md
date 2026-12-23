@@ -40,12 +40,14 @@ capacitive touch and the shared on-screen keyboard.
 firmware/
 ├── CMakeLists.txt
 ├── sdkconfig.defaults          # target, PSRAM octal, partition table, LVGL, NimBLE, FreeRTOS trace (dev: no fuse burn)
-├── sdkconfig.production.defaults # production overlay: eFuse root + Secure Boot v2 + flash encryption + debug lockdown
+├── sdkconfig.production.defaults # production overlay: eFuse root + Secure Boot v2 + flash encryption + anti-rollback + debug lockdown
 ├── sdkconfig.qemu.defaults     # headless ESP32-S3 QEMU test profile (UART console, DIO flash, single core)
-├── partitions.csv              # ES3C35P 16 MB dev layout: 4 MB app + 2 MB LittleFS
-├── partitions_production.csv   # ES3C35P production layout (partition table at 0x10000 for secure bootloader)
-├── partitions_4mb.csv          # reference 4 MB dev layout for ESP32-S3FH4R2
+├── sdkconfig.lptest.defaults   # dev-only low-power bench overlay (disables USJ sleep guard + arms recovery reboot)
+├── partitions.csv              # ES3C35P 16 MB dev layout: two 2 MB OTA slots + 2 MB LittleFS
+├── partitions_production.csv   # ES3C35P production layout (table at 0x10000, two 2 MB OTA slots + 2 MB LittleFS)
+├── partitions_4mb.csv          # reference 4 MB dev layout: two 1.4375 MiB OTA slots + 1 MiB LittleFS
 ├── partitions_4mb_production.csv # 4 MB production layout (Secure Boot v2 + flash encryption)
+├── partitions_qemu.csv         # QEMU-only single factory slot + 2 MB LittleFS
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
 └── main/
@@ -61,16 +63,19 @@ firmware/
     ├── hal_secret_esp.c        # device root: eFuse HMAC_UP (prod) or NVS random fallback (dev)
     ├── hal_sd_esp.c            # SDMMC slot 1 mount/FAT32 format + progress, no auto-format (stubbed on QEMU)
     ├── hal_battery_esp.c       # GPIO8/ADC1_CH7 battery sense: curve calibration, 2:1 divider, Li-ion % (stubbed on QEMU)
-    ├── hal_power_esp.c         # backlight/panel power, amp shutdown GPIO1, screen PM lock (stubbed on QEMU)
-    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST
+    ├── hal_power_esp.c         # backlight brightness/panel power, amp shutdown GPIO1, screen PM lock (stubbed on QEMU)
+    ├── hal_ota_esp.c           # ESP-IDF OTA slot write/validate/select, rollback confirmation
+    ├── low_power.c/.h          # dev-only PM counters/self-test/bench diagnostics (CONFIG_OSM_DEBUG_UI)
+    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST + OSM_LP_TEST
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
 ```
 
 Shared sources compiled into main include `data/device.c`,
 `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
-`version.c`, `hal/hal_time_util.c`, screens `scr_time.c`, `scr_hosts.c`,
-`scr_lock.c`, `scr_diag.c`, `scr_sd.c` in addition to the common
-app/UI/crypto/transport files.
+`fw_update.c`, `version.c`, `hal/hal_time_util.c`, screens `scr_time.c`,
+`scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_update.c` in
+addition to the common app/UI/crypto/transport files. `hal_ota_esp.c` binds
+the shared update engine to the ESP-IDF OTA partition API.
 
 ### Display and touch drivers
 
@@ -96,15 +101,20 @@ callout near edges).
 
 ### Power management and screen timeout
 
-- Shared screen manager dims the backlight to 15% after 20 s idle, turns the
-  backlight fully off and sends panel `DISPOFF` after 60 s, and wakes on touch.
-  The first touch while off is consumed by the transparent `wake_overlay`; a
-  touch while dimmed wakes and activates the widget. Incoming pairing prompts
-  wake the screen. Busy progress overlays refresh activity and suppress timeout
-  transitions during PBKDF2 and SD operations. Screen-off pauses LVGL
-  invalidation/refresh, slows touch polling from 33 ms to 50 ms and slows app
-  and debug timers from 20/10 ms to 100 ms; status LED is cleared and the
-  speaker amp shutdown GPIO1 is driven HIGH (off) after boot.
+- Shared screen manager manages active brightness (5–100%, default 65%,
+  persisted as `"brightness"` in `data_device.json` and editable by dragging
+  the slider in Device & Hosts), dims after 20 s idle (dim level scales with
+  the selected active brightness: `min(15, max(2, brightness*15/65))`), turns
+  the backlight fully off and sends panel `DISPOFF` after 60 s, and wakes on
+  touch. The first touch while off is consumed by the transparent
+  `wake_overlay`; a touch while dimmed wakes and activates the widget.
+  Incoming pairing prompts wake the screen. Busy progress overlays and an
+  active firmware update refresh activity and suppress timeout transitions
+  during PBKDF2, SD and update operations. Screen-off pauses LVGL
+  invalidation/refresh (including re-pausing the refresh timer if LVGL's own
+  refresh-request event tries to resume it), slows touch polling from 33 ms to
+  50 ms and slows app and debug timers from 20/10 ms to 100 ms; status LED is
+  cleared and the speaker amp shutdown GPIO1 is driven HIGH (off) after boot.
 - CPU power management: `CONFIG_PM_ENABLE=y`, tickless FreeRTOS automatic
   light sleep, DFS max 160 MHz / min 80 MHz, `CONFIG_ESP_PHY_MAC_BB_PD=y`,
   BLE modem sleep Mode 1 using main XTAL as low-power clock (no 32 kHz
@@ -118,6 +128,18 @@ callout near edges).
 - BLE cadence: 150-250 ms advertising when no connection exists, 500-750 ms
   when a host is connected, and an 80-120 ms connection interval requested on
   each connection (`ble_gap_update_params`) to reduce radio/CPU wakeups.
+- **Low-power bench diagnostics (dev builds only):** `low_power.c` registers
+  PM light-sleep callbacks when `CONFIG_PM_LIGHT_SLEEP_CALLBACKS` is set and
+  exposes `CMD:PM:STATS`, `CMD:PM:RAW`, `CMD:LP:STATS`, `CMD:LP:RESET`,
+  `CMD:LP:TEST:<off_ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` (plus `CMD:FW_STATE`)
+  for hardware duty-cycle measurements. `sdkconfig.lptest.defaults` is a
+  bench-only overlay that disables `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION` so
+  automatic light sleep can be observed while USB is attached and arms a
+  recovery reboot timer (`CONFIG_OSM_LP_TEST`). The overlay is never used for
+  normal/dev/production images; after bench tests that disable the USJ guard,
+  a physical USB replug may be required if the USB-Serial/JTAG link does not
+  recover. Production and QEMU profiles compile out these diagnostics and
+  disable PM profiling/callbacks.
 - True deep sleep is intentionally not used: touch INT is GPIO47 (not an RTC
   GPIO, so it cannot wake from deep sleep), deep sleep drops BLE and
   locked-inbox reception, and reset-on-wake would break touch-to-wake UX.
@@ -182,6 +204,81 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
 - Status LED: blue = idle, green = authenticated/connected host, amber =
   pending keys, purple = locked, orange = storage error, red = storage full.
 
+### Signed BLE firmware updates
+
+Firmware updates are initiated by the Companion web app over BLE (or the
+local TCP bridge) into the inactive OTA slot; the device always requires
+physical confirmation on its touchscreen.
+
+- **Package format (`.osmfw`):** 256-byte header + raw ESP32-S3 app image.
+  Header: magic `OSMFW1\0\0`, version 1, image size, minimum security version,
+  flags (0), board id, version, build id, image SHA-512, reserved, and a
+  64-byte Ed25519 signature over `SHA-512(header[0:192] || image)`. Header
+  metadata is printable ASCII, NUL padded and covered by the signature.
+- **Keys:** development builds embed the checked-in development update public
+  key (`tools/osm_dev/dev_fw_signing_key.hex` signs local packages); production
+  builds (`OSM_FW_USE_PROD_KEY`, enabled by `CONFIG_OSM_REQUIRE_EFUSE_ROOT`)
+  embed only the production public key in `osm/src/fw_update_pubkey.h`. The
+  production private seed is kept out of git (local
+  `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
+  Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
+  `tools/ci/pack_firmware.py` for release builds.
+- **Protocol:** host sends `OSM:FW_BEGIN:<header_b64url>`; device validates
+  the header (magic/version/flags/board/image size within OTA slot/security
+  version), checks microSD free space, shows a confirmation prompt with host,
+  version, build, board and size, and replies `OSM:FW_STATUS:prompt`. After the
+  user taps Install it creates `/sdcard/osm_fw.part` and replies
+  `OSM:FW_READY:<chunk_max=3000>:<image_size>`. Host sends
+  `OSM:FW_CHUNK:<offset>:<b64url bytes>`; device writes to microSD, streams
+  SHA-512, updates progress and replies `OSM:FW_ACK:<received>`. The device
+  replies `OSM:FW_DENIED:<reason>` for rejections/cancellations
+  (`locked`, `busy`, `no_sd`, `no_space`, `board`, `security`, `size`,
+  `format`, `unsupported`, `user`, `cancelled`) and
+  `OSM:FW_ERROR:<code>` for transfer/verification/install failures
+  (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `sd_write`,
+  `no_sd`, `no_space`, `ota_failed`, `timeout`, `disconnected`, `aborted`,
+  `locked`, `not_receiving`). `OSM:FW_ABORT` cancels a prompt/transfer;
+  progress messages are `OSM:FW_STATUS:verifying`,
+  `OSM:FW_STATUS:installing:<pct>` and `OSM:FW_INSTALLED:<version>:<build>`.
+  Only the initiating authenticated host can drive a session; other hosts are
+  ignored and same-host concurrent requests get `busy`. Pairing is denied
+  with `PAIR_DENIED:busy` while an update is active, and firmware messages are
+  ignored while locked. Prompt timeout 120 s, receive timeout 30 s; any
+  failure or disconnect removes the staging file. Startup and prompt init
+  also remove stale `osm_fw.part`.
+- **Verification & install:** after the full image is received, the device
+  checks SHA-512 against the header, verifies the Ed25519 signature and signed
+  digest, checks the ESP app descriptor (magic `0xABCD5432`, project
+  `osm_firmware`, version matches header, secure version matches when nonzero),
+  then writes the staged image to the inactive OTA partition with
+  `esp_ota_begin/write/end`, validates it and selects it with
+  `esp_ota_set_boot_partition`. The staging file is removed and the device
+  reboots after 1.5 s.
+- **A/B slots & rollback:** `partitions.csv` / `partitions_production.csv`
+  provide two 2 MB OTA slots, so the current firmware keeps running until a
+  verified image is written to the other slot. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`
+  makes the new image pending on first boot; `app_init()` calls
+  `hal_ota_boot_complete()` (`esp_ota_mark_app_valid_cancel_rollback()`) only
+  after the app/UI/storage initialization completes, otherwise the bootloader
+  rolls back to the previous slot. The ESP image itself is validated by
+  `esp_ota_end` and Secure Boot v2 on production devices.
+- **Anti-rollback:** `SECURITY_VERSION` (repo root) is compiled into the app as
+  `OSM_APP_SECURE_VERSION` and must be bumped for security releases. Devices
+  reject update packages whose header `secure_version` is lower; production
+  builds additionally enable `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` with
+  `CONFIG_BOOTLOADER_APP_SECURE_VERSION` matching `SECURITY_VERSION` (compile
+  error in `hal_ota_esp.c` if they diverge), so the bootloader/eFuse counter
+  rejects lower-version images as well. A signed package's header version must
+  match its embedded app descriptor.
+- **Dual flash layouts:** the 16 MB ES3C35P uses 2 MB OTA slots (`0x20000` and
+  `0x220000`) with LittleFS still at `0x420000` (existing data survives the
+  layout migration). The 4 MB ESP32-S3FH4R2 uses two `0x170000` (1.4375 MiB)
+  OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at `0x300000`;
+  measured signed Secure Boot production app `0x161000` fits with 61,440 B
+  headroom. Updates require a mounted microSD card with enough free space for
+  the packaged image plus 64 KiB margin; if the card is absent the device
+  denies with `no_sd` and old firmware continues running.
+
 ### Storage, PIN lock and encrypted microSD
 
 LittleFS on the 2 MB `storage` partition (`0x420000`, 4 KB blocks) via
@@ -202,9 +299,15 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   numeric digits) combined with device root wraps a random 32-byte `K_vault`
   via XSalsa20-Poly1305 (`data_lock.json`). Locking wipes vault data/keys from
   RAM, clears UI text, and shows the lock screen. Unlock reloads vault files
-  and processes the locked inbox. Five wrong PINs start a 30 s cooldown
-  doubling up to 5 min. Auto-lock defaults to 5 min (cycle 5/15/1 min/Off and
-  Lock now in Device & Hosts). Firmware boots locked once a PIN exists.
+  and processes the locked inbox. Wrong PINs increment a persisted counter;
+  five failures start a 30 s cooldown doubling per extra failure up to 5 min,
+  and `lock_init()` re-arms the computed cooldown from the persisted failed
+  count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
+  to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts). Firmware
+  boots locked once a PIN exists. The 12,000-iteration KDF takes several
+  seconds on the ESP32-S3 (with busy progress UI); see the threat-model notes
+  in `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
+  considerations.
 - **Device root on firmware:** production builds use an eFuse key block with
   purpose `HMAC_UP` and `esp_hmac_calculate()` over `osm-device-root-v1`.
   Development/default builds burn **no fuses** and store a random root key in
@@ -213,7 +316,9 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   block exists; a provisioned HMAC_UP block whose HMAC call fails, or a
   corrupt/wrong-sized NVS dev root, also fails closed without generating a new
   root (see `main/Kconfig.projbuild`, `sdkconfig.production.defaults`).
-- **microSD (`hal_sd_esp.c`):** optional, card never required. Mounts an
+- **microSD (`hal_sd_esp.c`):** optional, card never required (except as the
+  temporary staging area for signed firmware updates, `osm_fw.part`, which is
+  always removed after success/abort/boot). Mounts an
   existing FAT volume on SDMMC slot 1 (4-bit, pins in `osm_board_pins.h`) at
   `/sdcard` with `format_if_mount_failed=false`; FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal
@@ -260,12 +365,17 @@ offset, no `TZ` dependency.
 
 - Device ID from eFuse base MAC (`esp_read_mac(out, ESP_MAC_BASE)`) formatted
   `OSM-AABBCCDDEEFF`; persists naturally across reflashes/resets. Device name
-  user-editable in Device & Hosts, saved in `data_device.json`, broadcasts
-  `OSM:DEV_NAME`, updates BLE INFO/status bar.
-- `version.c`: version `0.2.0`, git short hash + `-dirty` from CMake
-  `OSM_BUILD_ID`, `__DATE__ " " __TIME__` build timestamp.
-- `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv` and
-  `screen` (`on`/`dim`/`off`). Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
+  and active brightness (`brightness` 5–100, default 65) are user-editable in
+  Device & Hosts and saved in `data_device.json`; invalid persisted values
+  fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
+  INFO/status bar.
+- `version.c`: version from repo `VERSION` (`0.2.0`), git short hash + `-dirty`
+  from CMake `OSM_BUILD_ID`, `__DATE__ " " __TIME__` build timestamp; security
+  version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
+- `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv`,
+  `screen` (`on`/`dim`/`off`), `brightness` (configured active %),
+  `screen_level` (effective output %), `board`, `ota_supported`, `fw_slot`
+  (`ota_0`/`ota_1`), `update_key` (`dev`/`prod`), and `sd_mounted`. Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
   while the display is lit (30 s while off, and freshly forced for each
   `OSM:DIAG_REQ`) in `app_transport_poll()`, shown in
   the device status bar as a compact vertical fill gauge (`status_battery_icon`,
@@ -314,7 +424,7 @@ offset, no `TZ` dependency.
 
 - `g_app` (~944 KB including the 32-entry locked inbox) in PSRAM with
   `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 966,932 B, leaving ~1,130,220 B (~1.08 MiB)
+  Static `.ext_ram.bss` measures ~966,940 B, leaving ~1,130,212 B (~1.08 MiB)
   PSRAM heap; worst-case `messages_save` 557,312 B peaks at ~1.53 MB of 2 MB.
   `messages_load()` parses internal and SD histories one at a time, so it stays
   at the same one-buffer peak rather than holding both decrypted copies.
@@ -328,10 +438,14 @@ offset, no `TZ` dependency.
   hardware. FatFs uses `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names,
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,323,760 B app binary
-  (`0x1432f0`, 68.4% free in 4 MB app partition; 773,392 B free in 2 MB slot);
-  static `.ext_ram.bss`/PSRAM budget unchanged at 966,932 B, plus the 2 KiB DMA
-  buffer; flash image total ~1.32 MB.
+- Measured image/build (ESP-IDF v5.5.5, dev defaults, with signed BLE update
+  engine): 1,361,264 B app binary (`0x14c570`, 34.7% free in each 2 MB OTA
+  slot; 67.5% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
+  budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
+  The Secure Boot v2 + flash encryption + anti-rollback production app is
+  1,445,888 B (`0x161000`, 31% free in a 2 MB slot, fits the 4 MB layout's
+  `0x170000` slot with 61,440 B headroom); production signed bootloader is
+  `0xc000` (16 KiB free below the `0x10000` partition table).
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -398,9 +512,12 @@ disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
 `CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups,
 `CMD:UI_STATE`/`CMD:BUSY` queries, `CMD:UNPAIR_ALL`, `CMD:RESET` (software
 restart for persistence checks), `CMD:SD` status, `CMD:DIAG` (heap/PSRAM/reset
-reason JSON), `CMD:BATTERY`, `CMD:POWER` (query state/level/timeouts/overlay;
-`POWER:ON|DIM|OFF`, `POWER:TIMEOUT:<dim_ms>:<off_ms>`) and `CMD:PM` (PM
-max/min frequency and light-sleep flag) on the USB-Serial/JTAG console. Use
+reason JSON), `CMD:BATTERY`, `CMD:POWER` (query state/level/configured
+brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
+`POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM`/`CMD:PM:STATS`/`CMD:PM:RAW`
+(PM configuration and profiling), `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`
+(low-power self-test/counters, dev bench) and `CMD:FW_STATE` (update engine
+state) on the USB-Serial/JTAG console. Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -427,21 +544,24 @@ production fuses; see [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for
 scope and limitations. QEMU tests are supplemental to the desktop simulator UX
 suites and the physical checklist below.
 
-Factory layout from `idf.py flash`:
+Flash layout (`idf.py flash` / `./dev firmware flash`):
 
 | Offset | Contents |
 |---|---|
-| `0x0` | bootloader (dev 0x5710; production Secure Boot v2 + flash encryption 0xb000, fits below 0x10000) |
+| `0x0` | bootloader (dev `0x5760`; production Secure Boot v2 + flash encryption + anti-rollback unsigned `0xa8d0` / signed `0xc000`, fits below `0x10000`) |
 | `0x8000` (dev) / `0x10000` (prod) | partition table (`partitions.csv` / `partitions_production.csv`) |
-| `0xf000` (dev) / `0x17000` (prod) | OTA data |
-| `0x20000` | OSM app (4 MB slot dev, 2 MB FH4R2 layout) |
-| `0x420000` | LittleFS storage (2 MB) |
+| `0xf000` (dev) / `0x17000` (prod) | OTA data (`otadata`, supports two OTA slots) |
+| `0x20000` | OSM app `ota_0` (2 MB slot on 16 MB layouts; `0x170000` slot on 4 MB layouts) |
+| `0x220000` (16 MB) / `0x190000` (4 MB) | inactive slot `ota_1` (2 MB / `0x170000`) |
+| `0x420000` (16 MB) / `0x300000` (4 MB) | LittleFS storage (2 MB / 1 MiB) |
 
-Production layout (`partitions_production.csv` + `sdkconfig.production.defaults`)
-moves `nvs` to `0x11000`, `otadata` to `0x17000` and `phy_init` to `0x19000`
-because the secure bootloader exceeds the dev `0x8000` offset (0x9f40
-unsigned / 0xb000 signed); `partitions_4mb_production.csv` is the matching
-FH4R2 layout. See [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
+Production layout (`partitions_production.csv` +
+`sdkconfig.production.defaults`) moves `nvs` to `0x11000`, `otadata` to
+`0x17000` and `phy_init` to `0x19000` because the secure bootloader exceeds
+the dev `0x8000` offset; `partitions_4mb.csv` and
+`partitions_4mb_production.csv` are the matching 4 MB FH4R2 dual-OTA layouts.
+QEMU uses `partitions_qemu.csv` (single 4 MB factory slot + 2 MB LittleFS).
+See [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
 
 ## Migration to ESP32-S3FH4R2 (4 MB flash / 2 MB PSRAM)
 
@@ -457,40 +577,43 @@ separate code path:
 | Flash size | `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y` | `CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y` |
 | PSRAM mode | `CONFIG_SPIRAM_MODE_OCT=y` | `CONFIG_SPIRAM_MODE_QUAD=y` (remove OCT) |
 | PSRAM type/speed | `AUTO`, 80 MHz | `AUTO`, 40 or 80 MHz (quad PSRAM max 80 MHz) |
-| Partition table | `partitions.csv` (4 MB app + 2 MB LittleFS) | `partitions_4mb.csv` (2 MB app + 1.875 MB LittleFS) |
+| Partition table | `partitions.csv` (two 2 MB OTA slots + 2 MB LittleFS) | `partitions_4mb.csv` (two `0x170000` OTA slots + 1 MiB LittleFS) |
 
-`partitions_4mb.csv` is the dev reference layout and `partitions_4mb_production.csv`
-is its production counterpart (partition table at `0x10000`); neither is
+`partitions_4mb.csv` is the dev reference layout and
+`partitions_4mb_production.csv` is its production counterpart (partition table
+at `0x10000`, anti-rollback + Secure Boot + flash encryption); neither is
 selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 
 | Region | Offset | Size | Notes |
 |---|---|---|---|
-| Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x1432f0` (1,323,760 B); 773,392 B (~755 KiB, 36.9%) free |
-| `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
+| Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,361,264 B (`0x14c570`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **966,932 B**,
-  leaving **~1,130,220 B (~1.08 MiB)** PSRAM heap after mapping.
+- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **~966,940 B**,
+  leaving **~1,130,212 B (~1.08 MiB)** PSRAM heap after mapping.
 - Largest transient heap use: `messages_save()` buffer at 256 messages =
   `256 + 256 * (1024*2 + 128)` = **557,312 B**; `app_outbox_save()` max
   **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.53 MB
   of 2 MB PSRAM, leaving ~540 KB headroom. Typical queues use far less.
-- Internal SRAM/DIRAM is identical across ESP32-S3 variants (126,319 B static
-  of 341,760 B DIRAM, ~215 KB free before heap allocations). Keep
+- Internal SRAM/DIRAM is identical across ESP32-S3 variants; with the update
+  engine and debug console excluded, static DIRAM use is ~148 KB of 342 KB
+  before heap allocations. Keep
   `CONFIG_LV_USE_CLIB_MALLOC=y`, `LV_CACHE_DEF_SIZE=0`, and
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` so LVGL/FatFs clib allocations use
   PSRAM while explicit DMA/internal allocations stay in internal RAM. Fonts
   stay in flash rodata. Keep `CONFIG_FATFS_LFN_HEAP=y` for FAT long filenames
   and the 2 KiB SD DMA bounce buffer. Do not enable
   `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
-- Current partition is factory-only (no OTA staging); 4 MB flash cannot hold
-  two ~1.30 MB OTA slots plus storage. If OTA is required later, plan smaller
-  app slots/LittleFS or use a larger-flash part. Production Secure Boot flash
-  encryption adds bootloader/partition metadata overhead; rebuild and verify
-  the signed production binary fits the 2 MB app slot before committing a
-  custom PCB batch.
+- The 4 MB layout uses dual OTA slots (`0x170000` each) so the same signed BLE
+  update/rollback flow works as on 16 MB boards. Production Secure Boot v2 +
+  flash encryption + anti-rollback adds bootloader/partition metadata and
+  signature overhead; the current signed production app `0x161000` fits with
+  61,440 B (~4%) headroom, so re-check build size before adding features or
+  committing a custom PCB batch. Update both 4 MB CSV files if `VERSION`,
+  `SECURITY_VERSION` or the app grow materially.
 
 Custom-PCB constraints for this package:
 
@@ -567,17 +690,36 @@ remaining:
     be formatted from the SD menu. A non-FAT32 card must never be auto-formatted
     at boot.
 11. Production sample (separate unit, fuses burned): verify eFuse summary
-    shows HMAC_UP root, Secure Boot v2 and flash encryption; confirm dev
-    firmware logs no NVS root fallback; run acceptance tests in
+    shows HMAC_UP root, Secure Boot v2, flash encryption and the anti-rollback
+    secure version; confirm dev firmware logs no NVS root fallback; run
+    acceptance tests in
     [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
-12. Power/display: confirm screen dims after 20 s and backlight turns off after
-    60 s idle, touch wakes (first touch consumed when fully off), pairing
-    requests wake the screen, busy format/unlock keeps the screen on, and the
-    status LED clears while off. With USB attached confirm `CMD:PM` reports
-    `max_mhz=160,min_mhz=80,light_sleep=1`; note USB-attached dev boards
-    intentionally hold NO_LIGHT_SLEEP so the USB-Serial/JTAG console stays
-    alive. Unplug USB to run on battery (no serial console then): confirm touch
+12. Brightness and display power: drag the Device & Hosts brightness slider
+    (5–100%, default 65%), verify PWM changes smoothly, reboot and confirm the
+    value persists (`CMD:DIAG` `brightness`/`screen_level`, `CMD:POWER`);
+    confirm dim level scales with brightness, screen dims after 20 s, backlight
+    turns off after 60 s idle, touch wakes (first touch consumed when fully
+    off), pairing requests wake the screen, busy format/unlock/update keeps
+    the screen on, and the status LED clears while off. With USB attached
+    confirm `CMD:PM` reports `max_mhz=160,min_mhz=80,light_sleep=1`; note
+    USB-attached dev boards intentionally hold NO_LIGHT_SLEEP so the
+    USB-Serial/JTAG console stays alive (`sdkconfig.lptest.defaults` is a
+    dev-only bench overlay that disables this guard and may leave the USB link
+    needing a physical replug). Unplug USB to run on battery: confirm touch
     wake, BLE pairing/companion traffic and screen timeout behavior still work
-    with automatic light sleep enabled between screen-off touch polls. Audio
-    stays untouched (speaker amp shutdown GPIO1 held HIGH); USB serial logs
-    heap free internal/PSRAM every 300 s.
+    with automatic light sleep enabled between screen-off touch polls; use
+    `CMD:PM:STATS`/`CMD:LP:*` on a bench build to quantify light-sleep duty
+    cycle. Audio stays untouched (speaker amp shutdown GPIO1 held HIGH); USB
+    serial logs heap free internal/PSRAM every 300 s.
+13. Firmware update: with a mounted microSD card on a dev board, use the
+    Companion App **Install firmware update** with a dev-signed `.osmfw` built
+    by `fw_pack.py` (or select the catalog's latest dev package on Pages).
+    Confirm the prompt shows host/version/build/board, deny/cancel works,
+    malformed or wrong-key packages fail with the expected UI error and clean
+    up `/sdcard/osm_fw.part`, approved updates show progress and `FW_INSTALLED`,
+    reboot into the opposite slot (`CMD:DIAG` `fw_slot`), and keep working
+    (boot rollback confirmation). On a production sample verify a
+    device-signed production `.osmfw` installs, a dev-key package is rejected,
+    and a lower `SECURITY_VERSION` package is rejected by the device/anti-
+    rollback eFuse. Verify power loss during receive/install leaves the
+    previous slot bootable and that removing the card denies with `no_sd`.

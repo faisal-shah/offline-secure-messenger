@@ -214,8 +214,12 @@ bool lock_init(void)
     s_iterations = iter;
     s_failed = failed;
     if (failed >= 5) {
+        uint32_t shift = failed - 5;
+        if (shift > 4) shift = 4;
+        uint32_t delay_ms = 30000u << shift;
+        if (delay_ms > 300000u) delay_ms = 300000u;
         s_cooldown_active = true;
-        s_cooldown_until_ms = hal_get_ms() + 30000;
+        s_cooldown_until_ms = hal_get_ms() + delay_ms;
     }
     return true;
 }

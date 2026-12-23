@@ -448,6 +448,49 @@ code, .mono { font-family: var(--mono); }
 .danger-card h4 { margin: 0 0 3px; font-size: 13px; }
 .danger-card p { margin: 0; max-width: 520px; }
 
+/* ---- Firmware update card ---- */
+.fw-card { display: flex; flex-direction: column; gap: 10px; }
+.fw-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.fw-head h4 { margin: 0 0 3px; font-size: 13px; }
+.fw-head p { margin: 0; max-width: 560px; }
+.fw-latest {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 11px; border-radius: 10px;
+  background: var(--primary-soft); border: 1px solid rgba(0, 176, 255, 0.25);
+  font-size: 12.5px; color: #bfe8ff;
+}
+.fw-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fw-file-name { color: var(--muted); overflow-wrap: anywhere; }
+.fw-info {
+  white-space: pre-line; font-size: 12.5px; line-height: 1.5; color: var(--muted);
+  padding: 10px 12px; border-radius: 10px;
+  background: rgba(8, 12, 26, 0.5); border: 1px solid var(--border);
+}
+.fw-alert {
+  padding: 9px 11px; border-radius: 10px; font-size: 12.5px;
+  background: var(--red-soft); border: 1px solid rgba(255, 77, 109, 0.35);
+  color: #ffd9e0;
+}
+.fw-alert.info { background: var(--primary-soft); border-color: rgba(0, 176, 255, 0.25); color: #bfe8ff; }
+.fw-actions { display: flex; justify-content: flex-end; }
+.fw-progress {
+  height: 12px; border-radius: 999px; overflow: hidden;
+  background: rgba(8, 12, 26, 0.75); border: 1px solid var(--border);
+  margin: 12px 0 6px;
+}
+.fw-progress-fill {
+  height: 100%; width: 0%; border-radius: 999px;
+  background: linear-gradient(90deg, #00b0ff, #00e676);
+  transition: width 0.15s ease-out;
+}
+.fw-progress.failed .fw-progress-fill { background: var(--red); }
+.fw-step { margin: 8px 0 0; color: var(--text); font-weight: 600; font-size: 13.5px; }
+.fw-step.failed { color: #ffb3c1; }
+.fw-step.ok { color: var(--green); }
+.fw-percent { margin-left: auto; font-size: 12px; color: var(--muted); }
+.fw-modal-head { display: flex; align-items: center; gap: 8px; }
+.fw-detail { margin-top: 4px; color: var(--muted); font-size: 12.5px; white-space: pre-line; }
+
 /* ---- Modals ---- */
 .modal-overlay {
   position: fixed; inset: 0; z-index: 60;

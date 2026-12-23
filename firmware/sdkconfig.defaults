@@ -25,6 +25,13 @@ CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 # tickless FreeRTOS, BLE modem sleep clocked from the main XTAL (no 32 kHz
 # crystal on this board), PHY MAC/BB power-down while radio is idle.
 CONFIG_PM_ENABLE=y
+# Dev-build PM profiling/light-sleep callbacks power CMD:PM:STATS / CMD:LP:*;
+# production and QEMU defaults explicitly disable both.
+CONFIG_PM_PROFILING=y
+CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+# OTA A/B slots with pending-verify rollback: a new image is only kept after
+# it boots and confirms itself; otherwise the bootloader returns to the old slot.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
 CONFIG_ESP_PHY_MAC_BB_PD=y
@@ -53,6 +60,7 @@ CONFIG_LV_USE_OBJ_NAME=y
 CONFIG_LV_USE_KEYBOARD=y
 CONFIG_LV_USE_TEXTAREA=y
 CONFIG_LV_USE_BUTTONMATRIX=y
+CONFIG_LV_USE_SLIDER=y
 CONFIG_LV_USE_FLEX=y
 CONFIG_LV_FONT_MONTSERRAT_10=y
 CONFIG_LV_FONT_MONTSERRAT_12=y

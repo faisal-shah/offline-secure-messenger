@@ -1,0 +1,439 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pytest",
+#     "pynacl",
+# ]
+# ///
+"""Firmware-update protocol/security/UI integration tests (desktop simulator).
+
+Uses real Ed25519-signed .osmfw packages built with tools/osm_dev/fw_pack.py.
+The desktop OTA HAL copies verified images to fw_slot_image.bin instead of
+rebooting, so the complete handshake, confirmation prompt, chunked transfer,
+signature verification, progress UI, error handling and cleanup are exercised
+against the real app/transport code.
+"""
+from __future__ import annotations
+
+import base64
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import time
+
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "tests"))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+
+from osm_touch_helpers import CHAR_UUID_RX, TcpClient, start_ready  # noqa: E402
+import osm_dev.fw_pack as fw  # noqa: E402
+
+DEV_SEED = fw._read_key_text(fw.DEV_KEY_FILE.read_text())
+
+
+def make_image(version: str = "0.2.1", size: int = 4096,
+               project: str = "osm_firmware", magic: int = 0xE9,
+               desc_magic: int = 0xABCD5432) -> bytes:
+    img = bytearray(size)
+    img[0] = magic & 0xFF
+    struct.pack_into("<I", img, 32, desc_magic)
+    v = version.encode("ascii")
+    img[48:48 + len(v)] = v
+    p = project.encode("ascii")
+    img[80:80 + len(p)] = p
+    return bytes(img)
+
+
+def make_package(*, version="0.2.1", build="testbuild", board="es3c35p",
+                 seed=DEV_SEED, secure_version=1, image=None) -> tuple[bytes, bytes, str]:
+    if image is None:
+        image = make_image(version=version)
+    blob = fw.build_package(image, version=version, build=build, board=board,
+                            seed=seed, secure_version=secure_version)
+    return blob, image, fw.header_b64url(blob)
+
+
+def poll_until(ca, pending, predicate, timeout=6.0, desc="message"):
+    deadline = time.time() + timeout
+    while True:
+        for i, (_, data) in enumerate(pending):
+            if predicate(data):
+                return pending.pop(i)[1]
+        batch = ca.poll(0.05)
+        for i, msg in enumerate(batch):
+            if predicate(msg[1]):
+                pending.extend(batch[i + 1:])
+                return msg[1]
+            pending.append(msg)
+        if time.time() > deadline:
+            raise AssertionError(
+                f"timeout waiting for {desc}; pending={[d[:80] for _, d in pending]}")
+        time.sleep(0.01)
+
+
+def wait_text(o, name, needle, timeout=5.0):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = o.text(name)
+        if last and needle in last:
+            return last
+        time.sleep(0.03)
+    raise AssertionError(f"{name} never contained {needle!r}: {last!r}")
+
+
+def begin_update(ca, blob):
+    ca.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" + fw.header_b64url(blob).encode())
+
+
+def send_chunks(ca, pending, image, chunk_size=3000):
+    for off in range(0, len(image), chunk_size):
+        chunk = image[off:off + chunk_size]
+        b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:{off}:{b64}".encode())
+        end = off + len(chunk)
+        poll_until(ca, pending,
+                   lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
+                   timeout=8.0, desc=f"chunk ACK at {end}")
+
+
+def start_update_prompt(ca, pending, blob):
+    begin_update(ca, blob)
+    poll_until(ca, pending,
+               lambda d: d == b"OSM:FW_STATUS:prompt",
+               desc="update prompt")
+
+
+def cleanup(o, ca=None, work=None):
+    if ca:
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+    if o:
+        try:
+            o.cleanup()
+        except Exception:
+            pass
+    if work:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_fw_update_full_flow_prompt_progress_and_install():
+    work = tempfile.mkdtemp(prefix="osm_fw_full_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1", build="rel-42")
+        start_update_prompt(ca, pending, blob)
+
+        assert o.find("update_card") is not None
+        assert "Laptop" in (o.text("update_host") or "")
+        assert "0.2.1" in (o.text("update_version") or "")
+        meta = o.text("update_meta") or ""
+        assert "rel-42" in meta and "es3c35p" in meta and "KB" in meta
+        assert "microSD" in (o.text("update_warning") or "")
+
+        # Chunks before the user approves are rejected without aborting prompt.
+        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:not_receiving"),
+                         desc="chunk rejected before approval")
+        assert err.startswith(b"OSM:FW_ERROR:")
+        assert o.find("update_card") is not None
+
+        o.tap_obj("update_install_btn")
+        ready = poll_until(ca, pending,
+                           lambda d: d.startswith(b"OSM:FW_READY:"),
+                           desc="FW_READY")
+        parts = ready.decode().split(":")
+        chunk_max = int(parts[2])
+        assert chunk_max == 3000 and int(parts[3]) == len(image)
+        send_chunks(ca, pending, image, chunk_max)
+        installed = poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+            timeout=10.0, desc="FW_INSTALLED")
+        assert installed.decode() == "OSM:FW_INSTALLED:0.2.1:rel-42"
+        wait_text(o, "update_stage", "Update installed")
+        assert "0.2.1" in (o.text("update_detail") or "")
+
+        slot = os.path.join(work, "fw_slot_image.bin")
+        assert os.path.isfile(slot)
+        assert open(slot, "rb").read() == image
+        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+    finally:
+        cleanup(o, ca, work)
+
+
+def test_fw_update_deny_cancel_and_retry():
+    work = tempfile.mkdtemp(prefix="osm_fw_deny_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Phone")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_cancel_btn")
+        denied = poll_until(ca, pending,
+                            lambda d: d == b"OSM:FW_DENIED:user",
+                            desc="user denial")
+        assert denied == b"OSM:FW_DENIED:user"
+        assert o.find("update_card") is None
+
+        # A fresh request works after denial.
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="second FW_READY")
+        # Wrong chunk offset aborts and cleans up the staging file.
+        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:5:AAAA")
+        poll_until(ca, pending,
+                   lambda d: d == b"OSM:FW_ERROR:bad_chunk",
+                   desc="bad offset error")
+        wait_text(o, "update_title", "Update Failed")
+        wait_text(o, "update_detail", "rejected")
+        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        o.tap_obj("update_close_btn")
+        assert o.find("update_card") is None
+
+        # Retry succeeds after dismissing the error.
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="third FW_READY")
+        send_chunks(ca, pending, image)
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+                   desc="installed after retry")
+        assert os.path.isfile(os.path.join(work, "fw_slot_image.bin"))
+    finally:
+        cleanup(o, ca, work)
+
+
+def test_fw_update_rejects_bad_signature_and_tamper():
+    work = tempfile.mkdtemp(prefix="osm_fw_bad_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+
+        # Signed by an untrusted key: rejected after full image verification.
+        other_seed = bytes(range(32))
+        blob, image, _ = make_package(version="0.2.1", seed=other_seed)
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready for wrong-key package")
+        send_chunks(ca, pending, image)
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="bad signature error")
+        assert err == b"OSM:FW_ERROR:bad_signature", err
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+        o.tap_obj("update_close_btn")
+
+        # Tampered image byte after signing -> hash mismatch.
+        blob, image, _ = make_package(version="0.2.1")
+        tampered = bytearray(image)
+        tampered[-1] ^= 0x01
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready for tampered package")
+        send_chunks(ca, pending, bytes(tampered))
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="hash mismatch error")
+        assert err == b"OSM:FW_ERROR:hash_mismatch", err
+        o.tap_obj("update_close_btn")
+
+        # Signed package whose header version disagrees with the app
+        # descriptor is rejected as an invalid image.
+        blob, image, _ = make_package(version="0.2.2",
+                                      image=make_image(version="0.2.1"))
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready for version mismatch")
+        send_chunks(ca, pending, image)
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="bad image error")
+        assert err == b"OSM:FW_ERROR:bad_image", err
+        o.tap_obj("update_close_btn")
+
+        # Signed package whose app descriptor secure_version disagrees with the
+        # header is rejected even with a valid signature and image hash.
+        sec_img = bytearray(make_image(version="0.2.1"))
+        struct.pack_into("<I", sec_img, 36, 2)  # desc+4 secure_version
+        blob, image, _ = make_package(version="0.2.1", image=bytes(sec_img))
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready for secure_version mismatch")
+        send_chunks(ca, pending, image)
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="secure_version mismatch error")
+        assert err == b"OSM:FW_ERROR:bad_image", err
+    finally:
+        cleanup(o, ca, work)
+
+
+def test_fw_update_header_and_policy_rejections():
+    work = tempfile.mkdtemp(prefix="osm_fw_reject_")
+    o = ca = bad = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+
+        cases = [
+            (make_package(board="otherboard")[0], b"OSM:FW_DENIED:board"),
+            (make_package(secure_version=0)[0], b"OSM:FW_DENIED:security"),
+        ]
+        big_blob = fw.build_package(
+            make_image(size=2 * 1024 * 1024 + 1024),
+            version="0.2.1", build="big", board="es3c35p", seed=DEV_SEED)
+        cases.append((big_blob, b"OSM:FW_DENIED:size"))
+        bad_header = bytearray(make_package()[0])
+        bad_header[0] ^= 0xFF
+        cases.append((bytes(bad_header), b"OSM:FW_DENIED:format"))
+        for blob, expected in cases:
+            begin_update(ca, blob)
+            resp = poll_until(ca, pending,
+                              lambda d: d.startswith(b"OSM:FW_DENIED:"),
+                              desc=f"denied {expected}")
+            assert resp == expected, (resp, expected)
+            assert o.find("update_card") is None
+
+        # Unauthenticated host cannot start an update or trigger a prompt.
+        blob, _, _ = make_package(version="0.2.1")
+        bad = TcpClient(o.port, "Rogue")
+        assert bad.connect(pair=False, timeout=5)
+        begin_update(bad, blob)
+        time.sleep(0.3)
+        assert o.find("update_card") is None
+
+        # Locked device rejects update requests from an already-authed host.
+        assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+        begin_update(ca, blob)
+        resp = poll_until(ca, pending,
+                          lambda d: d.startswith(b"OSM:FW_DENIED:"),
+                          desc="locked denial")
+        assert resp == b"OSM:FW_DENIED:locked"
+        assert o.ui_state()["screen"] == "LOCK"
+    finally:
+        cleanup(o, ca, work)
+        if bad:
+            bad.disconnect()
+
+
+def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
+    # No microSD card -> immediate no_sd denial.
+    work = tempfile.mkdtemp(prefix="osm_fw_nosd_")
+    o = ca = None
+    pending = []
+    try:
+        monkeypatch.setenv("OSM_SD_DISABLE", "1")
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, _, _ = make_package(version="0.2.1")
+        begin_update(ca, blob)
+        resp = poll_until(ca, pending,
+                          lambda d: d.startswith(b"OSM:FW_DENIED:"),
+                          desc="no_sd denial")
+        assert resp == b"OSM:FW_DENIED:no_sd", resp
+        assert o.find("update_card") is None
+    finally:
+        cleanup(o, ca, work)
+
+    # Prompt timeout uses the desktop test override.
+    work = tempfile.mkdtemp(prefix="osm_fw_ptimeout_")
+    o = ca = None
+    pending = []
+    try:
+        monkeypatch.delenv("OSM_SD_DISABLE", raising=False)
+        monkeypatch.setenv("OSM_FW_PROMPT_TIMEOUT_MS", "300")
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, _, _ = make_package(version="0.2.1")
+        start_update_prompt(ca, pending, blob)
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         timeout=3.0, desc="prompt timeout")
+        assert err == b"OSM:FW_ERROR:timeout", err
+        wait_text(o, "update_detail", "timed out")
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+
+    # Chunk timeout while receiving cleans up the staging file.
+    work = tempfile.mkdtemp(prefix="osm_fw_rtimeout_")
+    o = ca = None
+    pending = []
+    try:
+        monkeypatch.delenv("OSM_FW_PROMPT_TIMEOUT_MS", raising=False)
+        monkeypatch.setenv("OSM_FW_RECV_TIMEOUT_MS", "300")
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready before timeout")
+        env = (b"OSM:FW_CHUNK:0:" +
+               base64.urlsafe_b64encode(image[:1000]).rstrip(b"="))
+        ca.send_message(CHAR_UUID_RX, env)
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:1000",
+                   desc="partial ack")
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         timeout=3.0, desc="chunk timeout")
+        assert err == b"OSM:FW_ERROR:timeout", err
+        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)
+
+    # Disconnect mid-transfer cancels and cleans up staging.
+    work = tempfile.mkdtemp(prefix="osm_fw_drop_")
+    o = ca = None
+    pending = []
+    try:
+        monkeypatch.delenv("OSM_FW_RECV_TIMEOUT_MS", raising=False)
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready before drop")
+        env = (b"OSM:FW_CHUNK:0:" +
+               base64.urlsafe_b64encode(image[:1000]).rstrip(b"="))
+        ca.send_message(CHAR_UUID_RX, env)
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:1000",
+                   desc="partial ack before drop")
+        ca.disconnect()
+        wait_text(o, "update_detail", "connection lost", timeout=4.0)
+        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+        o.tap_obj("update_close_btn")
+    finally:
+        cleanup(o, ca, work)

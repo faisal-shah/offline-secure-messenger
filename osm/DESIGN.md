@@ -267,8 +267,12 @@ returns TX fragments). Same `OsmConnection` and UI for both.
   PBKDF2), per-file salts, chunk nonces, zeroized plaintext/key buffers. PIN
   numeric 6–12 digits; wrapped random vault key in device tier. Plaintext log
   lines are redacted. Locked pairing denied (`OSM:PAIR_DENIED:locked`).
-  Production uses eFuse HMAC_UP device root, Secure Boot v2 and flash
-  encryption (`docs/PRODUCTION_PROVISIONING.md`); dev builds burn no fuses.
+  Production uses eFuse HMAC_UP device root, Secure Boot v2, flash encryption
+  and anti-rollback (`docs/PRODUCTION_PROVISIONING.md`); dev builds burn no
+  fuses. Signed BLE firmware updates (`.osmfw`, Ed25519 + SHA-512 + ESP app
+  descriptor, staged on microSD, written to inactive OTA slot with rollback)
+  use the production public key only in production builds; see
+  `osm/src/fw_update.c` and `firmware/README.md`.
 
 ## 7. Firmware Resource Map & Diagnostics
 
@@ -276,9 +280,9 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,323,760 B (`0x1432f0`) -> 68.4% free in 4 MB `factory` partition |
-| Static internal DIRAM | 135,367 / 341,760 B (39.61%, ~201 KB free before heap allocations) |
-| `g_app` + static PSRAM | 966,932 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
+| App binary | 1,361,264 B (`0x14c570`) -> 34.7% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| Static internal DIRAM | 148,163 / 341,760 B (43.35%, ~189 KB free before heap allocations for dev build with debug console) |
+| `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
 | LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
 | Main task stack | 8 KB (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) |
@@ -297,16 +301,20 @@ Boot flow (`firmware/main/main.c`):
 6. Under `lvgl_port_lock`: input group, `app_init()` (`hal_time_init`, mounts
    LittleFS + microSD, initializes root key/encrypted storage, loads device/
    hosts/lock config/locked inbox, unlocks vault if PIN configured/dev hook,
-   loads vault, creates screens including `scr_lock`, starts NimBLE, enables
-   display power with 65% active backlight and 20 s dim / 60 s off timeouts),
-   20 ms `app_tick_cb` timer for `app_transport_poll()` + status LED (slows to
-   100 ms while screen off)
+   loads vault, creates screens including `scr_lock`/`scr_update`, starts
+   NimBLE, restores persisted active brightness 5–100% default 65%, enables
+   display power with 20 s dim / 60 s off timeouts, confirms any pending OTA
+   image via `hal_ota_boot_complete()`), 20 ms `app_tick_cb` timer for
+   `app_transport_poll()` + status LED (slows to 100 ms while screen off)
 7. Main task sleeps, logs heap every 300 s
 
-Low-power notes: shared `app_screen_*` state machine pauses LVGL invalidation/
-refresh and UI ticks while the screen is off, consumes the first off-touch via
-`wake_overlay`, wakes on pairing prompts, and resets activity during busy
-progress overlays. Firmware `hal_power_esp.c` drives backlight/panel DISPOFF,
+Low-power notes: shared `app_screen_*` state machine scales dim with active
+brightness, pauses LVGL invalidation/refresh (re-pausing on LVGL refresh
+requests) and UI ticks while the screen is off, consumes the first off-touch
+via `wake_overlay`, wakes on pairing prompts, and resets activity during busy
+progress overlays/firmware updates. Dev low-power bench diagnostics live in
+`firmware/main/low_power.c` (not compiled in production/QEMU). Firmware
+`hal_power_esp.c` drives backlight/panel DISPOFF,
 holds amp shutdown GPIO1 HIGH, and keeps `ESP_PM_NO_LIGHT_SLEEP` while lit so
 LEDC PWM stays stable; it releases the lock when off so automatic light sleep
 runs between 50 ms touch polls (USB-connected dev boards additionally hold
@@ -351,26 +359,34 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 19 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 21 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
-   wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now,
-   all screens, icon-only compact dialogs, clock manual/sync/timestamps
-   (12-hour AM/PM status bar and message/inbox times), status bar
-   host/compact-battery/badges/SD layout, device ID/rename persistence, diagnostics
-   screen (incl. lock/SD), manual pairing prompt
-   approve/deny, locked pairing denial, multi-host active routing,
-   wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
-   device-name broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
-   `tests/screenshots/`.
-4. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs`
-   (16 protocol unit tests) and `companion-app/tests/ui_test.py` (Playwright
-   against two real simulators through `run_local.py`: pairing approval,
-   pre-pair pending key delivery, recipient queue/copy, localStorage
-   persistence, token reconnect, paste/send+ACK, diagnostics + battery/microSD
-   top-bar chips + Device tab microSD stats, multi-device, multi-host routing,
-   unpair/re-pair, locked pairing denial, unsupported browser; PNGs
-   `web_*.png`).
-5. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
+   wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now and
+   brightness slider bounds/persistence/dim scaling, all screens, icon-only
+   compact dialogs, clock manual/sync/timestamps (12-hour AM/PM status bar and
+   message/inbox times), status bar host/compact-battery/badges/SD layout,
+   device ID/rename persistence, diagnostics screen (incl. lock/SD), manual
+   pairing prompt approve/deny, locked pairing denial, multi-host active
+   routing, wrong-token rejection, device/host unpair, HELLO reconnect/host
+   rename/device-name broadcast, and screen dim/off/wake-overlay/pairing wake.
+   PNGs in `tests/screenshots/` when run raw (`./dev test` isolates them).
+4. **Firmware update & fuzz/soak** (`tests/fw_update_test.py`,
+   `tests/fuzz_soak_test.py`): 5 signed update protocol/policy/UI tests
+   (approval, chunk ACK/progress, install, denial/retry, bad signature/tamper/
+   version mismatch, policy/board/security/no-SD/timeout/disconnect) and 4
+   deterministic parser/protocol fuzz, reconnect soak and lock-cooldown
+   persistence tests; scheduled CI soak runs 120 iterations every 6 hours.
+5. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs
+   companion-app/tests/firmware.test.mjs` (19 protocol/package unit tests) and
+   `companion-app/tests/ui_test.py` (Playwright against two real simulators
+   through `run_local.py`: pairing approval, pre-pair pending key delivery,
+   recipient queue/copy, localStorage persistence, token reconnect,
+   paste/send+ACK, diagnostics + battery/microSD top-bar chips + Device tab
+   microSD stats, signed firmware upload/approve/install, multi-device,
+   multi-host routing, unpair/re-pair, locked pairing denial, unsupported
+   browser; PNGs `web_*.png`).
+6. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
    client scan/service/INFO/TX/RX/ACK against BlueZ build or firmware.
-6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
-   partition/size verified. Hardware-only checklist in `firmware/README.md`.
+7. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
+   partition/size verified for 16 MB and 4 MB dual-OTA layouts. Hardware-only
+   checklist in `firmware/README.md`.

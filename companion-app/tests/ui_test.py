@@ -18,6 +18,7 @@ import base64
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,12 +28,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 from osm_touch_helpers import (  # noqa: E402
     encrypt_from_peer, free_port, make_peer_keys, osm_pubkey, start_ready,
     unlock_via_ui,
 )
 from playwright.sync_api import sync_playwright  # noqa: E402
+import osm_dev.fw_pack as fw_pack  # noqa: E402
 
 SHOTS = Path(os.environ.get("OSM_SCREENSHOT_DIR", str(ROOT / "tests" / "screenshots")))
 BRIDGE = ROOT / "companion-app" / "run_local.py"
@@ -328,6 +331,50 @@ def main():
             assert "GPIO8" in diag_text
             screenshot(page, "web_06_diagnostics.png")
             print("PASS: diagnostics screen")
+
+            # Firmware update: reject invalid file, upload signed package,
+            # approve on the OSM simulator, verify completion and slot image.
+            bad_fw = Path(sim_a_dir) / "not_firmware.osmfw"
+            bad_fw.write_bytes(b"not an osm firmware package" * 20)
+            page.set_input_files("#fw-file", str(bad_fw))
+            page.wait_for_selector("#fw-note:not(.hidden)", timeout=3000)
+            assert "not an osm firmware package" in page.locator("#fw-note").inner_text().lower()
+            assert page.locator("#fw-install-btn").is_disabled()
+            fw_img = bytearray(4096)
+            fw_img[0] = 0xE9
+            struct.pack_into("<I", fw_img, 32, 0xABCD5432)
+            fw_img[48:53] = b"0.2.1"
+            fw_img[80:92] = b"osm_firmware"
+            seed = fw_pack._read_key_text(fw_pack.DEV_KEY_FILE.read_text())
+            blob = fw_pack.build_package(bytes(fw_img), version="0.2.1",
+                                         build="web-e2e", board="es3c35p",
+                                         seed=seed)
+            fw_file = Path(sim_a_dir) / "update.osmfw"
+            fw_file.write_bytes(blob)
+            page.set_input_files("#fw-file", str(fw_file))
+            page.wait_for_selector("#fw-info:not(.hidden)", timeout=4000)
+            info = page.locator("#fw-info").inner_text()
+            assert "0.2.1" in info and "web-e2e" in info and "es3c35p" in info
+            assert not page.locator("#fw-install-btn").is_disabled()
+            screenshot(page, "web_06b_firmware_ready.png")
+            page.locator("#fw-install-btn").click()
+            page.wait_for_selector(".modal-overlay", timeout=3000)
+            sim_a.wait_for(lambda: sim_a.find("update_card", name_only=True),
+                           desc="firmware update prompt on device")
+            assert "0.2.1" in (sim_a.text("update_version") or "")
+            assert "web-e2e" in (sim_a.text("update_meta") or "")
+            page.wait_for_function(
+                "document.querySelector('.modal-card .fw-step')?.textContent.includes('Waiting for approval')",
+                timeout=3000)
+            sim_a.tap_obj("update_install_btn")
+            page.wait_for_selector(".modal-card .fw-step.ok", timeout=12000)
+            assert "Update installed" in page.locator(".modal-card .fw-step").inner_text()
+            screenshot(page, "web_06c_firmware_installed.png")
+            slot = Path(sim_a_dir) / "fw_slot_image.bin"
+            assert slot.is_file() and slot.read_bytes() == bytes(fw_img)
+            page.locator('.modal-card button:has-text("Done")').click()
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            print("PASS: signed firmware update upload, approve, verify and install")
 
             # Pair second simulator; queues are independent per device
             page.locator(f".sim-row:has-text(':{port_b}') button").click()

@@ -32,6 +32,8 @@ static lv_obj_t *auto_lock_lbl;
 static lv_obj_t *lock_row;
 static lv_obj_t *name_error_lbl;
 static lv_obj_t *sd_btn_hdr;
+static lv_obj_t *brightness_slider;
+static lv_obj_t *brightness_value_lbl;
 
 static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
@@ -235,6 +237,26 @@ static void auto_lock_cycle_cb(lv_event_t *e)
     scr_hosts_refresh();
 }
 
+static void brightness_changed_cb(lv_event_t *e)
+{
+    lv_obj_t *slider = lv_event_get_target(e);
+    int percent = (int)lv_slider_get_value(slider);
+    if (brightness_value_lbl)
+        lv_label_set_text_fmt(brightness_value_lbl, "%d%%", percent);
+    app_screen_set_brightness(percent, false);
+    app_note_activity();
+}
+
+static void brightness_released_cb(lv_event_t *e)
+{
+    lv_obj_t *slider = lv_event_get_target(e);
+    int percent = (int)lv_slider_get_value(slider);
+    if (brightness_value_lbl)
+        lv_label_set_text_fmt(brightness_value_lbl, "%d%%", percent);
+    app_screen_set_brightness(percent, true);
+    app_note_activity();
+}
+
 void scr_hosts_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -257,8 +279,8 @@ void scr_hosts_create(void)
     lv_obj_set_style_bg_color(body, lv_color_hex(UI_COL_BG), 0);
     lv_obj_set_style_border_width(body, 0, 0);
     lv_obj_set_style_radius(body, 0, 0);
-    lv_obj_set_style_pad_all(body, 10, 0);
-    lv_obj_set_style_pad_row(body, 8, 0);
+    lv_obj_set_style_pad_all(body, 8, 0);
+    lv_obj_set_style_pad_row(body, 6, 0);
     lv_obj_set_layout(body, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
@@ -364,6 +386,61 @@ void scr_hosts_create(void)
     lv_obj_set_style_text_font(dchev, &lv_font_montserrat_16, 0);
     lv_obj_align(dchev, LV_ALIGN_RIGHT_MID, -4, 0);
     ui_set_name(diag_btn, "diag_btn");
+
+    /* Display brightness control */
+    lv_obj_t *display_card = lv_obj_create(body);
+    lv_obj_set_size(display_card, 300, 54);
+    lv_obj_set_style_bg_color(display_card, lv_color_hex(UI_COL_PANEL), 0);
+    lv_obj_set_style_radius(display_card, 10, 0);
+    lv_obj_set_style_border_width(display_card, 0, 0);
+    lv_obj_set_style_pad_all(display_card, 0, 0);
+    lv_obj_remove_flag(display_card, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(display_card, "display_card");
+
+    lv_obj_t *blbl = lv_label_create(display_card);
+    lv_label_set_text(blbl, "Brightness");
+    lv_obj_set_style_text_color(blbl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(blbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_pos(blbl, 12, 6);
+
+    brightness_value_lbl = lv_label_create(display_card);
+    lv_label_set_text(brightness_value_lbl, "");
+    lv_obj_set_style_text_color(brightness_value_lbl,
+                                lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(brightness_value_lbl,
+                               &lv_font_montserrat_14, 0);
+    lv_obj_set_width(brightness_value_lbl, 64);
+    lv_obj_set_style_text_align(brightness_value_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(brightness_value_lbl, 224, 6);
+    ui_set_name(brightness_value_lbl, "brightness_value");
+
+    brightness_slider = lv_slider_create(display_card);
+    lv_obj_set_size(brightness_slider, 276, 18);
+    lv_obj_set_pos(brightness_slider, 12, 25);
+    lv_slider_set_range(brightness_slider,
+                        HAL_POWER_BRIGHTNESS_MIN, HAL_POWER_BRIGHTNESS_MAX);
+    lv_slider_set_value(brightness_slider,
+                        app_screen_brightness_setting(), LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(brightness_slider,
+                              lv_color_hex(UI_COL_CARD), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(brightness_slider,
+                              lv_color_hex(UI_COL_PRIMARY), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE,
+                            LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_white(),
+                              LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_radius(brightness_slider, LV_RADIUS_CIRCLE,
+                            LV_PART_KNOB);
+    lv_obj_set_ext_click_area(brightness_slider, 10);
+    lv_obj_add_event_cb(brightness_slider, brightness_changed_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(brightness_slider, brightness_released_cb,
+                        LV_EVENT_RELEASED, NULL);
+    ui_set_name(brightness_slider, "brightness_slider");
 
     lv_obj_t *hosts_cap = lv_label_create(body);
     lv_label_set_text(hosts_cap, "PAIRED HOSTS");
@@ -503,6 +580,14 @@ void scr_hosts_refresh(void)
 {
     ui_status_bar_refresh(status_bar);
 
+    int brightness = app_screen_brightness_setting();
+    if (brightness_slider && lv_slider_is_dragged(brightness_slider))
+        brightness = (int)lv_slider_get_value(brightness_slider);
+    else if (brightness_slider)
+        lv_slider_set_value(brightness_slider, brightness, LV_ANIM_OFF);
+    if (brightness_value_lbl)
+        lv_label_set_text_fmt(brightness_value_lbl, "%d%%", brightness);
+
     lv_label_set_text(device_name_lbl, g_app.device_name[0] ? g_app.device_name : "OSM");
     lv_label_set_text_fmt(device_id_lbl, "ID  %s", g_app.device_id);
     lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
@@ -612,5 +697,6 @@ void scr_hosts_open(screen_id_t back)
     if (back != SCR_HOSTS) back_screen = back;
     scr_hosts_refresh();
     app_navigate_to(SCR_HOSTS);
+    if (body) lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
     scr_hosts_refresh();
 }

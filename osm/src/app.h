@@ -152,6 +152,7 @@ typedef struct {
     /* Device identity & naming */
     char              device_id[DEVICE_ID_LEN];   /* OSM-XXXXXXXXXXXX */
     char              device_name[32];
+    uint8_t           screen_brightness;          /* HAL_POWER_BRIGHTNESS_MIN..MAX */
 
     /* Host pairing (multi-host) */
     char              active_host_id[HOST_ID_LEN];
@@ -230,6 +231,7 @@ void device_save(void);
 bool device_valid_name(const char *name, size_t max_len);
 bool device_set_name(const char *name);
 bool device_set_active_host(const char *host_id);
+bool device_set_brightness(int percent);
 void hosts_load(void);
 void hosts_save(void);
 paired_host_t *hosts_find_by_id(const char *host_id);
@@ -258,7 +260,12 @@ void app_note_activity(void);
 
 /* Display power management: dim/off by inactivity, touch wake overlay. */
 hal_screen_state_t app_screen_get_state(void);
+/* Effective output brightness for the current screen state. */
 int app_screen_brightness_percent(void);
+/* Persisted active-brightness setting (valid after app_init). */
+int app_screen_brightness_setting(void);
+/* Preview (persist=false) or persist an active-brightness change. */
+void app_screen_set_brightness(int percent, bool persist);
 void app_screen_wake(void);
 void app_screen_force_state(hal_screen_state_t state);
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms);
@@ -295,10 +302,20 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_DEV_NAME   "OSM:DEV_NAME:"
 #define MSG_PREFIX_DIAG_REQ   "OSM:DIAG_REQ"
 #define MSG_PREFIX_DIAG       "OSM:DIAG:"
+#define MSG_PREFIX_FW_BEGIN   "OSM:FW_BEGIN:"
+#define MSG_PREFIX_FW_CHUNK   "OSM:FW_CHUNK:"
+#define MSG_PREFIX_FW_ABORT   "OSM:FW_ABORT"
+#define MSG_PREFIX_FW_READY   "OSM:FW_READY:"
+#define MSG_PREFIX_FW_ACK     "OSM:FW_ACK:"
+#define MSG_PREFIX_FW_STATUS  "OSM:FW_STATUS:"
+#define MSG_PREFIX_FW_DENIED  "OSM:FW_DENIED:"
+#define MSG_PREFIX_FW_ERROR   "OSM:FW_ERROR:"
+#define MSG_PREFIX_FW_INSTALLED "OSM:FW_INSTALLED:"
 void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
 void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);
 bool app_send_diag_to_client(int client_idx);
 void app_build_diag_json(char *out, size_t out_len);
+bool app_send_to_client(int client_idx, const char *envelope);
 
 /* Pending key queue management */
 bool app_pending_key_add(const char *pubkey_b64);

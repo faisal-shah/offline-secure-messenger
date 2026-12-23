@@ -11,6 +11,9 @@
 
 #if CONFIG_OSM_QEMU_TEST
 
+static hal_screen_state_t s_state = HAL_SCREEN_ON;
+static int s_active_brightness = HAL_POWER_BRIGHTNESS_DEFAULT;
+
 void hal_power_init(void)
 {
     hal_power_set_screen(HAL_SCREEN_ON);
@@ -23,17 +26,30 @@ bool hal_power_screen_supported(void)
 
 void hal_power_set_screen(hal_screen_state_t state)
 {
-    (void)state;
+    if (state < HAL_SCREEN_OFF || state > HAL_SCREEN_ON)
+        state = HAL_SCREEN_ON;
+    s_state = state;
 }
 
 hal_screen_state_t hal_power_get_screen(void)
 {
-    return HAL_SCREEN_ON;
+    return s_state;
+}
+
+void hal_power_set_brightness(int percent)
+{
+    if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
+    if (percent > HAL_POWER_BRIGHTNESS_MAX) percent = HAL_POWER_BRIGHTNESS_MAX;
+    s_active_brightness = percent;
 }
 
 int hal_power_brightness_percent(void)
 {
-    return HAL_POWER_BRIGHTNESS_ON;
+    switch (s_state) {
+    case HAL_SCREEN_OFF: return HAL_POWER_BRIGHTNESS_OFF;
+    case HAL_SCREEN_DIM: return hal_power_dim_brightness(s_active_brightness);
+    default:             return s_active_brightness;
+    }
 }
 
 #else
@@ -42,6 +58,7 @@ int hal_power_brightness_percent(void)
 #include "esp_pm.h"
 
 static hal_screen_state_t s_state = HAL_SCREEN_ON;
+static int s_active_brightness = HAL_POWER_BRIGHTNESS_DEFAULT;
 static bool s_initialized;
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_screen_lock;
@@ -69,6 +86,15 @@ static void screen_no_light_sleep(bool hold)
     (void)hold;
 }
 #endif
+
+static int effective_brightness(hal_screen_state_t state)
+{
+    switch (state) {
+    case HAL_SCREEN_OFF: return HAL_POWER_BRIGHTNESS_OFF;
+    case HAL_SCREEN_DIM: return hal_power_dim_brightness(s_active_brightness);
+    default:             return s_active_brightness;
+    }
+}
 
 void hal_power_init(void)
 {
@@ -98,7 +124,7 @@ void hal_power_init(void)
     s_initialized = true;
     screen_no_light_sleep(true);
     osm_board_display_set_power(true);
-    osm_board_set_brightness(HAL_POWER_BRIGHTNESS_ON);
+    osm_board_set_brightness(effective_brightness(HAL_SCREEN_ON));
 }
 
 bool hal_power_screen_supported(void)
@@ -123,9 +149,7 @@ void hal_power_set_screen(hal_screen_state_t state)
         screen_no_light_sleep(true);
         if (s_state == HAL_SCREEN_OFF)
             osm_board_display_set_power(true);
-        osm_board_set_brightness(state == HAL_SCREEN_DIM
-                                     ? HAL_POWER_BRIGHTNESS_DIM
-                                     : HAL_POWER_BRIGHTNESS_ON);
+        osm_board_set_brightness(effective_brightness(state));
     }
     s_state = state;
 }
@@ -135,13 +159,18 @@ hal_screen_state_t hal_power_get_screen(void)
     return s_state;
 }
 
+void hal_power_set_brightness(int percent)
+{
+    if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
+    if (percent > HAL_POWER_BRIGHTNESS_MAX) percent = HAL_POWER_BRIGHTNESS_MAX;
+    s_active_brightness = percent;
+    if (s_initialized && s_state != HAL_SCREEN_OFF)
+        osm_board_set_brightness(effective_brightness(s_state));
+}
+
 int hal_power_brightness_percent(void)
 {
-    switch (s_state) {
-    case HAL_SCREEN_OFF: return HAL_POWER_BRIGHTNESS_OFF;
-    case HAL_SCREEN_DIM: return HAL_POWER_BRIGHTNESS_DIM;
-    default:             return HAL_POWER_BRIGHTNESS_ON;
-    }
+    return effective_brightness(s_state);
 }
 
 #endif /* CONFIG_OSM_QEMU_TEST */

@@ -1,0 +1,290 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    name: Web app and protocol tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Stage static web app
+        run: python3 tools/ci/stage_web.py --out _site
+
+      - name: Companion protocol and firmware package tests
+        run: node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
+
+      - name: Companion bridge API tests
+        run: uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
+
+      - name: Upload web app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-app
+          path: _site
+          if-no-files-found: error
+          retention-days: 30
+
+  simulator:
+    name: Simulator quick, firmware-update and fuzz tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install simulator build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libsdl2-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run quick + firmware update + fuzz suites
+        run: python3 dev test quick firmware_update fuzz
+
+  firmware:
+    name: ESP-IDF firmware build and signing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install firmware build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git wget flex bison gperf cmake ninja-build ccache \
+            libffi-dev libssl-dev libusb-1.0-0 \
+            python3 python3-pip python3-venv
+
+      - name: Cache ESP-IDF source (v5.5.5)
+        uses: actions/cache@v4
+        with:
+          path: ~/esp/esp-idf
+          key: ${{ runner.os }}-esp-idf-v5.5.5
+
+      - name: Cache ESP-IDF tools (esp32s3)
+        uses: actions/cache@v4
+        with:
+          path: ~/.espressif
+          key: ${{ runner.os }}-esp-idf-tools-v5.5.5-esp32s3
+
+      - name: Cache IDF managed components
+        uses: actions/cache@v4
+        with:
+          path: firmware/managed_components
+          key: ${{ runner.os }}-esp-idf-components-${{ hashFiles('firmware/dependencies.lock', 'firmware/components/osm_board/idf_component.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-esp-idf-components-
+
+      - name: Cache firmware ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ runner.os }}-ccache-${{ hashFiles('VERSION', 'firmware/sdkconfig.defaults', 'firmware/sdkconfig.production.defaults', 'firmware/dependencies.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-
+
+      - name: Install ESP-IDF v5.5.5
+        run: |
+          if [ ! -f "$HOME/esp/esp-idf/tools/idf.py" ]; then
+            rm -rf "$HOME/esp/esp-idf"
+            git clone --depth 1 --branch v5.5.5 --recursive --shallow-submodules \
+              https://github.com/espressif/esp-idf.git "$HOME/esp/esp-idf"
+          fi
+          "$HOME/esp/esp-idf/install.sh" esp32s3
+          git -C "$HOME/esp/esp-idf" rev-parse --short HEAD
+
+      - name: Build dev firmware
+        env:
+          IDF_CCACHE_ENABLE: "1"
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: python3 dev firmware build
+
+      - name: Stage dev firmware
+        run: python3 tools/ci/stage_firmware.py --profile dev --build-dir firmware/build --out dist/firmware/dev --elf
+
+      - name: Pack signed dev update package
+        run: |
+          uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
+            --profile dev --image firmware/build/osm_firmware.bin \
+            --out dist/firmware/dev/osm_firmware-dev.osmfw
+
+      - name: Check production signing keys
+        id: signing
+        env:
+          OSM_PRODUCTION_SIGNING_KEY: ${{ secrets.OSM_PRODUCTION_SIGNING_KEY }}
+          OSM_FW_SIGNING_KEY: ${{ secrets.OSM_FW_SIGNING_KEY }}
+        run: |
+          if [ -n "$OSM_PRODUCTION_SIGNING_KEY" ]; then
+            echo "prod_boot=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prod_boot=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$OSM_FW_SIGNING_KEY" ]; then
+            echo "fw_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "fw_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build production firmware
+        if: steps.signing.outputs.prod_boot == 'true'
+        env:
+          OSM_PRODUCTION_SIGNING_KEY: ${{ secrets.OSM_PRODUCTION_SIGNING_KEY }}
+          IDF_CCACHE_ENABLE: "1"
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: |
+          umask 077
+          key_file="$RUNNER_TEMP/osm_signing_key.pem"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$OSM_PRODUCTION_SIGNING_KEY" > "$key_file"
+          python3 dev firmware build --prod --signing-key "$key_file"
+
+      - name: Stage production firmware
+        if: steps.signing.outputs.prod_boot == 'true'
+        run: python3 tools/ci/stage_firmware.py --profile prod --build-dir firmware/build-prod --out dist/firmware/prod --elf
+
+      - name: Pack signed production update package
+        if: steps.signing.outputs.prod_boot == 'true' && steps.signing.outputs.fw_key == 'true'
+        env:
+          OSM_FW_SIGNING_KEY: ${{ secrets.OSM_FW_SIGNING_KEY }}
+        run: |
+          uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
+            --profile prod --image firmware/build-prod/osm_firmware.bin \
+            --out dist/firmware/prod/osm_firmware-prod.osmfw
+
+      - name: Report skipped production package
+        if: steps.signing.outputs.prod_boot != 'true' || steps.signing.outputs.fw_key != 'true'
+        run: echo "Production firmware or production update signing secret not configured; skipping production update package."
+
+      - name: Upload dev firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-dev
+          path: dist/firmware/dev
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload production firmware artifact
+        if: steps.signing.outputs.prod_boot == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-prod
+          path: dist/firmware/prod
+          if-no-files-found: error
+          retention-days: 30
+
+  pages:
+    name: Publish web app and firmware catalog to GitHub Pages
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    needs: [web, simulator, firmware]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download staged web app
+        uses: actions/download-artifact@v4
+        with:
+          name: web-app
+          path: site
+
+      - name: Download firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: fw-artifacts
+          merge-multiple: true
+
+      - name: Build firmware catalog
+        run: |
+          python3 tools/ci/make_catalog.py --out-dir site/firmware \
+            --entry dev=fw-artifacts/osm_firmware-dev.osmfw \
+            --entry prod=fw-artifacts/osm_firmware-prod.osmfw
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [web, simulator, firmware]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: release-download
+          merge-multiple: true
+
+      - name: Assemble release assets, checksums and notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 tools/ci/make_release.py --tag "$TAG" --staged release-download --out release
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file release/RELEASE_NOTES.md
+            gh release upload "$TAG" release/assets/* --clobber
+          else
+            gh release create "$TAG" release/assets/* \
+              --title "$TAG" \
+              --notes-file release/RELEASE_NOTES.md \
+              --verify-tag
+          fi
