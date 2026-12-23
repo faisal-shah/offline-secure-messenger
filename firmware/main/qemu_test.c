@@ -367,6 +367,10 @@ static bool phase1(void)
     return true;
 }
 
+#if CONFIG_OSM_QEMU_TEST
+extern void hal_storage_test_fail_erase(bool partition_fail, bool nvs_fail);
+#endif
+
 static bool phase2(void)
 {
     printf("OSM_QEMU_TEST:PHASE2_BEGIN\n");
@@ -547,6 +551,45 @@ static bool phase2(void)
                "blank LittleFS mounts after boot recovery");
     qemu_check(!secure_storage_exists(SEC_TIER_DEVICE, "probe.bin"),
                "boot recovery leaves no old storage file");
+
+    /* Failure injection: partition/NVS erase failures return FAILED/false
+     * with the NVS pending marker preserved; a later recovery completes. */
+    if (nvs_open("osmstore", NVS_READWRITE, &mh) == ESP_OK) {
+        marker = nvs_set_u8(mh, "erase_pending", 1) == ESP_OK &&
+                 nvs_commit(mh) == ESP_OK;
+        nvs_close(mh);
+    } else {
+        marker = false;
+    }
+    qemu_check(marker, "failure-injection erase marker staged");
+    hal_storage_test_fail_erase(true, false);
+    hal_storage_erase_result_t failed = hal_storage_erase_all();
+    qemu_check(failed == HAL_STORAGE_ERASE_FAILED,
+               "storage partition failure returns FAILED");
+    qemu_check(!hal_storage_boot_recover(),
+               "boot recovery fails closed on partition erase failure");
+    bool pending_still = false;
+    if (nvs_open("osmstore", NVS_READONLY, &mh) == ESP_OK) {
+        uint8_t v = 0;
+        pending_still = nvs_get_u8(mh, "erase_pending", &v) == ESP_OK && v == 1;
+        nvs_close(mh);
+    }
+    qemu_check(pending_still,
+               "pending marker preserved after partition recovery failure");
+    hal_storage_test_fail_erase(false, true);
+    qemu_check(!hal_storage_boot_recover(),
+               "boot recovery fails closed on NVS erase failure");
+    hal_storage_test_fail_erase(false, false);
+    qemu_check(hal_storage_boot_recover(),
+               "boot recovery succeeds after transient erase failures");
+    qemu_check(partition_all_ff("storage"),
+               "storage partition all 0xFF after retried recovery");
+    marker_err = nvs_open("osmstore", NVS_READONLY, &after_marker);
+    if (marker_err == ESP_OK) nvs_close(after_marker);
+    qemu_check(marker_err != ESP_OK,
+               "retried recovery erased marker and reinitialized NVS");
+    qemu_check(hal_storage_init("."),
+               "blank LittleFS mounts after retried recovery");
 
     if (s_fail == 0) {
         /* Final integration check: run the real app-level factory erase with

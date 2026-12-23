@@ -1897,6 +1897,7 @@ def test_screen_power_dim_off_and_touch_wake(monkeypatch):
     work = tempfile.mkdtemp(prefix="osm_ui_power_")
     o = None
     ca = None
+    ca2 = None
     try:
         o = start_ready("Alice", work_dir=work, auto_pair=False)
         assert o.diag()["screen"] == "on"
@@ -1932,9 +1933,26 @@ def test_screen_power_dim_off_and_touch_wake(monkeypatch):
         o.tap_obj("pair_approve_btn")
         o.wait_for(lambda: len(o.state()["hosts"]) >= 1,
                    timeout=4.0, desc="host paired")
+
+        # A pairing request while the screen is already ON resets the idle
+        # timer instead of letting the prompt dim/blank immediately.
+        time.sleep(0.5)
+        ca2 = TcpClient(o.port, "Tablet")
+        assert ca2.connect(pair=False)
+        ca2.pair_request("Tablet")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   timeout=4.0, desc="second pairing prompt")
+        assert o.diag()["screen"] == "on"
+        time.sleep(0.35)
+        assert o.diag()["screen"] == "on"
+        o.tap_obj("pair_deny_btn")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True) is None,
+                   timeout=3.0, desc="pairing prompt closed")
     finally:
         if ca:
             ca.disconnect()
+        if ca2:
+            ca2.disconnect()
         if o:
             _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)
