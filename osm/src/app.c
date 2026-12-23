@@ -1689,7 +1689,9 @@ void app_init(lv_display_t *disp,
 
     hal_power_init();
     hal_power_set_brightness(app_screen_brightness_setting());
-    hal_ota_boot_complete();
+    /* Confirm a pending OTA image only after critical storage/root-key/lock
+     * initialization succeeded; otherwise let the bootloader roll back. */
+    if (!g_app.storage_error && !lock_is_corrupt()) hal_ota_boot_complete();
 #ifndef OSM_MCU_BUILD
     if (test_mode) {
         printf("=== SELF-TEST MODE ===\n");
@@ -2011,6 +2013,62 @@ void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
         return;
     }
     app_outbox_enqueue(CHAR_UUID_TX, envelope);
+}
+
+/* Remove queued OSM:MSG / OSM:KEY envelopes addressed to one recipient.
+ * Compacts matching entries out while preserving host routing and state of
+ * unrelated entries. */
+static void outbox_delete_for_recipient(const char *recipient_name)
+{
+    if (!recipient_name || !recipient_name[0]) return;
+    char recipient_b64[128];
+    if (!b64url_encode_text(recipient_name, recipient_b64,
+                            sizeof(recipient_b64)))
+        return;
+
+    char msg_prefix[160];
+    char key_prefix[160];
+    int mn = snprintf(msg_prefix, sizeof(msg_prefix), "%s%s:",
+                      MSG_PREFIX_MSG, recipient_b64);
+    int kn = snprintf(key_prefix, sizeof(key_prefix), "%s%s:",
+                      MSG_PREFIX_KEY, recipient_b64);
+    if (mn <= 0 || (size_t)mn >= sizeof(msg_prefix) ||
+        kn <= 0 || (size_t)kn >= sizeof(key_prefix))
+        return;
+
+    uint32_t old_count = g_app.outbox_count;
+    uint32_t write = 0;
+    for (uint32_t read = 0; read < old_count; read++) {
+        const outbox_entry_t *e = &g_app.outbox[read];
+        bool matches = strncmp(e->data, msg_prefix, (size_t)mn) == 0 ||
+                       strncmp(e->data, key_prefix, (size_t)kn) == 0;
+        if (matches) continue;
+        if (write != read) g_app.outbox[write] = g_app.outbox[read];
+        write++;
+    }
+    if (write == old_count) return;
+    for (uint32_t i = write; i < old_count; i++)
+        memset(&g_app.outbox[i], 0, sizeof(g_app.outbox[i]));
+    g_app.outbox_count = write;
+    app_outbox_save();
+    char logbuf[64];
+    snprintf(logbuf, sizeof(logbuf), "Removed %u queued envelopes",
+             (unsigned)(old_count - write));
+    app_log("Outbox", logbuf);
+}
+
+void app_delete_contact(uint32_t id)
+{
+    contact_t *c = contacts_find_by_id(id);
+    if (!c) return;
+    char name[MAX_NAME_LEN];
+    snprintf(name, sizeof(name), "%s", c->name);
+    messages_delete_for_contact(id);
+    contacts_delete(id);
+    contacts_save();
+    messages_save();
+    outbox_delete_for_recipient(name);
+    refresh_kex_ui();
 }
 
 void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
@@ -2787,10 +2845,7 @@ static void process_stdin_command(char *cmd)
         contact_t *c = contacts_find_by_name(name);
         if (!c) { printf("CMD:ERR:contact_not_found:%s\n", name); fflush(stdout); return; }
         uint32_t cid = c->id;
-        messages_delete_for_contact(cid);
-        contacts_delete(cid);
-        contacts_save();
-        messages_save();
+        app_delete_contact(cid);
         printf("CMD:OK:delete:%s\n", name);
         fflush(stdout);
     }

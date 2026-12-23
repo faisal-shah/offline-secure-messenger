@@ -10,9 +10,9 @@ device root key in eFuse HMAC_UP, hardware root of trust (Secure Boot v2),
 encrypted flash, anti-rollback secure version and debug/download lockdown.
 Once a production unit boots its first production image these eFuse changes
 are one-way. Production units receive firmware updates over BLE using signed
-`.osmfw` packages staged on microSD and written to the inactive A/B OTA slot;
-the same production defaults embed only the production Ed25519 update public
-key.
+`.osmfw` packages streamed directly into the inactive A/B OTA slot (no microSD
+required); the same production defaults embed only the production Ed25519
+update public key table (multi-key bridge releases support key rotation).
 
 ---
 
@@ -66,17 +66,20 @@ flowchart TD
   locked inbox and processed only after unlock. New pairings get
   `OSM:PAIR_DENIED:locked` without a prompt.
 - **Firmware update trust chain:** production builds embed the production
-  Ed25519 update public key (`OSM_FW_USE_PROD_KEY`; private seed kept offline
-  / in the `OSM_FW_SIGNING_KEY` GitHub Actions secret, never in git).
+  Ed25519 update public key table (`OSM_FW_USE_PROD_KEY`; private seed kept
+  offline / in the `OSM_FW_SIGNING_KEY` GitHub Actions secret, never in git).
   Packages are 256-byte signed `.osmfw` headers (magic, image size, minimum
   security version, flags, board, version, build, image SHA-512, signature)
   over the raw app image. The device requires physical approval on the
-  touchscreen, stages bytes on microSD (`/sdcard/osm_fw.part`) while streaming
-  SHA-512, verifies image hash + Ed25519 signature + ESP app descriptor
-  (project `osm_firmware`, matching version and secure version), writes only
-  the inactive A/B OTA slot via `esp_ota_*`, selects it, and removes the
-  staging file before rebooting. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`
-  keeps a new image pending until `app_init()` finishes and calls
+  touchscreen, streams bytes directly into the inactive A/B OTA slot via
+  `esp_ota_*` sequential writes while hashing (no microSD card required),
+  verifies image hash + Ed25519 signature against the trusted-key table + ESP
+  app descriptor (project `osm_firmware`, matching version and exact secure
+  version), validates with `esp_ota_end`, selects the slot with
+  `esp_ota_set_boot_partition`, and reboots. Any failure, timeout, disconnect
+  or lock aborts the inactive slot write without changing boot selection.
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` keeps a new image pending until
+  `app_init()` finishes critical initialization and calls
   `esp_ota_mark_app_valid_cancel_rollback()`; otherwise the bootloader returns
   to the previous slot. Production builds also enable
   `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` with
@@ -201,9 +204,12 @@ EOF
 ### Step 1b — Offline firmware-update signing key (once per product line)
 
 BLE firmware updates are signed with a separate Ed25519 seed (independent of
-the Secure Boot RSA/ECDSA key). The public key is already embedded in
-`osm/src/fw_update_pubkey.h`; if rotating it, update that header and ship via
-a firmware release signed by the previous key (or physical reflash).
+the Secure Boot RSA/ECDSA key). The public key table is embedded in
+`osm/src/fw_update_pubkey.h`. To rotate the update key, ship a bridge release
+signed by the old key containing both old and new public keys in that table,
+switch release signing to the new key, then remove the old key in a later
+cleanup release. Devices that never receive the bridge need physical reflash
+to accept a new key.
 
 ```bash
 uv run --with pynacl --no-project python3 tools/osm_dev/fw_pack.py keygen \
@@ -305,9 +311,9 @@ features. Keep separate build directories for dev (`build/`) and production
 > **Field updates after download-mode lockdown.**
 > `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y` permanently disables UART/USB ROM
 > download on first boot. Units still receive signed firmware updates over BLE
-> through the Companion App (`OSM:FW_*` into the inactive OTA slot, staged on
-> microSD, verified with the production Ed25519 key and Secure Boot, with
-> rollback). For authorized USB rework that requires ROM download, a separate
+> through the Companion App (`OSM:FW_*` streaming directly into the inactive
+> OTA slot, verified with the production Ed25519 key table and Secure Boot,
+> with rollback). For authorized USB rework that requires ROM download, a separate
 > pilot/rework image can use `CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y`
 > (restricted Secure Download mode, no JTAG) or leave download mode enabled
 > until final lockdown. Record the choice in the device manifest. If a unit is
@@ -405,16 +411,18 @@ Run these checks on a sample from each production batch (and record results):
    mode disabled/secure and JTAG disabled per policy; tagged serial/test
    points not exposing debug UART; `CONFIG_BOOTLOADER_APP_SECURE_VERSION`
    matches the anti-rollback eFuse field.
-8. **Signed BLE update**: with a mounted microSD card, install a production
-   `.osmfw` through the Companion App; confirm device prompt metadata, progress,
-   `FW_INSTALLED`, reboot into the other slot (`fw_slot` changes) and a
-   subsequent boot works (pending-verify rollback confirmed). Verify a
-   dev-key package is rejected (`bad_signature`), a tampered image fails
-   `hash_mismatch`, a package with `secure_version` lower than the device is
-   rejected (`security`), a no-card device returns `no_sd`, and a power cut or
-   disconnect during receive leaves the previous firmware bootable and removes
-   `/sdcard/osm_fw.part` on next boot. Try downgrading via physical/flash
-   tooling on a test unit: the bootloader/eFuse anti-rollback must refuse.
+8. **Signed BLE update**: install a production `.osmfw` through the Companion
+   App both with and without a microSD card; confirm device prompt metadata,
+   preparing/receiving/verifying/installing progress, `FW_INSTALLED`, reboot
+   into the other slot (`fw_slot` changes) and a subsequent boot works
+   (pending-verify rollback confirmed). Verify a dev-key package is rejected
+   (`bad_signature`), a tampered image fails `hash_mismatch`, a package with
+   `secure_version` lower than the device is rejected (`security`), and a power
+   cut/disconnect during receive or before commit leaves the previous firmware
+   bootable. Try downgrading via physical/flash tooling on a test unit: the
+   bootloader/eFuse anti-rollback must refuse. Verify a bridge release accepts
+   both old- and new-key packages, then a cleanup release rejects old-key
+   packages.
 
 ---
 
@@ -453,14 +461,16 @@ Run these checks on a sample from each production batch (and record results):
 - **Lost Secure Boot signing key**: cannot sign physical firmware images
   accepted by existing devices; keep offline backups in escrow.
 - **Lost firmware-update signing key**: cannot sign `.osmfw` packages accepted
-  by existing devices (which embed its public key); keep offline backups in
-  escrow. Rotating the update key requires a firmware release signed by the
-  old key (or physical reflash) embedding the new public key; plan key epochs
-  and overlap where devices may accept only one key. If the key is compromised,
-  ship a fixed-signing-key release as soon as possible, bump
-  `SECURITY_VERSION`, and use anti-rollback/release notes to guide updates.
-  The release secret `OSM_FW_SIGNING_KEY` and Secure Boot signing key secret
-  `OSM_PRODUCTION_SIGNING_KEY` are separate and should have separate custody.
+  by existing devices (which embed its trusted public key table); keep offline
+  backups in escrow. Rotating the update key uses a bridge release signed by
+  the old key containing both old and new public keys, followed by switching
+  release signing to the new key and a later cleanup release removing the old
+  key. Devices that miss the bridge need physical reflash. If the old key is
+  compromised, devices that only trust it cannot be repaired remotely with a
+  new key; bump `SECURITY_VERSION` when a rotation fixes a security weakness
+  and keep bridge packages archived. The release secret `OSM_FW_SIGNING_KEY`
+  and Secure Boot signing key secret `OSM_PRODUCTION_SIGNING_KEY` are separate
+  and should have separate custody.
 - **Lost device / stolen card**: the vault is bound to the device eFuse root
   and PIN; the microSD archive is encrypted with `K_vault` and never holds
   identity keys, so a removed card is useless on another device.
@@ -509,16 +519,18 @@ physical unit.
   re-armed on boot from persisted `failed`). Wrong PINs never unlock or expose
   plaintext. The PIN is 6–12 numeric digits; the KDF is 12,000-iteration
   PBKDF2-HMAC-SHA512 (~7 s on the ESP32-S3, with progress UI).
-- **microSD card:** contains only the encrypted history mirror under
-  `K_vault` (no identity, host tokens or plaintext) and temporarily the signed
-  firmware image staging file during an authorized update (removed on
-  completion/failure/next boot). A cloned or stolen card is useless on another
+- **microSD card:** optional; contains only the encrypted history mirror under
+  `K_vault` (no identity, host tokens or plaintext). Firmware updates stream
+  directly into the inactive OTA slot and do not use the card (startup removes
+  a legacy `osm_fw.part`). A cloned or stolen card is useless on another
   device and cannot decrypt without `K_vault`.
 - **Firmware update integrity:** packages require a valid Ed25519 signature
-  from the embedded key, correct board, image hash, matching app descriptor
-  and `secure_version`; updates write only the inactive OTA slot after user
-  approval; rollback + anti-rollback prevent persistent bad/downgraded images.
-  An attacker cannot push unsigned or lower-security firmware over BLE.
+  from the embedded trusted-key table, correct board, image hash, matching app
+  descriptor and `secure_version`; updates write only the inactive OTA slot
+  after user approval and never select it until validation passes; rollback +
+  anti-rollback prevent persistent bad/downgraded images. An attacker cannot
+  push unsigned or lower-security firmware over BLE. Invalid/test packages can
+  consume flash write cycles on the inactive slot only (never the active slot).
 
 ### Residual risks and operational limits
 
@@ -553,7 +565,8 @@ physical unit.
 - **Lockout is a denial-of-service tradeoff:** an attacker with physical access
   can intentionally trigger the persisted cooldown, delaying the legitimate
   owner (bounded at 5 minutes after each attempt); it does not destroy data.
-- **Updates require microSD and user confirmation:** a device with no card
-  cannot install signed BLE updates (denied `no_sd`); users must keep a card
-  mounted to receive updates. Always verify the prompt metadata and use
-  packages from the signed release/catalog.
+- **Updates require user confirmation:** no microSD card is required, but
+  every signed update needs physical approval on the device screen. Always
+  verify the prompt metadata and use packages from the signed
+  release/catalog. Updates are refused while the current boot is still pending
+  rollback confirmation or the device is locked.

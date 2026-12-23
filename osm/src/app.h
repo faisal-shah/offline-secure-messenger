@@ -311,6 +311,7 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_FW_DENIED  "OSM:FW_DENIED:"
 #define MSG_PREFIX_FW_ERROR   "OSM:FW_ERROR:"
 #define MSG_PREFIX_FW_INSTALLED "OSM:FW_INSTALLED:"
+void app_delete_contact(uint32_t id);
 void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
 void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);
 bool app_send_diag_to_client(int client_idx);

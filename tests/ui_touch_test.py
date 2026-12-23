@@ -678,6 +678,71 @@ def test_delete_message_thread_and_contact():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_delete_contact_purges_outbox_and_updates_status():
+    work = tempfile.mkdtemp(prefix="osm_ui_del_outbox_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        pk_b64 = base64.b64encode(peer_pk).decode()
+
+        # Pending contact carries a queued OSM:KEY envelope.
+        o.cmd("CMD:UI_ADD_CONTACT:DelKey")
+        assert o.ui_state()["screen"] == "KEY_EXCHANGE"
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "CONTACTS"
+
+        # Established contacts carry queued OSM:MSG envelopes.
+        o.cmd(f"CMD:ADD_CONTACT:DelPeer:2:{pk_b64}")
+        o.cmd(f"CMD:ADD_CONTACT:KeepPeer:2:{pk_b64}")
+        o.cmd("CMD:SEND:DelPeer:drop one")
+        o.cmd("CMD:SEND:DelPeer:drop two")
+        o.cmd("CMD:SEND:KeepPeer:keep one")
+        assert o.state()["outbox"] == 4
+        o.wait_for(lambda: (o.text("status_outbox_badge") or "") == "\uf093 4",
+                   desc="outbox badge shows 4 queued")
+        o.screenshot("del_outbox_01_before")
+
+        # Inline delete of an established contact purges its MSG envelopes.
+        o.swipe_right_on_row("contact_row:DelPeer")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: not any(c["name"] == "DelPeer"
+                                   for c in o.state()["contacts"]),
+                   desc="DelPeer removed")
+        assert o.state()["outbox"] == 2
+        o.wait_for(lambda: (o.text("status_outbox_badge") or "") == "\uf093 2",
+                   desc="outbox badge drops to 2")
+        names = [c["name"] for c in o.state()["contacts"]]
+        assert "DelPeer" not in names and "DelKey" in names and "KeepPeer" in names
+        o.screenshot("del_outbox_02_after_msg_delete")
+
+        # Inline delete of a pending contact purges its KEY envelope.
+        o.swipe_right_on_row("contact_row:DelKey")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: not any(c["name"] == "DelKey"
+                                   for c in o.state()["contacts"]),
+                   desc="DelKey removed")
+        assert o.state()["outbox"] == 1
+        o.wait_for(lambda: (o.text("status_outbox_badge") or "") == "\uf093 1",
+                   desc="outbox badge drops to 1")
+        assert [c["name"] for c in o.state()["contacts"]] == ["KeepPeer"]
+        o.screenshot("del_outbox_03_after_key_delete")
+
+        # Deleting the last contact clears the remaining queue and badge.
+        o.swipe_right_on_row("contact_row:KeepPeer")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: o.state()["contacts"] == [],
+                   desc="KeepPeer removed")
+        assert o.state()["outbox"] == 0
+        o.wait_for(lambda: o.find("status_outbox_badge", name_only=True) is None,
+                   desc="outbox badge hidden when empty")
+        o.screenshot("del_outbox_04_empty")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # Conversation paging + scrolling; Contacts list scrolling
 # ---------------------------------------------------------------------------

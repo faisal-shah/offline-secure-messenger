@@ -103,7 +103,7 @@ The web app and bridge implement the same framing/ACK logic (`protocol.js`,
 | `OSM:DEV_NAME:<name_b64url>` | OSM → all hosts | Device rename broadcast |
 | `OSM:FW_BEGIN:<header_b64url>` / `OSM:FW_CHUNK:<offset>:<b64url>` / `OSM:FW_ABORT` | host → OSM | Signed firmware update request (256-byte header), image chunk (<=3000 B), cancel |
 | `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:<chunk_max>:<size>` / `OSM:FW_ACK:<received>` | OSM → host | Prompt/verifying/installing progress, chunk flow control, bytes received |
-| `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`no_sd`,`no_space`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_chunk`,`sd_write`,`ota_failed`,`timeout`,`disconnected`,`aborted`,`not_receiving`,`unknown`) |
+| `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_chunk`,`ota_failed`,`timeout`,`disconnected`,`aborted`,`not_receiving`,`unknown`; legacy `no_sd`/`no_space`/`sd_write` still mapped by companion for older firmware) |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → OSM | Clock sync (requires auth) |
 | `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics request / snapshot (requires auth) |
 | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | OSM → host | Message with recipient contact name |
@@ -173,7 +173,9 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   Incoming plaintext/secret logs are redacted (`[plaintext redacted]`);
   diagnostics expose only counts/status.
 - **microSD:** optional encrypted history mirror (never required). Firmware
-  mounts an existing FAT volume on SDMMC slot 1 (CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3,
+  updates stream directly into the inactive OTA slot (startup removes legacy
+  `osm_fw.part`). The firmware mounts an existing FAT volume on SDMMC slot 1
+  (CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3,
   `/sdcard`, no auto-format at boot; desktop `./sdcard/` via `OSM_SD_ROOT`,
   `OSM_SD_DISABLE=1` disables). FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`; a persistent 2 KiB
@@ -311,6 +313,11 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   key...") and `APP_KEX_AWAITING_REPLY` ("Waiting for key reply"); both the
   Contacts row (`contact_status:<name>`) and Key Exchange screen (`kex_step`)
   show the stage.
+- Deleting a contact (`app_delete_contact()`, used by the Contacts inline
+  delete and `CMD:DELETE`) removes its messages and queues, purges queued
+  outbox entries addressed to its base64url recipient name for both
+  `OSM:MSG:...` and `OSM:KEY:...` envelopes, persists the outbox, and
+  refreshes the status bar/UI; unrelated entries and host routing are kept.
 
 ### Diagnostics & Version
 
@@ -511,26 +518,37 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   256-byte `.osmfw` header (`OSMFW1\0\0`, version, image size, secure version,
   flags, board/version/build ASCII, image SHA-512, reserved, Ed25519 signature
   over `SHA-512(header[0:192] || image)`), streaming SHA-512 (`crypto.c`),
-  staging `/sdcard/osm_fw.part`, verification of hash + signature
-  (`OSM_FW_UPDATE_PUBKEY` in `fw_update_pubkey.h`: dev key in dev builds,
-  production key when `OSM_FW_USE_PROD_KEY`), ESP app descriptor checks
-  (magic `0xABCD5432`, project `osm_firmware`, version match, secure_version
-  match when nonzero), then `hal_ota_install()`.
-- Protocol: `FW_BEGIN` -> prompt -> `FW_READY` -> `FW_CHUNK`/`FW_ACK` ->
-  `FW_STATUS:verifying` -> `FW_STATUS:installing:<pct>` -> `FW_INSTALLED` ->
-  reboot; errors `FW_DENIED`/`FW_ERROR`; only the initiating authed host can
-  drive a session, other hosts ignored, `PAIR_DENIED:busy` while active,
-  firmware messages denied while locked. Prompt timeout 120 s, receive 30 s
-  (desktop env overrides `OSM_FW_PROMPT_TIMEOUT_MS`/`OSM_FW_RECV_TIMEOUT_MS`),
-  reboot 1.5 s; staging removed on any failure/disconnect/init.
-- Firmware HAL `firmware/main/hal_ota_esp.c` writes inactive OTA slot via
-  `esp_ota_begin/write/end/set_boot_partition`; `app_init()` calls
-  `hal_ota_boot_complete()` -> `esp_ota_mark_app_valid_cancel_rollback()`
-  after init; `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` rolls back boot if not
-  confirmed. Production also sets `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` +
+  direct streaming into the inactive OTA slot (no microSD required), first 288
+  image bytes retained for descriptor checks, hash + signature verification
+  against the `OSM_FW_UPDATE_KEYS` trust table (`fw_update_pubkey.h`: dev key
+  in dev builds, production table when `OSM_FW_USE_PROD_KEY`; multiple entries
+  enable bridge-release key rotation without header changes), ESP app
+  descriptor checks (magic `0xABCD5432`, project `osm_firmware`, version match,
+  secure_version match — exact in production, dev allows descriptor 0),
+  `hal_ota_finish()`/`hal_ota_commit()` (`esp_ota_end` sequential-write
+  validation then `esp_ota_set_boot_partition`). Startup removes legacy
+  `/sdcard/osm_fw.part` staging files.
+- Protocol: `FW_BEGIN` -> prompt -> `FW_STATUS:preparing` -> `FW_READY` ->
+  `FW_CHUNK`/`FW_ACK` (written to inactive slot) -> `FW_STATUS:verifying` ->
+  `FW_STATUS:installing:100` -> `FW_INSTALLED` -> reboot; errors
+  `FW_DENIED`/`FW_ERROR`; only the initiating authed host can drive a session,
+  other hosts ignored, `PAIR_DENIED:busy` while active, firmware messages
+  denied while locked. Prompt timeout 120 s, receive 30 s (desktop env
+  overrides `OSM_FW_PROMPT_TIMEOUT_MS`/`OSM_FW_RECV_TIMEOUT_MS`), reboot 1.5 s;
+  abort on failure/timeout/disconnect/lock leaves running slot selected.
+- Firmware HAL `firmware/main/hal_ota_esp.c` streams inactive OTA slot with
+  `esp_ota_begin(OTA_WITH_SEQUENTIAL_WRITES)`/`esp_ota_write`/`esp_ota_end` and
+  `esp_ota_set_boot_partition`; refuses update while running image is
+  `ESP_OTA_IMG_PENDING_VERIFY`. `app_init()` calls `hal_ota_boot_complete()`
+  (`esp_ota_mark_app_valid_cancel_rollback()`) only when `!g_app.storage_error`
+  and `!lock_is_corrupt()`;
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` rolls back boot if not confirmed.
+  Production also sets `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` +
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION` matching `SECURITY_VERSION` (compile
-  error if mismatched). Desktop HAL writes `fw_slot_image.bin` atomically and
-  `hal_ota_reboot()` returns false.
+  error if mismatched). Desktop HAL streams to `fw_slot_image.bin.tmp`,
+  atomically commits to `fw_slot_image.bin`, supports env failure injection
+  (`OSM_OTA_FAIL_BEGIN`, `OSM_OTA_FAIL_WRITE_AT`, `OSM_OTA_FAIL_FINISH`,
+  `OSM_OTA_FAIL_COMMIT`), and `hal_ota_reboot()` returns false.
 - Signing tooling: `tools/osm_dev/fw_pack.py` (`pack`/`keygen`/`inspect`,
   dev seed checked in, strict header validation), `tools/ci/pack_firmware.py`
   validates app descriptor/version/secure version before signing; production
@@ -538,7 +556,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `~/.config/osm/fw_prod_signing_key.hex` (never committed);
   `tools/ci/make_catalog.py` publishes Pages catalog `manifest.json` with
   SHA-256; Pages/CI workflows and soak workflow cover tests/builds/releases.
-- Tests: `tests/fw_update_test.py` (5), `tests/fuzz_soak_test.py` (4; parser +
+- Tests: `tests/fw_update_test.py` (6), `tests/fuzz_soak_test.py` (4; parser +
   device FW/protocol fuzz, reconnect soak, lock cooldown persists across
   reboot), `companion-app/tests/firmware.test.mjs` (3), web UI test flow.
 
@@ -636,7 +654,7 @@ Preferred unified runner (isolated artifacts, no repo churn):
 ```bash
 ./dev test                  # standard: tooling,node,bridge,builtin,touch,firmware_update,fuzz,e2e,webui
 ./dev test quick            # tooling,node,bridge,builtin
-./dev test firmware_update  # 5 signed firmware update protocol/policy/UI tests
+./dev test firmware_update  # 6 signed firmware update protocol/policy/UI tests
 ./dev test fuzz             # 4 fuzz/soak/lock-cooldown regressions
 ./dev test asan             # sanitizer build + builtin/touch/critical E2E/fw-update/fuzz
 ./dev test qemu             # ESP-IDF firmware in ESP32-S3 QEMU
@@ -662,7 +680,7 @@ exit code, results, 320x480 BMP sizes and `osm_data.img`.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
-    pytest tests/e2e_test.py -v          # 58 tests (~5.5 min)
+    pytest tests/e2e_test.py -v          # 59 tests (~5.5 min)
 ```
 
 Covers KEX, encryption, fragmentation, offline queue/ACK/reconnect, adversarial
@@ -680,7 +698,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 21 suites (~90 s)
+    pytest tests/ui_touch_test.py -v     # 22 suites (~90 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -925,8 +943,9 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `data_contacts.json`, `data_messages.json`, `data_outbox.json` (includes
   `"host"`), `data_pending_keys.json`; device = `data_device.json` (includes
   `brightness`), `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json`.
-  microSD encrypted mirror: `/sdcard/osm_messages.dat`; temporary signed
-  firmware staging `/sdcard/osm_fw.part` (removed on success/failure/boot). Clock NVS namespace `osmclock`
+  microSD encrypted mirror: `/sdcard/osm_messages.dat`; firmware updates
+  stream directly into the inactive OTA slot (legacy `/sdcard/osm_fw.part` is
+  removed at startup). Clock NVS namespace `osmclock`
   and dev root NVS `osmdev/root` on firmware only.
 - Desktop-only code guarded by `#ifndef OSM_MCU_BUILD`. Test-only env
   `OSM_AUTO_PAIR=1` auto-approves pair requests; `OSM_AUTO_UNLOCK_PIN` creates/
@@ -1035,11 +1054,11 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
-- Firmware build sizes (IDF 5.5.5, dev defaults with signed update engine):
-  app binary 1,361,264 B (`0x14c570`, 34.7% free in each 2 MB OTA slot); 2 KiB
-  static internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss`
-  ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving ~1,130,212 B
-  (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
+- Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
+  engine): app binary 1,362,480 B (`0x14c630`, 35.1% free in each 2 MB OTA
+  slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
+  `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
+  ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
   `messages_load` parses internal and SD copies one at a time (same one-buffer
   peak ~1.53 MB / 2 MB PSRAM, ~0.54 MB headroom). Production Secure Boot v2 +
   flash encryption + anti-rollback signed app is 1,445,888 B (`0x161000`),
@@ -1053,7 +1072,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,361,264 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,362,480 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak

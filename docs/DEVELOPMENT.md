@@ -163,6 +163,8 @@ introspection protocol and widget names).
 | `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Override simulator screen dim/off timeouts (ms, e.g. for touch tests) |
 | `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` | Override firmware-update prompt (120 s) and chunk receive (30 s) timeouts in desktop tests |
 | `OSM_OTA_SLOT_SIZE` | Override desktop update slot size limit (default 2 MiB) |
+| `OSM_OTA_FAIL_BEGIN` / `OSM_OTA_FAIL_FINISH` / `OSM_OTA_FAIL_COMMIT` | Inject desktop OTA HAL failures at begin/finish/commit |
+| `OSM_OTA_FAIL_WRITE_AT` | Inject a desktop OTA write failure at the given byte offset |
 | `OSM_FUZZ_SEED` / `OSM_SOAK_ITERS` | Deterministic fuzz seed and reconnect/fuzz soak iterations for `tests/fuzz_soak_test.py` |
 
 ## Testing
@@ -182,10 +184,10 @@ introspection protocol and widget names).
 | `node` | 16 protocol + 3 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 21 touch-driven device UI suites (all screens/flows + brightness + screen power) |
-| `firmware_update` | 5 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
+| `touch` | 22 touch-driven device UI suites (all screens/flows + brightness + screen power) |
+| `firmware_update` | 6 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
 | `fuzz` | 4 deterministic parser/protocol fuzz, reconnect soak and lock-cooldown persistence tests |
-| `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
+| `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators (pairing, messages, signed firmware update) |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset + firmware update + fuzz |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
@@ -314,7 +316,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:ADD_CONTACT:<name>:<status>:<pubkey>` | test setup: add contact (status `0` pending sent, `1` pending received, `2` established) |
 | `CMD:SEND:<name>:<text>` | encrypt and queue a message to an established contact |
 | `CMD:RECV_COUNT:<name>` | count received messages for a contact (`CMD:OK:recv_count:<name>:<n>`) |
-| `CMD:DELETE:<name>` | delete a contact and its messages |
+| `CMD:DELETE:<name>` | delete a contact, its messages, and its queued outbound envelopes |
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |

@@ -110,9 +110,9 @@ void scr_update_create(void)
     warning_lbl = make_label(card, 14, 122, 272, 82, &lv_font_montserrat_12,
                              UI_COL_AMBER, "update_warning");
     lv_label_set_text(warning_lbl,
-        "Requires a mounted microSD card with free space.\n"
+        "Installs to the inactive firmware slot and is verified before activation.\n"
         "Keep the device powered on. Only install updates you trust.\n"
-        "The device will verify the signed update before installing.");
+        "The device verifies the signed update before installing.");
 
     stage_lbl = make_label(card, 14, 46, 272, 24, &lv_font_montserrat_16,
                            0xFFFFFF, "update_stage");
@@ -180,7 +180,7 @@ void scr_update_show_prompt(const char *host, const char *version,
              (board && board[0]) ? board : "?");
     lv_label_set_text(meta_lbl, buf);
     lv_label_set_text_fmt(warning_lbl,
-        "Requires a mounted microSD card with free space.\n"
+        "Installs to the inactive firmware slot and is verified first.\n"
         "Keep the device powered on. Only install updates you trust.\n"
         "The device verifies the signed update before installing.\n"
         "Board: %.24s", (board && board[0]) ? board : "?");

@@ -4777,6 +4777,97 @@ def test_contact_delete_and_readd():
         osm.stop()
 
 
+def test_delete_contact_purges_queued_envelopes():
+    """Test 45b: Deleting a contact purges only its queued MSG/KEY envelopes."""
+    print("\n[Test 45b] Contact deletion purges queued outbox envelopes")
+
+    import base64 as b64
+    import shutil
+    import tempfile
+
+    try:
+        import nacl.bindings
+    except ImportError:
+        print("  SKIP: PyNaCl not installed")
+        return
+
+    work_dir = tempfile.mkdtemp(prefix="osm_delete_outbox_")
+    osm = OsmProcess(PORT_A, "OSM-DelOutbox", work_dir=work_dir)
+    ca = None
+    try:
+        assert osm.start(), "OSM failed to start"
+        assert "CMD:OK:keygen" in osm.send_cmd("CMD:KEYGEN")
+
+        # Pair a host so queued envelopes carry its routing id, populate two
+        # pending peer keys, then go offline so envelopes stay in the outbox.
+        ca = TcpClient(PORT_A, "CA-DelOutbox")
+        assert ca.connect(), "CA failed to connect"
+        time.sleep(0.3)
+        for _ in range(2):
+            sk = nacl.bindings.randombytes(32)
+            pk = nacl.bindings.crypto_scalarmult_base(sk)
+            ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + b64.b64encode(pk))
+        time.sleep(0.5)
+        assert "pending=2" in osm.send_cmd("CMD:STATE")
+        ca.disconnect()
+        time.sleep(0.3)
+
+        # Queue OSM:KEY + OSM:MSG for DelPeer and for prefix-similar DelPeerTwo.
+        for name in ("DelPeer", "DelPeerTwo"):
+            resp = osm.send_cmd(f"CMD:ADD:{name}")
+            assert f"CMD:OK:add:{name}" in resp, resp
+            resp = osm.send_cmd(f"CMD:ASSIGN:{name}")
+            assert "ESTABLISHED" in resp, resp
+            resp = osm.send_cmd(f"CMD:SEND:{name}:queued for {name}")
+            assert f"CMD:OK:send:{name}" in resp, resp
+
+        state = osm.send_cmd("CMD:STATE")
+        assert "contacts=2" in state and "outbox=4" in state, state
+
+        resp = osm.send_cmd("CMD:DELETE:DelPeer")
+        assert "CMD:OK:delete:DelPeer" in resp, resp
+        state = osm.send_cmd("CMD:STATE")
+        assert "contacts=1" in state and "outbox=2" in state, state
+        contact_lines = [l for l in state.splitlines()
+                         if l.startswith("CMD:CONTACT:")]
+        assert len(contact_lines) == 1 and ":DelPeerTwo:" in contact_lines[0], \
+            contact_lines
+        print("  PASS: Deleted contact's MSG and KEY envelopes removed only")
+
+        # Persistence: restart without cleaning data, then reconnect the host.
+        osm.stop()
+        assert osm.start(clean=False), "OSM failed to restart"
+        state = osm.send_cmd("CMD:STATE")
+        assert "contacts=1" in state and "outbox=2" in state, state
+        assert "DelPeerTwo" in state, state
+
+        assert ca.connect(), "CA reconnect failed"
+        msgs = ca.poll_until(
+            lambda ms: sum(1 for _, d in ms
+                           if d.startswith((b"OSM:KEY:", b"OSM:MSG:"))) >= 2,
+            timeout=4)
+        envelopes = [d.decode() for _, d in msgs
+                     if d.startswith((b"OSM:KEY:", b"OSM:MSG:"))]
+        recipient = b64url_encode("DelPeerTwo")
+        assert len(envelopes) == 2, envelopes
+        assert all(env.startswith((f"OSM:KEY:{recipient}:",
+                                   f"OSM:MSG:{recipient}:"))
+                   for env in envelopes), envelopes
+        assert any(env.startswith("OSM:KEY:") for env in envelopes), envelopes
+        assert any(env.startswith("OSM:MSG:") for env in envelopes), envelopes
+        assert not any(f":{b64url_encode('DelPeer')}:" in env
+                       for env in envelopes), envelopes
+        time.sleep(1.0)
+        state = osm.send_cmd("CMD:STATE")
+        assert "outbox=0" in state, f"ACK should clear outbox: {state}"
+        print("  PASS: Unrelated routed KEY+MSG envelopes survived and delivered")
+    finally:
+        if ca is not None:
+            ca.disconnect()
+        osm.stop()
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def test_message_delete():
     """Test 46: Delete a single message, verify thread updated."""
     print("\n[Test 46] Message deletion via CMD")
@@ -5104,6 +5195,7 @@ def main():
         # Phase 16: Hardening tests
         test_force_kill_persistence,
         test_contact_delete_and_readd,
+        test_delete_contact_purges_queued_envelopes,
         test_message_delete,
         test_long_names_and_messages,
         test_power_cycle_with_outbox,
