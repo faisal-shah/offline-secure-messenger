@@ -789,7 +789,7 @@ def qemu_test_firmware(
                         print(line, flush=True)
                         log_file.write(line + "\n")
                         log_file.flush()
-                        m = re.search(r"OSM_QEMU_TEST:(PHASE[12]_PASS|RESULT:PASS|RESULT:FAIL)", line)
+                        m = re.search(r"OSM_QEMU_TEST:(PHASE[123]_PASS|RESULT:PASS|RESULT:FAIL)", line)
                         if m:
                             token = m.group(1)
                             if token.startswith("PHASE"):
@@ -823,13 +823,13 @@ def qemu_test_firmware(
         )
     if not result_ok:
         raise ToolError(f"QEMU firmware tests failed: {result_line}\nLog: {log_path}")
-    missing = {"PHASE1_PASS", "PHASE2_PASS"} - phase_markers
+    missing = {"PHASE1_PASS", "PHASE2_PASS", "PHASE3_PASS"} - phase_markers
     if missing:
         raise ToolError(
             f"QEMU test passed marker but missing phase evidence: {sorted(missing)}\n"
             f"Log: {log_path}"
         )
-    ok(f"QEMU firmware tests passed (reboot persistence + lock/inbox + protocol)")
+    ok(f"QEMU firmware tests passed (reboot persistence + lock/inbox + erase + protocol)")
     detail(f"Log: {log_path}")
     return 0
 

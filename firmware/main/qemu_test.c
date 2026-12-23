@@ -5,7 +5,9 @@
  * root key fallback, shared app/UI/crypto/lock code and an in-memory transport
  * harness. Phase 1 tests setup/crypto/pairing/messaging and reboots via
  * esp_restart(); phase 2 verifies lock-at-boot, locked inbox, PIN unlock,
- * persistence across reboot and encrypted-at-rest storage.
+ * persistence across reboot and encrypted-at-rest storage, then runs the
+ * app factory erase and reboots; phase 3 verifies fresh Setup, wiped storage
+ * and regenerated dev root after that real erase/reboot cycle.
  *
  * Keep large test buffers static: the ESP-IDF main task stack is only 8 KB.
  */
@@ -26,6 +28,7 @@
 #include "screens/ui_common.h"
 #include "transport_qemu.h"
 
+#include "esp_attr.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "nvs.h"
@@ -56,9 +59,19 @@ static char s_locked_env[MAX_LOCKED_ENVELOPE_LEN];
 static const char *const TEST_HOST_ID =
     "11111111-2222-3333-4444-555555555555";
 
+/* Retained across the software reset at the end of phase 2 so the firmware
+ * verifies that the in-app factory erase really boots into fresh Setup. */
+#define QEMU_RTC_MAGIC 0x4f534d33u
+RTC_NOINIT_ATTR static uint32_t s_rtc_magic;
+RTC_NOINIT_ATTR static uint32_t s_rtc_phase;
+RTC_NOINIT_ATTR static uint32_t s_rtc_pass_total;
+RTC_NOINIT_ATTR static uint32_t s_rtc_fail_total;
+RTC_NOINIT_ATTR static char s_rtc_device_id[32];
+
 static void qemu_pass(const char *msg)
 {
     s_pass++;
+    s_rtc_pass_total++;
     printf("OSM_QEMU_TEST:PASS:%s\n", msg);
     fflush(stdout);
 }
@@ -66,6 +79,7 @@ static void qemu_pass(const char *msg)
 static void qemu_fail(const char *msg)
 {
     s_fail++;
+    s_rtc_fail_total++;
     printf("OSM_QEMU_TEST:FAIL:%s\n", msg);
     fflush(stdout);
 }
@@ -131,8 +145,9 @@ static bool storage_partition_contains(const char *needle)
 
 static void print_result(void)
 {
-    printf("OSM_QEMU_TEST:RESULT:%s pass=%d fail=%d\n",
-           s_fail == 0 ? "PASS" : "FAIL", s_pass, s_fail);
+    printf("OSM_QEMU_TEST:RESULT:%s pass=%u fail=%u\n",
+           s_rtc_fail_total == 0 ? "PASS" : "FAIL",
+           (unsigned)s_rtc_pass_total, (unsigned)s_rtc_fail_total);
     fflush(stdout);
 }
 
@@ -345,6 +360,8 @@ static bool phase1(void)
     }
     printf("OSM_QEMU_TEST:PHASE1_PASS pass=%d fail=%d\n", s_pass, s_fail);
     fflush(stdout);
+    s_rtc_phase = 2;
+    s_rtc_magic = QEMU_RTC_MAGIC;
     hal_storage_deinit();
     esp_restart();
     return true;
@@ -358,6 +375,8 @@ static bool phase2(void)
 
     qemu_check(lock_has_pin(), "PIN config persisted across reboot");
     qemu_check(g_app.locked, "device boots locked");
+    qemu_check(!app_factory_erase(),
+               "factory erase refused while locked and vault not ready");
     qemu_check(g_app.current_screen == SCR_LOCK, "lock screen active on reboot");
     qemu_check(!secure_storage_vault_ready(), "vault key absent while locked");
     qemu_check(g_app.message_count == 0 && g_app.contact_count == 0 &&
@@ -529,8 +548,69 @@ static bool phase2(void)
     qemu_check(!secure_storage_exists(SEC_TIER_DEVICE, "probe.bin"),
                "boot recovery leaves no old storage file");
 
-    if (s_fail == 0)
+    if (s_fail == 0) {
+        /* Final integration check: run the real app-level factory erase with
+         * unlocked vault state and reboot into phase 3 fresh boot. */
+        qemu_check(secure_storage_write(SEC_TIER_VAULT, "erase_probe.bin",
+                                        "ERASE_PROBE", 12),
+                   "vault probe file written before app factory erase");
+        snprintf(s_rtc_device_id, sizeof(s_rtc_device_id), "%s",
+                 g_app.device_id);
+        s_rtc_phase = 3;
+        s_rtc_magic = QEMU_RTC_MAGIC;
         printf("OSM_QEMU_TEST:PHASE2_PASS pass=%d fail=%d\n", s_pass, s_fail);
+        fflush(stdout);
+        qemu_check(!app_factory_erase(),
+                   "app_factory_erase did not reboot after factory erase");
+        print_result();
+        return false;
+    }
+    printf("OSM_QEMU_TEST:RESULT:FAIL pass=%d fail=%d\n", s_pass, s_fail);
+    fflush(stdout);
+    return false;
+}
+
+static bool phase3(void)
+{
+    printf("OSM_QEMU_TEST:PHASE3_BEGIN\n");
+    fflush(stdout);
+    for (int i = 0; i < 4; i++) lv_timer_handler();
+
+    qemu_check(!lock_has_pin(), "factory erase cleared PIN config");
+    qemu_check(!g_app.locked && g_app.current_screen == SCR_SETUP,
+               "factory erase rebooted to Setup");
+    qemu_check(!secure_storage_vault_ready() && !g_app.factory_erased,
+               "factory erase boot starts with no vault key");
+    qemu_check(g_app.contact_count == 0 && g_app.message_count == 0 &&
+               g_app.host_count == 0 && g_app.outbox_count == 0 &&
+               !g_app.identity.valid,
+               "factory erase boot has empty RAM state");
+    qemu_check(strcmp(g_app.device_id, s_rtc_device_id) == 0,
+               "hardware device ID survives factory erase");
+    qemu_check(!secure_storage_exists(SEC_TIER_VAULT, "erase_probe.bin") &&
+               !secure_storage_exists(SEC_TIER_VAULT, "data_contacts.json") &&
+               !secure_storage_exists(SEC_TIER_VAULT, "data_messages.json"),
+               "factory erase removed old vault files");
+    qemu_check(!secure_storage_exists(SEC_TIER_DEVICE, "probe.bin") &&
+               !secure_storage_exists(SEC_TIER_DEVICE, "data_hosts.json") &&
+               !secure_storage_exists(SEC_TIER_DEVICE, "data_locked_inbox.json"),
+               "factory erase removed old device-tier files");
+    qemu_check(!storage_partition_contains("ERASE_PROBE") &&
+               !storage_partition_contains("QEMU_Peer_Name"),
+               "factory erase leaves no old plaintext in flash storage");
+    nvs_handle_t h;
+    esp_err_t old_ns = nvs_open("qemu_test", NVS_READONLY, &h);
+    if (old_ns == ESP_OK) nvs_close(h);
+    qemu_check(old_ns != ESP_OK, "factory erase removed old NVS namespace");
+    esp_err_t marker_ns = nvs_open("osmstore", NVS_READONLY, &h);
+    if (marker_ns == ESP_OK) nvs_close(h);
+    qemu_check(marker_ns != ESP_OK, "factory erase left no erase marker");
+    qemu_check(secure_storage_write(SEC_TIER_DEVICE, "post_erase.bin",
+                                    "POST_ERASE", 10),
+               "storage writable with regenerated dev root after erase");
+
+    if (s_fail == 0)
+        printf("OSM_QEMU_TEST:PHASE3_PASS pass=%d fail=%d\n", s_pass, s_fail);
     fflush(stdout);
     return s_fail == 0;
 }
@@ -539,8 +619,29 @@ void qemu_test_run(lv_display_t *disp, lv_group_t *group)
 {
     (void)disp;
     (void)group;
+    bool resume = s_rtc_magic == QEMU_RTC_MAGIC &&
+                  (s_rtc_phase == 2 || s_rtc_phase == 3);
+    uint32_t phase = resume ? s_rtc_phase : 0;
+    if (!resume) {
+        s_rtc_magic = 0;
+        s_rtc_phase = 0;
+        s_rtc_pass_total = 0;
+        s_rtc_fail_total = 0;
+    }
     s_pass = 0;
     s_fail = 0;
+    if (resume && phase == 3) {
+        s_rtc_magic = 0;
+        s_rtc_phase = 0;
+        phase3();
+        print_result();
+        return;
+    }
+    if (resume && phase == 2) {
+        phase2();
+        print_result();
+        return;
+    }
     if (!lock_has_pin()) {
         phase1(); /* restarts on success; prints RESULT on failure */
         return;

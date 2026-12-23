@@ -1175,6 +1175,9 @@ def test_erase_all_device_data_release_flow():
         sd_file = os.path.join(work, "sdcard", "osm_messages.dat")
         assert os.path.isfile(sd_file)
         sd_before = open(sd_file, "rb").read()
+        root_file = os.path.join(work, "device_root.bin")
+        assert os.path.isfile(root_file)
+        root_before = open(root_file, "rb").read()
 
         o.tap_obj("settings_btn")
         o.tap_obj("hosts_tab_settings")
@@ -1203,6 +1206,8 @@ def test_erase_all_device_data_release_flow():
         o = None
         assert open(sd_file, "rb").read() == sd_before
         assert not os.path.exists(os.path.join(work, "osm_data.img"))
+        # Desktop emulates the one-way hardware root; it is intentionally kept.
+        assert open(root_file, "rb").read() == root_before
 
         o2 = OsmProc(name="Alice", work_dir=work, clean=False,
                      auto_pair=False).start()
