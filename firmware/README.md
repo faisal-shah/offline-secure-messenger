@@ -3,7 +3,8 @@
 ESP-IDF firmware for the Offline Secure Messenger device. It reuses the shared
 application, crypto, data, UI and protocol code from `../osm/src` and adds the
 board-specific display, touch, flash storage, RNG/log/time/ID/diagnostics HALs
-and NimBLE BLE stack.
+and NimBLE BLE stack. Usage instructions: [`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md);
+system and update diagrams: [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Hardware
 
@@ -227,7 +228,11 @@ physical confirmation on its touchscreen.
   The production private seed is kept out of git (local
   `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
   Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
-  `tools/ci/pack_firmware.py` for release builds.
+  `tools/ci/pack_firmware.py` for release builds. Self-owned builds replace
+  the key table at configure time with `OSM_FW_UPDATE_KEYS_FILE` or
+  `./dev firmware build --update-keys-file PATH` (up to 8 `label=64-hex`
+  lines via `tools/ci/gen_update_keys.py`; diagnostics report
+  `update_key: "custom"`); see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md).
 - **Protocol:** host sends `OSM:FW_BEGIN:<header_b64url>`; device validates
   the header (magic/version/flags/board/image size within OTA slot/security
   version), shows a confirmation prompt with host, version, build, board and
@@ -335,7 +340,8 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   corrupt/wrong-sized NVS dev root, also fails closed without generating a new
   root (see `main/Kconfig.projbuild`, `sdkconfig.production.defaults`).
 - **microSD (`hal_sd_esp.c`):** optional, card never required (firmware updates
-  no longer use it; startup removes any legacy `osm_fw.part`). Mounts an
+  stream directly to the OTA slot and do not use it; startup removes any
+  legacy `osm_fw.part`). Mounts an
   existing FAT volume on SDMMC slot 1 (4-bit, pins in `osm_board_pins.h`) at
   `/sdcard` with `format_if_mount_failed=false`; FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal

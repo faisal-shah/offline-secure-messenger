@@ -21,7 +21,9 @@ tokens, queues, diagnostics snapshot). At-rest storage is encrypted on-device
 and on microSD; access is gated by a device PIN whose wrapped vault key is
 bound to the device root secret. Development builds burn no eFuses;
 factory/customer provisioning is documented in
-`docs/PRODUCTION_PROVISIONING.md`.
+`docs/PRODUCTION_PROVISIONING.md`. User-facing documentation lives in
+`docs/USER_GUIDE.md`; architecture diagrams are in `docs/ARCHITECTURE.md`;
+self-owned builds and key/eFuse ownership are covered in `docs/OWNERSHIP.md`.
 
 ## Target Hardware (ES3C35P / Hosyond ESP32-S3 3.5")
 
@@ -579,6 +581,11 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   atomically commits to `fw_slot_image.bin`, supports env failure injection
   (`OSM_OTA_FAIL_BEGIN`, `OSM_OTA_FAIL_WRITE_AT`, `OSM_OTA_FAIL_FINISH`,
   `OSM_OTA_FAIL_COMMIT`), and `hal_ota_reboot()` returns false.
+- Self-owned builds: `OSM_FW_UPDATE_KEYS_FILE` (configure) or
+  `./dev firmware build --update-keys-file PATH` replaces the trust table with
+  up to 8 keys via `tools/ci/gen_update_keys.py` ->
+  `osm_fw_update_keys_generated.h`; `fw_update_key_type()` reports `custom`
+  and dev/prod tables are excluded. See `docs/OWNERSHIP.md`.
 - Signing tooling: `tools/osm_dev/fw_pack.py` (`pack`/`keygen`/`inspect`,
   dev seed checked in, strict header validation), `tools/ci/pack_firmware.py`
   validates app descriptor/version/secure version before signing; production

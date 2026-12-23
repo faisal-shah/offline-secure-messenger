@@ -81,6 +81,39 @@ endif()
 
 add_executable(${PROJECT_NAME} ${APP_SOURCES} ${LFS_SOURCES})
 
+# Optional self-owned update trust table: a file of "label=<64-hex>" lines.
+set(OSM_FW_UPDATE_KEYS_FILE "" CACHE FILEPATH
+    "Optional custom Ed25519 firmware-update public key table (label=64-hex lines)")
+if(OSM_FW_UPDATE_KEYS_FILE)
+    get_filename_component(_osm_update_keys_abs "${OSM_FW_UPDATE_KEYS_FILE}"
+                           ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    if(NOT EXISTS "${_osm_update_keys_abs}")
+        message(FATAL_ERROR "OSM_FW_UPDATE_KEYS_FILE not found: ${_osm_update_keys_abs}")
+    endif()
+    find_program(_OSM_UPDATE_KEYS_PYTHON NAMES python3 python)
+    if(NOT _OSM_UPDATE_KEYS_PYTHON)
+        message(FATAL_ERROR "python3 is required to generate the custom update key table")
+    endif()
+    set(_osm_update_keys_header
+        "${CMAKE_CURRENT_BINARY_DIR}/osm_fw_update_keys_generated.h")
+    execute_process(
+        COMMAND "${_OSM_UPDATE_KEYS_PYTHON}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci/gen_update_keys.py"
+                --input "${_osm_update_keys_abs}"
+                --output "${_osm_update_keys_header}"
+        RESULT_VARIABLE _osm_update_keys_rc
+        OUTPUT_VARIABLE _osm_update_keys_out
+        ERROR_VARIABLE _osm_update_keys_err)
+    if(NOT _osm_update_keys_rc EQUAL 0)
+        message(FATAL_ERROR "Invalid OSM_FW_UPDATE_KEYS_FILE: ${_osm_update_keys_err}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_osm_update_keys_abs}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci/gen_update_keys.py")
+    target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE OSM_FW_UPDATE_KEYS_CUSTOM=1)
+endif()
+
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src

@@ -680,7 +680,9 @@ bool fw_update_is_active(void)
 
 const char *fw_update_key_type(void)
 {
-#ifdef OSM_FW_USE_PROD_KEY
+#if defined(OSM_FW_UPDATE_KEYS_CUSTOM)
+    return OSM_FW_UPDATE_KEYS_LABEL;
+#elif defined(OSM_FW_USE_PROD_KEY)
     return "prod";
 #else
     return "dev";

@@ -316,6 +316,7 @@ def build_firmware(
     *,
     profile: str = "dev",
     signing_key: str | Path | None = None,
+    update_keys_file: str | Path | None = None,
     clean: bool = False,
     fresh_config: bool = False,
     verbose: bool = False,
@@ -339,6 +340,14 @@ def build_firmware(
         key_path = Path(os.environ["OSM_PRODUCTION_SIGNING_KEY"]).expanduser()
     sdkconfig, defaults = _defaults_paths(profile, build_dir, key_path)
 
+    update_keys_path: Path | None = None
+    if update_keys_file is not None and str(update_keys_file).strip():
+        update_keys_path = Path(update_keys_file).expanduser().resolve()
+        if not update_keys_path.is_file():
+            raise ToolError(f"Update keys file not found: {update_keys_path}")
+        if any(ch in str(update_keys_path) for ch in ('"', "\n", "\r")):
+            raise ToolError("Update keys file path contains unsupported characters")
+
     if fresh_config:
         for path in (sdkconfig, sdkconfig.with_name(sdkconfig.name + ".old")):
             if path.exists():
@@ -357,6 +366,7 @@ def build_firmware(
         str(build_dir),
         f"-DSDKCONFIG={sdkconfig}",
         f"-DSDKCONFIG_DEFAULTS={defaults}",
+        f"-DOSM_FW_UPDATE_KEYS_FILE={update_keys_path or ''}",
     ]
     if verbose:
         detail("idf.py " + " ".join(idf_args) + " build")
@@ -985,6 +995,7 @@ def firmware_cli(args: Any) -> int:
         build_firmware(
             profile=profile,
             signing_key=args.signing_key,
+            update_keys_file=args.update_keys_file,
             clean=args.clean,
             fresh_config=args.fresh_config,
             verbose=args.verbose,

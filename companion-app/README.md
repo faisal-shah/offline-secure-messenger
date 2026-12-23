@@ -8,7 +8,8 @@ locally against the desktop simulator.
 - **Local simulator mode:** `./companion-app/run_local.py`
 
 The app handles only ciphertext. Plaintext is encrypted and decrypted on the
-OSM device.
+OSM device. User instructions: [`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md);
+architecture diagrams: [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Browser requirements
 
@@ -70,7 +71,10 @@ for approval on the OSM hardware, regardless of transport.
   preparing/receiving/verification/install progress and error/denial messages.
   The browser does not share the device's Ed25519 key; the OSM device performs
   the authoritative hash/signature/image verification while streaming into the
-  inactive OTA slot and reboots after commit.
+  inactive OTA slot and reboots after commit. Devices report their update-key
+  type as `dev`, `prod` or `custom` in diagnostics; the catalog latest-package
+  lookup only matches `dev`/`prod`, so owner-signed `custom` builds use a local
+  `.osmfw` file (see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md)).
 - **Unpairing:**
   - Unpairing on the web app sends `OSM:UNPAIR` when connected, then deletes
     the local record and queues. If offline, the device keeps its host entry

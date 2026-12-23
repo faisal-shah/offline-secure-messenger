@@ -7,7 +7,9 @@ under `../firmware/`.
 
 The Companion side is the static web app in [`../companion-app/`](../companion-app/):
 Web Bluetooth for hardware, or `run_local.py` bridging this simulator's TCP
-transport to the browser.
+transport to the browser. User-facing instructions are in
+[`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md); architecture diagrams are in
+[`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Display and Input
 

@@ -3,7 +3,9 @@
 This guide is for **production devices only**. Development boards (ES3C35P
 bench boards, the simulator, and developer builds) intentionally burn **no
 eFuse bits** and must not be provisioned with this guide; see
-[Development builds vs production](#development-builds-vs-production).
+[Development builds vs production](#development-builds-vs-production). For
+owner-provisioned/self-owned devices using your own update, Secure Boot and
+device-root keys, see [`OWNERSHIP.md`](OWNERSHIP.md).
 
 The factory provisioning steps below establish a unique, non-exportable
 device root key in eFuse HMAC_UP, hardware root of trust (Secure Boot v2),

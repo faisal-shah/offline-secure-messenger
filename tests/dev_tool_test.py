@@ -67,6 +67,8 @@ def test_dev_help_and_version():
     res = run_dev(["test", "--list"])
     assert res.returncode == 0
     assert "qemu" in res.stdout and "asan" in res.stdout
+    res = run_dev(["firmware", "build", "--help"])
+    assert res.returncode == 0 and "--update-keys-file" in res.stdout
 
 
 def test_simulator_cli_help_version_and_data_dir(tmp_path):
@@ -140,6 +142,56 @@ def test_udev_rule_looks_valid():
         res = subprocess.run(["udevadm", "verify", str(rule)],
                              text=True, capture_output=True)
         assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_custom_update_key_table_generator(tmp_path):
+    ci_dir = str(REPO / "tools" / "ci")
+    if ci_dir not in sys.path:
+        sys.path.insert(0, ci_dir)
+    import gen_update_keys as guk
+
+    key_a = "11" * 32
+    key_b = "AA" * 32
+    parsed = guk.parse_update_keys(
+        "# owner key table\n"
+        f"alice={key_a}\n"
+        f"  {key_b.lower()}  # bare key auto-labelled key2\n")
+    assert [label for label, _ in parsed] == ["alice", "key2"]
+    assert parsed[0][1] == bytes.fromhex(key_a)
+    assert parsed[1][1] == bytes.fromhex(key_b)
+
+    header = guk.render_header(parsed, "owner.conf")
+    assert '#define OSM_FW_UPDATE_KEYS_LABEL "custom"' in header
+    assert '0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11' in header
+    assert '{ "alice", {' in header and '{ "key2", {' in header
+    assert "OSM_FW_UPDATE_KEY_COUNT" in header
+
+    for bad in (
+        "",
+        "# only comments\n",
+        "alice=1234\n",
+        "bad!label=" + key_a + "\n",
+        "alice=" + key_a + "\nother=" + key_a + "\n",
+        f"alice={key_a}\n" * 2,
+        "".join(f"k{i}={i:02x}" * 0 + f"k{i}=" + f"{i+1:02x}" * 32 + "\n"
+                for i in range(9)),
+    ):
+        with pytest.raises(ValueError):
+            guk.parse_update_keys(bad)
+
+    inp = tmp_path / "owner.conf"
+    inp.write_text(f"alice={key_a}\n", encoding="utf-8")
+    out = tmp_path / "generated.h"
+    assert guk.main(["--input", str(inp), "--output", str(out)]) == 0
+    first = out.read_text()
+    first_mtime = out.stat().st_mtime_ns
+    assert guk.main(["--input", str(inp), "--output", str(out)]) == 0
+    assert out.stat().st_mtime_ns == first_mtime
+    assert out.read_text() == first
+
+    bad_in = tmp_path / "bad.conf"
+    bad_in.write_text("alice=nothex\n", encoding="utf-8")
+    assert guk.main(["--input", str(bad_in), "--output", str(tmp_path / "x.h")]) == 1
 
 
 def test_firmware_helper_defaults(tmp_path):

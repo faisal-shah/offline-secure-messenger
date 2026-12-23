@@ -1,5 +1,8 @@
 # Development Guide
 
+For usage instructions see [`USER_GUIDE.md`](USER_GUIDE.md); for system and
+security diagrams see [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
 Everything in this repository is driven by one executable at the repo root:
 
 ```bash
