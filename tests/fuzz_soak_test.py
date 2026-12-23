@@ -9,7 +9,7 @@
 
 Covers:
 - .osmfw header/parser fuzz and metadata validation (tools/osm_dev/fw_pack.py)
-- Protocol / firmware-update malformed-input fuzz against the desktop simulator
+- Protocol / firmware-update malformed-input and random-header fuzz against the desktop simulator
 - Reconnect + malformed-envelope soak loop with process health checks
 - PIN lockout cooldown persistence and exponential delay across reboot
 
@@ -263,6 +263,33 @@ def test_device_firmware_protocol_fuzz():
                               desc=f"denied variant {i}")
             assert resp.startswith(b"OSM:FW_DENIED:"), (i, resp)
             assert o.find("update_card") is None, f"prompt shown for variant {i}"
+
+        # Random header fuzz: mutated 256-byte headers must either be denied
+        # before any prompt or (when only signed later) show a cancelable
+        # prompt; they must never crash, persist a slot or bypass validation.
+        rng_hdr = random.Random(FUZZ_SEED ^ 0x484452)
+        for i in range(60):
+            raw = bytearray(header)
+            for _ in range(rng_hdr.randrange(1, 5)):
+                pos = rng_hdr.randrange(len(raw))
+                raw[pos] ^= rng_hdr.randrange(1, 256)
+            ca.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" +
+                            base64.urlsafe_b64encode(bytes(raw)).rstrip(b"="))
+            resp = poll_until(
+                ca, pending,
+                lambda d: d.startswith((b"OSM:FW_DENIED:", b"OSM:FW_STATUS:prompt")),
+                desc=f"random header {i}")
+            if resp == b"OSM:FW_STATUS:prompt":
+                assert o.find("update_card") is not None
+                o.tap_obj("update_cancel_btn")
+                cancelled = poll_until(
+                    ca, pending, lambda d: d == b"OSM:FW_DENIED:user",
+                    desc=f"cancel random prompt {i}")
+                assert cancelled == b"OSM:FW_DENIED:user"
+            else:
+                assert resp.startswith(b"OSM:FW_DENIED:"), (i, resp)
+            assert o.find("update_card") is None, f"prompt left open {i}"
+            assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
 
         # Chunk envelopes while idle get not_receiving, not a crash.
         for chunk, expected in (

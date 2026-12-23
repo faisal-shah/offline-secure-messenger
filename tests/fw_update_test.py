@@ -170,6 +170,40 @@ def test_fw_update_full_flow_prompt_progress_and_install():
         assert os.path.isfile(slot)
         assert open(slot, "rb").read() == image
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
+
+        # A second update with irregular chunk sizes (including 1-byte and
+        # sub-header chunks) must hash/verify/copy the exact same image.
+        o.tap_obj("update_close_btn")
+        assert o.find("update_card") is None
+        blob2, image2, _ = make_package(
+            version="0.2.2", build="odd-chunks",
+            image=make_image(version="0.2.2", size=5000))
+        start_update_prompt(ca, pending, blob2)
+        o.tap_obj("update_install_btn")
+        ready2 = poll_until(ca, pending,
+                            lambda d: d.startswith(b"OSM:FW_READY:"),
+                            desc="second FW_READY")
+        chunk_max2 = int(ready2.decode().split(":")[2])
+        assert int(ready2.decode().split(":")[3]) == len(image2)
+        pattern = [1, 7, 288, 17, 1234, 43, 2900, 2]
+        off = 0
+        step = 0
+        while off < len(image2):
+            n = min(pattern[step % len(pattern)], chunk_max2, len(image2) - off)
+            chunk = image2[off:off + n]
+            ca.send_message(CHAR_UUID_RX,
+                            f"OSM:FW_CHUNK:{off}:{base64.urlsafe_b64encode(chunk).rstrip(b'=').decode()}".encode())
+            end = off + n
+            poll_until(ca, pending,
+                       lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
+                       timeout=8.0, desc=f"odd chunk ACK {end}")
+            off = end
+            step += 1
+        installed2 = poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+            timeout=10.0, desc="second FW_INSTALLED")
+        assert installed2 == b"OSM:FW_INSTALLED:0.2.2:odd-chunks"
+        assert open(slot, "rb").read() == image2
     finally:
         cleanup(o, ca, work)
 

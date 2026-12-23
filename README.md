@@ -229,7 +229,7 @@ offline-secure-messenger/
 │   ├── e2e_test.py         # 59 protocol / adversarial / lock / SD integration tests
 │   ├── ui_touch_test.py    # 23 touch-driven UI suites (every screen/feature + brightness + screen power)
 │   ├── fw_update_test.py   # 6 signed firmware update protocol/policy/UI tests
-│   ├── fuzz_soak_test.py   # parser/protocol fuzz, reconnect soak, lock cooldown persistence
+│   ├── fuzz_soak_test.py   # parser/protocol/header fuzz, reconnect soak, lock cooldown persistence
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
 │   ├── osm_touch_helpers.py
 │   ├── ble_integration_test.py
@@ -483,8 +483,9 @@ at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
 microSD mirror/fallback, signed BLE firmware updates (prompt, direct-to-slot
 chunk ACK/progress, verification, install, denial/retry, bad signature/tamper/
 version mismatch, no-SD operation, write/finish/commit failure injection,
-policy/board/security/timeout/disconnect) and parser/protocol fuzz + reconnect
-soak. Touch tests also verify deleting a contact purges its queued outbox
+irregular chunk splits, policy/board/security/timeout/disconnect) and
+parser/protocol/random-header fuzz + reconnect soak. Touch tests also verify
+deleting a contact purges its queued outbox
 envelopes and updates the status badge. The browser UI test drives the static web app against
 two real simulators through `run_local.py`, including pre-pair pending key
 delivery, clipboard copy, localStorage persistence, token reconnect,

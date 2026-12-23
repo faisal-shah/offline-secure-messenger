@@ -393,9 +393,10 @@ via normal touch interaction.
    `tests/fuzz_soak_test.py`): 6 signed update protocol/policy/UI tests
    (approval, direct-to-slot chunk ACK/progress, install, denial/retry, bad
    signature/tamper/version mismatch, no-SD operation, write/finish/commit
-   failure injection, policy/board/security/timeout/disconnect) and 4
-   deterministic parser/protocol fuzz, reconnect soak and lock-cooldown
-   persistence tests; scheduled CI soak runs 120 iterations every 6 hours.
+   failure injection, irregular chunk splits, policy/board/security/timeout/
+   disconnect) and 4 deterministic parser/protocol/random-header fuzz,
+   reconnect soak and lock-cooldown persistence tests; scheduled CI soak runs
+   120 iterations every 6 hours.
 5. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs
    companion-app/tests/firmware.test.mjs` (19 protocol/package unit tests) and
    `companion-app/tests/ui_test.py` (Playwright against two real simulators

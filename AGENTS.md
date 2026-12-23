@@ -586,9 +586,10 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `~/.config/osm/fw_prod_signing_key.hex` (never committed);
   `tools/ci/make_catalog.py` publishes Pages catalog `manifest.json` with
   SHA-256; Pages/CI workflows and soak workflow cover tests/builds/releases.
-- Tests: `tests/fw_update_test.py` (6), `tests/fuzz_soak_test.py` (4; parser +
-  device FW/protocol fuzz, reconnect soak, lock cooldown persists across
-  reboot), `companion-app/tests/firmware.test.mjs` (3), web UI test flow.
+- Tests: `tests/fw_update_test.py` (6; includes irregular chunk splits),
+  `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
+  mutation fuzz, reconnect soak, lock cooldown persists across reboot),
+  `companion-app/tests/firmware.test.mjs` (3), web UI test flow.
 
 ## Building & Running
 
