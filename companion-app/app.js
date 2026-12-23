@@ -21,6 +21,8 @@ const el = {
   hostAvatar: $("host-avatar"),
   hostNameChip: $("host-name-chip"),
   modePill: $("mode-pill"),
+  batteryChip: $("battery-chip"),
+  batteryChipText: $("battery-chip-text"),
   unsupportedBanner: $("unsupported-banner"),
   pairBtn: $("pair-btn"),
   deviceList: $("device-list"),
@@ -817,7 +819,10 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       dev.diag = msg.data;
       dev.diagUpdated = Date.now();
       saveState();
-      if (selectedDeviceId === deviceId) renderDeviceTab();
+      if (selectedDeviceId === deviceId) {
+        renderDeviceHeader(dev);
+        if (activeTab === "device") renderDeviceTab();
+      }
       break;
     case "unpaired":
       /* "ok" confirms this browser's own unpair request; unpairDevice()
@@ -1164,11 +1169,30 @@ function updateQueueBadge() {
   el.queueCount.classList.toggle("hidden", count === 0);
 }
 
+function renderBatteryChip(dev) {
+  const d = dev?.diag;
+  const valid = d && (d.battery_valid === 1 || d.battery_valid === true);
+  if (!valid) {
+    el.batteryChip.classList.add("hidden");
+    return;
+  }
+  const pct = Math.max(0, Math.min(100, Number(d.battery_pct) || 0));
+  const mv = Number(d.battery_mv) || 0;
+  el.batteryChipText.textContent = `${pct}%`;
+  el.batteryChip.title = mv > 0
+    ? `OSM battery ${pct}% (${(mv / 1000).toFixed(2)} V)`
+    : `OSM battery ${pct}%`;
+  el.batteryChip.classList.remove("hidden", "low", "medium");
+  if (pct <= 15) el.batteryChip.classList.add("low");
+  else if (pct <= 35) el.batteryChip.classList.add("medium");
+}
+
 function renderDeviceHeader(dev) {
   const status = deviceStatus(dev);
   const r = runtime.get(dev.id);
   el.devName.textContent = dev.name;
   el.devId.textContent = `ID ${dev.id}`;
+  renderBatteryChip(dev);
   const versionBits = [];
   if (dev.fw) versionBits.push(`v${dev.fw}`);
   if (dev.build) versionBits.push(`build ${dev.build}`);
@@ -1432,6 +1456,14 @@ function renderDeviceTab() {
       ? `of ${formatBytes(d.sd_total)} · encrypted message mirror`
       : "Internal encrypted mirror in use",
   );
+  const batteryValid = d.battery_valid === 1 || d.battery_valid === true;
+  addStat(
+    "Battery",
+    batteryValid ? `${Number(d.battery_pct) || 0}%` : "Not detected",
+    batteryValid
+      ? `${(Number(d.battery_mv || 0) / 1000).toFixed(2)} V · GPIO8 ADC`
+      : "Battery sense on GPIO8",
+  );
 
   el.diagTasks.replaceChildren();
   const tasks = (Array.isArray(d.tasks) ? d.tasks : [])
@@ -1479,6 +1511,7 @@ function renderDeviceTab() {
 function renderMain() {
   const dev = currentDevice();
   if (!dev) {
+    renderBatteryChip(null);
     el.emptyState.classList.remove("hidden");
     el.devicePanel.classList.add("hidden");
     return;
@@ -1598,3 +1631,12 @@ refreshBridge();
 if (isLocalHost) {
   setInterval(refreshBridge, 2500);
 }
+setInterval(() => {
+  const dev = currentDevice();
+  if (!dev) return;
+  const r = runtime.get(dev.id);
+  if (r?.status === "connected" &&
+      (!dev.diag || Date.now() - (dev.diagUpdated || 0) > 30000)) {
+    requestDiagnostics(dev.id, true);
+  }
+}, 15000);

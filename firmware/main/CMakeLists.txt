@@ -51,12 +51,13 @@ idf_component_register(
          "hal_diag_esp.c"
          "hal_secret_esp.c"
          "hal_sd_esp.c"
+         "hal_battery_esp.c"
          ${OSM_QEMU_SRCS}
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"
          "${OSM_LFS}/lfs_util.c"
     INCLUDE_DIRS "."
-    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc
+    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc esp_adc
     PRIV_REQUIRES esp_hw_support esp_common app_update efuse spi_flash
 )
 

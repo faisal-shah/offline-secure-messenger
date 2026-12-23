@@ -59,12 +59,15 @@ transport to the browser.
   pairing/unpairing a host, and saving the device name. Opening a conversation
   with no unread messages no longer performs an unnecessary contacts rewrite.
 
-All screens share the **status bar** (32 px): device name (left), tappable
-`HH:MM` device clock (`status_clock_btn`, shows `--:--` until set), pending-key
-numeric badge (when >0; tap opens Assign Key), and tappable active-host pill
-(`status_host_btn`, shows active host name in green when connected / amber when
-offline / red `No host`; storage warnings override). Contacts/Inbox have the
-bottom **tab bar**; Conversation is full-screen.
+All screens share the **status bar** (32 px): left device name (ellipsized to
+fit and capped), notification pills for unread messages, queued outbox
+envelopes, pending keys (tap opens Assign Key) and pending pairing prompt,
+then battery icon+percent (`status_battery`, hidden when unavailable), host /
+connection indicator (`status_host_btn`, green check when connected / amber
+close when offline / red `No host`; storage warnings override) and top-right
+12-hour `H:MM AM/PM` clock (`status_clock_btn`, shows `--:--` until set).
+Contacts/Inbox have the bottom **tab bar**; Conversation is full-screen.
+Conversation bubbles and Inbox metadata also show 12-hour AM/PM times.
 
 ### Device identity and hosts
 
@@ -224,7 +227,7 @@ Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 16 touch-driven UI suites (screenshots in
+- `tests/ui_touch_test.py` — 17 touch-driven UI suites (screenshots in
   `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR` overrides)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
 - `companion-app/tests/protocol.test.mjs` — web protocol unit tests (`node --test`)

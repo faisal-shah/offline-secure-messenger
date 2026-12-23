@@ -22,6 +22,7 @@
 #include "hal/hal_storage.h"
 #include "hal/hal_diag.h"
 #include "hal/hal_sd.h"
+#include "hal/hal_battery.h"
 #include "version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -46,6 +47,50 @@ app_state_t g_app;
 #endif
 
 static void secure_zero(void *p, size_t n);
+
+/* Every contact stuck in PENDING_SENT needs its public-key envelope in the
+ * outbox so a newly paired/connected host can show it in the queue. Dedupe in
+ * app_send_key_exchange() prevents duplicate outbox entries; the web app also
+ * dedupes queue cards by message ID. */
+static void ensure_pending_kex_queued(void)
+{
+    if (g_app.locked || !g_app.identity.valid || !g_app.active_host_id[0])
+        return;
+    char own_b64[CRYPTO_PUBKEY_B64_SIZE];
+    crypto_pubkey_to_b64(g_app.identity.pubkey, own_b64, sizeof(own_b64));
+    bool changed = false;
+    for (uint32_t i = 0; i < g_app.contact_count; i++) {
+        contact_t *c = &g_app.contacts[i];
+        if (c->status != CONTACT_PENDING_SENT) continue;
+        if (strcmp(c->public_key, own_b64) != 0) {
+            snprintf(c->public_key, sizeof(c->public_key), "%s", own_b64);
+            changed = true;
+        }
+        app_send_key_exchange(c->name, own_b64);
+    }
+    if (changed) contacts_save();
+}
+
+static void app_battery_poll(bool force)
+{
+    uint32_t now = hal_get_ms();
+    if (!force && g_app.battery_last_poll_ms &&
+        (uint32_t)(now - g_app.battery_last_poll_ms) < 10000u)
+        return;
+    g_app.battery_last_poll_ms = now ? now : 1;
+
+    hal_battery_status_t st;
+    bool ok = hal_battery_read(&st) && st.valid;
+    uint8_t pct = ok ? st.percent : 0;
+    uint16_t mv = ok ? st.millivolts : 0;
+    if (g_app.battery_valid == ok && g_app.battery_pct == pct &&
+        g_app.battery_mv == mv)
+        return;
+    g_app.battery_valid = ok;
+    g_app.battery_pct = pct;
+    g_app.battery_mv = mv;
+    ui_status_bar_refresh_all();
+}
 
 /* Forward declarations for test driver */
 #ifndef OSM_MCU_BUILD
@@ -395,6 +440,7 @@ static bool pair_approve_session(int client_idx)
              h->host_name, h->host_id);
     app_log("Hosts", logbuf);
     outbox_reset_for_host(h->host_id);
+    ensure_pending_kex_queued();
     app_outbox_flush();
     scr_hosts_refresh_if_active();
     ui_status_bar_refresh_all();
@@ -430,6 +476,7 @@ const char *app_pairing_host_id(void)
 
 void app_pairing_show_next(void)
 {
+    ui_status_bar_refresh_all();
     if (app_pairing_has_prompt()) {
         scr_hosts_show_pair_prompt();
         return;
@@ -609,6 +656,7 @@ static void handle_hello(int client_idx, const char *arg)
              h->host_name, h->host_id);
     app_log("CA->OSM", logbuf);
     outbox_reset_for_host(h->host_id);
+    ensure_pending_kex_queued();
     app_outbox_flush();
     scr_hosts_refresh_if_active();
     ui_status_bar_refresh_all();
@@ -800,6 +848,8 @@ lock_result_t app_unlock_device(const char *pin)
     g_app.locked = false;
     app_note_activity();
     app_process_locked_inbox();
+    ensure_pending_kex_queued();
+    app_outbox_flush();
     if (g_app.current_screen != SCR_ASSIGN_KEY) {
         app_navigate_to(SCR_CONTACTS);
         scr_contacts_refresh();
@@ -860,6 +910,7 @@ static void on_ca_ack(int client_idx,
             memset(&g_app.outbox[g_app.outbox_count], 0,
                    sizeof(outbox_entry_t));
             app_outbox_save();
+            ui_status_bar_refresh_all();
 
             char hex[20];
             for (int k = 0; k < TRANSPORT_ACK_ID_LEN && k < 4; k++)
@@ -945,6 +996,7 @@ static void handle_encrypted_msg(const char *ciphertext)
                 c->unread_count++;
                 messages_save();
                 contacts_save();
+                ui_status_bar_refresh_all();
                 char ctx[128];
                 snprintf(ctx, sizeof(ctx), "Decrypted from %s", c->name);
                 app_log(ctx, "[plaintext redacted]");
@@ -1033,6 +1085,7 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"storage_used\":%u,\"storage_total\":%u,"
         "\"app_used\":%u,\"app_total\":%u,"
         "\"locked\":%d,\"sd_mounted\":%d,\"sd_total\":%llu,\"sd_free\":%llu,"
+        "\"battery_valid\":%d,\"battery_pct\":%u,\"battery_mv\":%u,"
         "\"tasks\":[",
         fw_s, build_s, built_s, reset_s,
         (unsigned)d.uptime_s,
@@ -1041,7 +1094,9 @@ void app_build_diag_json(char *out, size_t out_len)
         (unsigned)d.storage_used, (unsigned)d.storage_total,
         (unsigned)d.app_used, (unsigned)d.app_total,
         g_app.locked ? 1 : 0, hal_sd_is_mounted() ? 1 : 0,
-        (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free);
+        (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
+        g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
+        (unsigned)g_app.battery_mv);
     if (pos < 0) pos = 0;
     for (uint32_t i = 0; i < d.task_count && (size_t)pos + 96 < out_len; i++) {
         char name[24];
@@ -1283,6 +1338,7 @@ void app_init(lv_display_t *disp,
         lv_indev_add_event_cb(g_app.keyboard, activity_event_cb,
                               LV_EVENT_PRESSED, NULL);
     app_note_activity();
+    app_battery_poll(true);
 
     /* Start transport (non-blocking, OK if port unavailable in test mode) */
     transport_init(&g_app.transport, port);
@@ -1403,6 +1459,7 @@ void app_outbox_enqueue(uint16_t char_uuid, const char *data)
 
     app_log("Outbox", "Queued message");
     app_outbox_save();
+    ui_status_bar_refresh_all();
 
     /* Try to flush immediately */
     app_outbox_flush();
@@ -1447,6 +1504,7 @@ void app_transport_poll(void)
 
     /* Try to flush outbox on each poll (in case CA just connected) */
     app_outbox_flush();
+    app_battery_poll(false);
 
     hal_time_tick();
 
@@ -1611,6 +1669,19 @@ void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
                      MSG_PREFIX_KEY, pubkey_b64);
     if (n < 0 || (size_t)n >= sizeof(envelope)) {
         app_log("Outbox", "Refusing oversized key envelope");
+        return;
+    }
+    /* Re-sending a pending key must not duplicate the outbox entry; retarget
+     * it to the active host so a new pairing receives it. */
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        outbox_entry_t *e = &g_app.outbox[i];
+        if (strcmp(e->data, envelope) != 0) continue;
+        e->sent = false;
+        if (g_app.active_host_id[0])
+            snprintf(e->host_id, sizeof(e->host_id), "%s",
+                     g_app.active_host_id);
+        app_outbox_save();
+        app_outbox_flush();
         return;
     }
     app_outbox_enqueue(CHAR_UUID_TX, envelope);

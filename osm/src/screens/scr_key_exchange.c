@@ -34,7 +34,18 @@ static void action_cb(lv_event_t *e)
 
     switch (c->status) {
     case CONTACT_PENDING_SENT:
-        /* Waiting for the peer's reply key to arrive via CA. */
+        /* Resend our public key (retargeted to the active host) so it can
+         * always be recovered into the Companion App queue. */
+        {
+            char our_b64[CRYPTO_PUBKEY_B64_SIZE];
+            crypto_pubkey_to_b64(g_app.identity.pubkey,
+                                 our_b64, sizeof(our_b64));
+            ui_busy_show("Sending public key...");
+            app_send_key_exchange(c->name, our_b64);
+            app_outbox_flush();
+            ui_busy_hide();
+            app_log("KeyExchange", "Public key requeued");
+        }
         break;
     case CONTACT_PENDING_RECEIVED:
         /* Send our pubkey; peer's key is already in c->public_key */
@@ -160,11 +171,11 @@ void scr_key_exchange_refresh(void)
         lv_obj_set_style_text_color(status_icon, lv_color_hex(UI_COL_YELLOW), 0);
         lv_label_set_text(step_lbl, "Step 1/2: Key Sent");
         lv_label_set_text(info_lbl,
-            "Your public key has been sent to the connected device. "
-            "Share it with this contact and wait for their reply.");
+            "Your public key is queued for the Companion App. Share it with "
+            "this contact and wait for their reply.");
         lv_label_set_text_fmt(key_display, "Your key:\n%.44s", c->public_key);
-        lv_label_set_text(action_lbl, LV_SYMBOL_REFRESH " Waiting...");
-        lv_obj_set_style_bg_color(action_btn, lv_color_hex(0x424242), 0);
+        lv_label_set_text(action_lbl, LV_SYMBOL_UPLOAD " Resend key");
+        lv_obj_set_style_bg_color(action_btn, lv_color_hex(UI_COL_PRIMARY), 0);
         break;
 
     case CONTACT_PENDING_RECEIVED:

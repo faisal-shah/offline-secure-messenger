@@ -245,6 +245,46 @@ test("OsmConnection serializes concurrent multi-fragment sends", async () => {
 });
 
 
+test("OsmConnection handles messages arriving back-to-back in order", async () => {
+  const writes = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) { writes.push(Array.from(frag)); },
+    disconnect() {},
+  };
+  const seen = [];
+  const conn = new OsmConnection(link, { onEnvelope(text) { seen.push(text); } });
+  const pairText = "OSM:PAIR_OK:OSM-TEST:HOST:token:host:0.2.0:build";
+  const keyText = "OSM:KEY:ZmFpc2Fs:cHVibGlj";
+  const fragPair = fragmentMessage(utf8Encode(pairText))[0];
+  const fragKey = fragmentMessage(utf8Encode(keyText))[0];
+  const subtle = globalThis.crypto.subtle;
+  const hadOwn = Object.prototype.hasOwnProperty.call(subtle, "digest");
+  const originalDescriptor = Object.getOwnPropertyDescriptor(subtle, "digest");
+  const realDigest = subtle.digest.bind(subtle);
+  let calls = 0;
+  Object.defineProperty(subtle, "digest", {
+    configurable: true,
+    value: async (alg, data) => {
+      calls++;
+      if (calls === 1) await new Promise((r) => setTimeout(r, 20));
+      return realDigest(alg, data);
+    },
+  });
+  try {
+    link.onFragment(fragPair);
+    link.onFragment(fragKey);
+    await new Promise((r) => setTimeout(r, 80));
+  } finally {
+    if (hadOwn && originalDescriptor) Object.defineProperty(subtle, "digest", originalDescriptor);
+    else delete subtle.digest;
+  }
+  assert.deepEqual(seen, [pairText, keyText]);
+  assert.equal(writes.length, 2, "each message should be ACKed once");
+  conn.close();
+});
+
 test("OsmConnection tears down the link and refuses sends after disconnect", async () => {
   let disconnects = 0;
   let disconnectCallbacks = 0;

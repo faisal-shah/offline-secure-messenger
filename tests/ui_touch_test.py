@@ -43,6 +43,17 @@ SYM_CLOSE = "\uf00d"
 SYM_TRASH = "\uf2ed"
 SYM_LEFT = "\uf053"
 SYM_PLUS = "\uf067"
+SYM_BATTERY_3 = "\uf241"
+SYM_ENVELOPE = "\uf0e0"
+
+
+def host_label(name, connected=True):
+    return f"{SYM_OK if connected else SYM_CLOSE} {name}"
+
+
+def clock_12h(hh, mm):
+    hour = hh % 12 or 12
+    return f"{hour}:{mm:02d} {'AM' if hh < 12 else 'PM'}"
 
 
 def _cleanup(*procs):
@@ -177,9 +188,10 @@ def test_contacts_crud_touch_keyboard():
         assert st["outbox"] >= 1
         o.screenshot("07_key_exchange_pending")
 
-        # Tapping Waiting... on PENDING_SENT is a no-op
+        # Tapping Resend key keeps one pending envelope (no duplicate)
         o.tap_obj("kex_action_btn")
         assert o.state()["contacts"][0]["status"] == "PENDING_SENT"
+        assert o.state()["outbox"] == 1
 
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "CONTACTS"
@@ -291,7 +303,7 @@ def test_full_kex_touch_flow_two_devices():
         ca_a = TcpClient(alice.port, "CA-A")
         ca_b = TcpClient(bob.port, "CA-B")
         assert ca_a.connect() and ca_b.connect()
-        alice.wait_for(lambda: (alice.text("status_host") or "") == "CA-A",
+        alice.wait_for(lambda: "CA-A" in (alice.text("status_host") or ""),
                        desc="Alice host connected indicator")
 
         establish_pair_via_ui(alice, bob, ca_a, ca_b)
@@ -734,13 +746,13 @@ def test_status_bar_connection_indicator():
     try:
         o = start_ready("Alice", work_dir=work)
         txt = o.text("status_host") or ""
-        assert "No host" in txt, txt
+        assert SYM_CLOSE in txt and "No host" in txt, txt
         assert "Alice" in (o.text("status_title") or "")
         o.screenshot("status_01_disconnected")
 
         ca = TcpClient(o.port, "Laptop")
         assert ca.connect()
-        o.wait_for(lambda: (o.text("status_host") or "") == "Laptop",
+        o.wait_for(lambda: (o.text("status_host") or "") == host_label("Laptop"),
                    desc="active host indicator")
         assert o.state()["hosts"][0]["connected"] is True
         o.screenshot("status_02_connected")
@@ -752,7 +764,7 @@ def test_status_bar_connection_indicator():
                    desc="host disconnected state")
         # Active host stays selected while offline so the user knows where
         # queued messages will go when it reconnects.
-        assert o.text("status_host") == "Laptop"
+        assert o.text("status_host") == host_label("Laptop", connected=False)
         o.screenshot("status_03_disconnected_again")
     finally:
         if ca:
@@ -760,6 +772,77 @@ def test_status_bar_connection_indicator():
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
+
+def test_status_bar_battery_badges_and_long_name():
+    work = tempfile.mkdtemp(prefix="osm_ui_status_extra_")
+    old_batt = os.environ.get("OSM_BATTERY_PERCENT")
+    os.environ["OSM_BATTERY_PERCENT"] = "67"
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        batt = o.text("status_battery") or ""
+        assert SYM_BATTERY_3 in batt and "67%" in batt, batt
+
+        # Long device name is capped and ellipsized; right-side items stay
+        # ordered without overlapping.
+        o.cmd("CMD:SET_NAME:AVeryLongDeviceNameForTopBar")
+        r_title = o.find("status_title", name_only=True)
+        r_batt = o.find("status_battery", name_only=True)
+        r_host = o.find("status_host_btn", name_only=True)
+        r_clock = o.find("status_clock_btn", name_only=True)
+        assert r_title and r_batt and r_host and r_clock
+        assert r_title["x2"] - r_title["x1"] + 1 <= 108, r_title
+        assert r_title["x2"] < r_batt["x1"] <= r_batt["x2"] < r_host["x1"]
+        assert r_host["x2"] < r_clock["x1"]
+
+        # Pending contact before pairing shows an outbox badge; pairing
+        # delivers OSM:KEY and clears it, and the pairing badge shows while
+        # the approval modal is pending.
+        o.cmd("CMD:UI_ADD_CONTACT:QueuedPeer")
+        o.tap_obj("back_btn")
+        assert (o.text("status_outbox_badge") or "") == "\uf093 1"
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=False)
+        ca.pair_request("Laptop")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   desc="pairing approval prompt")
+        assert o.find("status_pair_badge", name_only=True)
+        o.tap_obj("pair_approve_btn")
+        assert ca._wait_auth(b"OSM:PAIR_OK:", 3.0)
+        msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms), timeout=3)
+        assert any(d.startswith(b"OSM:KEY:") for _, d in msgs)
+        o.wait_for(lambda: o.find("status_outbox_badge") is None,
+                   desc="outbox badge clears after ACK")
+        assert o.find("status_pair_badge") is None
+
+        # Incoming pending key shows the amber badge; assign it and receive a
+        # message to show the unread envelope badge.
+        peer_sk, peer_pk = make_peer_keys()
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + base64.b64encode(peer_pk))
+        o.wait_for(lambda: o.state()["pending"] == 1, desc="pending peer key")
+        assert o.find("pending_keys_badge", name_only=True)
+        o.tap_obj("assign:QueuedPeer")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        ct = encrypt_from_peer("unread status test", peer_sk,
+                               base64.b64decode(osm_pubkey(o)))
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
+        o.wait_for(lambda: o.state()["unread"].get("QueuedPeer") == 1,
+                   desc="unread count")
+        assert o.find("status_unread_badge", name_only=True)
+        assert (o.text("status_unread_badge") or "") == SYM_ENVELOPE + " 1"
+        o.screenshot("status_04_battery_badges")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        if old_batt is None:
+            os.environ.pop("OSM_BATTERY_PERCENT", None)
+        else:
+            os.environ["OSM_BATTERY_PERCENT"] = old_batt
+        shutil.rmtree(work, ignore_errors=True)
+
 
 # ---------------------------------------------------------------------------
 # On-screen keyboard: magnified callout bubble + slide-to-correct release
@@ -857,8 +940,9 @@ def test_clock_status_bar_and_manual_set():
     try:
         o = start_ready("Alice", work_dir=work)
         clk0 = o.clock()
-        assert clk0 and len(o.text("status_clock")) == 5, clk0
-        assert o.text("status_clock") == clk0["local"][11:16]
+        local0 = clk0["local"]
+        exp0 = clock_12h(int(local0[11:13]), int(local0[14:16]))
+        assert o.text("status_clock") == exp0, (clk0, exp0)
         o.screenshot("time_00_status_clock")
 
         # Tapping the status-bar clock opens Date & Time
@@ -892,7 +976,7 @@ def test_clock_status_bar_and_manual_set():
         clk1 = o.clock()
         assert clk1["local"].startswith("2031-07-04T09:45"), clk1
         assert clk1["tz"] == clk0["tz"]
-        assert o.text("status_clock") == "09:45"
+        assert o.text("status_clock") == "9:45 AM"
         o.screenshot("time_03_saved")
 
         # New messages use the device RTC for timestamps
@@ -905,20 +989,20 @@ def test_clock_status_bar_and_manual_set():
         # Clock persists in every screen's status bar
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "CONTACTS"
-        assert o.text("status_clock") == "09:45"
+        assert o.text("status_clock") == "9:45 AM"
         o.screenshot("time_04_contacts_clock")
 
-        # Conversation bubble and Inbox row show device-clock times
+        # Conversation bubble and Inbox row show 12-hour device-clock times
         o.tap_obj("contact_row:Peer")
         assert o.ui_state()["screen"] == "CONVERSATION"
-        assert o.text(f"bubble_time:{msg['id']}") == "09:45"
-        assert o.text("status_clock") == "09:45"
+        assert o.text(f"bubble_time:{msg['id']}") == "9:45 AM"
+        assert o.text("status_clock") == "9:45 AM"
         o.screenshot("time_04b_conversation_time")
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "CONTACTS"
         o.tap_obj("tab_inbox")
         assert o.ui_state()["screen"] == "INBOX"
-        assert o.text("inbox_meta:Peer") == "09:45"
+        assert o.text("inbox_meta:Peer") == "9:45 AM"
         o.screenshot("time_04c_inbox_time")
         o.tap_obj("tab_contacts")
         assert o.ui_state()["screen"] == "CONTACTS"
@@ -945,7 +1029,7 @@ def test_clock_sync_from_companion():
         o = start_ready("Alice", work_dir=work)
         ca = TcpClient(o.port, "CA")
         assert ca.connect()
-        o.wait_for(lambda: (o.text("status_host") or "") == "CA",
+        o.wait_for(lambda: (o.text("status_host") or "") == host_label("CA"),
                    desc="host connected")
 
         # UTC 2032-05-06 10:15:00 with a -300 minute local offset -> 05:15
@@ -955,7 +1039,7 @@ def test_clock_sync_from_companion():
                        "2032-05-06T05:15"), desc="companion time sync")
         clk = o.clock()
         assert clk["tz"] == -300
-        assert o.text("status_clock") == "05:15"
+        assert o.text("status_clock") == "5:15 AM"
         assert o.state()["messages"] == []
         assert o.state()["pending"] == 0
 
@@ -1085,7 +1169,7 @@ def test_pairing_multi_host_routing_and_unpair():
         assert len(ca1.token) == 32
         assert ca1.device_id == o.device_info()["id"]
         assert ca1.fw_version == "0.2.0" and ca1.build_id
-        assert o.text("status_host") == "Laptop"
+        assert o.text("status_host") == host_label("Laptop")
         st = o.state()
         assert len(st["hosts"]) == 1 and st["hosts"][0]["connected"]
         assert st["hosts"][0]["active"] and st["active_host"] == ca1.host_id
@@ -1106,13 +1190,13 @@ def test_pairing_multi_host_routing_and_unpair():
         st = o.state()
         assert len(st["hosts"]) == 2
         assert st["active_host"] == ca1.host_id
-        assert o.text("status_host") == "Laptop"
+        assert o.text("status_host") == host_label("Laptop")
         o.screenshot("hosts_05_two_hosts")
 
         # Select Phone as active
         o.tap_obj(f"host_select:{ca2.host_id}")
         assert o.state()["active_host"] == ca2.host_id
-        assert o.text("status_host") == "Phone"
+        assert o.text("status_host") == host_label("Phone")
         assert "Active" in o.text(f"host_status:{ca2.host_id}")
         assert "Active" not in o.text(f"host_status:{ca1.host_id}")
 
@@ -1132,7 +1216,7 @@ def test_pairing_multi_host_routing_and_unpair():
         # Switch active back to Laptop via the host row
         o.tap_obj(f"host_select:{ca1.host_id}")
         assert o.state()["active_host"] == ca1.host_id
-        assert o.text("status_host") == "Laptop"
+        assert o.text("status_host") == host_label("Laptop")
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "CONTACTS"
         o.cmd("CMD:SEND:Bob:via laptop")

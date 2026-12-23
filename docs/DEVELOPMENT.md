@@ -158,6 +158,7 @@ introspection protocol and widget names).
 | `OSM_AUTO_PAIR=1` | Test-only auto-approve pairing |
 | `OSM_AUTO_UNLOCK_PIN=123456` | Test-only create/unlock vault with PIN |
 | `OSM_SD_DISABLE=1` / `OSM_SD_ROOT=DIR` | Disable or relocate microSD emulation |
+| `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4500` | Simulator battery telemetry override for status-bar/web tests |
 
 ## Testing
 
@@ -173,10 +174,10 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 15 protocol unit tests (`node --test`) |
+| `node` | 16 protocol unit tests (`node --test`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 16 touch-driven device UI suites (all screens/flows) |
+| `touch` | 17 touch-driven device UI suites (all screens/flows) |
 | `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset |
@@ -277,6 +278,8 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:DELETE:<name>` | delete a contact and its messages |
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
+| `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
+| `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
@@ -352,7 +355,7 @@ OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright \
 ```
 
 It verifies pairing approval, hardware diagnostics in the Device tab
-(firmware/build/PSRAM/flash/LittleFS), device→web queue metadata + clipboard
+(firmware/build/PSRAM/flash/LittleFS/battery), device→web queue metadata + clipboard
 copy, web→device encrypted message delivery/decrypt/ACK, unpair from the web
 app removing the hardware host, and locked-device pairing denial with unlock
 guidance. It leaves the board locked and cleans up its test contact. The board
@@ -378,7 +381,10 @@ persistent profile after unpairing on the device (Chromium keeps delivering
 notifications to the first TX characteristic wrapper across reconnects; the app
 routes them to the active link). If pairing times out, the device logs
 `Pairing failed: PAIR_OK not delivered` and keeps the prompt retryable instead
-of persisting a host the browser never received a token for.
+of persisting a host the browser never received a token for. Contacts still
+`Pending sent` are re-emitted on pairing/reconnect/unlock and can be resent
+from the Key Exchange screen; the web app processes consecutive notifications
+in order so `OSM:KEY` follows `PAIR_OK` into the queue.
 
 ### JTAG debugging with GDB
 

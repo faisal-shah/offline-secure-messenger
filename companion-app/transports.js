@@ -29,6 +29,7 @@ export class OsmConnection {
     this.onDisconnect = onDisconnect;
     this.reassembler = new Reassembler();
     this.writeChain = Promise.resolve();
+    this.inboundChain = Promise.resolve();
     this.closed = false;
     this.disconnected = false;
 
@@ -72,7 +73,11 @@ export class OsmConnection {
     if (result.kind === "message") {
       const data = result.data;
       const text = utf8Decode(data);
-      (async () => {
+      /* Process complete messages strictly in arrival order. Hashing/ACKing
+       * each message independently can resolve out of order (WebCrypto digest
+       * and the serialized ACK write), which would deliver OSM:KEY before
+       * PAIR_OK during pairing and let the handshake discard it after ACKing. */
+      this.inboundChain = this.inboundChain.then(async () => {
         let id = null;
         try {
           id = await sha512Short(data);
@@ -83,7 +88,7 @@ export class OsmConnection {
         if (id && !this.closed && !this.disconnected) {
           this.onEnvelope?.(text, bytesToHex(id));
         }
-      })();
+      }).catch(() => {});
     }
   }
 

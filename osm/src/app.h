@@ -189,6 +189,12 @@ typedef struct {
     /* Storage health flags — set on write failure */
     bool          storage_error;
     bool          storage_full;   /* LFS_ERR_NOSPC detected */
+
+    /* Battery telemetry (optional; refreshed periodically) */
+    bool          battery_valid;
+    uint8_t       battery_pct;
+    uint16_t      battery_mv;
+    uint32_t      battery_last_poll_ms;
 } app_state_t;
 
 /* Global app state */
