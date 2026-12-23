@@ -452,6 +452,8 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
 void ui_status_bar_refresh(lv_obj_t *bar)
 {
     if (!bar) return;
+    /* While the display is off, the wake path refreshes all bars at once. */
+    if (app_screen_get_state() == HAL_SCREEN_OFF) return;
 
     lv_obj_t *clock_btn = lv_obj_get_child(bar, SB_CHILD_CLOCK);
     lv_obj_t *pending = lv_obj_get_child(bar, SB_CHILD_PENDING);
@@ -856,6 +858,63 @@ lv_obj_t *ui_modal_card(lv_obj_t *overlay, int32_t w, int32_t h, int32_t y)
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     ui_set_name(card, "modal_card");
     return card;
+}
+
+/* ---- Wake touch overlay (screen off) ---- */
+
+static lv_obj_t *g_wake_overlay;
+
+static void wake_overlay_event_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        app_note_activity();
+    } else if (code == LV_EVENT_RELEASED ||
+               code == LV_EVENT_PRESS_LOST) {
+        if (app_screen_get_state() != HAL_SCREEN_OFF)
+            ui_wake_overlay_show(false);
+    }
+}
+
+void ui_wake_overlay_init(void)
+{
+    if (g_wake_overlay) return;
+    lv_obj_t *top = lv_layer_top();
+    if (!top) return;
+    g_wake_overlay = lv_obj_create(top);
+    lv_obj_set_size(g_wake_overlay, DEVICE_HOR_RES, DEVICE_VER_RES);
+    lv_obj_set_pos(g_wake_overlay, 0, 0);
+    lv_obj_set_style_bg_opa(g_wake_overlay, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_wake_overlay, 0, 0);
+    lv_obj_set_style_radius(g_wake_overlay, 0, 0);
+    lv_obj_set_style_pad_all(g_wake_overlay, 0, 0);
+    lv_obj_remove_flag(g_wake_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_wake_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_wake_overlay, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(g_wake_overlay, "wake_overlay");
+    lv_obj_add_event_cb(g_wake_overlay, wake_overlay_event_cb,
+                        LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(g_wake_overlay, wake_overlay_event_cb,
+                        LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(g_wake_overlay, wake_overlay_event_cb,
+                        LV_EVENT_PRESS_LOST, NULL);
+}
+
+void ui_wake_overlay_show(bool show)
+{
+    if (!g_wake_overlay) return;
+    if (show) {
+        lv_obj_remove_flag(g_wake_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(g_wake_overlay);
+    } else {
+        lv_obj_add_flag(g_wake_overlay, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+bool ui_wake_overlay_is_visible(void)
+{
+    return g_wake_overlay &&
+           !lv_obj_has_flag(g_wake_overlay, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ---- On-screen keyboard ----
@@ -1345,6 +1404,7 @@ static void busy_present(const char *message)
 {
     busy_ensure_created();
     if (!g_busy_overlay) return;
+    app_note_activity();
     ui_keyboard_hide();
     keyboard_popup_hide();
     lv_label_set_text(g_busy_label, message ? message : "Working...");
@@ -1388,6 +1448,7 @@ void ui_busy_show_progress(const char *message)
 void ui_busy_set_message(const char *message)
 {
     if (!g_busy_overlay || !g_busy_label) return;
+    app_note_activity();
     lv_label_set_text(g_busy_label, message ? message : "Working...");
 #if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
     debug_ui_busy_set_label(message ? message : "Working...");
@@ -1400,6 +1461,7 @@ void ui_busy_progress(uint32_t done, uint32_t total, void *ctx)
 {
     (void)ctx;
     if (!g_busy_overlay) return;
+    app_note_activity();
     uint32_t pct = 0;
     if (total > 0) {
         if (done >= total) pct = 100;
@@ -1417,6 +1479,7 @@ void ui_busy_progress(uint32_t done, uint32_t total, void *ctx)
 void ui_busy_hide(void)
 {
     if (!g_busy_overlay) return;
+    app_note_activity();
 #if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
     debug_ui_busy_hide();
 #endif

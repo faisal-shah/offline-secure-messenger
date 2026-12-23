@@ -17,6 +17,7 @@
 #include "esp_lcd_st77922.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #define LCD_HOST        SPI2_HOST
 
@@ -30,6 +31,15 @@
 #define LCD_BUF_LINES   40
 
 static const char *TAG = "osm_display";
+
+static esp_lcd_panel_handle_t s_panel;
+static bool s_panel_on = true;
+static int s_brightness = -1;
+
+static uint32_t board_tick_get_cb(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000ULL);
+}
 
 static const st77922_lcd_init_cmd_t lcd_init_cmds[] = {
     {0xF1, (uint8_t []){0x00}, 1, 0},
@@ -130,9 +140,23 @@ void osm_board_set_brightness(int percent)
 {
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
+    if (percent == s_brightness) return;
     uint32_t duty = (BL_DUTY_MAX * (uint32_t)percent * (uint32_t)percent + 9999) / 10000;
     ESP_ERROR_CHECK(ledc_set_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL, duty));
     ESP_ERROR_CHECK(ledc_update_duty(BL_LEDC_MODE, BL_LEDC_CHANNEL));
+    s_brightness = percent;
+}
+
+void osm_board_display_set_power(bool on)
+{
+    if (!s_panel || s_panel_on == on) return;
+    esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, on);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "panel %s failed: %s", on ? "on" : "off",
+                 esp_err_to_name(err));
+        return;
+    }
+    s_panel_on = on;
 }
 
 lv_display_t *osm_board_display_init(void)
@@ -172,13 +196,21 @@ lv_display_t *osm_board_display_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(panel, true));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, true));
+    s_panel = panel;
+    s_panel_on = true;
 
     ESP_LOGI(TAG, "Start LVGL port");
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     /* App callbacks (crypto, transport drain) run inside the LVGL task. */
     lvgl_cfg.task_stack = 16384;
     lvgl_cfg.task_affinity = 1;
+    /* LVGL tick comes from the wall clock below, so the overflow timer does
+     * not need to wake the CPU every few milliseconds. */
+    lvgl_cfg.timer_period_ms = 60000;
     ESP_ERROR_CHECK(lvgl_port_init(&lvgl_cfg));
+    lvgl_port_lock(0);
+    lv_tick_set_cb(board_tick_get_cb);
+    lvgl_port_unlock();
 
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = io,

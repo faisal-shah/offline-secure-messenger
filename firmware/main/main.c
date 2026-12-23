@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_lvgl_port.h"
+#include "esp_pm.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -93,6 +94,10 @@ void app_main(void)
 
 static void update_status_led(void)
 {
+    if (app_screen_get_state() == HAL_SCREEN_OFF) {
+        osm_board_led_set(0, 0, 0);
+        return;
+    }
     if (g_app.locked) {
         osm_board_led_set(120, 0, 160);
     } else if (g_app.storage_full) {
@@ -111,11 +116,35 @@ static void update_status_led(void)
 /* Runs inside the esp_lvgl_port task: all app/LVGL access stays on one task. */
 static void app_tick_cb(lv_timer_t *timer)
 {
-    (void)timer;
     app_transport_poll();
-    static uint32_t tick_count;
-    if ((tick_count++ % 25) == 0) update_status_led();
+    uint32_t period = (app_screen_get_state() == HAL_SCREEN_OFF) ? 100 : 20;
+    static uint32_t s_period;
+    if (period != s_period) {
+        s_period = period;
+        lv_timer_set_period(timer, period);
+    }
+    update_status_led();
 }
+
+#if CONFIG_PM_ENABLE
+static void power_management_init(void)
+{
+    esp_pm_config_t cfg = {
+        .max_freq_mhz = 160,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = true,
+    };
+    esp_err_t pm_err = esp_pm_configure(&cfg);
+    if (pm_err == ESP_OK) {
+        ESP_LOGI(TAG, "PM: max=%d MHz min=%d MHz automatic light sleep on",
+                 (int)cfg.max_freq_mhz, (int)cfg.min_freq_mhz);
+    } else {
+        ESP_LOGW(TAG, "PM configure failed: %s", esp_err_to_name(pm_err));
+    }
+}
+#else
+static void power_management_init(void) {}
+#endif
 
 void app_main(void)
 {
@@ -125,6 +154,8 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+    power_management_init();
 
     i2c_master_bus_handle_t i2c = osm_board_i2c_init();
     lv_display_t *disp = osm_board_display_init();
@@ -156,7 +187,6 @@ void app_main(void)
 #if CONFIG_OSM_DEBUG_UI
     debug_ui_lvgl_init();
 #endif
-    osm_board_set_brightness(80);
     lvgl_port_unlock();
 #if CONFIG_OSM_DEBUG_UI
     debug_ui_start();
@@ -169,7 +199,7 @@ void app_main(void)
 #endif
 
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(30000));
+        vTaskDelay(pdMS_TO_TICKS(300000));
         ESP_LOGI(TAG, "heap: internal free=%u, psram free=%u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

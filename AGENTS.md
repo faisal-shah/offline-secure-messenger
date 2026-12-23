@@ -173,8 +173,8 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `OSM_SD_DISABLE=1` disables). FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`; a persistent 2 KiB
   internal DMA bounce buffer and `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`
-  leave ~143 KB internal heap free at runtime so runtime remount/format and SD
-  writes work. `messages_save()` always writes the internal vault copy first
+  leave ~122 KB internal heap free at runtime (~90 KB minimum) so runtime
+  remount/format and SD writes work. `messages_save()` always writes the internal vault copy first
   and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
   valid and newer at boot, `messages_load()` adopts it and immediately copies
   it back to internal storage (single source of truth). The Device & Hosts
@@ -198,7 +198,53 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   mode. `OSM_SD_DISABLE=1` disables emulated SD; `OSM_SD_ROOT=<dir>` points at
   a custom directory. `OSM_BATTERY_PERCENT=<0..100>` (and optional
   `OSM_BATTERY_MV=<2500..4500>`) injects simulator battery telemetry for UI
-  tests. `device_root.bin` stores the emulated root key.
+  tests. `OSM_SCREEN_POWER=1` opts into the shared screen dim/off state machine
+  on desktop (no-op display); `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS`
+  override its test timeouts. `device_root.bin` stores the emulated root key.
+
+### Display power management
+
+- Shared screen manager in `app.c` + `hal_power` HAL (`osm/src/hal/hal_power.h`,
+  `hal_power_posix.c`, `firmware/main/hal_power_esp.c`): active backlight 65%,
+  dim 15% after 20 s idle, off (backlight 0 + `DISPOFF`/`DISPON` panel output)
+  after 60 s. Desktop/QEMU auto-dim is disabled unless `OSM_SCREEN_POWER=1`
+  (QEMU stub unsupported); hardware debug commands can force states and
+  override timeouts.
+- `ui_wake_overlay` on `lv_layer_top()` is transparent, full-screen, clickable
+  and shown only while the display is off. The first touch wakes the screen
+  (`app_note_activity`) and is consumed (overlay hidden on press, active object
+  remains the overlay) so it cannot activate an underlying widget; a touch on a
+  dimmed screen wakes and activates normally. Pairing prompts call
+  `app_screen_wake()` and reset the screen idle timer. Busy overlays
+  (`ui_busy_show`/`progress`/`hide`) refresh `app_note_activity()` and
+  `app_screen_poll()` skips timeout transitions while busy, so PBKDF2/SD
+  format/long storage ops never dim, lock mid-operation, or immediately time
+  out on completion.
+- While off: LVGL display invalidation + refresh timer are paused and
+  `app_transport_poll()` skips status-bar/lock/diag UI ticks (transport,
+  battery, storage and auto-lock still run); touch read timer slows from
+  `LV_DEF_REFR_PERIOD` (33 ms) to 50 ms; app tick timer slows 20 ms -> 100 ms
+  and debug console timer 10 ms -> 100 ms. Widget state changes still occur in
+  memory (status-bar refresh is skipped while off); wake re-enables rendering,
+  refreshes all status bars plus Lock/Diagnostics if current, and invalidates
+  the active screen/top/sys layers for a full redraw. Manual/auto lock while
+  off keeps the display off and wake redraws the lock screen.
+- Firmware HAL sets speaker amp shutdown GPIO1 HIGH (active-LOW amp off),
+  controls backlight LEDC + panel `DISPOFF`/`DISPON`, and holds an
+  `ESP_PM_NO_LIGHT_SLEEP` lock whenever the display is ON or DIM so LEDC PWM/APB
+  stay stable; it releases that lock when the display is fully off. Status LED
+  writes are cached in `osm_board_led.c` (no RMT refresh unless colour changes)
+  and the LED is cleared while the display is off. Hardware PM config: DFS
+  80/160 MHz, tickless FreeRTOS/automatic light sleep, BLE modem sleep Mode 1
+  clocked from main XTAL, MAC/BB power-down; `USJ_NO_AUTO_LS_ON_CONNECTION`
+  keeps the USB-Serial/JTAG debug console alive while a USB host is attached
+  (releases lock on battery/no SOF). `PM_SLP_DISABLE_GPIO`/
+  `ESP_SLEEP_GPIO_RESET_WORKAROUND` are disabled so QSPI/backlight/SD/I2C/amp
+  pins are not floated in light sleep.
+- True deep sleep is not used during normal operation: RTC deep-sleep wake only
+  works on GPIO0-21, while touch INT is GPIO47 (non-RTC, polled); deep sleep
+  would also drop BLE/locked-inbox reception and touch wake. Screen-off light
+  sleep with automatic wake on the 50 ms touch poll is used instead.
 
 ### Device Identity, Names, Host Routing
 
@@ -259,10 +305,11 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   host, process heap via `mallinfo2`, LittleFS usage and a placeholder task.
 - `app_build_diag_json()` builds the `OSM:DIAG:<json>` object:
   `fw,build,built,reset,uptime,heap_free,heap_min,heap_total,psram_free,
-  psram_total,storage_used,storage_total,app_used,app_total,locked,
+  psram_total,storage_used,storage_total,app_used,app_total,locked,screen,
   sd_mounted,sd_total,sd_free,battery_valid,battery_pct,battery_mv,
-  tasks[{name,stack_free,stack_total,prio}]`.
-  `OSM:DIAG_REQ` responses go directly to the requesting client (not outbox).
+  tasks[{name,stack_free,stack_total,prio}]`. `screen` is `on`/`dim`/`off`.
+  `OSM:DIAG_REQ` responses refresh battery telemetry first and go directly to
+  the requesting client (not outbox).
 - `scr_diag.c` (`SCR_DIAG`) shows the same snapshot on device (auto-refresh
   every 1 s via `scr_diag_tick()` in `app_transport_poll`, compact cards).
 - Web app shows v/build/reset/heap/PSRAM/flash/lock state/microSD/battery/tasks
@@ -293,8 +340,9 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `bubble_time:<id>` (`H:MM AM/PM` today, `D Mon H:MM AM/PM` same year,
   `D Mon YYYY` older); Inbox rows show `inbox_meta:<name>` with the same
   12-hour format. Inbox sorts descending by timestamp, array index tie-break.
-- Battery telemetry (`hal_battery.h`) is refreshed every 10 s in
-  `app_transport_poll()` into `g_app.battery_valid/pct/mv` and exposed in
+- Battery telemetry (`hal_battery.h`) is refreshed every 10 s while the display
+  is lit in `app_transport_poll()` (every 30 s while off; forced fresh for
+  `OSM:DIAG_REQ`) into `g_app.battery_valid/pct/mv` and exposed in
   `OSM:DIAG` (`battery_valid`, `battery_pct`, `battery_mv`), the device status
   bar as a compact vertical gauge (`status_battery_icon` with
   `status_battery_terminal`/`status_battery_body`/`status_battery_fill`) plus
@@ -343,7 +391,12 @@ outbox routing. NimBLE specifics:
 - Client is accepted after TX subscribe and ATT MTU >= 203 (central OS stack
   negotiates MTU; `CONFIG_BT_NIMBLE_ROLE_CENTRAL=n` so no gattc MTU call).
 - Advertising includes 128-bit service UUID + up to 8-char name; full name in
-  scan response; INFO read returns current device name.
+  scan response; INFO read returns current device name. Advertising cadence is
+  explicit: 150-250 ms when no slot is connected, 500-750 ms when a companion is
+  already connected (slow extra pairing discovery to save radio wakeups).
+  On connection the peripheral requests an 80-120 ms connection interval
+  (`ble_gap_update_params`, `BLE_GAP_CONN_ITVL_MS`) to reduce radio/CPU wakeups
+  while keeping web app traffic responsive.
 
 ## Developer Tooling (`./dev`)
 
@@ -491,7 +544,9 @@ LCD reset is tied to CHIP_PU; USB reset does not reset the panel.
 `CMD:TAP/TOUCH_*/LONGPRESS/SWIPE/UI_STATE/BUSY`, plus `CMD:UNPAIR_ALL`,
 `CMD:RESET` (`esp_restart()`), `CMD:STATE` (contacts/hosts/outbox/active host/
 storage/battery/SD summary), `CMD:DIAG` (heap/PSRAM/reset reason JSON),
-`CMD:BATTERY` and `CMD:SD` on the USB-Serial/JTAG
+`CMD:BATTERY`, `CMD:SD`, `CMD:POWER` (query state/level/timeouts/overlay;
+`POWER:ON|DIM|OFF`, `POWER:TIMEOUT:<dim_ms>:<off_ms>`) and `CMD:PM`
+(PM config max/min frequency + light_sleep) on the USB-Serial/JTAG
 console for hardware UI automation and reset/persistence checks
 (`tools/osm_dev/hw_ui.py`,
 `tests/firmware_ui_test.py`, `tests/firmware_storage_test.py`); disabled in
@@ -554,7 +609,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 18 suites (~55 s)
+    pytest tests/ui_touch_test.py -v     # 19 suites (~60 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -570,7 +625,8 @@ icon layout, clock manual set + 12h timestamps + sync, SD menu format/mount/ejec
 fallback, device ID/rename/diagnostics persistence, manual pairing
 approval/deny, locked pairing denial, multi-host active routing/recipient
 metadata, wrong-token rejection, device-side and host-side unpair, HELLO
-reconnect + host rename + device-name broadcast. Saves PNGs to
+reconnect + host rename + device-name broadcast, and screen dim/off/wake-overlay/
+pairing-wake behavior (`OSM_SCREEN_POWER=1`). Saves PNGs to
 `tests/screenshots/`.
 
 ### Web app tests
@@ -828,6 +884,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 | Device root secret | `hal_secret.h` | `hal_secret_posix.c` (`device_root.bin` in cwd) | `firmware/main/hal_secret_esp.c` (eFuse HMAC_UP via `esp_hmac_calculate`; dev fallback random NVS `osmdev/root`; fails closed with `CONFIG_OSM_REQUIRE_EFUSE_ROOT`) |
 | Battery | `hal_battery.h` | `hal_battery_posix.c` (`OSM_BATTERY_PERCENT`/`OSM_BATTERY_MV` test override; else unavailable) | `firmware/main/hal_battery_esp.c` (ADC1_CH7/GPIO8 oneshot + curve/line calibration, 2:1 divider, Li-ion percent curve; QEMU stub unavailable) |
 | microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`, simulated format) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT volume `/sdcard` with LFN heap, no auto-format at boot, 2 KiB persistent DMA bounce buffer, progress-aware `hal_sd_format` using f_fdisk/explicit FAT32 f_mkfs + custom diskio + progress callback yield + remount, `esp_vfs_fat_info` stats; QEMU stub) |
+| Display power | `hal_power.h` | `hal_power_posix.c` (state/brightness query; auto dim/off only when `OSM_SCREEN_POWER=1`; no-op panel) | `firmware/main/hal_power_esp.c` (backlight 65/15/0%, panel `DISPOFF`/`DISPON`, speaker amp GPIO1 shutdown HIGH, `ESP_PM_NO_LIGHT_SLEEP` lock while lit; QEMU stub unsupported) |
 | Version | `version.h` | `version.c` with CMake `OSM_BUILD_ID` (git short hash + dirty) | same shared `version.c` + firmware CMake definitions |
 
 `hal_storage_util.h` provides inline `hal_storage_read_file()` /
@@ -840,16 +897,23 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - Touch reset GPIO48 happens in `osm_board_i2c_init()` before I2C bus setup;
   ST7123 init polled (INT unused). No calibration API/need.
 - `esp_lvgl_port` owns LVGL task (16 KB stack, core 1); `app_init()` and
-  callbacks run under its lock; 20 ms timer calls `app_transport_poll()` +
-  status LED.
+  callbacks run under its lock. LVGL tick uses wall-clock `esp_timer_get_time()`
+  (`osm_board_display.c`) with the esp_lvgl_port tick timer slowed to 60 s; the
+  20 ms `app_tick_cb` polls transport/status LED and slows to 100 ms while the
+  display is off. `app_screen_poll()` in `app_transport_poll()` owns dim/off
+  timeouts; screen-off pauses display invalidation/refr timer and touch poll is
+  50 ms.
 - `firmware/main/CMakeLists.txt` REQUIRES `osm_board lvgl bt nvs_flash
   esp_partition esp_timer esp_system heap esp_app_format bootloader_support
-  sdmmc fatfs esp_driver_sdmmc esp_adc`, PRIV_REQUIRES `esp_hw_support esp_common
+  sdmmc fatfs esp_driver_sdmmc esp_adc esp_pm esp_driver_usb_serial_jtag`,
+  PRIV_REQUIRES `esp_hw_support esp_common
   app_update efuse spi_flash`; includes shared `data/device.c`,
   `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
   `hal_time_util.c`, `version.c`, screens `scr_hosts.c`, `scr_lock.c`,
   `scr_diag.c`, firmware `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`,
-  `hal_diag_esp.c`, `hal_battery_esp.c`; includes screen `scr_sd.c`.
+  `hal_diag_esp.c`, `hal_battery_esp.c`, `hal_power_esp.c`; includes screen
+  `scr_sd.c`. `osm_board` PRIV_REQUIRES `esp_timer` for the wall-clock LVGL
+  tick.
   `Kconfig.projbuild` defines
   `OSM_REQUIRE_EFUSE_ROOT` and `OSM_QEMU_TEST`. When `CONFIG_OSM_QEMU_TEST` is
   set, CMake swaps `transport_ble_nimble.c` for `transport_qemu.c` and adds
@@ -868,13 +932,23 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` needed for task diagnostics;
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`; NimBLE host stack 6144; LVGL fonts
   10/12/14/16/20/24/40.
+- Power config in `sdkconfig.defaults`: CPU default/PM max 160 MHz, min 80 MHz;
+  `CONFIG_PM_ENABLE=y`, `CONFIG_FREERTOS_USE_TICKLESS_IDLE=y`,
+  `CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3`, `CONFIG_ESP_PHY_MAC_BB_PD=y`,
+  `BT_CTRL_MODEM_SLEEP=y` Mode 1 with `BT_CTRL_LPCLK_SEL_MAIN_XTAL=y` and
+  `BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y`,
+  `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y`; `PM_SLP_DISABLE_GPIO` and
+  `ESP_SLEEP_GPIO_RESET_WORKAROUND` explicitly disabled. QEMU profile keeps
+  `PM_ENABLE`/tickless/modem sleep off for deterministic emulation.
+  `power_management_init()` in `main.c` calls `esp_pm_configure()` before board
+  init; screen HAL holds NO_LIGHT_SLEEP while lit and releases it when off.
 - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` routes clib/LVGL/FatFs small
   allocations to PSRAM (with `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768` for
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
-  ~143 KB free internal heap, ~111 KB minimum, ~7.24 MB free PSRAM.
-- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,304,352 B
-  (`0x13e720`, 68.9% free of 4 MB app partition); 2 KiB static internal DMA
+  ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
+- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,323,760 B
+  (`0x1432f0`, 68.4% free of 4 MB app partition); 2 KiB static internal DMA
   bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss` 966,932 B in PSRAM
   (~944 KB incl. lock inbox), leaving ~1,130,220 B (~1.08 MiB) PSRAM heap.
   Largest transient `messages_save` buffer 557,312 B; `messages_load` parses
@@ -887,7 +961,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
   Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
-  1,304,352 B (`0x13e720`, 792,800 B free in 2 MB app slot), signed production
+  1,323,760 B (`0x1432f0`, 773,392 B free in 2 MB app slot), signed production
   image fits the 2 MB slot with production partition
   table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
   966,932 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`

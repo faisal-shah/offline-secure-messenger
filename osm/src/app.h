@@ -5,6 +5,7 @@
 #include "crypto.h"
 #include "transport/transport.h"
 #include "security/lock.h"
+#include "hal/hal_power.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
@@ -254,6 +255,15 @@ void app_clear_vault(void);
 void app_process_locked_inbox(void);
 bool app_is_locked(void);
 void app_note_activity(void);
+
+/* Display power management: dim/off by inactivity, touch wake overlay. */
+hal_screen_state_t app_screen_get_state(void);
+int app_screen_brightness_percent(void);
+void app_screen_wake(void);
+void app_screen_force_state(hal_screen_state_t state);
+void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms);
+void app_screen_get_timeouts(uint32_t *dim_ms, uint32_t *off_ms);
+
 bool app_pairing_has_prompt(void);
 const char *app_pairing_host_name(void);
 const char *app_pairing_host_id(void);

@@ -24,6 +24,7 @@
 #include "hal/hal_diag.h"
 #include "hal/hal_sd.h"
 #include "hal/hal_battery.h"
+#include "hal/hal_power.h"
 #include "version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -49,6 +50,21 @@ app_state_t g_app;
 
 static void secure_zero(void *p, size_t n);
 static bool b64url_encode_text(const char *text, char *out, size_t out_len);
+
+#define SCREEN_DIM_DEFAULT_MS  20000u
+#define SCREEN_OFF_DEFAULT_MS  60000u
+#define SCREEN_TIMEOUT_MIN_MS  100u
+#define SCREEN_OFF_TOUCH_POLL_MS 50u
+
+/* Screen power manager state (only touched on the LVGL/app task). */
+static hal_screen_state_t s_screen_state = HAL_SCREEN_ON;
+static uint32_t s_screen_activity_ms;
+static uint32_t s_screen_dim_ms = SCREEN_DIM_DEFAULT_MS;
+static uint32_t s_screen_off_ms = SCREEN_OFF_DEFAULT_MS;
+static bool s_screen_inited;
+
+static void app_refresh_after_wake(void);
+static void app_screen_poll(uint32_t now);
 
 /* Build the outbound OSM:KEY:<recipient_b64url>:<pubkey_b64> envelope. */
 static bool build_key_envelope(const char *recipient_name, const char *pubkey_b64,
@@ -111,8 +127,11 @@ app_kex_state_t app_contact_kex_state(const contact_t *c)
 static void app_battery_poll(bool force)
 {
     uint32_t now = hal_get_ms();
+    uint32_t interval = (hal_power_screen_supported() &&
+                         s_screen_state == HAL_SCREEN_OFF)
+                            ? 30000u : 10000u;
     if (!force && g_app.battery_last_poll_ms &&
-        (uint32_t)(now - g_app.battery_last_poll_ms) < 10000u)
+        (uint32_t)(now - g_app.battery_last_poll_ms) < interval)
         return;
     g_app.battery_last_poll_ms = now ? now : 1;
 
@@ -126,6 +145,8 @@ static void app_battery_poll(bool force)
     g_app.battery_valid = ok;
     g_app.battery_pct = pct;
     g_app.battery_mv = mv;
+    if (hal_power_screen_supported() && s_screen_state == HAL_SCREEN_OFF)
+        return;  /* status bar redraws fully on wake */
     ui_status_bar_refresh_all();
 }
 
@@ -524,6 +545,7 @@ void app_pairing_show_next(void)
 {
     ui_status_bar_refresh_all();
     if (app_pairing_has_prompt()) {
+        app_screen_wake();
         scr_hosts_show_pair_prompt();
         return;
     }
@@ -531,6 +553,7 @@ void app_pairing_show_next(void)
         client_session_t *sess = &g_app.client_sessions[i];
         if (sess->state == CLIENT_SESS_PAIR_QUEUED) {
             sess->state = CLIENT_SESS_PAIR_PROMPT;
+            app_screen_wake();
             scr_hosts_show_pair_prompt();
             return;
         }
@@ -739,9 +762,155 @@ static void wipe_mem(void *p, size_t n)
     while (n--) *v++ = 0;
 }
 
+hal_screen_state_t app_screen_get_state(void)
+{
+    return s_screen_state;
+}
+
+int app_screen_brightness_percent(void)
+{
+    return hal_power_brightness_percent();
+}
+
+void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms)
+{
+    if (dim_ms < SCREEN_TIMEOUT_MIN_MS) dim_ms = SCREEN_TIMEOUT_MIN_MS;
+    if (off_ms < dim_ms) off_ms = dim_ms;
+    s_screen_dim_ms = dim_ms;
+    s_screen_off_ms = off_ms;
+    s_screen_activity_ms = hal_get_ms();
+}
+
+void app_screen_get_timeouts(uint32_t *dim_ms, uint32_t *off_ms)
+{
+    if (dim_ms) *dim_ms = s_screen_dim_ms;
+    if (off_ms) *off_ms = s_screen_off_ms;
+}
+
+static void screen_set_touch_poll_period(uint32_t period_ms)
+{
+    if (!g_app.mouse) return;
+    lv_timer_t *t = lv_indev_get_read_timer(g_app.mouse);
+    if (t) lv_timer_set_period(t, period_ms);
+}
+
+static void screen_suspend_rendering(void)
+{
+    if (!g_app.dev_disp) return;
+    lv_timer_t *rt = lv_display_get_refr_timer(g_app.dev_disp);
+    if (rt) lv_timer_pause(rt);
+    /* Suppress dirty-area accumulation and REFR_REQUEST wakeups while the
+     * panel is off; a full redraw happens when the screen wakes. */
+    lv_display_enable_invalidation(g_app.dev_disp, false);
+}
+
+static void screen_resume_rendering(void)
+{
+    if (!g_app.dev_disp) return;
+    lv_display_enable_invalidation(g_app.dev_disp, true);
+    lv_timer_t *rt = lv_display_get_refr_timer(g_app.dev_disp);
+    if (rt) lv_timer_resume(rt);
+}
+
+static void app_refresh_after_wake(void)
+{
+    ui_status_bar_refresh_all();
+    if (g_app.current_screen == SCR_LOCK)
+        scr_lock_refresh();
+    else if (g_app.current_screen == SCR_DIAG)
+        scr_diag_refresh();
+    if (!g_app.dev_disp) return;
+    lv_obj_t *scr = lv_screen_active();
+    if (scr) lv_obj_invalidate(scr);
+    lv_obj_t *top = lv_layer_top();
+    if (top) lv_obj_invalidate(top);
+    lv_obj_t *sys = lv_layer_sys();
+    if (sys) lv_obj_invalidate(sys);
+}
+
+static void screen_apply_state(hal_screen_state_t new_state)
+{
+    if (new_state < HAL_SCREEN_OFF || new_state > HAL_SCREEN_ON)
+        new_state = HAL_SCREEN_ON;
+    hal_screen_state_t old_state = s_screen_state;
+    if (old_state == new_state) return;
+
+    if (new_state == HAL_SCREEN_OFF) {
+        s_screen_state = HAL_SCREEN_OFF;
+        screen_suspend_rendering();
+        screen_set_touch_poll_period(SCREEN_OFF_TOUCH_POLL_MS);
+        ui_wake_overlay_show(true);
+        hal_power_set_screen(HAL_SCREEN_OFF);
+    } else if (new_state == HAL_SCREEN_DIM) {
+        s_screen_state = HAL_SCREEN_DIM;
+        hal_power_set_screen(HAL_SCREEN_DIM);
+        if (old_state == HAL_SCREEN_OFF) {
+            screen_set_touch_poll_period(LV_DEF_REFR_PERIOD);
+            ui_wake_overlay_show(false);
+            screen_resume_rendering();
+            app_refresh_after_wake();
+        }
+    } else {
+        s_screen_state = HAL_SCREEN_ON;
+        hal_power_set_screen(HAL_SCREEN_ON);
+        if (old_state == HAL_SCREEN_OFF) {
+            screen_set_touch_poll_period(LV_DEF_REFR_PERIOD);
+            ui_wake_overlay_show(false);
+            screen_resume_rendering();
+            app_refresh_after_wake();
+        }
+    }
+}
+
+void app_screen_wake(void)
+{
+    if (!s_screen_inited) return;
+    if (s_screen_state != HAL_SCREEN_ON) {
+        screen_apply_state(HAL_SCREEN_ON);
+        s_screen_activity_ms = hal_get_ms();
+    }
+}
+
+void app_screen_force_state(hal_screen_state_t state)
+{
+    if (!s_screen_inited) return;
+    if (state == HAL_SCREEN_ON) {
+        app_note_activity();
+        return;
+    }
+    if (state < HAL_SCREEN_OFF || state > HAL_SCREEN_ON)
+        state = HAL_SCREEN_ON;
+    screen_apply_state(state);
+    s_screen_activity_ms = hal_get_ms();
+}
+
+static void app_screen_poll(uint32_t now)
+{
+    if (!hal_power_screen_supported() ||
+        s_screen_state == HAL_SCREEN_OFF)
+        return;
+    /* Never dim or blank the panel while a blocking progress dialog is
+     * active (format/unlock may run for many seconds). */
+    if (ui_busy_is_visible()) {
+        s_screen_activity_ms = now;
+        return;
+    }
+    uint32_t elapsed = now - s_screen_activity_ms;
+    if (elapsed >= s_screen_off_ms) {
+        screen_apply_state(HAL_SCREEN_OFF);
+    } else if (s_screen_state == HAL_SCREEN_ON &&
+               elapsed >= s_screen_dim_ms) {
+        screen_apply_state(HAL_SCREEN_DIM);
+    }
+}
+
 void app_note_activity(void)
 {
-    g_app.last_activity_ms = hal_get_ms();
+    uint32_t now = hal_get_ms();
+    g_app.last_activity_ms = now;
+    s_screen_activity_ms = now;
+    if (s_screen_inited && s_screen_state != HAL_SCREEN_ON)
+        screen_apply_state(HAL_SCREEN_ON);
 }
 
 static void activity_event_cb(lv_event_t *e)
@@ -1130,7 +1299,8 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"psram_free\":%u,\"psram_total\":%u,"
         "\"storage_used\":%u,\"storage_total\":%u,"
         "\"app_used\":%u,\"app_total\":%u,"
-        "\"locked\":%d,\"sd_mounted\":%d,\"sd_total\":%llu,\"sd_free\":%llu,"
+        "\"locked\":%d,\"screen\":\"%s\",\"sd_mounted\":%d,"
+        "\"sd_total\":%llu,\"sd_free\":%llu,"
         "\"battery_valid\":%d,\"battery_pct\":%u,\"battery_mv\":%u,"
         "\"tasks\":[",
         fw_s, build_s, built_s, reset_s,
@@ -1139,7 +1309,8 @@ void app_build_diag_json(char *out, size_t out_len)
         (unsigned)d.psram_free, (unsigned)d.psram_total,
         (unsigned)d.storage_used, (unsigned)d.storage_total,
         (unsigned)d.app_used, (unsigned)d.app_total,
-        g_app.locked ? 1 : 0, hal_sd_is_mounted() ? 1 : 0,
+        g_app.locked ? 1 : 0, hal_power_screen_name(app_screen_get_state()),
+        hal_sd_is_mounted() ? 1 : 0,
         (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
         g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
         (unsigned)g_app.battery_mv);
@@ -1161,6 +1332,7 @@ void app_build_diag_json(char *out, size_t out_len)
 bool app_send_diag_to_client(int client_idx)
 {
     if (!session_is_authed(client_idx)) return false;
+    app_battery_poll(true);
     static char env[MAX_CIPHER_LEN];
     int p = snprintf(env, sizeof(env), "%s", MSG_PREFIX_DIAG);
     app_build_diag_json(env + p, sizeof(env) - (size_t)p);
@@ -1266,6 +1438,23 @@ void app_init(lv_display_t *disp,
               uint16_t port, const char *name)
 {
     memset(&g_app, 0, sizeof(g_app));
+    s_screen_inited = false;
+    s_screen_state = HAL_SCREEN_ON;
+    s_screen_dim_ms = SCREEN_DIM_DEFAULT_MS;
+    s_screen_off_ms = SCREEN_OFF_DEFAULT_MS;
+#ifndef OSM_MCU_BUILD
+    const char *dim_env = getenv("OSM_SCREEN_DIM_MS");
+    const char *off_env = getenv("OSM_SCREEN_OFF_MS");
+    if (dim_env && dim_env[0]) {
+        unsigned long v = strtoul(dim_env, NULL, 10);
+        if (v >= SCREEN_TIMEOUT_MIN_MS) s_screen_dim_ms = (uint32_t)v;
+    }
+    if (off_env && off_env[0]) {
+        unsigned long v = strtoul(off_env, NULL, 10);
+        if (v >= SCREEN_TIMEOUT_MIN_MS) s_screen_off_ms = (uint32_t)v;
+    }
+    if (s_screen_off_ms < s_screen_dim_ms) s_screen_off_ms = s_screen_dim_ms;
+#endif
     g_app.dev_disp = disp;
     g_app.mouse = mouse;
     g_app.keyboard = kb;
@@ -1366,6 +1555,7 @@ void app_init(lv_display_t *disp,
     app_test_input_init();
 #endif
     ui_keyboard_init();
+    ui_wake_overlay_init();
     scr_setup_create();
     scr_contacts_create();
     scr_key_exchange_create();
@@ -1378,6 +1568,9 @@ void app_init(lv_display_t *disp,
     scr_sd_create();
     scr_lock_create();
 
+    s_screen_state = HAL_SCREEN_ON;
+    s_screen_activity_ms = hal_get_ms();
+    s_screen_inited = true;
     if (g_app.mouse)
         lv_indev_add_event_cb(g_app.mouse, activity_event_cb,
                               LV_EVENT_PRESSED, NULL);
@@ -1423,6 +1616,7 @@ void app_init(lv_display_t *disp,
         scr_setup_refresh();
     }
 
+    hal_power_init();
 #ifndef OSM_MCU_BUILD
     if (test_mode) {
         printf("=== SELF-TEST MODE ===\n");
@@ -1554,7 +1748,32 @@ void app_transport_poll(void)
     app_outbox_flush();
     app_battery_poll(false);
 
-    hal_time_tick();
+    uint32_t now = hal_get_ms();
+    static uint32_t last_time_tick_ms;
+    if ((uint32_t)(now - last_time_tick_ms) >= 1000u) {
+        last_time_tick_ms = now;
+        hal_time_tick();
+    }
+
+    if (hal_power_screen_supported())
+        app_screen_poll(now);
+
+    /* Auto-lock runs even while the display is off. */
+    if (!g_app.locked && lock_has_pin()) {
+        int mins = lock_auto_lock_minutes();
+        if (mins > 0) {
+            uint32_t elapsed = now - g_app.last_activity_ms;
+            if (elapsed >= (uint32_t)mins * 60000u)
+                app_lock_device();
+        }
+    }
+
+    /* While the display is off only transport/storage/lock timers run.
+     * Widget state changes are kept in memory; the wake path refreshes and
+     * fully invalidates the visible layers once. */
+    bool screen_off = hal_power_screen_supported() &&
+                      s_screen_state == HAL_SCREEN_OFF;
+    if (screen_off) return;
 
     /* Keep the status bar (clock, active host, pending keys, storage) live. */
     static int last_hosts = -1;
@@ -1580,13 +1799,6 @@ void app_transport_poll(void)
     scr_diag_tick();
     if (g_app.locked) {
         scr_lock_tick();
-    } else if (lock_has_pin()) {
-        int mins = lock_auto_lock_minutes();
-        if (mins > 0) {
-            uint32_t elapsed = hal_get_ms() - g_app.last_activity_ms;
-            if (elapsed >= (uint32_t)mins * 60000u)
-                app_lock_device();
-        }
     }
 }
 
@@ -1885,11 +2097,25 @@ static void synth_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     data->state = g_synth_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
+static void synth_activity_cb(lv_event_t *e)
+{
+    (void)e;
+    app_note_activity();
+}
+
+static void synth_refr_if_awake(void)
+{
+    if (app_screen_get_state() != HAL_SCREEN_OFF)
+        lv_refr_now(g_app.dev_disp);
+}
+
 void app_test_input_init(void)
 {
     g_synth_indev = lv_indev_create();
     lv_indev_set_type(g_synth_indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(g_synth_indev, synth_read_cb);
+    lv_indev_add_event_cb(g_synth_indev, synth_activity_cb,
+                          LV_EVENT_PRESSED, NULL);
     g_synth_point.x = 0;
     g_synth_point.y = 0;
     g_synth_pressed = false;
@@ -1897,14 +2123,13 @@ void app_test_input_init(void)
 
 static void synth_touch_down(int x, int y)
 {
-    app_note_activity();
     if (!g_synth_indev) return;
     g_synth_point.x = (int16_t)x;
     g_synth_point.y = (int16_t)y;
     g_synth_pressed = true;
     lv_indev_read(g_synth_indev);
     lv_timer_handler();
-    lv_refr_now(g_app.dev_disp);
+    synth_refr_if_awake();
 }
 
 static void synth_touch_move(int x, int y)
@@ -1914,7 +2139,7 @@ static void synth_touch_move(int x, int y)
     g_synth_point.y = (int16_t)y;
     lv_indev_read(g_synth_indev);
     lv_timer_handler();
-    lv_refr_now(g_app.dev_disp);
+    synth_refr_if_awake();
 }
 
 static void synth_touch_up(void)
@@ -1923,12 +2148,11 @@ static void synth_touch_up(void)
     g_synth_pressed = false;
     lv_indev_read(g_synth_indev);
     lv_timer_handler();
-    lv_refr_now(g_app.dev_disp);
+    synth_refr_if_awake();
 }
 
 static void synth_tap(int x, int y)
 {
-    app_note_activity();
     if (!g_synth_indev) return;
     g_synth_point.x = (int16_t)x;
     g_synth_point.y = (int16_t)y;
@@ -1938,12 +2162,11 @@ static void synth_tap(int x, int y)
     g_synth_pressed = false;
     lv_indev_read(g_synth_indev);
     lv_timer_handler();
-    lv_refr_now(g_app.dev_disp);
+    synth_refr_if_awake();
 }
 
 static void synth_swipe(int x1, int y1, int x2, int y2, int steps)
 {
-    app_note_activity();
     if (!g_synth_indev) return;
     if (steps < 2) steps = 2;
     g_synth_point.x = (int16_t)x1;
@@ -1960,6 +2183,7 @@ static void synth_swipe(int x1, int y1, int x2, int y2, int steps)
     g_synth_pressed = false;
     lv_indev_read(g_synth_indev);
     lv_timer_handler();
+    synth_refr_if_awake();
 }
 
 static lv_obj_t *find_widget_rec(lv_obj_t *obj, const char *query, bool substring,

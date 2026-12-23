@@ -72,6 +72,7 @@ typedef struct {
     uint16_t mtu;
     bool     subscribed;
     bool     connected_notified;
+    bool     params_requested;
 } ble_slot_t;
 
 static transport_t *s_transport;
@@ -135,6 +136,35 @@ static void queue_evt(uint8_t type, int slot, const uint8_t *data, size_t len)
     xQueueSend(s_evt_q, &evt, 0);
 }
 
+static void request_conn_params(int slot)
+{
+    if (slot < 0 || slot >= TRANSPORT_MAX_CLIENTS ||
+        !s_slots[slot].used || s_slots[slot].params_requested)
+        return;
+    struct ble_gap_upd_params params;
+    memset(&params, 0, sizeof(params));
+    /* 80-120 ms connection interval: keeps web-app traffic responsive while
+     * cutting radio/CPU wakeups to ~8-12 Hz when connected. */
+    params.itvl_min = BLE_GAP_CONN_ITVL_MS(80);
+    params.itvl_max = BLE_GAP_CONN_ITVL_MS(120);
+    params.latency = 0;
+    params.supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(4000);
+    params.min_ce_len = 0;
+    params.max_ce_len = 0;
+    int rc = ble_gap_update_params(s_slots[slot].conn_handle, &params);
+    if (rc == 0 || rc == BLE_HS_EALREADY) {
+        s_slots[slot].params_requested = true;
+        char msg[48];
+        snprintf(msg, sizeof(msg), "BLE low-power conn params (slot %d)", slot);
+        hal_log(TAG, msg);
+    } else {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BLE conn update failed rc=%d (slot %d)",
+                 rc, slot);
+        hal_log(TAG, msg);
+    }
+}
+
 static void maybe_notify_connected(int slot)
 {
     if (slot < 0 || !s_slots[slot].used) return;
@@ -150,6 +180,7 @@ static void notify_disconnected(int slot)
     if (slot < 0) return;
     if (s_slots[slot].connected_notified) {
         s_slots[slot].connected_notified = false;
+        s_slots[slot].params_requested = false;
         queue_evt(BLE_EVT_DISCONNECT, slot, NULL, 0);
     }
     s_slots[slot].subscribed = false;
@@ -215,6 +246,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         /* MTU is negotiated by the central OS stack (Chrome/Android/BlueZ);
          * the client is accepted once TX is subscribed and MTU >= 203. */
         maybe_notify_connected(slot);
+        request_conn_params(slot);
         advertise();   /* keep accepting other companions on free slots */
         break;
     }
@@ -226,6 +258,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             s_slots[slot].used = false;
             s_slots[slot].subscribed = false;
             s_slots[slot].connected_notified = false;
+            s_slots[slot].params_requested = false;
             s_slots[slot].mtu = 23;
             s_slots[slot].conn_handle = BLE_HS_CONN_HANDLE_NONE;
             char msg[64];
@@ -246,6 +279,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
                 snprintf(msg, sizeof(msg), "BLE TX subscribed (slot %d)", slot);
                 hal_log(TAG, msg);
                 maybe_notify_connected(slot);
+                request_conn_params(slot);
             } else {
                 notify_disconnected(slot);
             }
@@ -261,6 +295,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
                      event->mtu.value, slot);
             hal_log(TAG, msg);
             maybe_notify_connected(slot);
+            request_conn_params(slot);
         }
         break;
     }
@@ -282,10 +317,17 @@ static void advertise(void)
 
     /* If all client slots are occupied there is no point advertising. */
     bool free_slot = false;
+    bool any_connected = false;
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
-        if (!s_slots[i].used) { free_slot = true; break; }
+        if (s_slots[i].used) any_connected = true;
+        else free_slot = true;
     }
-    if (!free_slot) return;
+    if (!free_slot) {
+        ble_gap_adv_stop();
+        return;
+    }
+    /* Restart advertising so an interval change (connected vs idle) applies. */
+    ble_gap_adv_stop();
 
     const char *name = (s_transport && s_transport->device_name[0])
         ? s_transport->device_name : "OSM";
@@ -324,6 +366,16 @@ static void advertise(void)
     memset(&params, 0, sizeof(params));
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    /* Keep the radio discoverable with a low duty cycle. First-companion
+     * discovery is faster; once a host is connected, additional pairings are
+     * rare and use a slower cadence to save radio/CPU wakeups. */
+    if (any_connected) {
+        params.itvl_min = BLE_GAP_ADV_ITVL_MS(500);
+        params.itvl_max = BLE_GAP_ADV_ITVL_MS(750);
+    } else {
+        params.itvl_min = BLE_GAP_ADV_ITVL_MS(150);
+        params.itvl_max = BLE_GAP_ADV_ITVL_MS(250);
+    }
     rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER,
                            &params, gap_event_cb, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) {

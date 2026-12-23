@@ -159,6 +159,8 @@ introspection protocol and widget names).
 | `OSM_AUTO_UNLOCK_PIN=123456` | Test-only create/unlock vault with PIN |
 | `OSM_SD_DISABLE=1` / `OSM_SD_ROOT=DIR` | Disable or relocate microSD emulation |
 | `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4500` | Simulator battery telemetry override for status-bar/web tests |
+| `OSM_SCREEN_POWER=1` | Enable shared display dim/off state machine on the simulator (no physical backlight) |
+| `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Override simulator screen dim/off timeouts (ms, e.g. for touch tests) |
 
 ## Testing
 
@@ -177,7 +179,7 @@ introspection protocol and widget names).
 | `node` | 16 protocol unit tests (`node --test`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 18 touch-driven device UI suites (all screens/flows) |
+| `touch` | 19 touch-driven device UI suites (all screens/flows + screen power) |
 | `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset |
@@ -281,9 +283,21 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
 | `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` |
 | `CMD:SD` | `CMD:SD:mounted=0/1,total=<bytes>,free=<bytes>` |
-| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery) |
+| `CMD:POWER` | `CMD:POWER:state=on/dim/off,level=<0..100>,dim_ms=...,off_ms=...,supported=0/1,overlay=0/1` |
+| `CMD:POWER:ON`, `CMD:POWER:DIM`, `CMD:POWER:OFF` | Force display state (`CMD:OK:power:<state>`) |
+| `CMD:POWER:TIMEOUT:<dim_ms>:<off_ms>` | Override screen dim/off timeouts for hardware tests (`100..86400000`, `off_ms >= dim_ms`) |
+| `CMD:PM` | `CMD:PM:ok=1,max_mhz=160,min_mhz=80,light_sleep=1` (ESP-IDF PM configuration) |
+| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen state) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
+
+`CMD:TAP` and `CMD:TOUCH_*` behave like real touches: while the display is
+fully off the first touch wakes it and is consumed; `CMD:TAP_OBJ` and
+`CMD:TAP_KEY` first wake the screen so named-widget automation keeps working
+after an idle timeout. Dev firmware builds hold automatic light sleep off while
+a USB host is attached (`CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y`) so this
+console remains responsive; on battery/unplugged the lock is released and
+automatic light sleep resumes when the screen is off.
 
 `ui_busy_show()` / `ui_busy_show_progress()` / `ui_busy_progress()` feed the
 debug telemetry so a host can confirm the progress overlay appeared and moved
@@ -448,6 +462,9 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
 
 - UART0 console (QEMU does not model the USB-Serial/JTAG peripheral),
 - single-core FreeRTOS and DIO flash mode for reliable QEMU SPI-flash reads,
+- power management, tickless idle, ESP_PHY MAC/BB power-down and BLE modem
+  sleep disabled for deterministic timing (the hardware dev/default profile
+  enables 80/160 MHz DFS, automatic light sleep and BLE modem sleep),
 - headless LVGL display buffer (all screens/widgets are still built and timers
   run) and an in-memory loopback transport harness,
 - real ESP-IDF NVS + LittleFS storage backend on the emulated flash image.
