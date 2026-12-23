@@ -1,11 +1,13 @@
 /**
- * Device & Hosts screen — device name/ID/firmware, paired Companion App
- * hosts (active host selection, unpair), and Diagnostics entry.
- * Also owns the compact top-layer "Pair new host?" approval prompt.
+ * Device & Hosts screen — tabbed device identity/diagnostics/storage,
+ * security/display settings, and paired Companion App hosts (active host
+ * selection, unpair). Also owns the compact top-layer "Pair new host?"
+ * approval prompt.
  */
 #include "scr_hosts.h"
 #include "scr_diag.h"
 #include "scr_sd.h"
+#include "scr_outbox.h"
 #include "scr_contacts.h"
 #include "scr_key_exchange.h"
 #include "scr_inbox.h"
@@ -21,17 +23,35 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef enum {
+    HOSTS_TAB_DEVICE = 0,
+    HOSTS_TAB_SETTINGS,
+    HOSTS_TAB_HOSTS,
+    HOSTS_TAB_COUNT,
+} hosts_tab_t;
+
+#define HOSTS_TAB_BAR_H 52
+#define HOSTS_PANEL_Y   (UI_STATUS_H + UI_HEADER_H + HOSTS_TAB_BAR_H)
+#define HOSTS_PANEL_H   (DEVICE_VER_RES - HOSTS_PANEL_Y)
+
 static lv_obj_t *status_bar;
-static lv_obj_t *body;
+static lv_obj_t *tab_btns[HOSTS_TAB_COUNT];
+static lv_obj_t *tab_panels[HOSTS_TAB_COUNT];
+static int active_tab = HOSTS_TAB_DEVICE;
+
 static lv_obj_t *device_name_lbl;
 static lv_obj_t *device_id_lbl;
 static lv_obj_t *device_version_lbl;
+static lv_obj_t *sd_btn;
+static lv_obj_t *sd_btn_icon;
+static lv_obj_t *sd_btn_status;
+static lv_obj_t *outbox_btn_count;
 static lv_obj_t *hosts_list;
 static lv_obj_t *hint_lbl;
 static lv_obj_t *auto_lock_lbl;
 static lv_obj_t *lock_row;
+static lv_obj_t *lock_section;
 static lv_obj_t *name_error_lbl;
-static lv_obj_t *sd_btn_hdr;
 static lv_obj_t *brightness_slider;
 static lv_obj_t *brightness_value_lbl;
 
@@ -71,6 +91,49 @@ static void back_cb(lv_event_t *e)
     if (target == SCR_HOSTS || target == SCR_DIAG) target = SCR_CONTACTS;
     app_navigate_to(target);
     refresh_other_screen(target);
+}
+
+/* ---- Tabs ---- */
+static void hosts_select_tab(int tab)
+{
+    if (tab < 0 || tab >= HOSTS_TAB_COUNT) tab = HOSTS_TAB_DEVICE;
+    active_tab = tab;
+    for (int i = 0; i < HOSTS_TAB_COUNT; i++) {
+        if (tab_panels[i]) {
+            if (i == tab) lv_obj_clear_flag(tab_panels[i], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(tab_panels[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (tab_btns[i]) {
+            lv_obj_set_style_bg_color(tab_btns[i],
+                lv_color_hex(i == tab ? UI_COL_PRIMARY : UI_COL_CARD), 0);
+        }
+    }
+    if (tab_panels[tab])
+        lv_obj_scroll_to_y(tab_panels[tab], 0, LV_ANIM_OFF);
+}
+
+static void hosts_tab_cb(lv_event_t *e)
+{
+    int tab = (int)(intptr_t)lv_event_get_user_data(e);
+    hosts_select_tab(tab);
+}
+
+static lv_obj_t *hosts_panel_create(lv_obj_t *parent, const char *name)
+{
+    lv_obj_t *panel = lv_obj_create(parent);
+    lv_obj_set_size(panel, DEVICE_HOR_RES, HOSTS_PANEL_H);
+    lv_obj_set_pos(panel, 0, HOSTS_PANEL_Y);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(panel, 0, 0);
+    lv_obj_set_style_radius(panel, 0, 0);
+    lv_obj_set_style_pad_all(panel, 10, 0);
+    lv_obj_set_style_pad_row(panel, 8, 0);
+    lv_obj_set_layout(panel, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scroll_dir(panel, LV_DIR_VER);
+    ui_set_name(panel, name);
+    return panel;
 }
 
 /* ---- Device rename ---- */
@@ -195,6 +258,8 @@ static void pair_approve_cb(lv_event_t *e)
         lv_label_set_text(pair_hint_lbl, "Could not reach the app. Try again.");
         lv_obj_set_style_text_color(pair_hint_lbl, lv_color_hex(UI_COL_RED), 0);
     }
+    if (ok && g_app.current_screen == SCR_HOSTS)
+        hosts_select_tab(HOSTS_TAB_HOSTS);
     scr_hosts_refresh();
 }
 
@@ -215,6 +280,12 @@ static void sd_open_cb(lv_event_t *e)
 {
     (void)e;
     scr_sd_open(SCR_HOSTS);
+}
+
+static void outbox_open_cb(lv_event_t *e)
+{
+    (void)e;
+    scr_outbox_open(SCR_HOSTS);
 }
 
 static void lock_now_cb(lv_event_t *e)
@@ -257,6 +328,18 @@ static void brightness_released_cb(lv_event_t *e)
     app_note_activity();
 }
 
+static void fmt_capacity(uint64_t bytes, char *out, size_t out_len)
+{
+    if (bytes >= 1024ULL * 1024ULL * 1024ULL)
+        snprintf(out, out_len, "%.1f GB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+    else if (bytes >= 1024ULL * 1024ULL)
+        snprintf(out, out_len, "%.0f MB", (double)bytes / (1024.0 * 1024.0));
+    else if (bytes >= 1024ULL)
+        snprintf(out, out_len, "%.0f KB", (double)bytes / 1024.0);
+    else
+        snprintf(out, out_len, "%llu B", (unsigned long long)bytes);
+}
+
 void scr_hosts_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -269,26 +352,42 @@ void scr_hosts_create(void)
     status_bar = ui_status_bar_create(scr);
     lv_obj_t *header = ui_header_create(scr, "Device & Hosts");
     ui_back_button_create(header, back_cb);
-    sd_btn_hdr = ui_icon_button_create(header, LV_SYMBOL_SD_CARD, 44, 44,
-                                       UI_COL_CARD, sd_open_cb, NULL, "sd_btn");
-    lv_obj_align(sd_btn_hdr, LV_ALIGN_RIGHT_MID, -8, 0);
 
-    body = lv_obj_create(scr);
-    lv_obj_set_size(body, DEVICE_HOR_RES, DEVICE_VER_RES - UI_STATUS_H - UI_HEADER_H);
-    lv_obj_set_pos(body, 0, UI_STATUS_H + UI_HEADER_H);
-    lv_obj_set_style_bg_color(body, lv_color_hex(UI_COL_BG), 0);
-    lv_obj_set_style_border_width(body, 0, 0);
-    lv_obj_set_style_radius(body, 0, 0);
-    lv_obj_set_style_pad_all(body, 8, 0);
-    lv_obj_set_style_pad_row(body, 6, 0);
-    lv_obj_set_layout(body, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_scroll_dir(body, LV_DIR_VER);
-    ui_set_name(body, "hosts_body");
+    /* Three equal tabs: Device | Settings | Hosts */
+    lv_obj_t *tab_bar = lv_obj_create(scr);
+    lv_obj_set_size(tab_bar, DEVICE_HOR_RES, HOSTS_TAB_BAR_H);
+    lv_obj_set_pos(tab_bar, 0, UI_STATUS_H + UI_HEADER_H);
+    lv_obj_set_style_bg_color(tab_bar, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_border_width(tab_bar, 0, 0);
+    lv_obj_set_style_radius(tab_bar, 0, 0);
+    lv_obj_set_style_pad_all(tab_bar, 0, 0);
+    lv_obj_set_layout(tab_bar, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(tab_bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(tab_bar, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(tab_bar, 6, 0);
+    lv_obj_remove_flag(tab_bar, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(tab_bar, "hosts_tab_bar");
 
-    /* Device card */
-    lv_obj_t *card = lv_obj_create(body);
+    static const char *tab_labels[HOSTS_TAB_COUNT] = {
+        "Device", "Settings", "Hosts"
+    };
+    static const char *tab_names[HOSTS_TAB_COUNT] = {
+        "hosts_tab_device", "hosts_tab_settings", "hosts_tab_hosts"
+    };
+    for (int i = 0; i < HOSTS_TAB_COUNT; i++) {
+        lv_obj_t *btn = ui_button_create(tab_bar, tab_labels[i], 96, 44,
+                                         UI_COL_CARD, hosts_tab_cb,
+                                         (void *)(intptr_t)i);
+        ui_set_name(btn, tab_names[i]);
+        tab_btns[i] = btn;
+    }
+
+    /* Device tab: identity, diagnostics, storage */
+    lv_obj_t *device_panel = hosts_panel_create(scr, "device_panel");
+    tab_panels[HOSTS_TAB_DEVICE] = device_panel;
+
+    lv_obj_t *card = lv_obj_create(device_panel);
     lv_obj_set_size(card, 300, 122);
     lv_obj_set_style_bg_color(card, lv_color_hex(UI_COL_PANEL), 0);
     lv_obj_set_style_radius(card, 10, 0);
@@ -347,8 +446,124 @@ void scr_hosts_create(void)
     lv_obj_set_pos(device_version_lbl, 12, 92);
     ui_set_name(device_version_lbl, "device_version_value");
 
-    /* Lock / auto-lock actions */
-    lock_row = lv_obj_create(body);
+    /* Diagnostics entry */
+    lv_obj_t *diag_btn = ui_button_create(device_panel,
+                                          LV_SYMBOL_LIST " Diagnostics",
+                                          300, 44, UI_COL_CARD, diag_open_cb,
+                                          NULL);
+    ui_button_set_font(diag_btn, &lv_font_montserrat_16);
+    lv_obj_set_style_pad_left(diag_btn, 12, 0);
+    lv_obj_t *dlbl = lv_obj_get_child(diag_btn, 0);
+    lv_obj_align(dlbl, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *dchev = lv_label_create(diag_btn);
+    lv_label_set_text(dchev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(dchev, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(dchev, &lv_font_montserrat_16, 0);
+    lv_obj_align(dchev, LV_ALIGN_RIGHT_MID, -10, 0);
+    ui_set_name(diag_btn, "diag_btn");
+
+    /* Outbox entry with live queued-envelope count */
+    lv_obj_t *outbox_btn = lv_button_create(device_panel);
+    lv_obj_set_size(outbox_btn, 300, 44);
+    lv_obj_set_style_bg_color(outbox_btn, lv_color_hex(UI_COL_CARD), 0);
+    lv_obj_set_style_bg_opa(outbox_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(outbox_btn, 8, 0);
+    lv_obj_set_style_border_width(outbox_btn, 0, 0);
+    lv_obj_set_style_shadow_width(outbox_btn, 0, 0);
+    lv_obj_set_style_pad_all(outbox_btn, 0, 0);
+    lv_obj_add_event_cb(outbox_btn, outbox_open_cb, LV_EVENT_CLICKED, NULL);
+    ui_set_name(outbox_btn, "outbox_btn");
+
+    lv_obj_t *outbox_icon = lv_label_create(outbox_btn);
+    lv_label_set_text(outbox_icon, LV_SYMBOL_UPLOAD);
+    lv_obj_set_style_text_color(outbox_icon,
+                                lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(outbox_icon, &lv_font_montserrat_16, 0);
+    lv_obj_align(outbox_icon, LV_ALIGN_LEFT_MID, 12, 0);
+
+    lv_obj_t *outbox_title = lv_label_create(outbox_btn);
+    lv_label_set_text(outbox_title, "Outbox");
+    lv_obj_set_style_text_color(outbox_title, lv_color_white(), 0);
+    lv_obj_set_style_text_font(outbox_title, &lv_font_montserrat_16, 0);
+    lv_obj_align(outbox_title, LV_ALIGN_LEFT_MID, 42, 0);
+    ui_set_name(outbox_title, "outbox_btn_title");
+
+    outbox_btn_count = lv_label_create(outbox_btn);
+    lv_label_set_text(outbox_btn_count, "");
+    lv_obj_set_style_text_color(outbox_btn_count,
+                                lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(outbox_btn_count,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(outbox_btn_count, 150);
+    lv_obj_set_style_text_align(outbox_btn_count, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(outbox_btn_count, LV_ALIGN_RIGHT_MID, -30, 0);
+    ui_set_name(outbox_btn_count, "outbox_btn_count");
+
+    lv_obj_t *ochev = lv_label_create(outbox_btn);
+    lv_label_set_text(ochev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(ochev, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(ochev, &lv_font_montserrat_16, 0);
+    lv_obj_align(ochev, LV_ALIGN_RIGHT_MID, -10, 0);
+
+    /* microSD storage entry with live mount/usage summary */
+    sd_btn = lv_button_create(device_panel);
+    lv_obj_set_size(sd_btn, 300, 54);
+    lv_obj_set_style_bg_color(sd_btn, lv_color_hex(UI_COL_CARD), 0);
+    lv_obj_set_style_bg_opa(sd_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(sd_btn, 8, 0);
+    lv_obj_set_style_border_width(sd_btn, 0, 0);
+    lv_obj_set_style_shadow_width(sd_btn, 0, 0);
+    lv_obj_set_style_pad_all(sd_btn, 0, 0);
+    lv_obj_add_event_cb(sd_btn, sd_open_cb, LV_EVENT_CLICKED, NULL);
+    ui_set_name(sd_btn, "sd_btn");
+
+    sd_btn_icon = lv_label_create(sd_btn);
+    lv_label_set_text(sd_btn_icon, LV_SYMBOL_SD_CARD);
+    lv_obj_set_style_text_font(sd_btn_icon, &lv_font_montserrat_20, 0);
+    lv_obj_align(sd_btn_icon, LV_ALIGN_LEFT_MID, 12, 0);
+
+    lv_obj_t *sd_title = lv_label_create(sd_btn);
+    lv_label_set_text(sd_title, "microSD Card");
+    lv_obj_set_style_text_color(sd_title, lv_color_white(), 0);
+    lv_obj_set_style_text_font(sd_title, &lv_font_montserrat_16, 0);
+    lv_obj_set_pos(sd_title, 42, 7);
+    ui_set_name(sd_title, "sd_btn_title");
+
+    sd_btn_status = lv_label_create(sd_btn);
+    lv_label_set_text(sd_btn_status, "");
+    lv_obj_set_style_text_color(sd_btn_status, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(sd_btn_status, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(sd_btn_status, 218);
+    lv_label_set_long_mode(sd_btn_status, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(sd_btn_status, 16);
+    lv_obj_set_pos(sd_btn_status, 42, 30);
+    ui_set_name(sd_btn_status, "sd_btn_status");
+
+    lv_obj_t *schev = lv_label_create(sd_btn);
+    lv_label_set_text(schev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(schev, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(schev, &lv_font_montserrat_16, 0);
+    lv_obj_align(schev, LV_ALIGN_RIGHT_MID, -10, 0);
+
+    /* Settings tab: security + display */
+    lv_obj_t *settings_panel = hosts_panel_create(scr, "settings_panel");
+    tab_panels[HOSTS_TAB_SETTINGS] = settings_panel;
+
+    lv_obj_t *sec_cap = lv_label_create(settings_panel);
+    lv_label_set_text(sec_cap, "SECURITY");
+    lv_obj_set_style_text_color(sec_cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(sec_cap, &lv_font_montserrat_10, 0);
+    ui_set_name(sec_cap, "security_caption");
+
+    lock_section = lv_obj_create(settings_panel);
+    lv_obj_set_size(lock_section, 300, 44);
+    lv_obj_set_style_bg_opa(lock_section, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(lock_section, 0, 0);
+    lv_obj_set_style_pad_all(lock_section, 0, 0);
+    lv_obj_remove_flag(lock_section, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(lock_section, "lock_section");
+
+    lock_row = lv_obj_create(lock_section);
     lv_obj_set_size(lock_row, 300, 44);
     lv_obj_set_style_bg_opa(lock_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(lock_row, 0, 0);
@@ -373,22 +588,13 @@ void scr_hosts_create(void)
     lv_obj_set_pos(lock_now, 0, 0);
     ui_set_name(lock_now, "lock_now_btn");
 
-    /* Diagnostics entry */
-    lv_obj_t *diag_btn = ui_button_create(body, LV_SYMBOL_LIST " Diagnostics",
-                                          300, 44, UI_COL_CARD, diag_open_cb, NULL);
-    ui_button_set_font(diag_btn, &lv_font_montserrat_16);
-    lv_obj_set_style_pad_left(diag_btn, 12, 0);
-    lv_obj_t *dlbl = lv_obj_get_child(diag_btn, 0);
-    lv_obj_align(dlbl, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *dchev = lv_label_create(diag_btn);
-    lv_label_set_text(dchev, LV_SYMBOL_RIGHT);
-    lv_obj_set_style_text_color(dchev, lv_color_hex(UI_COL_MUTED), 0);
-    lv_obj_set_style_text_font(dchev, &lv_font_montserrat_16, 0);
-    lv_obj_align(dchev, LV_ALIGN_RIGHT_MID, -4, 0);
-    ui_set_name(diag_btn, "diag_btn");
+    lv_obj_t *display_cap = lv_label_create(settings_panel);
+    lv_label_set_text(display_cap, "DISPLAY");
+    lv_obj_set_style_text_color(display_cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(display_cap, &lv_font_montserrat_10, 0);
+    ui_set_name(display_cap, "display_caption");
 
-    /* Display brightness control */
-    lv_obj_t *display_card = lv_obj_create(body);
+    lv_obj_t *display_card = lv_obj_create(settings_panel);
     lv_obj_set_size(display_card, 300, 54);
     lv_obj_set_style_bg_color(display_card, lv_color_hex(UI_COL_PANEL), 0);
     lv_obj_set_style_radius(display_card, 10, 0);
@@ -442,20 +648,25 @@ void scr_hosts_create(void)
                         LV_EVENT_RELEASED, NULL);
     ui_set_name(brightness_slider, "brightness_slider");
 
-    lv_obj_t *hosts_cap = lv_label_create(body);
+    /* Hosts tab: paired Companion App hosts */
+    lv_obj_t *hosts_panel = hosts_panel_create(scr, "hosts_panel");
+    tab_panels[HOSTS_TAB_HOSTS] = hosts_panel;
+    lv_obj_set_style_pad_row(hosts_panel, 6, 0);
+
+    lv_obj_t *hosts_cap = lv_label_create(hosts_panel);
     lv_label_set_text(hosts_cap, "PAIRED HOSTS");
     lv_obj_set_style_text_color(hosts_cap, lv_color_hex(UI_COL_MUTED), 0);
     lv_obj_set_style_text_font(hosts_cap, &lv_font_montserrat_10, 0);
     ui_set_name(hosts_cap, "hosts_caption");
 
-    hint_lbl = lv_label_create(body);
+    hint_lbl = lv_label_create(hosts_panel);
     lv_label_set_text(hint_lbl, "Tap a host to make it active for sending.");
     lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_MUTED), 0);
     lv_obj_set_style_text_font(hint_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_width(hint_lbl, 300);
     ui_set_name(hint_lbl, "hosts_hint");
 
-    hosts_list = lv_obj_create(body);
+    hosts_list = lv_obj_create(hosts_panel);
     lv_obj_set_width(hosts_list, 300);
     lv_obj_set_height(hosts_list, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(hosts_list, LV_OPA_TRANSP, 0);
@@ -466,6 +677,8 @@ void scr_hosts_create(void)
     lv_obj_set_flex_flow(hosts_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(hosts_list, LV_OBJ_FLAG_SCROLLABLE);
     ui_set_name(hosts_list, "hosts_list");
+
+    hosts_select_tab(HOSTS_TAB_DEVICE);
 
     /* Rename device modal (compact) */
     name_modal = ui_modal_create(scr);
@@ -592,17 +805,38 @@ void scr_hosts_refresh(void)
     lv_label_set_text_fmt(device_id_lbl, "ID  %s", g_app.device_id);
     lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
                           osm_get_version(), osm_get_build_id());
-    if (sd_btn_hdr) {
-        lv_obj_t *sd_lbl = lv_obj_get_child(sd_btn_hdr, 0);
-        if (sd_lbl) {
-            bool mounted = hal_sd_is_mounted();
-            lv_obj_set_style_text_color(sd_lbl,
-                lv_color_hex(mounted ? UI_COL_GREEN_TXT : UI_COL_AMBER), 0);
-        }
+
+    if (outbox_btn_count) {
+        uint32_t ob = g_app.outbox_count;
+        char obuf[24];
+        if (ob == 0) snprintf(obuf, sizeof(obuf), "Empty");
+        else if (ob == 1) snprintf(obuf, sizeof(obuf), "1 queued");
+        else snprintf(obuf, sizeof(obuf), "%u queued", (unsigned)ob);
+        lv_label_set_text(outbox_btn_count, obuf);
+        lv_obj_set_style_text_color(outbox_btn_count,
+            lv_color_hex(ob ? UI_COL_PRIMARY : UI_COL_MUTED), 0);
     }
-    if (lock_row) {
-        if (lock_has_pin()) lv_obj_clear_flag(lock_row, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(lock_row, LV_OBJ_FLAG_HIDDEN);
+
+    if (sd_btn_status && sd_btn_icon) {
+        bool mounted = hal_sd_is_mounted();
+        uint64_t total = 0, free_b = 0;
+        char cap[24] = "", text[48];
+        if (mounted && hal_sd_get_usage(&total, &free_b)) {
+            fmt_capacity(free_b, cap, sizeof(cap));
+            snprintf(text, sizeof(text), "Mounted, %s free", cap);
+        } else if (mounted) {
+            snprintf(text, sizeof(text), "Mounted");
+        } else {
+            snprintf(text, sizeof(text), "Not mounted");
+        }
+        lv_label_set_text(sd_btn_status, text);
+        lv_obj_set_style_text_color(sd_btn_icon,
+            lv_color_hex(mounted ? UI_COL_GREEN_TXT : UI_COL_AMBER), 0);
+    }
+
+    if (lock_section) {
+        if (lock_has_pin()) lv_obj_clear_flag(lock_section, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(lock_section, LV_OBJ_FLAG_HIDDEN);
     }
     if (auto_lock_lbl) {
         int m = lock_auto_lock_minutes();
@@ -692,11 +926,22 @@ void scr_hosts_refresh_if_active(void)
     if (g_app.current_screen == SCR_HOSTS) scr_hosts_refresh();
 }
 
-void scr_hosts_open(screen_id_t back)
+static void hosts_open_tab(screen_id_t back, int tab)
 {
     if (back != SCR_HOSTS) back_screen = back;
+    hosts_select_tab(tab);
     scr_hosts_refresh();
     app_navigate_to(SCR_HOSTS);
-    if (body) lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
-    scr_hosts_refresh();
+    if (tab_panels[active_tab])
+        lv_obj_scroll_to_y(tab_panels[active_tab], 0, LV_ANIM_OFF);
+}
+
+void scr_hosts_open(screen_id_t back)
+{
+    hosts_open_tab(back, HOSTS_TAB_DEVICE);
+}
+
+void scr_hosts_open_hosts(screen_id_t back)
+{
+    hosts_open_tab(back, HOSTS_TAB_HOSTS);
 }

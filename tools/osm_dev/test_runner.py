@@ -31,7 +31,7 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch-driven device UI E2E suites (22)",
+    "touch": "Touch-driven device UI E2E suites (23)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",

@@ -8,6 +8,7 @@
 #include "scr_assign_key.h"
 #include "scr_time.h"
 #include "scr_hosts.h"
+#include "scr_outbox.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_sd.h"
 #include "../app.h"
@@ -218,7 +219,14 @@ static void status_host_tap_cb(lv_event_t *e)
 {
     (void)e;
     if (g_app.current_screen != SCR_HOSTS)
-        scr_hosts_open(g_app.current_screen);
+        scr_hosts_open_hosts(g_app.current_screen);
+}
+
+static void status_outbox_tap_cb(lv_event_t *e)
+{
+    (void)e;
+    if (g_app.current_screen != SCR_OUTBOX)
+        scr_outbox_open(g_app.current_screen);
 }
 
 static const lv_point_precise_t host_slash_points[] = {
@@ -429,6 +437,7 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     /* [6] Queued outbound messages waiting for a host */
     lv_obj_t *outbox = status_badge_create(bar, UI_COL_PRIMARY,
                                            "status_outbox_badge");
+    lv_obj_add_event_cb(outbox, status_outbox_tap_cb, LV_EVENT_CLICKED, NULL);
 
     /* [7] Pending pairing request */
     lv_obj_t *pair = status_badge_create(bar, UI_COL_GREEN,

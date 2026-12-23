@@ -81,8 +81,8 @@ graph LR
   the OSM device and issues a random 32-hex token stored on both sides.
 - A browser can be paired with **multiple devices**; each device has its own
   queue, pending outbound items, diagnostics snapshot and credentials.
-- The OSM routes outbound ciphertext to its **active host** only (selected in
-  Device & Hosts or by tapping the host row); the status bar shows the active
+- The OSM routes outbound ciphertext to its **active host** only (selected on
+  the Hosts tab of Device & Hosts by tapping a host row); the status bar shows the active
   host name when connected, or a slashed connection glyph when offline/no
   host. Incoming ciphertext from any paired host is accepted.
 - Unpairing works from either side: device-side unpair notifies the host
@@ -100,15 +100,23 @@ graph LR
   **Refresh**. The web app Device tab shows microSD mounted/not mounted with
   total/used/free space and a mounted-only SD icon chip appears in its top bar
   alongside the selected device's battery percent.
+- **Outbox:** queued encrypted envelopes can be inspected from the status-bar
+  outbox pill or the Device tab **Outbox** row. The Outbox screen lists each
+  envelope's type/recipient (`Message to <contact>` / `Key exchange to
+  <contact>`), envelope size, target host/routing and queued-vs-sent-awaiting-
+  ACK state without decrypting or showing payload text; queue changes refresh
+  live and a confirmed per-row delete drops one envelope (pending key
+  exchanges may be re-queued after unlock while the contact remains pending).
 - Status bar: left notification count badges (unread messages, queued outbox
-  envelopes, pending key assignments, pairing request) and a green microSD
-  glyph (`status_sd_icon`, mounted only, hidden when absent/unmounted/ejected);
+  envelopes — tap to open **Outbox**, pending key assignments — tap to open
+  Assign Key, pairing request) and a green microSD glyph (`status_sd_icon`,
+  mounted only, hidden when absent/unmounted/ejected);
   right group active host name with Bluetooth glyph (host name up to 150 px;
   slashed glyph only when offline/no host), 12-hour `H:MM AM/PM` clock, and a
   compact vertical battery fill gauge + percent at top right (device name is
   not in the status bar; it appears in Device & Hosts). Tapping the clock opens **Date &
   Time** for manual 24-hour `HH:MM` / `YYYY-MM-DD` entry; tapping the host
-  indicator opens Device & Hosts. The web app automatically sends
+  indicator opens Device & Hosts on its Hosts tab. The web app automatically sends
   `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware
   the last set epoch and UTC offset persist in NVS namespace `osmclock`
   (restored at boot; no battery-backed RTC). Conversation and Inbox timestamps
@@ -116,8 +124,9 @@ graph LR
   is paused and transport/timeout polling runs at a reduced cadence; the first
   touch wakes and is consumed, a pairing prompt wakes the screen, and busy
   progress operations keep it awake. Active display brightness is adjustable
-  from 5–100% (default 65%) with a draggable slider in Device & Hosts,
-  persisted across reboots; dim level scales with the selected brightness.
+  from 5–100% (default 65%) with a draggable slider on the Settings tab of
+  Device & Hosts, persisted across reboots; dim level scales with the selected
+  brightness.
 
 ### Security model and at-rest encryption
 
@@ -141,7 +150,8 @@ graph LR
   lock screen with clock/date and waiting-ciphertext count. Wrong PINs are
   counted with doubling cooldown (30 s after 5 failures up to 5 min). The
   device boots locked once a PIN exists; auto-lock defaults to 5 minutes and
-  can be cycled/disabled or triggered immediately from Device & Hosts.
+  can be cycled/disabled or triggered immediately from Device & Hosts →
+  Settings.
 - **Asynchronous locked receive:** authenticated hosts keep access to
   `OSM:HELLO`, `OSM:TIME`, `OSM:DIAG_REQ` while locked; incoming
   `OSM:MSG`/`OSM:KEY` envelopes are stored in the encrypted device-tier
@@ -150,11 +160,12 @@ graph LR
 - **microSD:** an existing FAT volume is mounted on the ES3C35P SDMMC slot
   (no auto-format at boot; LFN heap enabled for `osm_messages.dat`) and holds
   an encrypted message-history mirror under the vault key; the internal
-  LittleFS copy is always maintained. Device & Hosts has a header SD button
-  opening the **microSD Card** menu: status/usage, Mount/Remount (syncs
-  history to the card), destructive Format card (explicit erases-ALL
-  confirmation, multi-step progress, FAT32 format then sync), and Eject safely
-  (history remains internal). A missing, foreign or corrupted card falls back
+  LittleFS copy is always maintained. The Device tab of Device & Hosts has a
+  **microSD Card** row showing mount state and free space, opening the
+  **microSD Card** menu: status/usage, Mount/Remount (syncs history to the
+  card), destructive Format card (explicit erases-ALL confirmation, multi-step
+  progress, FAT32 format then sync), and Eject safely (history remains
+  internal). A missing, foreign or corrupted card falls back
   to internal storage; a newer authenticated SD archive is synced back to
   internal on load. No identity, private key or host token is written to the
   card, and it is not a backup/import vault.
@@ -216,7 +227,7 @@ offline-secure-messenger/
 ├── .github/workflows/      # ci.yml (tests, signed builds, Pages catalog, releases) + soak.yml (scheduled fuzz/soak)
 ├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
 │   ├── e2e_test.py         # 59 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 22 touch-driven UI suites (every screen/feature + brightness + screen power)
+│   ├── ui_touch_test.py    # 23 touch-driven UI suites (every screen/feature + brightness + screen power)
 │   ├── fw_update_test.py   # 6 signed firmware update protocol/policy/UI tests
 │   ├── fuzz_soak_test.py   # parser/protocol fuzz, reconnect soak, lock cooldown persistence
 │   ├── dev_tool_test.py    # CLI / session / firmware helper tests
@@ -430,7 +441,7 @@ cd ../..
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
     pytest tests/e2e_test.py -v
 
-# 3. Touch-driven device UI E2E tests (22 suites, 320x480)
+# 3. Touch-driven device UI E2E tests (23 suites, 320x480)
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
     pytest tests/ui_touch_test.py -v
 # Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
@@ -463,10 +474,11 @@ keyboard, and cover Setup + PIN setup, lock screen/wrong PIN/unlock, Contacts
 UX, icon-only confirmations and compact modals, KEX, Assign Key,
 messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync
 and 12-hour timestamps, status bar host/compact-battery/battery/badges/SD
-layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics, pairing
-approval/denial, locked pairing denial, multi-host routing and bidirectional
-unpair, brightness slider persistence/dim scaling, and screen
-dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
+layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics,
+pairing approval/denial, locked pairing denial, Device & Hosts
+Device/Settings/Hosts tabs, Outbox inspection/drop/cancel/live-refresh/persist
+flow, multi-host routing and bidirectional unpair, brightness slider
+persistence/dim scaling, and screen dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
 at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
 microSD mirror/fallback, signed BLE firmware updates (prompt, direct-to-slot
 chunk ACK/progress, verification, install, denial/retry, bad signature/tamper/

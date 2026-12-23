@@ -117,12 +117,14 @@ brand-new Setup flow.
 4. Compose on either simulator; recipient-tagged `OSM:MSG:` envelopes appear
    in that device's web **Queue**. Copy the ciphertext into the other browser's
    **Send** tab to deliver it to the destination simulator.
-5. Lock a simulator (**Device & Hosts → Lock now** or **Auto-lock** presses),
+5. Lock a simulator (**Device & Hosts → Settings → Lock now** or **Auto-lock** presses),
    verify the clock/waiting count, try a wrong PIN, inspect cooldown feedback,
    send ciphertext from an authenticated web session while locked, then unlock
    with the PIN and confirm the queued ciphertext is processed.
 6. Rename the device, change the active host, add a second host, and unpair
-   from either side; inspect **Diagnostics** from the Device tab.
+   from either side; inspect **Diagnostics** and **Outbox** from the Device tab
+   of Device & Hosts (or tap the status-bar outbox badge to review/drop queued
+   envelopes).
 7. microSD emulation lives in each device's `sdcard/` directory
    (`osm_messages.dat`). Delete/corrupt it or set `OSM_SD_DISABLE=1` to verify
    internal fallback; reboot and confirm the authenticated revision wins.
@@ -184,7 +186,7 @@ introspection protocol and widget names).
 | `node` | 16 protocol + 3 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 22 touch-driven device UI suites (all screens/flows + brightness + screen power) |
+| `touch` | 23 touch-driven device UI suites (all screens/flows + brightness + screen power) |
 | `firmware_update` | 6 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
 | `fuzz` | 4 deterministic parser/protocol fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
