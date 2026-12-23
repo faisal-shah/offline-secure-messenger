@@ -817,8 +817,8 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - `CONFIG_FREERTOS_USE_TRACE_FACILITY=y` needed for task diagnostics;
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`; NimBLE host stack 6144; LVGL fonts
   10/12/14/16/20/24/40.
-- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,290,352 B
-  (`0x13b070`, 69% free of 4 MB app partition); DIRAM 128,279 / 341,760 B
+- Firmware build sizes (IDF 5.5.5, dev defaults): app binary 1,290,480 B
+  (`0x13b0f0`, 69% free of 4 MB app partition); DIRAM 128,279 / 341,760 B
   (37.53%, ~213 KB free); static `.ext_ram.bss` 966,932 B in PSRAM (~944 KB
   incl. lock inbox), leaving ~1,130,220 B (~1.08 MiB) PSRAM heap. Largest
   transient `messages_save` buffer 557,312 B; `messages_load` parses internal
@@ -831,7 +831,7 @@ Stable widget names include `status_title`, `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev reference / `partitions_4mb_production.csv`,
   Quad mode, 4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary
-  1,290,352 B (`0x13b070`, 806,800 B free in 2 MB app slot), signed production
+  1,290,480 B (`0x13b0f0`, 806,672 B free in 2 MB app slot), signed production
   image fits the 2 MB slot with production partition
   table at `0x10000` (secure bootloader 0xb000 <= 0x10000); static PSRAM
   966,932 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See `firmware/README.md`

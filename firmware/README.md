@@ -256,8 +256,8 @@ offset, no `TZ` dependency.
   at the same one-buffer peak rather than holding both decrypted copies.
 - LVGL uses C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`) on PSRAM-aware
   heap; internal DMA RAM holds display buffers/stacks.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,290,352 B app binary
-  (`0x13b070`, 69% free in 4 MB app partition); DIRAM 128,279 / 341,760 B
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,290,480 B app binary
+  (`0x13b0f0`, 69% free in 4 MB app partition); DIRAM 128,279 / 341,760 B
   (37.53%, ~213 KB remain); flash image total ~1.29 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
@@ -390,7 +390,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13b070` (1,290,352 B); 806,800 B (~788 KiB, 38.5%) free |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13b0f0` (1,290,480 B); 806,672 B (~788 KiB, 38.5%) free |
 | `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
