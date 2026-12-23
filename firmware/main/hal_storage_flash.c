@@ -9,6 +9,7 @@
 #include "esp_partition.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -21,6 +22,33 @@ static lfs_t s_lfs;
 static const esp_partition_t *s_part;
 static struct lfs_config s_cfg;
 static bool s_mounted;
+
+#if CONFIG_OSM_QEMU_TEST
+static bool s_test_fail_partition_erase;
+static bool s_test_fail_nvs_erase;
+
+void hal_storage_test_fail_erase(bool partition_fail, bool nvs_fail)
+{
+    s_test_fail_partition_erase = partition_fail;
+    s_test_fail_nvs_erase = nvs_fail;
+}
+#else
+#define s_test_fail_partition_erase false
+#define s_test_fail_nvs_erase false
+#endif
+
+static esp_err_t erase_partition(const esp_partition_t *part,
+                                 size_t offset, size_t size)
+{
+    if (s_test_fail_partition_erase) return ESP_FAIL;
+    return esp_partition_erase_range(part, offset, size);
+}
+
+static bool erase_nvs_partition(void)
+{
+    if (s_test_fail_nvs_erase) return false;
+    return nvs_flash_erase() == ESP_OK;
+}
 
 static int bd_read(const struct lfs_config *c, lfs_block_t block,
                    lfs_off_t off, void *buffer, lfs_size_t size)
@@ -41,7 +69,7 @@ static int bd_prog(const struct lfs_config *c, lfs_block_t block,
 static int bd_erase(const struct lfs_config *c, lfs_block_t block)
 {
     size_t addr = (size_t)block * c->block_size;
-    esp_err_t err = esp_partition_erase_range(s_part, addr, c->block_size);
+    esp_err_t err = erase_partition(s_part, addr, c->block_size);
     return (err == ESP_OK) ? 0 : LFS_ERR_IO;
 }
 
@@ -165,7 +193,7 @@ bool hal_storage_boot_recover(void)
         hal_log("Storage", "FATAL: storage partition missing during recovery");
         return false;
     }
-    esp_err_t rc = esp_partition_erase_range(part, 0, part->size);
+    esp_err_t rc = erase_partition(part, 0, part->size);
     if (rc != ESP_OK) {
         char msg[64];
         snprintf(msg, sizeof(msg), "Recovery storage erase failed (%d)", (int)rc);
@@ -178,7 +206,7 @@ bool hal_storage_boot_recover(void)
     }
     bool nvs_ok = false;
     for (int i = 0; i < 3; i++) {
-        if (nvs_flash_erase() == ESP_OK) {
+        if (erase_nvs_partition()) {
             nvs_ok = true;
             break;
         }
@@ -189,7 +217,7 @@ bool hal_storage_boot_recover(void)
     }
     rc = nvs_flash_init();
     if (rc != ESP_OK) {
-        (void)nvs_flash_erase();
+        (void)erase_nvs_partition();
         rc = nvs_flash_init();
     }
     if (rc != ESP_OK) {
@@ -225,7 +253,7 @@ hal_storage_erase_result_t hal_storage_erase_all(void)
     if (lfs_unmount(&s_lfs) != 0)
         hal_log("Storage", "LittleFS unmount warning during erase");
     s_mounted = false;
-    esp_err_t rc = esp_partition_erase_range(s_part, 0, s_part->size);
+    esp_err_t rc = erase_partition(s_part, 0, s_part->size);
     if (rc != ESP_OK) {
         char msg[64];
         snprintf(msg, sizeof(msg), "Storage partition erase failed (%d)", (int)rc);
@@ -240,7 +268,7 @@ hal_storage_erase_result_t hal_storage_erase_all(void)
      * Production keeps its HMAC_UP root in eFuse, which remains untouched. */
     bool nvs_ok = false;
     for (int i = 0; i < 3; i++) {
-        if (nvs_flash_erase() == ESP_OK) {
+        if (erase_nvs_partition()) {
             nvs_ok = true;
             break;
         }

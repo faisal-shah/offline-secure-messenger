@@ -596,9 +596,10 @@ replaces the ES3C35P display/touch with a headless LVGL display and replaces
 NimBLE with an in-memory loopback transport harness. It runs real ESP-IDF NVS,
 LittleFS, PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox
 ACK and encrypted-at-rest raw-flash checks across a software reboot
-(39 phase-1 + 47 phase-2 + 11 phase-3 checks, 97 total; phase 2 runs
-`hal_storage_erase_all()` and `app_factory_erase()` and phase 3 verifies the
-fresh boot after that real erase/reboot). `./dev firmware qemu` launches the same image
+(39 phase-1 + 56 phase-2 + 11 phase-3 checks, 106 total; phase 2 runs
+`hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,
+and runs `app_factory_erase()`; phase 3 verifies the fresh boot after that real
+erase/reboot). `./dev firmware qemu` launches the same image
 interactively. QEMU does not emulate ST77922/ST7123, microSD, BLE radio or
 production fuses; see [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for
 scope and limitations. QEMU tests are supplemental to the desktop simulator UX

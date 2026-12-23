@@ -576,17 +576,19 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   "-m 8M"` (matches 8 MB PSRAM; idf's default 32 MB exhausts flash MMU
   mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
   `PHASE1_PASS`, `PHASE2_PASS`, `PHASE3_PASS` and cumulative `RESULT:PASS`
-  (97 checks across three boots via RTC_NOINIT phase/count state). Phase 1
+  (106 checks across three boots via RTC_NOINIT phase/count state). Phase 1
   (39 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
   contacts/messages/revision/pending key, pairing approval, HELLO reauth, DIAG
   JSON, rename, `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox,
-  NVS staging; phase 2 (47 checks after `esp_restart`) covers boot locked,
+  NVS staging; phase 2 (56 checks after `esp_restart`) covers boot locked,
   erase refusal while locked, vault not loaded, device-tier name/host, NVS
   clock/tz restore, locked HELLO/DIAG/TIME, locked pairing denial, locked-inbox
   buffered then processed after unlock, wrong PIN, restored vault data/host,
   raw storage-partition scans for plaintext sentinels, real
-  `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and remount, and
-  interrupted-erase marker recovery via `hal_storage_boot_recover()`, then
+  `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and remount,
+  interrupted-erase marker recovery via `hal_storage_boot_recover()`, and
+  injected partition/NVS erase failures that return `FAILED`/false while
+  preserving the marker until retried recovery succeeds, then
   writes a probe and calls `app_factory_erase()`; phase 3 (11 checks after the
   real erase/reboot) verifies fresh Setup, no PIN/vault key, empty RAM state,
   persistent hardware device ID, removed old vault/device files and plaintext,

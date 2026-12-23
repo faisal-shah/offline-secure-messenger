@@ -581,13 +581,14 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   contacts/pending key/host survive, raw storage-partition bytes contain no
   `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext, real
   `hal_storage_erase_all()` leaves the entire `storage` and NVS partitions all
-  `0xFF` and blank LittleFS remounts, and an interrupted erase is completed by
-  `hal_storage_boot_recover()`, then `app_factory_erase()` performs a real
-  erase + reboot (47 phase-2 checks).
+  `0xFF` and blank LittleFS remounts, an interrupted erase is completed by
+  `hal_storage_boot_recover()`, injected partition/NVS erase failures return
+  `FAILED`/false while preserving the pending marker for retry, and
+  `app_factory_erase()` performs a real erase + reboot (56 phase-2 checks).
 - **Phase 3 (after app factory erase):** fresh Setup with no PIN, vault key or
   RAM state, hardware device ID preserved, old vault/device files and NVS
   namespace/marker gone, no old plaintext in flash storage, and storage
-  writable with a regenerated dev root (11 phase-3 checks; 97 total).
+  writable with a regenerated dev root (11 phase-3 checks; 106 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial
