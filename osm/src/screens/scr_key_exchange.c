@@ -45,6 +45,7 @@ static void action_cb(lv_event_t *e)
             app_outbox_flush();
             ui_busy_hide();
             app_log("KeyExchange", "Public key requeued");
+            scr_key_exchange_refresh();
         }
         break;
     case CONTACT_PENDING_RECEIVED:
@@ -122,6 +123,7 @@ void scr_key_exchange_create(void)
     lv_obj_set_style_text_font(step_lbl, &lv_font_montserrat_16, 0);
     lv_obj_set_width(step_lbl, DEVICE_HOR_RES - 28);
     lv_obj_set_style_text_align(step_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    ui_set_name(step_lbl, "kex_step");
 
     /* Info text */
     info_lbl = lv_label_create(body);
@@ -166,17 +168,35 @@ void scr_key_exchange_refresh(void)
     lv_label_set_text_fmt(contact_name_lbl, "Contact: %s", c->name);
 
     switch (c->status) {
-    case CONTACT_PENDING_SENT:
-        lv_label_set_text(status_icon, LV_SYMBOL_UPLOAD);
-        lv_obj_set_style_text_color(status_icon, lv_color_hex(UI_COL_YELLOW), 0);
-        lv_label_set_text(step_lbl, "Step 1/2: Key Sent");
-        lv_label_set_text(info_lbl,
-            "Your public key is queued for the Companion App. Share it with "
-            "this contact and wait for their reply.");
+    case CONTACT_PENDING_SENT: {
+        app_kex_state_t kex = app_contact_kex_state(c);
+        if (kex == APP_KEX_QUEUED) {
+            lv_label_set_text(status_icon, LV_SYMBOL_UPLOAD);
+            lv_obj_set_style_text_color(status_icon, lv_color_hex(UI_COL_AMBER), 0);
+            lv_label_set_text(step_lbl, "Step 1/2: Key queued (not sent)");
+            lv_label_set_text(info_lbl,
+                "Not sent to the Companion App yet. Connect a host, or tap "
+                "Resend key once connected, to place it in the queue.");
+        } else if (kex == APP_KEX_SENDING) {
+            lv_label_set_text(status_icon, LV_SYMBOL_UPLOAD);
+            lv_obj_set_style_text_color(status_icon, lv_color_hex(UI_COL_YELLOW), 0);
+            lv_label_set_text(step_lbl, "Step 1/2: Sending key...");
+            lv_label_set_text(info_lbl,
+                "Sending your public key to the Companion App. It will "
+                "appear in the queue once acknowledged.");
+        } else {
+            lv_label_set_text(status_icon, LV_SYMBOL_DOWNLOAD);
+            lv_obj_set_style_text_color(status_icon, lv_color_hex(UI_COL_AMBER), 0);
+            lv_label_set_text(step_lbl, "Step 1/2: Key sent - awaiting reply");
+            lv_label_set_text(info_lbl,
+                "Your public key is in the Companion App queue. Share it "
+                "with this contact and wait for their reply.");
+        }
         lv_label_set_text_fmt(key_display, "Your key:\n%.44s", c->public_key);
         lv_label_set_text(action_lbl, LV_SYMBOL_UPLOAD " Resend key");
         lv_obj_set_style_bg_color(action_btn, lv_color_hex(UI_COL_PRIMARY), 0);
         break;
+    }
 
     case CONTACT_PENDING_RECEIVED:
         lv_label_set_text(status_icon, LV_SYMBOL_DOWNLOAD);

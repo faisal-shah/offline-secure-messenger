@@ -81,9 +81,9 @@ graph LR
 - A browser can be paired with **multiple devices**; each device has its own
   queue, pending outbound items, diagnostics snapshot and credentials.
 - The OSM routes outbound ciphertext to its **active host** only (selected in
-  Device & Hosts or by tapping the host row); status bar always shows the
-  active host name and connection state. Incoming ciphertext from any paired
-  host is accepted.
+  Device & Hosts or by tapping the host row); the status bar shows the active
+  host name when connected, or a slashed connection glyph when offline/no
+  host. Incoming ciphertext from any paired host is accepted.
 - Unpairing works from either side: device-side unpair notifies the host
   (`OSM:UNPAIRED`) and the web app marks the device *Unpaired on device* with
   **Pair again** / **Remove**; host-side unpair sends `OSM:UNPAIR` when online
@@ -100,8 +100,9 @@ graph LR
   its top bar.
 - Status bar: device name at left (ellipsized), notification count badges
   (unread messages, queued outbox envelopes, pending key assignments, pairing
-  request), battery icon+percent, connected/offline host indicator and a
-  12-hour `H:MM AM/PM` clock at top right. Tapping the clock opens **Date &
+  request), host connection glyph (Bluetooth + host name when connected;
+  slashed glyph only when offline/no host), 12-hour `H:MM AM/PM` clock, and
+  battery icon+percent at top right. Tapping the clock opens **Date &
   Time** for manual 24-hour `HH:MM` / `YYYY-MM-DD` entry; tapping the host
   indicator opens Device & Hosts. The web app automatically sends
   `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware

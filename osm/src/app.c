@@ -47,6 +47,26 @@ app_state_t g_app;
 #endif
 
 static void secure_zero(void *p, size_t n);
+static bool b64url_encode_text(const char *text, char *out, size_t out_len);
+
+/* Build the outbound OSM:KEY:<recipient_b64url>:<pubkey_b64> envelope. */
+static bool build_key_envelope(const char *recipient_name, const char *pubkey_b64,
+                               char *out, size_t out_len)
+{
+    if (!out || out_len == 0 || !pubkey_b64 || !pubkey_b64[0]) return false;
+    char recipient_b64[128] = "";
+    if (recipient_name && recipient_name[0] &&
+        !b64url_encode_text(recipient_name, recipient_b64,
+                            sizeof(recipient_b64)))
+        recipient_b64[0] = '\0';
+    int n;
+    if (recipient_b64[0])
+        n = snprintf(out, out_len, "%s%s:%s",
+                     MSG_PREFIX_KEY, recipient_b64, pubkey_b64);
+    else
+        n = snprintf(out, out_len, "%s%s", MSG_PREFIX_KEY, pubkey_b64);
+    return n > 0 && (size_t)n < out_len;
+}
 
 /* Every contact stuck in PENDING_SENT needs its public-key envelope in the
  * outbox so a newly paired/connected host can show it in the queue. Dedupe in
@@ -54,7 +74,7 @@ static void secure_zero(void *p, size_t n);
  * dedupes queue cards by message ID. */
 static void ensure_pending_kex_queued(void)
 {
-    if (g_app.locked || !g_app.identity.valid || !g_app.active_host_id[0])
+    if (g_app.locked || !g_app.identity.valid)
         return;
     char own_b64[CRYPTO_PUBKEY_B64_SIZE];
     crypto_pubkey_to_b64(g_app.identity.pubkey, own_b64, sizeof(own_b64));
@@ -69,6 +89,22 @@ static void ensure_pending_kex_queued(void)
         app_send_key_exchange(c->name, own_b64);
     }
     if (changed) contacts_save();
+}
+
+app_kex_state_t app_contact_kex_state(const contact_t *c)
+{
+    if (!c || c->status != CONTACT_PENDING_SENT) return APP_KEX_NONE;
+    if (!g_app.identity.valid) return APP_KEX_NONE;
+    char own_b64[CRYPTO_PUBKEY_B64_SIZE];
+    crypto_pubkey_to_b64(g_app.identity.pubkey, own_b64, sizeof(own_b64));
+    char envelope[MAX_CIPHER_LEN];
+    if (!build_key_envelope(c->name, own_b64, envelope, sizeof(envelope)))
+        return APP_KEX_NONE;
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        if (strcmp(g_app.outbox[i].data, envelope) != 0) continue;
+        return g_app.outbox[i].sent ? APP_KEX_SENDING : APP_KEX_QUEUED;
+    }
+    return APP_KEX_AWAITING_REPLY;
 }
 
 static void app_battery_poll(bool force)
@@ -90,6 +126,15 @@ static void app_battery_poll(bool force)
     g_app.battery_pct = pct;
     g_app.battery_mv = mv;
     ui_status_bar_refresh_all();
+}
+
+static void refresh_kex_ui(void)
+{
+    ui_status_bar_refresh_all();
+    if (g_app.current_screen == SCR_CONTACTS)
+        scr_contacts_refresh();
+    else if (g_app.current_screen == SCR_KEY_EXCHANGE)
+        scr_key_exchange_refresh();
 }
 
 /* Forward declarations for test driver */
@@ -887,7 +932,7 @@ static void on_ca_disconnect(int client_idx)
     if (host_id[0]) {
         outbox_reset_for_host(host_id);
         scr_hosts_refresh_if_active();
-        ui_status_bar_refresh_all();
+        refresh_kex_ui();
     }
     if (was_prompt) app_pairing_show_next();
 }
@@ -910,7 +955,7 @@ static void on_ca_ack(int client_idx,
             memset(&g_app.outbox[g_app.outbox_count], 0,
                    sizeof(outbox_entry_t));
             app_outbox_save();
-            ui_status_bar_refresh_all();
+            refresh_kex_ui();
 
             char hex[20];
             for (int k = 0; k < TRANSPORT_ACK_ID_LEN && k < 4; k++)
@@ -1495,6 +1540,7 @@ void app_outbox_flush(void)
         char buf[48];
         snprintf(buf, sizeof(buf), "Sent %u messages (await ACK)", sent);
         app_log("Outbox", buf);
+        refresh_kex_ui();
     }
 }
 
@@ -1654,20 +1700,9 @@ void app_outbox_load(void)
 /*---------- Message envelope helpers ----------*/
 void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
 {
-    if (!pubkey_b64 || !pubkey_b64[0]) return;
-    char recipient_b64[128];
-    if (!b64url_encode_text(recipient_name ? recipient_name : "",
-                            recipient_b64, sizeof(recipient_b64)))
-        recipient_b64[0] = '\0';
     char envelope[MAX_CIPHER_LEN];
-    int n;
-    if (recipient_b64[0])
-        n = snprintf(envelope, sizeof(envelope), "%s%s:%s",
-                     MSG_PREFIX_KEY, recipient_b64, pubkey_b64);
-    else
-        n = snprintf(envelope, sizeof(envelope), "%s%s",
-                     MSG_PREFIX_KEY, pubkey_b64);
-    if (n < 0 || (size_t)n >= sizeof(envelope)) {
+    if (!build_key_envelope(recipient_name, pubkey_b64,
+                            envelope, sizeof(envelope))) {
         app_log("Outbox", "Refusing oversized key envelope");
         return;
     }

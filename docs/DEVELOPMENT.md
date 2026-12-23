@@ -382,8 +382,10 @@ notifications to the first TX characteristic wrapper across reconnects; the app
 routes them to the active link). If pairing times out, the device logs
 `Pairing failed: PAIR_OK not delivered` and keeps the prompt retryable instead
 of persisting a host the browser never received a token for. Contacts still
-`Pending sent` are re-emitted on pairing/reconnect/unlock and can be resent
-from the Key Exchange screen; the web app processes consecutive notifications
+Pending sent` contacts keep their user-facing stage (`Key queued (not sent)` /
+`Sending key...` / `Waiting for key reply`), are re-emitted on
+pairing/reconnect/unlock and can be resent from the Key Exchange screen; the
+web app processes consecutive notifications
 in order so `OSM:KEY` follows `PAIR_OK` into the queue.
 
 ### JTAG debugging with GDB

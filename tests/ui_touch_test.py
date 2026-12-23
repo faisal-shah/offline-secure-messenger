@@ -45,10 +45,11 @@ SYM_LEFT = "\uf053"
 SYM_PLUS = "\uf067"
 SYM_BATTERY_3 = "\uf241"
 SYM_ENVELOPE = "\uf0e0"
+SYM_BLUETOOTH = "\uf293"
 
 
 def host_label(name, connected=True):
-    return f"{SYM_OK if connected else SYM_CLOSE} {name}"
+    return f"{SYM_BLUETOOTH} {name}" if connected else SYM_BLUETOOTH
 
 
 def clock_12h(hh, mm):
@@ -187,6 +188,7 @@ def test_contacts_crud_touch_keyboard():
                    for c in st["contacts"]), st
         assert st["outbox"] >= 1
         o.screenshot("07_key_exchange_pending")
+        assert "queued (not sent)" in (o.text("kex_step") or "")
 
         # Tapping Resend key keeps one pending envelope (no duplicate)
         o.tap_obj("kex_action_btn")
@@ -196,6 +198,7 @@ def test_contacts_crud_touch_keyboard():
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "CONTACTS"
         assert o.find("contact_row:Alice")
+        assert o.text("contact_status:Alice") == "Key queued (not sent)"
 
         # Rename via long-press on the row, clear with backspace, type new name
         o.long_press_obj("contact_row:Alice")
@@ -746,7 +749,8 @@ def test_status_bar_connection_indicator():
     try:
         o = start_ready("Alice", work_dir=work)
         txt = o.text("status_host") or ""
-        assert SYM_CLOSE in txt and "No host" in txt, txt
+        assert txt == SYM_BLUETOOTH, txt
+        assert o.find("status_host_slash", name_only=True)
         assert "Alice" in (o.text("status_title") or "")
         o.screenshot("status_01_disconnected")
 
@@ -754,6 +758,7 @@ def test_status_bar_connection_indicator():
         assert ca.connect()
         o.wait_for(lambda: (o.text("status_host") or "") == host_label("Laptop"),
                    desc="active host indicator")
+        assert o.find("status_host_slash", name_only=True) is None
         assert o.state()["hosts"][0]["connected"] is True
         o.screenshot("status_02_connected")
 
@@ -762,9 +767,11 @@ def test_status_bar_connection_indicator():
         o.wait_for(lambda: o.state()["hosts"] and
                    o.state()["hosts"][0]["connected"] is False,
                    desc="host disconnected state")
-        # Active host stays selected while offline so the user knows where
-        # queued messages will go when it reconnects.
-        assert o.text("status_host") == host_label("Laptop", connected=False)
+        # Disconnected shows only the slashed connection glyph; the paired
+        # host stays selected internally for routing.
+        txt = o.text("status_host") or ""
+        assert txt == SYM_BLUETOOTH and "Laptop" not in txt, txt
+        assert o.find("status_host_slash", name_only=True)
         o.screenshot("status_03_disconnected_again")
     finally:
         if ca:
@@ -791,15 +798,16 @@ def test_status_bar_battery_badges_and_long_name():
         r_host = o.find("status_host_btn", name_only=True)
         r_clock = o.find("status_clock_btn", name_only=True)
         assert r_title and r_batt and r_host and r_clock
-        assert r_title["x2"] - r_title["x1"] + 1 <= 108, r_title
-        assert r_title["x2"] < r_batt["x1"] <= r_batt["x2"] < r_host["x1"]
-        assert r_host["x2"] < r_clock["x1"]
+        assert r_title["x2"] - r_title["x1"] + 1 <= 112, r_title
+        assert r_title["x2"] < r_host["x1"] <= r_host["x2"] < r_clock["x1"]
+        assert r_clock["x2"] <= r_batt["x1"] <= r_batt["x2"]
 
-        # Pending contact before pairing shows an outbox badge; pairing
-        # delivers OSM:KEY and clears it, and the pairing badge shows while
-        # the approval modal is pending.
+        # Pending contact before pairing: local queued wording, outbox badge,
+        # and a pairing badge while the approval modal is pending.
         o.cmd("CMD:UI_ADD_CONTACT:QueuedPeer")
+        assert "queued (not sent)" in (o.text("kex_step") or "")
         o.tap_obj("back_btn")
+        assert o.text("contact_status:QueuedPeer") == "Key queued (not sent)"
         assert (o.text("status_outbox_badge") or "") == "\uf093 1"
         ca = TcpClient(o.port, "Laptop")
         assert ca.connect(pair=False)
@@ -815,6 +823,11 @@ def test_status_bar_battery_badges_and_long_name():
         o.wait_for(lambda: o.find("status_outbox_badge") is None,
                    desc="outbox badge clears after ACK")
         assert o.find("status_pair_badge") is None
+        o.wait_for(lambda: o.text("contact_status:QueuedPeer") == "Waiting for key reply",
+                   desc="key delivered status")
+        o.tap_obj("contact_row:QueuedPeer")
+        assert "awaiting reply" in (o.text("kex_step") or "")
+        o.tap_obj("back_btn")
 
         # Incoming pending key shows the amber badge; assign it and receive a
         # message to show the unread envelope badge.
@@ -1082,7 +1095,8 @@ def test_device_identity_settings_diagnostics():
         info = o.device_info()
         assert re.fullmatch(r"OSM-[0-9A-F]{12}", info["id"]), info
         assert info["name"] == "Alice" and info["host_count"] == 0
-        assert "No host" in (o.text("status_host") or "")
+        assert o.text("status_host") == SYM_BLUETOOTH
+        assert o.find("status_host_slash", name_only=True)
         assert o.text("settings_btn") == "\uf013"
 
         o.tap_obj("settings_btn")
@@ -1275,7 +1289,8 @@ def test_pairing_multi_host_routing_and_unpair():
         assert ack
         o.wait_for(lambda: o.device_info()["host_count"] == 0, desc="host unpair")
         assert o.state()["active_host"] == ""
-        assert "No host" in (o.text("status_host") or "")
+        assert o.text("status_host") == SYM_BLUETOOTH
+        assert o.find("status_host_slash", name_only=True)
         o.wait_for(lambda: o.find("hosts_empty", name_only=True), desc="empty hosts list")
         o.screenshot("hosts_08_no_hosts")
     finally:
