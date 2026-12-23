@@ -557,8 +557,8 @@ Run the automated firmware test:
 The tool builds `firmware/build-qemu/` and runs QEMU with `-m 8M` PSRAM to match
 the ES3C35P's 8 MB PSRAM (ESP-IDF's default `idf.py qemu` uses 32 MB, which can
 exhaust the flash MMU address range on this firmware). Each run generates a
-fresh 16 MB flash image, then the firmware runs two boot phases joined by a
-software `esp_restart()`:
+fresh 16 MB flash image, then the firmware runs three boot phases joined by
+software `esp_restart()` calls (RTC retention tracks phase/counts):
 
 - **Phase 1 (fresh flash):** Setup screen, device ID, PSRAM/LittleFS/task
   diagnostics, RNG, X25519 encrypt/decrypt/tamper rejection, PIN vault creation,
@@ -575,7 +575,12 @@ software `esp_restart()`:
   `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext, real
   `hal_storage_erase_all()` leaves the entire `storage` and NVS partitions all
   `0xFF` and blank LittleFS remounts, and an interrupted erase is completed by
-  `hal_storage_boot_recover()` (45 phase-2 checks total).
+  `hal_storage_boot_recover()`, then `app_factory_erase()` performs a real
+  erase + reboot (47 phase-2 checks).
+- **Phase 3 (after app factory erase):** fresh Setup with no PIN, vault key or
+  RAM state, hardware device ID preserved, old vault/device files and NVS
+  namespace/marker gone, no old plaintext in flash storage, and storage
+  writable with a regenerated dev root (11 phase-3 checks; 97 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

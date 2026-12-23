@@ -574,17 +574,23 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `./dev firmware qemu-test` builds then runs `idf.py qemu --qemu-extra-args
   "-m 8M"` (matches 8 MB PSRAM; idf's default 32 MB exhausts flash MMU
   mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
-  `PHASE1_PASS`, `PHASE2_PASS` and `RESULT:PASS`. Phase 1 (39 checks) covers
-  fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault, contacts/messages/
-  revision/pending key, pairing approval, HELLO reauth, DIAG JSON, rename,
-  `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox, NVS staging;
-  phase 2 (45 checks after `esp_restart`) covers boot locked, vault not loaded,
-  device-tier name/host, NVS clock/tz restore, locked HELLO/DIAG/TIME, locked
-  pairing denial, locked-inbox buffered then processed after unlock, wrong PIN,
-  restored vault data/host, raw storage-partition scans for plaintext
-  sentinels, real `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and
-  remount, and interrupted-erase marker recovery via
-  `hal_storage_boot_recover()`. Large buffers in `qemu_test.c` are static because the main task
+  `PHASE1_PASS`, `PHASE2_PASS`, `PHASE3_PASS` and cumulative `RESULT:PASS`
+  (97 checks across three boots via RTC_NOINIT phase/count state). Phase 1
+  (39 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
+  contacts/messages/revision/pending key, pairing approval, HELLO reauth, DIAG
+  JSON, rename, `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox,
+  NVS staging; phase 2 (47 checks after `esp_restart`) covers boot locked,
+  erase refusal while locked, vault not loaded, device-tier name/host, NVS
+  clock/tz restore, locked HELLO/DIAG/TIME, locked pairing denial, locked-inbox
+  buffered then processed after unlock, wrong PIN, restored vault data/host,
+  raw storage-partition scans for plaintext sentinels, real
+  `hal_storage_erase_all()` partition/NVS all-`0xFF` erase and remount, and
+  interrupted-erase marker recovery via `hal_storage_boot_recover()`, then
+  writes a probe and calls `app_factory_erase()`; phase 3 (11 checks after the
+  real erase/reboot) verifies fresh Setup, no PIN/vault key, empty RAM state,
+  persistent hardware device ID, removed old vault/device files and plaintext,
+  removed old NVS namespace/marker, and writable storage with a regenerated
+  dev root. Large buffers in `qemu_test.c` are static because the main task
   stack is 8 KB. `qemu` profile is supplemental; it does not emulate ST77922/
   ST7123, SD, BLE or fuses. `idf_tools.py install qemu-xtensa` installs QEMU.
 
