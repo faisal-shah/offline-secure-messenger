@@ -39,8 +39,9 @@ transport to the browser.
 | **Inbox** | Conversation list sorted by recency with numeric unread badges, latest message time (`inbox_meta:<name>`) or `N msgs` if clock unset |
 | **Conversation** | Chat bubbles with device-clock times (`bubble_time:<id>`), tap bubble to delete message, header trash deletes thread, reply bar + keyboard, paged history (20/page + Load earlier) |
 | **Date & Time** | Opened from status-bar clock; shows local date/time, manual `HH:MM` / `YYYY-MM-DD` entry, validates 2000-2099 & calendar dates, saves via `hal_time_set_epoch`; Back returns to origin |
-| **Device & Hosts** | Opened from Contacts gear icon or status-bar active-host pill. Shows unique device ID, editable device name, firmware version/build, Diagnostics button, paired host list (tap = active host for sending; trash = unpair) and top-layer "Pair new host?" approval modal |
+| **Device & Hosts** | Opened from Contacts gear icon or status-bar active-host pill. Shows unique device ID, editable device name, firmware version/build, Diagnostics button, header SD-card button, paired host list (tap = active host for sending; trash = unpair) and top-layer "Pair new host?" approval modal |
 | **Diagnostics** | Opened from Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
+| **microSD Card** | Opened from Device & Hosts header SD button. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card |
 
 ### Blocking-operation feedback
 
@@ -59,13 +60,16 @@ transport to the browser.
   pairing/unpairing a host, and saving the device name. Opening a conversation
   with no unread messages no longer performs an unnecessary contacts rewrite.
 
-All screens share the **status bar** (32 px): left device name (ellipsized and
-capped), notification pills for unread messages, queued outbox envelopes,
-pending keys (tap opens Assign Key) and pending pairing prompt; then host
-connection glyph (Bluetooth + host name in green when connected, slashed
-glyph only when offline/no host; storage warnings override), 12-hour
-`H:MM AM/PM` clock (`status_clock_btn`, `--:--` until set), and battery
-icon+percent (`status_battery`, top right, hidden when unavailable).
+All screens share the **status bar** (32 px): left notification pills for
+unread messages, queued outbox envelopes, pending keys (tap opens Assign Key),
+pending pairing prompt, and a green microSD glyph (`status_sd_icon`) when a
+card is mounted (hidden when absent, unmounted or ejected); right group host
+connection glyph (Bluetooth + active host name in green when connected, up to
+150 px; slashed glyph only when offline/no host; storage warnings override),
+12-hour `H:MM AM/PM` clock (`status_clock_btn`, `--:--` until set), and a
+compact vertical battery fill gauge (`status_battery_icon`/`status_battery_fill`)
+with percent (`status_battery`, top right, hidden when unavailable). The
+device name is not shown in the status bar (only in Device & Hosts).
 Contacts/Inbox have the bottom **tab bar**; Conversation is full-screen.
 Conversation bubbles and Inbox metadata also show 12-hour AM/PM times.
 
@@ -227,7 +231,7 @@ Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 58 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 17 touch-driven UI suites (screenshots in
+- `tests/ui_touch_test.py` — 18 touch-driven UI suites (screenshots in
   `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR` overrides)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
 - `companion-app/tests/protocol.test.mjs` — web protocol unit tests (`node --test`)

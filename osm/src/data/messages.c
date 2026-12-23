@@ -165,6 +165,7 @@ void messages_load(void)
         return;
     }
     uint32_t sd_rev = messages_revision_of(sd);
+    bool migrated_to_internal = false;
     if (!have_internal || sd_rev > internal_rev) {
         if (!have_internal)
             hal_log("Messages", "Internal copy unavailable; using SD mirror");
@@ -175,8 +176,16 @@ void messages_load(void)
         g_app.next_message_id = 1;
         g_app.message_revision = sd_rev;
         messages_parse_buffer(sd, sd_len);
+        migrated_to_internal = true;
     }
     secure_storage_free(sd, sd_len);
+    if (migrated_to_internal) {
+        /* Single source of truth: immediately update the internal encrypted
+         * copy after adopting a newer SD archive, so removing the card later
+         * never loses the latest history. */
+        messages_save();
+        hal_log("Messages", "Synced newer SD history to internal storage");
+    }
 }
 
 void messages_save(void)

@@ -25,7 +25,7 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | USB | Native USB-Serial/JTAG (USB-C), GPIO 19/20 |
 | BOOT button | GPIO 0 |
 | Battery sense | GPIO 8 (ADC1_CH7), 100K/100K divider from BAT+ (2:1); firmware shows icon + percent |
-| microSD | 4-bit SDMMC slot 1: CLK GPIO5, CMD GPIO4, D0 GPIO6, D1 GPIO7, D2 GPIO2, D3 GPIO3; FAT32 at `/sdcard` (encrypted message mirror, no auto-format) |
+| microSD | 4-bit SDMMC slot 1: CLK GPIO5, CMD GPIO4, D0 GPIO6, D1 GPIO7, D2 GPIO2, D3 GPIO3; FAT volume at `/sdcard` (encrypted message mirror; user-triggered FAT32 format, LFN heap, no auto-format) |
 | Unique ID | ESP32-S3 eFuse base MAC → `OSM-<12 hex>` via `hal_id_esp.c` |
 | Clock | Internal RTC + NVS `osmclock` (no battery-backed RTC) |
 | Unused by firmware | ES8311 audio (I2C `0x18`), speaker amp GPIO 1 (active LOW), WiFi |
@@ -58,7 +58,7 @@ firmware/
     ├── hal_time_esp.c          # esp_timer ticks, internal RTC, NVS osmclock, tz
     ├── hal_id_esp.c            # eFuse base MAC → 6-byte device UID
     ├── hal_secret_esp.c        # device root: eFuse HMAC_UP (prod) or NVS random fallback (dev)
-    ├── hal_sd_esp.c            # SDMMC slot 1 4-bit mount + FATFS usage, no auto-format (stubbed on QEMU)
+    ├── hal_sd_esp.c            # SDMMC slot 1 mount/FAT32 format + progress, no auto-format (stubbed on QEMU)
     ├── hal_battery_esp.c       # GPIO8/ADC1_CH7 battery sense: curve calibration, 2:1 divider, Li-ion % (stubbed on QEMU)
     ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
@@ -67,8 +67,8 @@ firmware/
 Shared sources compiled into main include `data/device.c`,
 `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
 `version.c`, `hal/hal_time_util.c`, screens `scr_time.c`, `scr_hosts.c`,
-`scr_lock.c`, `scr_diag.c` in addition to the common app/UI/crypto/transport
-files.
+`scr_lock.c`, `scr_diag.c`, `scr_sd.c` in addition to the common
+app/UI/crypto/transport files.
 
 ### Display and touch drivers
 
@@ -170,17 +170,25 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   block exists; a provisioned HMAC_UP block whose HMAC call fails, or a
   corrupt/wrong-sized NVS dev root, also fails closed without generating a new
   root (see `main/Kconfig.projbuild`, `sdkconfig.production.defaults`).
-- **microSD (`hal_sd_esp.c`):** mounts an existing FAT32 card on SDMMC slot 1
-  (4-bit, pins in `osm_board_pins.h`) at `/sdcard` with
-  `format_if_mount_failed=false`. `messages_save()` maintains the encrypted
-  internal copy and writes an encrypted mirror `/sdcard/osm_messages.dat`
-  under `K_vault`; `messages_load()` chooses the newest authenticated revision
-  (internal wins ties), so a stale but valid SD mirror cannot override newer
-  internal history, and falls back to the other copy if the card is absent or
-  fails authentication. Only one decrypted history buffer is held in RAM at a
-  time. No
-  identity/keys/host data are stored on SD; card removal/swap does not unlock
-  anything.
+- **microSD (`hal_sd_esp.c`):** optional, card never required. Mounts an
+  existing FAT volume on SDMMC slot 1 (4-bit, pins in `osm_board_pins.h`) at
+  `/sdcard` with `format_if_mount_failed=false`; FatFs LFN heap is enabled
+  (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal
+  DMA bounce buffer allocated once at boot keeps later SD mounts/transfers
+  working with `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`. The X-ray style SD
+  menu (`scr_sd.c`, header SD icon on Device & Hosts) shows status/usage,
+  allows Mount/Remount (syncs current history to the card), safe Eject
+  (history stays internal), and destructive Format (explicit erases-ALL
+  confirmation modal, step-by-step busy progress). `hal_sd_format()` probes
+  the card, creates a partition table and explicitly formats FAT32 (cluster
+  size selected for capacity) via FatFs `f_fdisk`/`f_mkfs` with a
+  progress-aware diskio wrapper, then remounts and copies the current history.
+  Internal encrypted history is always written first and remains authoritative
+  in RAM; `messages_save()` writes internal + SD mirror, `messages_load()`
+  selects the newest authenticated revision and immediately syncs a newer SD
+  archive back into internal storage, and ejecting/removing the card never
+  loses internal history. No identity/keys/host data are stored on SD; card
+  removal/swap does not unlock anything.
 - **Production provisioning:** see
   [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md)
   for eFuse block planning, HMAC_UP burn, Secure Boot v2, flash-encryption
@@ -215,9 +223,10 @@ offset, no `TZ` dependency.
   `OSM_BUILD_ID`, `__DATE__ " " __TIME__` build timestamp.
 - `OSM:DIAG` also includes `battery_valid`, `battery_pct` and `battery_mv`
   (GPIO8/ADC1_CH7, refreshed every 10 s in `app_transport_poll()`), shown in
-  the device status bar (`status_battery`), Diagnostics screen, web top bar and
-  Device tab. No charger-status GPIO is available, so charging state is not
-  reported.
+  the device status bar as a compact vertical fill gauge (`status_battery_icon`,
+  `status_battery_fill`) + `status_battery` percent label, Diagnostics screen,
+  web top bar chip and Device tab. No charger-status GPIO is available, so
+  charging state is not reported.
 - `hal_diag_esp.c`: reset reason (`esp_reset_reason()` mapped to Power-on,
   Software, Panic, Task/Interrupt WDT, Brownout, etc.), uptime, internal heap
   free/min/total, PSRAM free/total, LittleFS storage used/total, running app
@@ -228,14 +237,18 @@ offset, no `TZ` dependency.
 
 ### Status bar, battery and 12-hour clock
 
-- Device status bar layout: left device name (`status_title`, capped/ellipsized),
-  notification pills for unread (`status_unread_badge`), queued outbox
-  (`status_outbox_badge`), pending keys (`pending_keys_badge`) and pairing
-  request (`status_pair_badge`), then right group host/connection glyph
-  (`status_host`, green Bluetooth + host name connected, slashed glyph when
-  offline/no host), clock (`status_clock`, middle), battery (`status_battery`,
-  far right). Long names ellipsize with dots and space is reserved so badges
-  never overlap the right group.
+- Device status bar layout: no device name (it lives only in Device & Hosts);
+  left notification pills for unread (`status_unread_badge`), queued outbox
+  (`status_outbox_badge`), pending keys (`pending_keys_badge`), pairing
+  request (`status_pair_badge`) and a green microSD glyph when mounted
+  (`status_sd_icon`, hidden when absent/unmounted/ejected). Right group:
+  active host/connection glyph (`status_host`, green Bluetooth + host name up
+  to 150 px when connected, slashed glyph when offline/no host; storage
+  FULL/STOR overrides), clock (`status_clock`, middle), and a compact vertical
+  battery gauge (`status_battery_icon`/`status_battery_fill`) with percent
+  (`status_battery`, font 14) at far right. Host width shrinks if needed so
+  badges never overlap the right group; low battery turns the gauge and percent
+  amber/red.
 - Pending-sent key exchange wording: Contacts/Key Exchange show **Key queued
   (not sent)** while the key is locally queued, **Sending key...** while
   awaiting transport ACK, and **Waiting for key reply** / **Key sent -
@@ -257,11 +270,18 @@ offset, no `TZ` dependency.
   PSRAM heap; worst-case `messages_save` 557,312 B peaks at ~1.53 MB of 2 MB.
   `messages_load()` parses internal and SD histories one at a time, so it stays
   at the same one-buffer peak rather than holding both decrypted copies.
-- LVGL uses C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`) on PSRAM-aware
-  heap; internal DMA RAM holds display buffers/stacks.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,290,480 B app binary
-  (`0x13b0f0`, 69% free in 4 MB app partition); DIRAM 128,279 / 341,760 B
-  (37.53%, ~213 KB remain); flash image total ~1.29 MB.
+- LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
+  `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
+  allocations to PSRAM, keeping internal DMA RAM for display buffers, task
+  stacks and per-SD-card FatFs/VFS state. On the dev board this leaves ~143 KB
+  internal heap free after unlocking (vs ~2 KB with threshold 4096), so a
+  runtime `hal_sd_format()`/remount and SD archive writes succeed. FatFs uses
+  `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
+  keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
+- Measured image/build (ESP-IDF v5.5.5, dev defaults): 1,304,272 B app binary
+  (`0x13e6d0`, ~69% free in 4 MB app partition; ~793 KB free in 2 MB slot);
+  static `.ext_ram.bss`/PSRAM budget unchanged, plus the 2 KiB DMA buffer;
+  flash image total ~1.30 MB.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -326,8 +346,9 @@ unplugging.
 **Dev debug touch console:** `CONFIG_OSM_DEBUG_UI=y` (dev default; explicitly
 disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
 `CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups,
-`CMD:UI_STATE`/`CMD:BUSY` queries, `CMD:UNPAIR_ALL`, and `CMD:RESET` (software
-restart for persistence checks) on the USB-Serial/JTAG console. Use
+`CMD:UI_STATE`/`CMD:BUSY` queries, `CMD:UNPAIR_ALL`, `CMD:RESET` (software
+restart for persistence checks), `CMD:SD` status, `CMD:DIAG` (heap/PSRAM/reset
+reason JSON) and `CMD:BATTERY` on the USB-Serial/JTAG console. Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -393,7 +414,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | standard offsets fit |
-| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13b0f0` (1,290,480 B); 806,672 B (~788 KiB, 38.5%) free |
+| `factory` app | `0x20000` | 2,097,152 B (2 MiB) | current binary `0x13e6d0` (1,304,272 B); 792,880 B (~774 KiB, 37.8%) free |
 | `storage` LittleFS | `0x220000` | 1,966,080 B (480 blocks) | worst-case JSON data ~0.6 MB (+~0.5% OSM2 chunk overhead); >3x headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -405,13 +426,15 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.53 MB
   of 2 MB PSRAM, leaving ~540 KB headroom. Typical queues use far less.
 - Internal SRAM/DIRAM is identical across ESP32-S3 variants (126,319 B static
-  of 341,760 B DIRAM, ~215 KB free before heap allocations).
-- Keep `CONFIG_LV_USE_CLIB_MALLOC=y`, `LV_CACHE_DEF_SIZE=0`,
-  `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`; LVGL widget/string allocations
-  stay in internal RAM and fonts stay in flash rodata. Do not enable
+  of 341,760 B DIRAM, ~215 KB free before heap allocations). Keep
+  `CONFIG_LV_USE_CLIB_MALLOC=y`, `LV_CACHE_DEF_SIZE=0`, and
+  `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` so LVGL/FatFs clib allocations use
+  PSRAM while explicit DMA/internal allocations stay in internal RAM. Fonts
+  stay in flash rodata. Keep `CONFIG_FATFS_LFN_HEAP=y` for FAT long filenames
+  and the 2 KiB SD DMA bounce buffer. Do not enable
   `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
 - Current partition is factory-only (no OTA staging); 4 MB flash cannot hold
-  two ~1.29 MB OTA slots plus storage. If OTA is required later, plan smaller
+  two ~1.30 MB OTA slots plus storage. If OTA is required later, plan smaller
   app slots/LittleFS or use a larger-flash part. Production Secure Boot flash
   encryption adds bootloader/partition metadata overhead; rebuild and verify
   the signed production binary fits the 2 MB app slot before committing a
@@ -448,7 +471,8 @@ remaining:
    offset) and touches respond across full panel (corners + keyboard edges).
 2. Complete pairing with the web Companion App from Chrome/Edge (HTTPS or
    localhost): confirm scan/chooser finds `0000fe00-…`, approve prompt appears,
-   web shows device name/ID, battery chip/status bar battery, MTU >= 203
+   web shows device name/ID, battery and microSD top-bar chips and SD
+   mount/total/used/free in the Device tab, MTU >= 203
    accepted according to serial logs. A `Pending sent` contact's key exchange
    must appear in the web queue after pairing (and via Resend key).
    Note Chrome desktop/Android OS handles ATT MTU negotiation; if a host stack
@@ -456,20 +480,21 @@ remaining:
    device-side unpair in the same browser tab/profile as well as a fresh
    profile.
 3. On Device & Hosts: rename device, pair a second host, select active host,
-   verify status bar host name and routing; unpair from device and verify web
-   shows Unpaired on device.
+   verify the status bar shows the active host name and routing updates on
+   switch; unpair from device and verify web shows Unpaired on device.
 4. Send/receive encrypted messages both ways; verify ciphertext only appears
    in web app with recipient tag and plaintext decrypts on OSM.
 5. Reboot with data present: identity, contacts, messages, outbox, device
    name, paired hosts and active host persist from LittleFS. On a provisioned
    dev board, `OSM_HARDWARE_STORAGE_TEST=1 ... pytest tests/firmware_storage_test.py`
    exercises contact/message writes across software resets via `CMD:RESET`.
-   Verify `CMD:BATTERY`/`status_battery` reports the battery and clears/hides
-   when no plausible battery voltage is present.
+   Verify `CMD:BATTERY`/compact `status_battery_icon` + `status_battery`
+   reports the battery and hides when no plausible battery voltage is present.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
-   confirm NVS-restored epoch/offset. Confirm `status_battery` shows a plausible
-   percent/voltage and the web top bar/Device tab show the same battery value.
+   confirm NVS-restored epoch/offset. Confirm the compact battery gauge/percent
+   (`status_battery_icon`, `status_battery_fill`, `status_battery`) shows a
+   plausible value and the web top bar/Device tab show the same battery value.
 7. Diagnostics screen and web Device tab: verify firmware version/build ID,
    reset reason (e.g. power-on vs software reset after flashing), heap, PSRAM,
    app/storage flash usage, task stack high-water marks.
@@ -479,10 +504,16 @@ remaining:
    power-cycle (must boot locked), wrong PIN error/backoff, unlock restores
    vault; locked host ciphertext queues and processes on unlock; pairing while
    locked returns `PAIR_DENIED:locked`.
-10. microSD: insert a FAT32 card, send/receive a message, confirm
-    `/sdcard/osm_messages.dat` exists and is encrypted (no plaintext); corrupt
-    or remove the card and confirm boot falls back to the internal encrypted
-    copy. A card without FAT32 must fail mount without being formatted.
+10. microSD: without a card the device runs normally on internal encrypted
+    history. Insert a card and open the SD menu from Device & Hosts (header SD
+    icon): verify mounted/usage, Format card requires the destructive confirms
+    warning and shows step progress (FAT32, including cards that arrived
+    unformatted/exFAT/FAT16/FAT32), Mount/Remount syncs history to the card
+    (`/sdcard/osm_messages.dat`, encrypted, no plaintext), and Eject removes
+    the card safely while history remains internal. Corrupt the card archive
+    and confirm boot falls back to internal; an unformatted/foreign card can
+    be formatted from the SD menu. A non-FAT32 card must never be auto-formatted
+    at boot.
 11. Production sample (separate unit, fuses burned): verify eFuse summary
     shows HMAC_UP root, Secure Boot v2 and flash encryption; confirm dev
     firmware logs no NVS root fallback; run acceptance tests in

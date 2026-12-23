@@ -54,9 +54,9 @@ for approval on the OSM hardware, regardless of transport.
   its status-bar clock and timezone offset.
 - **Diagnostics:** after authentication the app sends `OSM:DIAG_REQ` and renders
   firmware version, build ID, build time, reset reason, uptime, internal heap,
-  PSRAM, app/storage flash usage, device lock state, microSD mount/usage and
-  per-task minimum free stack (`OSM:DIAG`). The Refresh button re-queries the
-  connected device.
+  PSRAM, app/storage flash usage, device lock state, microSD mount state with
+  total/used/free space, and per-task minimum free stack (`OSM:DIAG`). The
+  Refresh button re-queries the connected device.
 - **Unpairing:**
   - Unpairing on the web app sends `OSM:UNPAIR` when connected, then deletes
     the local record and queues. If offline, the device keeps its host entry
@@ -67,7 +67,10 @@ for approval on the OSM hardware, regardless of transport.
   - Reconnecting with a stale token returns `OSM:UNPAIRED` and shows the same
     unpaired state.
   - Battery percent appears in the top bar (with voltage tooltip) and in the
-    Device tab diagnostics; missing battery telemetry hides it.
+    Device tab diagnostics; missing battery telemetry hides it. A green
+    microSD chip appears in the top bar only while the selected device
+    reports a mounted card (tooltip has free/total space); the Device tab
+    microSD card shows mounted/not mounted, used, total and free.
   - Incoming notifications are processed strictly in arrival order (hash, ACK,
     then envelope), so a key-exchange `OSM:KEY` queued right after `PAIR_OK`
     reaches the queue instead of being discarded.
@@ -122,7 +125,9 @@ SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
 modal focus/validation, host rename sync, device rename broadcast,
 recipient-tagged queue, clipboard copy, localStorage persistence, token
 reconnect, paste/send validation, write-failure recovery, diagnostics +
-battery chip/card, multiple devices, multiple hosts routing, device-side
+battery chip/card, mounted-only microSD top-bar chip + Device tab
+mounted/used/total/free statistics (unmounted simulator shows no chip), multiple
+devices, multiple hosts routing, device-side
 unpair/re-pair, host-side and offline unpair messaging, mobile overflow,
 locked device pairing denial (with unlock guidance) and the unsupported-browser
 banner.

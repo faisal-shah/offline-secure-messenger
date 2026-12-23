@@ -259,7 +259,10 @@ def test_hardware_companion_webapp_e2e():
             assert "INTERNAL HEAP" in diag_upper
             assert "PSRAM" in diag_upper and "NOT PRESENT" not in diag_upper
             assert "FLASH — STORAGE" in diag_upper
+            assert "MICROSD" in diag_upper
             assert "BATTERY" in diag_upper
+            sd_title = page.locator("#sd-chip").get_attribute("title") or ""
+            assert "microSD mounted" in sd_title and "free of" in sd_title, sd_title
             _screenshot(page, "hwweb_02_diagnostics.png")
 
             # Device -> webapp queue with recipient metadata + clipboard copy.

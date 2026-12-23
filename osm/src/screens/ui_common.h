@@ -55,7 +55,8 @@ lv_obj_t *ui_textarea_create(lv_obj_t *parent, int32_t w, int32_t h,
  * Returns an empty string for unset/zero timestamps. */
 void ui_format_timestamp(time_t ts, char *out, size_t out_len);
 
-/* Shared status bar — device name, CA indicator, pending-keys badge.
+/* Shared status bar — notification badges, host/connection indicator,
+ * clock, compact battery gauge and microSD glyph.
  * Returns the bar container (UI_STATUS_H high). Parent should be the screen root. */
 lv_obj_t *ui_status_bar_create(lv_obj_t *parent);
 
@@ -89,6 +90,10 @@ lv_obj_t *ui_modal_card(lv_obj_t *overlay, int32_t w, int32_t h, int32_t y);
 void ui_busy_show(const char *message);
 void ui_busy_show_progress(const char *message);
 void ui_busy_progress(uint32_t done, uint32_t total, void *ctx);
+
+/* Update the busy overlay's message/step label while keeping the current
+ * progress bar value (used for multi-step storage operations). */
+void ui_busy_set_message(const char *message);
 void ui_busy_hide(void);
 bool ui_busy_is_visible(void);
 

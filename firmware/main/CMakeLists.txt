@@ -23,6 +23,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_time.c"
     "${OSM_SRC}/screens/scr_hosts.c"
     "${OSM_SRC}/screens/scr_diag.c"
+    "${OSM_SRC}/screens/scr_sd.c"
     "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/ui_common.c"
     "${OSM_SRC}/transport/transport_common.c"

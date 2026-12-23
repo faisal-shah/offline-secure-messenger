@@ -79,6 +79,7 @@ typedef enum {
     SCR_TIME,
     SCR_HOSTS,
     SCR_DIAG,
+    SCR_SD,
     SCR_LOCK,
     SCR_COUNT
 } screen_id_t;

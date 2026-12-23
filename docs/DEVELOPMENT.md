@@ -177,7 +177,7 @@ introspection protocol and widget names).
 | `node` | 16 protocol unit tests (`node --test`) |
 | `bridge` | 3 local bridge HTTP API tests |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 17 touch-driven device UI suites (all screens/flows) |
+| `touch` | 18 touch-driven device UI suites (all screens/flows) |
 | `e2e` | 58 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset |
@@ -280,6 +280,8 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
 | `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` |
+| `CMD:SD` | `CMD:SD:mounted=0/1,total=<bytes>,free=<bytes>` |
+| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
