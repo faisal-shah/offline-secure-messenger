@@ -84,9 +84,12 @@ def test_setup_wizard_and_persistence():
         assert o.find("status_title", name_only=True) is None
         o.screenshot("01_setup_wizard")
 
-        # Before a PIN exists, Device & Hosts must not offer no-op lock controls.
+        # Before a PIN exists, Settings must not offer no-op lock controls.
+        # The status-bar host pill opens Device & Hosts on the Hosts tab.
         o.tap_obj("status_host_btn")
         assert o.ui_state()["screen"] == "HOSTS"
+        assert o.find("hosts_tab_hosts") and o.find("hosts_empty")
+        o.tap_obj("hosts_tab_settings")
         assert o.find("lock_now_btn") is None
         assert o.find("auto_lock_btn") is None
         o.tap_obj("back_btn")
@@ -977,6 +980,8 @@ def test_sd_card_menu_format_eject_and_no_card_fallback():
         o.tap_obj("settings_btn")
         assert o.ui_state()["screen"] == "HOSTS"
         assert o.find("sd_btn", name_only=True)
+        assert "Mounted" in (o.text("sd_btn_status") or "")
+        assert "free" in (o.text("sd_btn_status") or "").lower()
         o.tap_obj("sd_btn")
         assert o.ui_state()["screen"] == "SD"
         assert "Mounted" in (o.text("sd_state") or "")
@@ -1059,6 +1064,97 @@ def test_sd_card_menu_format_eject_and_no_card_fallback():
             o.cleanup()
         if o2:
             o2.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_outbox_screen_details_and_drop():
+    work = tempfile.mkdtemp(prefix="osm_ui_outbox_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        pk_b64 = base64.b64encode(peer_pk).decode()
+        o.cmd(f"CMD:ADD_CONTACT:Bob:2:{pk_b64}")
+        o.cmd("CMD:SEND:Bob:first queued")
+        o.cmd("CMD:SEND:Bob:second queued")
+        o.cmd("CMD:ADD:KeyPeer")
+        assert o.state()["outbox"] == 3
+        o.wait_for(lambda: (o.text("status_outbox_badge") or "") == "\uf093 3",
+                   desc="outbox badge shows 3 queued")
+
+        # Device tab row shows the live count and opens the queue screen.
+        o.tap_obj("settings_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.text("outbox_btn_count") == "3 queued"
+        o.screenshot("outbox_01_device_entry")
+        o.tap_obj("outbox_btn")
+        assert o.ui_state()["screen"] == "OUTBOX"
+        assert o.text("outbox_summary") == "3 queued envelopes"
+        assert o.text("outbox_title:0") == "Message to Bob"
+        assert o.text("outbox_title:1") == "Message to Bob"
+        assert o.text("outbox_title:2") == "Key exchange to KeyPeer"
+        detail = o.text("outbox_detail:0") or ""
+        assert "Queued" in detail and "no target host" in detail and "B" in detail, detail
+        o.screenshot("outbox_02_list")
+
+        # Cancel preserves the envelope; confirm drops only the selected one.
+        o.tap_obj("outbox_remove:0")
+        assert o.ui_state()["modals"] == "1"
+        assert "Remove this queued message?" in (o.text("outbox_remove_prompt") or "")
+        o.screenshot("outbox_03_drop_confirm")
+        o.tap_obj("outbox_remove_cancel_btn")
+        assert o.state()["outbox"] == 3
+        o.tap_obj("outbox_remove:0")
+        o.tap_obj("outbox_remove_confirm_btn")
+        o.wait_for(lambda: o.state()["outbox"] == 2, desc="message envelope dropped")
+        assert o.text("outbox_summary") == "2 queued envelopes"
+        assert o.text("outbox_title:0") == "Message to Bob"
+        assert o.text("outbox_title:1") == "Key exchange to KeyPeer"
+        o.wait_for(lambda: (o.text("status_outbox_badge") or "") == "\uf093 2",
+                   desc="outbox badge drops to 2")
+
+        # Back returns to the originating Device tab with the updated row.
+        o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "HOSTS"
+        assert o.text("outbox_btn_count") == "2 queued"
+        o.tap_obj("status_outbox_badge")
+        assert o.ui_state()["screen"] == "OUTBOX"
+        o.tap_obj("outbox_remove:1")
+        assert "key exchange" in (o.text("outbox_remove_prompt") or "")
+        o.tap_obj("outbox_remove_confirm_btn")
+        o.wait_for(lambda: o.state()["outbox"] == 1, desc="key envelope dropped")
+        assert o.text("outbox_title:0") == "Message to Bob"
+        o.tap_obj("outbox_remove:0")
+        o.tap_obj("outbox_remove_confirm_btn")
+        o.wait_for(lambda: o.state()["outbox"] == 0, desc="outbox emptied")
+        assert o.find("outbox_empty", name_only=True)
+        o.wait_for(lambda: o.find("status_outbox_badge", name_only=True) is None,
+                   desc="outbox badge hidden when empty")
+        o.screenshot("outbox_04_empty")
+
+        # Queue changes while the screen is open refresh it live.
+        o.cmd("CMD:SEND:Bob:after clear")
+        o.wait_for(lambda: o.state()["outbox"] == 1,
+                   desc="new envelope queued while viewing outbox")
+        o.wait_for(lambda: o.text("outbox_summary") == "1 queued envelope",
+                   desc="live outbox refresh")
+        assert o.text("outbox_title:0") == "Message to Bob"
+
+        # Lock clears vault RAM/row text; unlock restores persisted queue.
+        assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+        o.wait_for(lambda: o.ui_state()["screen"] == "LOCK", desc="device locked")
+        unlock_via_ui(o)
+        assert o.ui_state()["screen"] == "CONTACTS"
+        # Message persists; KeyPeer is still pending, so unlock re-queues its
+        # key-exchange envelope (pending keys cannot be stranded).
+        assert o.state()["outbox"] == 2
+        o.tap_obj("status_outbox_badge")
+        assert o.ui_state()["screen"] == "OUTBOX"
+        assert o.text("outbox_title:0") == "Message to Bob"
+        assert o.text("outbox_title:1") == "Key exchange to KeyPeer"
+    finally:
+        if o:
+            o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -1309,8 +1405,16 @@ def test_device_identity_settings_diagnostics():
         assert info["id"] in o.text("device_id_value")
         assert "0.2.0" in o.text("device_version_value")
         assert o.text("device_version_value").split("(build ", 1)[1].rstrip(")") in o.cmd("CMD:DIAG")[0]
+        assert o.find("hosts_empty") is None
+        assert o.find("brightness_slider") is None
+        o.screenshot("hosts_01_device")
+
+        # Hosts tab shows the paired-host list (empty on a fresh device).
+        o.tap_obj("hosts_tab_hosts")
         assert o.find("hosts_empty")
-        o.screenshot("hosts_01_device_empty")
+        assert o.find("device_name_btn") is None
+        o.screenshot("hosts_01b_hosts_empty")
+        o.tap_obj("hosts_tab_device")
 
         # Rename device with the on-screen keyboard
         o.tap_obj("device_name_btn")
@@ -1395,6 +1499,7 @@ def test_pairing_multi_host_routing_and_unpair():
 
         o.tap_obj("settings_btn")
         assert o.ui_state()["screen"] == "HOSTS"
+        o.tap_obj("hosts_tab_hosts")
         assert o.text(f"host_name:{ca1.host_id}") == "Laptop"
         assert "Active" in o.text(f"host_status:{ca1.host_id}")
         assert "Connected" in o.text(f"host_status:{ca1.host_id}")
@@ -1448,6 +1553,7 @@ def test_pairing_multi_host_routing_and_unpair():
 
         # Denying a third host leaves the paired list unchanged
         o.tap_obj("settings_btn")
+        o.tap_obj("hosts_tab_hosts")
         ca3 = TcpClient(o.port, "Tablet")
         assert ca3.connect(pair=False)
         ca3.pair_request("Tablet")
@@ -1584,9 +1690,11 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
                    desc="secret message received")
         o.screenshot("lock_00_before_lock")
 
-        # Device & Hosts: auto-lock cycle and Lock now
+        # Device & Hosts: Settings tab auto-lock cycle and Lock now
         o.tap_obj("settings_btn")
         assert o.ui_state()["screen"] == "HOSTS"
+        assert o.find("lock_now_btn") is None
+        o.tap_obj("hosts_tab_settings")
         assert o.find("lock_now_btn")
         assert "5 min" in (o.text("auto_lock_btn") or "")
         o.tap_obj("auto_lock_btn")
@@ -1597,7 +1705,7 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         assert "1 min" in (o.text("auto_lock_btn") or "")
         o.tap_obj("auto_lock_btn")
         assert "5 min" in (o.text("auto_lock_btn") or "")
-        o.screenshot("lock_02_hosts_lock_controls")
+        o.screenshot("lock_02_settings_lock_controls")
         o.tap_obj("lock_now_btn")
 
         assert o.ui_state()["screen"] == "LOCK"
@@ -1768,6 +1876,8 @@ def test_brightness_slider_bounds_and_persistence():
 
         o.tap_obj("settings_btn")
         assert o.ui_state()["screen"] == "HOSTS"
+        assert o.find("brightness_slider") is None
+        o.tap_obj("hosts_tab_settings")
         assert o.text("brightness_value") == "65%"
 
         # Live drag preview updates the label and applied brightness before release.
@@ -1812,6 +1922,7 @@ def test_brightness_slider_bounds_and_persistence():
         d = o2.diag()
         assert d["brightness"] == saved and d["screen_level"] == saved, d
         o2.tap_obj("settings_btn")
+        o2.tap_obj("hosts_tab_settings")
         assert o2.text("brightness_value") == f"{saved}%"
         r = o2.find("brightness_slider", name_only=True)
         assert r
@@ -1833,6 +1944,7 @@ def test_screen_power_dim_scales_with_brightness(monkeypatch):
     try:
         o = start_ready("Alice", work_dir=work)
         o.tap_obj("settings_btn")
+        o.tap_obj("hosts_tab_settings")
         assert o.diag()["screen"] == "on"
         _drag_slider(o, 65, 20, steps=8)
         bright = int(o.text("brightness_value").rstrip("%"))

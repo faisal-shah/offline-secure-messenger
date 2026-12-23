@@ -81,6 +81,7 @@ typedef enum {
     SCR_HOSTS,
     SCR_DIAG,
     SCR_SD,
+    SCR_OUTBOX,
     SCR_LOCK,
     SCR_COUNT
 } screen_id_t;
@@ -220,6 +221,7 @@ void app_test_tick(void);
 
 /* Transport: enqueue data to send to CA, flush queued messages */
 void app_outbox_enqueue(uint16_t char_uuid, const char *data);
+bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN]);
 void app_outbox_flush(void);
 void app_outbox_save(void);
 void app_outbox_load(void);

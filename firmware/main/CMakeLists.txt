@@ -24,6 +24,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_hosts.c"
     "${OSM_SRC}/screens/scr_diag.c"
     "${OSM_SRC}/screens/scr_sd.c"
+    "${OSM_SRC}/screens/scr_outbox.c"
     "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/scr_update.c"
     "${OSM_SRC}/screens/ui_common.c"

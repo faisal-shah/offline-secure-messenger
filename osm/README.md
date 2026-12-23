@@ -39,9 +39,10 @@ transport to the browser.
 | **Inbox** | Conversation list sorted by recency with numeric unread badges, latest message time (`inbox_meta:<name>`) or `N msgs` if clock unset |
 | **Conversation** | Chat bubbles with device-clock times (`bubble_time:<id>`), tap bubble to delete message, header trash deletes thread, reply bar + keyboard, paged history (20/page + Load earlier) |
 | **Date & Time** | Opened from status-bar clock; shows local date/time, manual `HH:MM` / `YYYY-MM-DD` entry, validates 2000-2099 & calendar dates, saves via `hal_time_set_epoch`; Back returns to origin |
-| **Device & Hosts** | Opened from Contacts gear icon or status-bar active-host pill. Shows unique device ID, editable device name, firmware version/build, Diagnostics button, header SD-card button, paired host list (tap = active host for sending; trash = unpair) and top-layer "Pair new host?" approval modal |
-| **Diagnostics** | Opened from Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
-| **microSD Card** | Opened from Device & Hosts header SD button. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card |
+| **Device & Hosts** | Opened from Contacts gear icon (Device tab) or status-bar active-host pill (Hosts tab). Three tabs: **Device** (unique ID, editable device name, firmware version/build, Diagnostics, Outbox row with live queued count, microSD Card row with mount/free summary), **Settings** (Lock now + Auto-lock cycle when a PIN exists, brightness slider), **Hosts** (paired host rows: tap = active host for sending; trash = unpair); top-layer "Pair new host?" approval modal |
+| **Diagnostics** | Opened from the Device tab of Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
+| **Outbox** | Opened from the Device tab Outbox row or by tapping the status-bar outbox badge. Lists queued encrypted envelopes (Message to contact / Key exchange to contact, envelope size, target host/routing and queued vs sent-awaiting-ACK state) without showing payload text; live-refreshes, drops one envelope after confirmation, shows empty state and persists across lock/unlock |
+| **microSD Card** | Opened from the microSD Card row on the Device tab. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card |
 
 ### Blocking-operation feedback
 
@@ -61,7 +62,7 @@ transport to the browser.
   with no unread messages no longer performs an unnecessary contacts rewrite.
 
 All screens share the **status bar** (32 px): left notification pills for
-unread messages, queued outbox envelopes, pending keys (tap opens Assign Key),
+unread messages, queued outbox envelopes (tap opens Outbox), pending keys (tap opens Assign Key),
 pending pairing prompt, and a green microSD glyph (`status_sd_icon`) when a
 card is mounted (hidden when absent, unmounted or ejected); right group host
 connection glyph (Bluetooth + active host name in green when connected, up to
@@ -231,7 +232,7 @@ Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — 59 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 22 touch-driven UI suites including brightness
+- `tests/ui_touch_test.py` — 23 touch-driven UI suites including brightness
   (~90 s; screenshots in `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR`
   overrides)
 - `tests/fw_update_test.py` — 6 signed firmware update protocol/policy/UI tests

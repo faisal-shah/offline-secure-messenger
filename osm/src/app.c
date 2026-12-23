@@ -12,6 +12,7 @@
 #include "screens/scr_hosts.h"
 #include "screens/scr_diag.h"
 #include "screens/scr_sd.h"
+#include "screens/scr_outbox.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
 #include "screens/ui_common.h"
@@ -160,6 +161,7 @@ static void refresh_kex_ui(void)
         scr_contacts_refresh();
     else if (g_app.current_screen == SCR_KEY_EXCHANGE)
         scr_key_exchange_refresh();
+    scr_outbox_refresh_if_active();
 }
 
 /* Forward declarations for test driver */
@@ -321,7 +323,10 @@ static void outbox_reassign_removed_host(const char *host_id)
             changed = true;
         }
     }
-    if (changed) app_outbox_save();
+    if (changed) {
+        app_outbox_save();
+        scr_outbox_refresh_if_active();
+    }
 }
 
 static bool send_envelope_to_client(int client_idx, const char *envelope)
@@ -1043,6 +1048,7 @@ static void app_clear_ui_sensitive(void)
     scr_assign_key_refresh();
     scr_setup_refresh();
     scr_key_exchange_refresh();
+    scr_outbox_refresh();
 }
 
 void app_lock_device(void)
@@ -1635,6 +1641,7 @@ void app_init(lv_display_t *disp,
     scr_hosts_create();
     scr_diag_create();
     scr_sd_create();
+    scr_outbox_create();
     scr_lock_create();
     scr_update_create();
     fw_update_init();
@@ -1779,6 +1786,7 @@ void app_outbox_enqueue(uint16_t char_uuid, const char *data)
 
     /* Try to flush immediately */
     app_outbox_flush();
+    scr_outbox_refresh_if_active();
 }
 
 void app_outbox_flush(void)
@@ -1991,6 +1999,27 @@ void app_outbox_load(void)
 }
 
 /*---------- Message envelope helpers ----------*/
+bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN])
+{
+    if (!msg_id || g_app.locked) return false;
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        if (memcmp(g_app.outbox[i].msg_id, msg_id,
+                   TRANSPORT_ACK_ID_LEN) != 0)
+            continue;
+        for (uint32_t j = i; j + 1 < g_app.outbox_count; j++)
+            g_app.outbox[j] = g_app.outbox[j + 1];
+        g_app.outbox_count--;
+        memset(&g_app.outbox[g_app.outbox_count], 0,
+               sizeof(g_app.outbox[g_app.outbox_count]));
+        app_outbox_save();
+        ui_status_bar_refresh_all();
+        refresh_kex_ui();
+        app_log("Outbox", "Removed queued envelope");
+        return true;
+    }
+    return false;
+}
+
 void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
 {
     char envelope[MAX_CIPHER_LEN];
@@ -2639,7 +2668,8 @@ static void process_stdin_command(char *cmd)
     else if (strcmp(cmd, "CMD:STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD","LOCK"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
+            "OUTBOX","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
@@ -3199,7 +3229,8 @@ static void process_stdin_command(char *cmd)
     else if (strcmp(cmd, "CMD:UI_STATE") == 0) {
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
-            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD","LOCK"
+            "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
+            "OUTBOX","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";

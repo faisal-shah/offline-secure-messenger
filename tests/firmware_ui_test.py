@@ -56,7 +56,7 @@ def test_debug_console_reports_state(ui):
     st = ui.ui_state()
     assert st["screen"] in {
         "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
-        "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "LOCK",
+        "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "OUTBOX", "LOCK",
     }, st
     lk = ui.lock_state()
     for key in ("locked", "pin", "corrupt", "inbox", "failed",
@@ -192,6 +192,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         # Lock now; wrong PIN shows progress + error that clears on typing.
         client.tap_obj("settings_btn")
         assert client.ui_state()["screen"] == "HOSTS"
+        client.tap_obj("hosts_tab_settings")
         client.tap_obj("lock_now_btn")
         st = client.ui_state()
         assert st["screen"] == "LOCK" and st["locked"] == "1", st
@@ -223,6 +224,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
 
         # Leave the board locked for manual testing with PIN 123456.
         client.tap_obj("settings_btn")
+        client.tap_obj("hosts_tab_settings")
         client.tap_obj("lock_now_btn")
         assert client.ui_state()["screen"] == "LOCK"
     finally:

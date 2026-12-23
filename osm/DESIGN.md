@@ -43,6 +43,7 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 | Resolution | 320x480 portrait (native orientation, no rotation) |
 | Status bar | 32 px — notification badges, mounted-only microSD glyph, active-host connection glyph/name, 12-hour AM/PM clock, compact vertical battery fill gauge + % (no device name) |
 | Header | 48 px — Back icon (44x44), title, per-screen actions |
+| Device & Hosts tabs | 52 px bar at y=80 — three 96x44 buttons (Device/Settings/Hosts), panels y=132..480 |
 | Tab bar | 56 px — Contacts / Inbox (148x46 buttons) |
 | List row | 68 px (Contacts) / 72 px (Inbox) |
 | On-screen keyboard | custom `lv_buttonmatrix`, 208 px on `lv_layer_top()` (top y=272), 3 full-width key rows + function row |
@@ -51,9 +52,11 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 ### Screens
 
 `SETUP, CONTACTS, KEY_EXCHANGE, ASSIGN_KEY, INBOX, CONVERSATION, TIME, HOSTS,
-DIAG, SD, LOCK` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) and Diagnostics
-(`scr_diag.c`) are reached from the Contacts gear icon or status-bar host pill;
-Date & Time (`scr_time.c`) from the status-bar clock. Lock (`scr_lock.c`)
+DIAG, SD, OUTBOX, LOCK` (`screen_id_t`). Device & Hosts (`scr_hosts.c`) is
+reached from the Contacts gear icon (Device tab) or status-bar host pill
+(Hosts tab); Diagnostics (`scr_diag.c`) and Outbox (`scr_outbox.c`) from the
+Device tab, with Outbox also from the status-bar outbox badge; Date & Time
+(`scr_time.c`) from the status-bar clock. Lock (`scr_lock.c`)
 appears at boot when a PIN exists and after Lock now/auto-lock; Setup opens a
 PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
 
@@ -76,12 +79,25 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
   delete message card 292x118, delete thread 292x136, unpair host 292x124,
   rename/add-contact 300x166, pairing prompt 300x172. Cancel `LV_SYMBOL_CLOSE`,
   confirm green `LV_SYMBOL_OK` or red `LV_SYMBOL_TRASH`.
-- Device & Hosts includes top-layer `lv_layer_top()` pair prompt
-  (`pair_host_name`, shortened `pair_host_id`, approve/deny), device card
-  (editable name, full ID, `v<fw> (build <id>)`), lock row (red Lock now +
-  Auto-lock: 5/15/1 min/Off cycle), Diagnostics button, and host rows (tap =
-  active host, trash = compact confirm). Host status shows
-  `Active, Connected`/`Connected`/`Offline`.
+- Device & Hosts is tabbed: **Device** (device card with editable name, full
+  ID, `v<fw> (build <id>)`; Diagnostics row; Outbox row with live queued
+  count; microSD Card row with mount/free summary), **Settings** (SECURITY
+  caption + lock row with red Lock now and Auto-lock: 5/15/1 min/Off cycle,
+  hidden until a PIN exists; DISPLAY caption + brightness card), **Hosts**
+  (caption/hint + host rows: tap = active host, trash = compact confirm;
+  status `Active, Connected`/`Connected`/`Offline`). The Contacts gear opens
+  Device; the status-bar host pill opens Hosts. Includes top-layer
+  `lv_layer_top()` pair prompt (`pair_host_name`, shortened `pair_host_id`,
+  approve/deny) over any screen.
+- Outbox screen (`scr_outbox.c`) lists queued encrypted envelopes without
+  decoding payloads: title (`Message to <contact>` / `Key exchange to
+  <contact>`), detail line (`Queued` or `Sent, waiting for ACK`, envelope
+  size, target host/active host/no target host), summary count card and
+  empty state. Row trash opens a compact confirmation modal; confirmed drop
+  calls `app_outbox_remove()` (drops from RAM/disk, refreshes KEX/status/UI).
+  Live list refresh hooks enqueue/flush/ACK/disconnect/host changes; lock
+  wipes rows/empty and unlock reloads persisted entries (re-queueing pending
+  key exchanges).
 - Lock screen shows title, large clock, date/"Clock not set", waiting
   ciphertext count, numeric password PIN field, error line and green Unlock
   button; fits above keyboard (y<=254). Setup PIN modal is 300x228 at y=14
@@ -281,7 +297,7 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,362,480 B (`0x14c630`) -> 35.1% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| App binary | 1,368,432 B (`0x14e170`) -> 34.7% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
 | Static internal DIRAM | 148,163 / 341,760 B (43.35%, ~189 KB free before heap allocations for dev build with debug console) |
 | `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
@@ -360,10 +376,11 @@ via normal touch interaction.
    broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
    at-rest storage/log redaction, locked inbox, denied locked pairing,
    wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 22 suites driving real LVGL
+3. **Touch UI E2E** (`tests/ui_touch_test.py`): 23 suites driving real LVGL
    pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
-   wrong-PIN retry and unlock queue, Device & Hosts auto-lock/Lock now and
-   brightness slider bounds/persistence/dim scaling, all screens, icon-only
+   wrong-PIN retry and unlock queue, Device & Hosts tabs, Settings
+   auto-lock/Lock now and brightness slider bounds/persistence/dim scaling,
+   Outbox inspection/drop/cancel/live-refresh/lock-persistence, all screens, icon-only
    compact dialogs, clock manual/sync/timestamps (12-hour AM/PM status bar and
    message/inbox times), status bar host/compact-battery/badges/SD layout,
    device ID/rename persistence, diagnostics screen (incl. lock/SD), manual

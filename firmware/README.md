@@ -73,7 +73,8 @@ firmware/
 Shared sources compiled into main include `data/device.c`,
 `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
 `fw_update.c`, `version.c`, `hal/hal_time_util.c`, screens `scr_time.c`,
-`scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_update.c` in
+`scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_outbox.c`,
+`scr_update.c` in
 addition to the common app/UI/crypto/transport files. `hal_ota_esp.c` binds
 the shared update engine to the ESP-IDF OTA partition API.
 
@@ -319,7 +320,8 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   five failures start a 30 s cooldown doubling per extra failure up to 5 min,
   and `lock_init()` re-arms the computed cooldown from the persisted failed
   count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
-  to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts). Firmware
+  to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts → Settings).
+  Firmware
   boots locked once a PIN exists. The 12,000-iteration KDF takes several
   seconds on the ESP32-S3 (with busy progress UI); see the threat-model notes
   in `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
@@ -339,7 +341,11 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal
   DMA bounce buffer allocated once at boot keeps later SD mounts/transfers
   working with `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`. The X-ray style SD
-  menu (`scr_sd.c`, header SD icon on Device & Hosts) shows status/usage,
+  menu (`scr_sd.c`, microSD Card row on the Device tab of Device & Hosts) shows status/usage;
+  the Outbox screen (`scr_outbox.c`, Device tab row or `status_outbox_badge`
+  tap) lists queued encrypted envelopes with recipient/size/target-host
+  metadata and offers a confirmed per-envelope drop without exposing payload
+  text;
   allows Mount/Remount (syncs current history to the card), safe Eject
   (history stays internal), and destructive Format (explicit erases-ALL
   confirmation modal, step-by-step busy progress). `hal_sd_format()` probes
@@ -454,7 +460,7 @@ offset, no `TZ` dependency.
   and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
   PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,362,480 B app binary (`0x14c630`, 35.1% free in each 2 MB
+  update engine): 1,368,432 B app binary (`0x14e170`, 34.7% free in each 2 MB
   OTA slot; 67.5% free in the 4 MB QEMU factory slot); static `.ext_ram.bss`/PSRAM
   budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
   The Secure Boot v2 + flash encryption + anti-rollback production app is
@@ -602,7 +608,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,362,480 B (`0x14c630`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,368,432 B (`0x14e170`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -669,9 +675,14 @@ remaining:
    keeps MTU at 23, check serial log `BLE MTU`. Test reconnecting after a
    device-side unpair in the same browser tab/profile as well as a fresh
    profile.
-3. On Device & Hosts: rename device, pair a second host, select active host,
-   verify the status bar shows the active host name and routing updates on
-   switch; unpair from device and verify web shows Unpaired on device.
+3. On Device & Hosts (tabs: Device / Settings / Hosts): rename device and
+   inspect Diagnostics/Outbox/microSD rows on Device, pair a second host,
+   select active host on Hosts, verify the status bar shows the active host
+   name and routing updates on switch; unpair from device and verify web shows
+   Unpaired on device. Queue messages offline, open Outbox from the status
+   badge and Device row, verify recipient/size/target metadata, cancel/confirm
+   single-envelope drop, live refresh and empty state, and confirm lock/unlock
+   reloads persisted entries while pending key exchanges re-queue.
 4. Send/receive encrypted messages both ways; verify ciphertext only appears
    in web app with recipient tag and plaintext decrypts on OSM.
 5. Reboot with data present: identity, contacts, messages, outbox, device
@@ -690,13 +701,13 @@ remaining:
    app/storage flash usage, task stack high-water marks.
 8. Check RGB status LED states while connecting/pairing/disconnecting and
    locked (purple).
-9. PIN lock: setup/confirm PIN on first boot, lock via Device & Hosts,
+9. PIN lock: setup/confirm PIN on first boot, lock via Device & Hosts → Settings,
    power-cycle (must boot locked), wrong PIN error/backoff, unlock restores
    vault; locked host ciphertext queues and processes on unlock; pairing while
    locked returns `PAIR_DENIED:locked`.
 10. microSD: without a card the device runs normally on internal encrypted
-    history. Insert a card and open the SD menu from Device & Hosts (header SD
-    icon): verify mounted/usage, Format card requires the destructive confirms
+    history. Insert a card and open the microSD Card menu from the Device tab
+    of Device & Hosts: verify mounted/usage, Format card requires the destructive confirms
     warning and shows step progress (FAT32, including cards that arrived
     unformatted/exFAT/FAT16/FAT32), Mount/Remount syncs history to the card
     (`/sdcard/osm_messages.dat`, encrypted, no plaintext), and Eject removes
@@ -709,7 +720,7 @@ remaining:
     secure version; confirm dev firmware logs no NVS root fallback; run
     acceptance tests in
     [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
-12. Brightness and display power: drag the Device & Hosts brightness slider
+12. Brightness and display power: drag the brightness slider on Device & Hosts → Settings
     (5–100%, default 65%), verify PWM changes smoothly, reboot and confirm the
     value persists (`CMD:DIAG` `brightness`/`screen_level`, `CMD:POWER`);
     confirm dim level scales with brightness, screen dims after 20 s, backlight

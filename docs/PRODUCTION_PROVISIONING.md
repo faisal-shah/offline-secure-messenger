@@ -397,7 +397,7 @@ Run these checks on a sample from each production batch (and record results):
    correct PIN restores vault, five wrong PINs trigger cooldown and a
    power-cycle/boot re-applies the persisted cooldown (correct PIN still
    blocked until it expires). Power-cycle with PIN configured must start
-   locked. Check the brightness slider (Device & Hosts) adjusts backlight,
+   locked. Check the brightness slider (Device & Hosts → Settings) adjusts backlight,
    dim scales with selected brightness, and the value persists across reboot.
 5. **Async ciphertext while locked**: pair a host, lock device, send
    encrypted message from host — device logs buffered encrypted item, no

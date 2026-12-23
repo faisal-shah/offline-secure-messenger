@@ -166,7 +166,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   clock/date/waiting-ciphertext count and numeric PIN field only. Auto-lock
   uses `g_app.last_activity_ms` updated by pointer events/synthetic touch and
   checked in `app_transport_poll()` (`lock_auto_lock_minutes()`, default 5,
-  `0` = off, selectable 1/5/15/off in Device & Hosts).
+  `0` = off, selectable 1/5/15/off in Device & Hosts → Settings).
 - **Locked async receive:** authenticated hosts keep HELLO/TIME/DIAG_REQ;
   incoming `OSM:MSG`/`OSM:KEY` are stored in device-tier
   `data_locked_inbox.json` (up to 32 envelopes) and processed on unlock.
@@ -184,8 +184,10 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   remount/format and SD writes work. `messages_save()` always writes the internal vault copy first
   and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
   valid and newer at boot, `messages_load()` adopts it and immediately copies
-  it back to internal storage (single source of truth). The Device & Hosts
-  header SD button opens `SCR_SD` (`scr_sd.c`) — card status/free space,
+  it back to internal storage (single source of truth). The Device tab
+  microSD Card row (`sd_btn` + live mount/free `sd_btn_status`) and Outbox
+  row (`outbox_btn` + live `outbox_btn_count`) open `SCR_SD` / `SCR_OUTBOX`
+  (`scr_sd.c` / `scr_outbox.c`) — card status/free space,
   Mount/Remount (syncs current history to the card), Eject safely (card
   removed, history remains internal), and destructive Format card (FAT32)
   with an explicit erases-ALL warning, step-progress overlay
@@ -214,7 +216,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 - Shared screen manager in `app.c` + `hal_power` HAL (`osm/src/hal/hal_power.h`,
   `hal_power_posix.c`, `firmware/main/hal_power_esp.c`): active backlight
   5–100% (default 65%, persisted as `"brightness"` in `data_device.json` and
-  set by the draggable Device & Hosts slider `brightness_slider`), dim after
+  set by the draggable Settings-tab slider `brightness_slider`), dim after
   20 s idle at `min(15, max(2, brightness*15/65))` (`hal_power_dim_brightness`),
   off (backlight 0 + `DISPOFF`/`DISPON` panel output) after 60 s. Desktop/QEMU
   auto-dim is disabled unless `OSM_SCREEN_POWER=1` (QEMU stub unsupported);
@@ -274,7 +276,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   losing other fields) and `data_hosts.json` (id, name, token, paired
   timestamp). Device names max 31 printable chars (no quotes/backslash); host
   names max 63.
-- `SCR_SD` (`scr_sd.c`, opened from `sd_btn` in the Device & Hosts header):
+- `SCR_SD` (`scr_sd.c`, opened from `sd_btn` on the Device tab of Device & Hosts):
   shows mounted/not mounted + card usage + internal message count, Mount/
   Remount (`sd_mount_btn`, syncs history via `messages_save()`), Format card
   FAT32 (`sd_format_btn` + destructive confirmation modal
@@ -282,18 +284,46 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   via `ui_busy_set_message`/`ui_busy_progress`, then syncs history), Eject
   (`sd_eject_btn`, ensures internal copy then `hal_sd_unmount`). SD is always
   optional; no-SD operation uses internal encrypted storage only.
-- `scr_hosts.c` is the **Device & Hosts** screen (`SCR_HOSTS`): edit device
-  name, display full device ID + firmware version/build, Diagnostics entry
-  (with chevron), paired host rows (tap selects active; trash opens compact
-  confirm), and the top-layer **Pair new host?** approval modal
-  (`pair_host_name`, `pair_host_id` shortened to `8 chars...4`, approve/deny).
+- `SCR_OUTBOX` (`scr_outbox.c`, opened from `status_outbox_badge` on any screen
+  or the Device tab `outbox_btn`): header "Outbox" + Back; scrollable body with
+  summary card (`outbox_summary` + queue policy note), `outbox_list` rows
+  (`outbox_row:<i>`, `outbox_title:<i>`, `outbox_detail:<i>`,
+  `outbox_remove:<i>`) showing Message/Key exchange type, decoded recipient
+  name, envelope size, target-host/active-host/no-target routing and Queued
+  or Sent-awaiting-ACK state without decoding payloads; row trash opens the
+  compact `outbox_remove_prompt` modal
+  (`outbox_remove_cancel_btn`/`outbox_remove_confirm_btn`) and
+  `app_outbox_remove(msg_id)` drops that persisted entry, refreshes status/KEX
+  UI and the live list; empty state `outbox_empty`.
+  `scr_outbox_refresh_if_active()` hooks enqueue/flush/ACK/disconnect/host
+  reassignment/removal; locking clears RAM outbox and refreshes rows to
+  empty, unlocking reloads persisted entries and re-queues pending key
+  exchanges for pending contacts.
+- `scr_hosts.c` is the **Device & Hosts** screen (`SCR_HOSTS`), split into
+  three tabs (`hosts_tab_device`/`hosts_tab_settings`/`hosts_tab_hosts`,
+  panels toggled by `hosts_select_tab()`). **Device** tab: device card
+  (editable name, full ID, firmware version/build), Diagnostics row
+  (`diag_btn`), Outbox row (`outbox_btn` with live `outbox_btn_count`),
+  microSD Card row (`sd_btn` with mount/free `sd_btn_status`).
+  **Settings** tab: `SECURITY` section (`lock_section`: red Lock now +
+  Auto-lock cycle, hidden when no PIN exists) and `DISPLAY` section (brightness
+  slider). **Hosts** tab: paired host rows (tap selects active; trash opens
+  compact confirm). The Contacts gear icon opens on Device; the status-bar
+  host pill opens on Hosts (`scr_hosts_open_hosts()`); approving a pair
+  request while on the screen switches to Hosts. Includes the top-layer
+  **Pair new host?** approval modal (`pair_host_name`, `pair_host_id`
+  shortened to `8 chars...4`, approve/deny).
 - Active host (`g_app.active_host_id`) determines routing of new outbound
   `OSM:*` envelopes: `app_outbox_enqueue` stores `host_id`; `app_outbox_flush`
   sends only through the authenticated client for that host (assigns empty
   legacy entries to active host). Outbox ACKs are accepted only from the
   matching host. `app_transport_poll()`/test state expose active host and
   connected flags. If active host goes offline, messages queue for it (no
-  silent switch); user can select another host in Device & Hosts.
+  silent switch); user can select another host in Device & Hosts. The Outbox
+  screen's confirmed per-row drop calls `app_outbox_remove(msg_id)` (refuses
+  while locked, compacts and persists the queue, refreshes KEX/status/screen);
+  dropping a key-exchange envelope leaves the pending contact, which is
+  re-queued on the next unlock/pairing.
 - `app_set_device_name()` persists, updates transport INFO string, broadcasts
   `OSM:DEV_NAME` to authed clients, refreshes UI. Host rename propagates via
   `OSM:HELLO` (web app sends it on save; device updates stored host name).
@@ -698,7 +728,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 22 suites (~90 s)
+    pytest tests/ui_touch_test.py -v     # 23 suites (~90 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -707,7 +737,7 @@ mode cycle). `start_ready(auto_pair=True)` completes touch Setup (keygen +
 PIN entry/confirm `123456`); restarts boot on `LOCK` and `unlock_via_ui()`
 types the PIN. Pairing tests use `auto_pair=False` to exercise the approval
 modal. Covers setup + PIN setup/lock screen/boot lock, lock screen wrong PIN
-retry + unlock queue processing, Device & Hosts auto-lock cycling/Lock now,
+retry + unlock queue processing, Device & Hosts tabs and Settings auto-lock cycling/Lock now, Outbox inspection/drop/cancel/live refresh/persist,
 contacts CRUD/icons/compact modals, KEX, Assign Key, messaging, Inbox,
 delete/paging, offline outbox+ACK, status bar host/compact-battery/badges/SD
 icon layout, clock manual set + 12h timestamps + sync, SD menu format/mount/eject/no-card
@@ -812,13 +842,18 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:UI_STATE` | `screen=...,keyboard=0/1,ta=<name>,text=...,modals=<n>` |
 | `CMD:SCREENSHOT:<name>` | Save `screenshots/<name>.bmp` (320x480) |
 
-Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,SD,LOCK`.
+Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,SD,OUTBOX,LOCK`.
 Stable widget names include `status_clock_btn`, `status_clock`,
 `status_host_btn`, `status_host`, `status_host_slash`,
 `status_battery_icon`, `status_battery_terminal`, `status_battery_body`,
 `status_battery_fill`, `status_battery`, `status_sd_icon`,
 `status_unread_badge`, `status_outbox_badge`, `status_pair_badge`,
-`settings_btn`, `sd_btn`, `add_contact_btn`,
+`settings_btn`, `sd_btn`, `sd_btn_status`, `outbox_btn`,
+`outbox_btn_count`, `outbox_summary`, `outbox_row:<i>`, `outbox_title:<i>`,
+`outbox_detail:<i>`, `outbox_remove:<i>`, `outbox_empty`,
+`outbox_remove_prompt`, `outbox_remove_cancel_btn`,
+`outbox_remove_confirm_btn`, `hosts_tab_device`,
+`hosts_tab_settings`, `hosts_tab_hosts`, `add_contact_btn`,
 `device_name_btn`, `device_name_value`, `device_id_value`,
 `device_version_value`, `diag_btn`, `hosts_list`, `hosts_empty`,
 `host_row:<host_id>`, `host_select:<host_id>`, `host_name:<host_id>`,
@@ -858,8 +893,9 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   not shown (only in Device & Hosts); left starts at x=6 with measured
   notification pills (height 26, font 14, measured text+10, optically
   centered: `status_unread_badge` red envelope count,
-  `status_outbox_badge` blue upload count, `pending_keys_badge` amber count
-  tappable to Assign Key, `status_pair_badge` green Bluetooth when a pairing
+  `status_outbox_badge` blue upload count tappable to Outbox,
+  `pending_keys_badge` amber count tappable to Assign Key,
+  `status_pair_badge` green Bluetooth when a pairing
   prompt is pending, `status_sd_icon` green microSD glyph font 14 when a card
   is mounted, hidden when absent/unmounted/ejected — mounted-only: no
   card-detect GPIO, and ejected cards remain physically inserted). Right
@@ -889,13 +925,27 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   Delete message modal card is 292x118; delete-thread 292x136; unpair host
   292x124; rename/add-contact 300x166 — size modals tightly around content, no
   large empty vertical gaps.
-- Device & Hosts: header "Device & Hosts" + Back; device card with editable
-  name button, full ID, `v<fw> (build <id>)`; lock row 300x44 with red
-  `Lock now` button and `Auto-lock: 5 min/15 min/1 min/Off` settings button
-  (cycles 5→15→Off→1); Diagnostics button 300x44 with chevron; host rows
-  300x58 with active border/status text and red trash button; pairing prompt
-  is a top-layer modal (`ui_modal_create(lv_layer_top())`) so it works over
-  any screen, hides keyboard.
+- Device & Hosts: header "Device & Hosts" + Back; 52 px tab bar at y=80 with
+  three 96x44 buttons (Device | Settings | Hosts), active primary; panels
+  y=132..480 (320x348, vertically scrollable, 10 px padding). Device tab:
+  device card 300x122 with editable name button, full ID,
+  `v<fw> (build <id>)`; Diagnostics row 300x44 with chevron; Outbox row
+  300x44 with icon, live queued count and chevron; microSD Card row 300x54
+  with icon, mount/free subtitle and chevron. Settings tab:
+  `SECURITY`/`DISPLAY` captions; lock row 300x44 with red `Lock now` button
+  and `Auto-lock: 5 min/15 min/1 min/Off` settings button (cycles 5→15→Off→1,
+  hidden with its section when no PIN exists); brightness card 300x54 with
+  slider + percent. Hosts tab: caption, hint, host rows 300x58 with active
+  border/status text and red trash button. Pairing prompt is a top-layer
+  modal (`ui_modal_create(lv_layer_top())`) so it works over any screen,
+  hides keyboard.
+- Outbox screen (`scr_outbox.c`): header "Outbox" + Back; scrollable body at
+  y=80 with summary card (300x~110: `OUTBOUND QUEUE`, `outbox_summary` count,
+  muted policy note) and `outbox_list` rows 300x62 (title/recipient left,
+  detail line size/target/status, red trash 44x44 right). Row trash opens
+  compact drop modal (300x152 at y=164, `outbox_remove_prompt`,
+  cancel/confirm icon buttons); empty state `outbox_empty` hint; screen
+  refresh scrubs list text before rebuilding.
 - Lock screen (`scr_lock.c`): title "Device Locked", large clock, date or
   "Clock not set", waiting-ciphertext line (amber when >0), centered numeric
   password textarea `lock_pin_input` (6–12 digits), `lock_error` line, green
@@ -1011,7 +1061,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   app_update efuse spi_flash`; includes shared `data/device.c`,
   `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
   `fw_update.c`, `hal_time_util.c`, `version.c`, screens `scr_hosts.c`,
-  `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_update.c`, firmware
+  `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_outbox.c`, `scr_update.c`, firmware
   `hal_id_esp.c`, `hal_secret_esp.c`, `hal_sd_esp.c`, `hal_diag_esp.c`,
   `hal_battery_esp.c`, `hal_power_esp.c`, `hal_ota_esp.c`, and dev-only
   `low_power.c`/`debug_ui.c` when `CONFIG_OSM_DEBUG_UI`; VERSION and
@@ -1055,7 +1105,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `osm_messages.dat`. Measured runtime after unlock on the ES3C35P dev board:
   ~122 KB free internal heap, ~90 KB minimum, ~7.24 MB free PSRAM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine): app binary 1,362,480 B (`0x14c630`, 35.1% free in each 2 MB OTA
+  engine): app binary 1,368,432 B (`0x14e170`, 34.7% free in each 2 MB OTA
   slot); 2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` ~966,940 B in PSRAM (~944 KB incl. lock inbox), leaving
   ~1,130,212 B (~1.08 MiB) PSRAM heap. Largest transient `messages_save` buffer 557,312 B;
@@ -1072,7 +1122,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,362,480 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,368,432 B, signed
   production image 1,445,888 B (`0x161000`) fits `0x170000` with 61,440 B
   headroom; production partition table at `0x10000` (secure bootloader
   `0xc000 <= 0x10000`); static PSRAM ~966,940 B, worst-case PSRAM peak
