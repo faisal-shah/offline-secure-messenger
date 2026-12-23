@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -192,6 +193,55 @@ def test_custom_update_key_table_generator(tmp_path):
     bad_in = tmp_path / "bad.conf"
     bad_in.write_text("alice=nothex\n", encoding="utf-8")
     assert guk.main(["--input", str(bad_in), "--output", str(tmp_path / "x.h")]) == 1
+
+
+def test_owner_init_bundle_generation(tmp_path):
+    script = REPO / "tools" / "osm_dev" / "owner_init.py"
+    out = tmp_path / "owner-bundle"
+    res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--out", str(out), "--label", "alice",
+         "--no-secure-boot-key", "--with-device-root-key"],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "public key" in res.stdout
+    assert "update seed" in res.stdout
+
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    expected_modes = {
+        "update_signing_key.hex": 0o600,
+        "update_keys.conf": 0o600,
+        "hmac_up_key.bin": 0o600,
+        "README.txt": 0o600,
+    }
+    for name, mode in expected_modes.items():
+        path = out / name
+        assert path.is_file(), name
+        assert stat.S_IMODE(path.stat().st_mode) == mode, name
+    assert not (out / "secure_boot_signing_key.pem").exists()
+    seed_lines = [line for line in (out / "update_signing_key.hex").read_text().splitlines()
+                  if line and not line.startswith("#")]
+    assert len(seed_lines) == 1 and len(seed_lines[0]) == 64
+    assert bytes.fromhex(seed_lines[0]) not in (out / "README.txt").read_bytes()
+    assert seed_lines[0] not in res.stdout
+    assert len((out / "hmac_up_key.bin").read_bytes()) == 32
+    keys_text = (out / "update_keys.conf").read_text()
+    ci_dir = str(REPO / "tools" / "ci")
+    if ci_dir not in sys.path:
+        sys.path.insert(0, ci_dir)
+    import gen_update_keys as guk
+    parsed = guk.parse_update_keys(keys_text)
+    assert parsed[0][0] == "alice" and len(parsed[0][1]) == 32
+    readme = (out / "README.txt").read_text()
+    assert "--update-keys-file" in readme and "--key-file" in readme
+    assert "never reuse" in readme.lower()
+
+    # Refuse to overwrite an existing non-empty bundle directory.
+    res2 = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--out", str(out), "--no-secure-boot-key"],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res2.returncode == 1 and "not empty" in res2.stderr
 
 
 def test_firmware_helper_defaults(tmp_path):

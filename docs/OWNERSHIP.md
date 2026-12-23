@@ -64,6 +64,19 @@ Firmware updates are verified with Ed25519 public keys embedded in the app.
 The default development/production tables can be replaced at build time with a
 custom table; no source edit is required.
 
+One-command key bundle (recommended first step):
+
+```bash
+uv run --with pynacl --no-project python3 tools/osm_dev/owner_init.py \
+    --out ~/osm-owner --label owner --with-device-root-key
+```
+
+This creates a mode-700 directory with `update_signing_key.hex`,
+`update_keys.conf`, `README.txt` and a one-device `hmac_up_key.bin` template.
+If `espsecure.py` is on `PATH` it also generates
+`secure_boot_signing_key.pem`; otherwise run the `espsecure.py` command below.
+The tool never opens a serial port or burns an eFuse. The manual equivalent:
+
 ```bash
 mkdir -p ~/osm-owner && chmod 700 ~/osm-owner
 
@@ -294,6 +307,9 @@ Already implemented:
 - Custom update trust-table generation (`tools/ci/gen_update_keys.py`) and
   build-time override `OSM_FW_UPDATE_KEYS_FILE` for firmware and simulator
   builds, including `./dev firmware build --update-keys-file PATH`.
+- Offline owner key-bundle generator `tools/osm_dev/owner_init.py` (update
+  signing key + trust table, optional Secure Boot PEM and HMAC_UP template,
+  checklist).
 - Owner-provisioned production builds using `./dev firmware build --prod
   --signing-key PATH --update-keys-file PATH` with the existing Secure Boot v2,
   flash encryption, HMAC_UP root, anti-rollback and partition layout.
@@ -304,8 +320,9 @@ Already implemented:
 
 Planned/optional follow-on work (not yet required for self-owned builds):
 
-- An `owner-init` helper that generates the complete key bundle, local
-  sdkconfig overlay and printed provisioning checklist in one command.
+- Extend `owner_init.py` with an optional local sdkconfig overlay/automated
+  provisioning commands (currently it prints the checklist and never touches
+  serial/eFuse).
 - Reproducible builds and signed source/build provenance so an owner can
   verify a vendor-built image matches their reviewed source.
 - A first-class "open edition" manufacturing/shipment configuration and
