@@ -46,6 +46,9 @@
 #include "hal/hal_battery.h"
 #include "hal/hal_power.h"
 #include "hal/hal_hid.h"
+#ifdef OSM_MCU_BUILD
+#include "fido_transport_esp.h"
+#endif
 #include "version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -140,7 +143,7 @@ static void fido_hid_send_report_cb(void *ctx,
 #ifndef OSM_MCU_BUILD
     fido_emit_hex_line("CMD:FIDO_HID_OUT:", report, FIDO_HID_PACKET_SIZE);
 #else
-    (void)report;
+    (void)fw_fido_hid_send_report(report);
 #endif
 }
 
@@ -150,7 +153,7 @@ static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 #ifndef OSM_MCU_BUILD
     fido_emit_hex_line("CMD:FIDO_BLE_OUT:", frag, len);
 #else
-    (void)frag; (void)len;
+    (void)fw_fido_ble_send_frag(frag, len);
 #endif
 }
 
@@ -2556,6 +2559,9 @@ void app_transport_poll(void)
         s_boot_guard_cleared = true;
     }
     transport_poll(&g_app.transport);
+#ifdef OSM_MCU_BUILD
+    fw_transport_poll();
+#endif
 
     /* Try to flush outbox on each poll (in case CA just connected) */
     app_outbox_flush();

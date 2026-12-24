@@ -34,5 +34,6 @@ typedef void (*fido_ble_send_fn)(void *ctx, const uint8_t *frag, size_t len);
 void fido_ble_init(uint16_t max_frag, fido_ble_send_fn send, void *ctx);
 void fido_ble_on_fragment(const uint8_t *frag, size_t len);
 void fido_ble_reset(void);
+void fido_ble_set_max_frag(uint16_t max_frag);
 
 #endif /* FIDO_BLE_H */

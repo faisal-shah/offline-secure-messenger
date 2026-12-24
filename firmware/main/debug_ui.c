@@ -25,6 +25,11 @@
 #include "low_power.h"
 #include "fw_update.h"
 #include "version.h"
+#include "hal/hal_hid.h"
+#include "fido/fido.h"
+#include "fido/fido_hid.h"
+#include "fido/fido_ble.h"
+#include "ble_services.h"
 
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
@@ -116,6 +121,29 @@ static void reply(const char *fmt, ...)
         s_resp_len += ((size_t)n < avail) ? (size_t)n : avail;
         s_resp_buf[s_resp_len] = '\0';
     }
+}
+
+static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
+                            size_t *out_len)
+{
+    if (!src || !out || !out_len) return false;
+    size_t slen = strlen(src);
+    if ((slen & 1u) != 0 || slen / 2 > cap) return false;
+    size_t n = slen / 2;
+    for (size_t i = 0; i < n; i++) {
+        int hi = -1, lo = -1;
+        char a = src[i * 2], b = src[i * 2 + 1];
+        if (a >= '0' && a <= '9') hi = a - '0';
+        else if (a >= 'a' && a <= 'f') hi = a - 'a' + 10;
+        else if (a >= 'A' && a <= 'F') hi = a - 'A' + 10;
+        if (b >= '0' && b <= '9') lo = b - '0';
+        else if (b >= 'a' && b <= 'f') lo = b - 'a' + 10;
+        else if (b >= 'A' && b <= 'F') lo = b - 'A' + 10;
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    *out_len = n;
+    return true;
 }
 
 /* ---- Widget lookup (mirrors the desktop simulator test harness) ---- */
@@ -348,7 +376,8 @@ static void handle_command(char *cmd)
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
               "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,"
               "POWER,PM,PM:STATS,LP:STATS,LP:RESET,LP:TEST,LP:RESULT,"
-              "LP:CLEAR,FW_STATE,PING");
+              "LP:CLEAR,FW_STATE,HID_STATE,HID_TYPE,FIDO_STATE,FIDO_UP,"
+              "FIDO_HID,FIDO_BLE,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -784,6 +813,56 @@ static void handle_command(char *cmd)
             else
                 reply("CMD:ERR:lp_test:%s", err[0] ? err : "failed");
         }
+    } else if (strcmp(cmd, "HID_STATE") == 0) {
+        uint32_t peers = 0;
+        ble_services_secure_peer_count(&peers);
+        reply("CMD:HID_STATE:available=%d,sink=%s,caps=%d,secure_peers=%u",
+              hal_hid_available() ? 1 : 0, hal_hid_sink_name(),
+              ble_hid_caps_lock() ? 1 : 0, (unsigned)peers);
+    } else if (strncmp(cmd, "HID_TYPE:", 9) == 0) {
+        hal_hid_result_t res = hal_hid_type_text(cmd + 9);
+        reply("CMD:OK:hid_type:res=%d,sink=%s,ms=%u", (int)res,
+              hal_hid_sink_name(), (unsigned)(hal_get_ms() - started));
+    } else if (strncmp(cmd, "FIDO_HID:", 9) == 0) {
+        uint8_t report[FIDO_HID_PACKET_SIZE];
+        size_t rlen = 0;
+        if (!fido_hex_decode(cmd + 9, report, sizeof(report), &rlen) ||
+            rlen != FIDO_HID_PACKET_SIZE) {
+            reply("CMD:ERR:fido_hid_format");
+        } else {
+            fido_hid_on_report(report);
+            reply("CMD:OK:fido_hid");
+        }
+    } else if (strncmp(cmd, "FIDO_BLE:", 9) == 0) {
+        uint8_t frag[FIDO_BLE_DEFAULT_MAX_FRAG];
+        size_t flen = 0;
+        if (!fido_hex_decode(cmd + 9, frag, sizeof(frag), &flen) ||
+            flen == 0) {
+            reply("CMD:ERR:fido_ble_format");
+        } else {
+            fido_ble_on_fragment(frag, flen);
+            reply("CMD:OK:fido_ble");
+        }
+    } else if (strcmp(cmd, "FIDO_STATE") == 0) {
+        fido_state_t st;
+        fido_get_state(&st);
+        reply("CMD:FIDO_STATE:unlocked=%d,pending=%d,storage_error=%d,"
+              "creds=%u,resident=%u",
+              st.loaded ? 1 : 0, st.pending ? 1 : 0,
+              st.storage_error ? 1 : 0, (unsigned)st.cred_count,
+              (unsigned)st.resident_count);
+    } else if (strncmp(cmd, "FIDO_UP:", 8) == 0) {
+        const char *what = cmd + 8;
+        bool ok = false;
+        if (strcmp(what, "approve") == 0) ok = fido_user_presence_approve();
+        else if (strcmp(what, "deny") == 0) ok = fido_user_presence_deny();
+        else if (strcmp(what, "cancel") == 0) ok = fido_cancel_request();
+        else {
+            reply("CMD:ERR:fido_up_action");
+            goto fido_up_done;
+        }
+        reply(ok ? "CMD:OK:fido_up" : "CMD:ERR:no_fido_prompt");
+fido_up_done: ;
     } else if (strcmp(cmd, "FW_STATE") == 0) {
         char buf[256];
         if (fw_update_debug_state(buf, sizeof(buf)))
