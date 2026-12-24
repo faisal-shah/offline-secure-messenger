@@ -108,11 +108,11 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`, `firmware.js`; `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `bridge_api_test.py`, `ui_test.py`). Persistent state key `localStorage["osm.companion.v1"]`. |
 | `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (28 touch UI suites), `fw_update_test.py` (10), `fuzz_soak_test.py` (4), `dev_tool_test.py` (11), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
 | `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap); `docs/media/`. |
-| Root metadata | `VERSION` (`0.2.1`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
+| Root metadata | `VERSION` (`0.2.2`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
 ## Current State and Scope
 
-- **Versions:** `VERSION` = `0.2.1`; `SECURITY_VERSION` = `1` (compiled as
+- **Versions:** `VERSION` = `0.2.2`; `SECURITY_VERSION` = `1` (compiled as
   `OSM_APP_SECURE_VERSION`, update/anti-rollback policy version).
 - **Signed BLE firmware updates (implemented):** `osm/src/fw_update.c/.h` +
   `scr_update.c/.h` verify a 256-byte signed `.osmfw` header and Ed25519
@@ -160,10 +160,17 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   plus negative/reset cases), starts by clearing hosts/resetting to a clean
   update state, and leaves the board unlocked with hosts removed. The bench
   board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench runs
-  pass: the 1,399,776 B dev image completed the full two-way test in 1460.69 s
-  (24:21) with transfers of 628.0 s and 633.8 s; the final 1,404,128 B rebuild
-  (`0x156ce0`) passed hardware UI/storage/web-app suites. A pass still requires
-  a completed fresh run log.
+  pass: the 1,404,112 B dev image (application 1,404,112 B, package 1,404,368 B)
+  completed the full two-way test in 1477.90 s (24:37) with whole-KB progress
+  and transfers of 633.6 s and 637.8 s; the final dev build (`0x156cd0`,
+  1,404,112 B binary) also passed hardware UI/storage/web-app and recovery
+  suites. A pass still requires a completed fresh run log.
+- **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
+  `-fanalyzer` with the simulator's compile flags over all 43 first-party
+  simulator C sources (vendored TweetNaCl excluded) and is a CI step in the
+  `simulator` job after `quick firmware_update fuzz`; only analyzer diagnostics
+  and compile errors fail. Local GCC 13 and 15.2 runs: 0 findings. Allocator-failure
+  and stack-depth tests remain future work.
 - **Embedded reliability (implemented):** firmware sets
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s Task WDT, idle CPU0/CPU1 checks) alongside
   the 800 ms Interrupt WDT and bootloader RTC WDT. The LVGL/app task
@@ -227,7 +234,11 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   with PIN `123456`; `firmware_storage_test.py` leaves it unlocked on
   Contacts; `firmware_webapp_test.py` leaves it locked with the test contact
   removed and test host unpaired; `firmware_ota_test.py` leaves it unlocked
-  with hosts removed.
+  with hosts removed; `firmware_recovery_test.py` non-destructive run leaves
+  it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
+  Setup and requires re-provisioning with the UI erase flow. Latest recorded
+  runs: 0.2.2 recovery 77.54 s, recovery erase 37.18 s, OTA 1477.90 s on the
+  1,404,112 B dev image, UI erase 92.47 s, storage 46.44 s, web-app 33.47 s.
 
 ## Environment Variables
 
@@ -500,8 +511,8 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   leave ~95.9 KiB (~98,179 B) internal heap free after unlock (~62.6 KiB /
   ~64,064 B minimum) so runtime remount/format and SD writes work; PSRAM has
   ~6.88 MiB free of ~7.08 MiB. Stack protection plus the low-battery,
-  NimBLE-liveness, crash-guard and safe-mode code raise the dev app to
-  1,404,128 B (+17,872 B over the prior image). `messages_save()` always writes the internal vault copy first
+  NimBLE-liveness, crash-guard and safe-mode code produce a 1,404,112 B dev
+  app. `messages_save()` always writes the internal vault copy first
   and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
   valid and newer at boot, `messages_load()` adopts it and immediately copies
   it back to internal storage (single source of truth). The Device tab
@@ -692,7 +703,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
 
 ### Diagnostics & Version
 
-- `version.c/h` exposes `osm_get_version()` from repo `VERSION` (`0.2.1`),
+- `version.c/h` exposes `osm_get_version()` from repo `VERSION` (`0.2.2`),
   `osm_get_build_id()` (git short hash + `-dirty` from CMake compile definition
   `OSM_BUILD_ID`), `osm_get_build_date()` (`OSM_BUILD_DATE` from
   `SOURCE_DATE_EPOCH`/git commit time in reproducible production builds,
@@ -1147,7 +1158,9 @@ against the board's real A/B slots (`OSM_HARDWARE_OTA_TEST=1`, ~20-25 min
 total on BLE 4.0, leaves the board unlocked with hosts removed);
 `tests/firmware_recovery_test.py` (`OSM_HARDWARE_RECOVERY_TEST=1`) exercises
 deliberate Task WDT hang resets, crash counter, safe mode and Retry on
-hardware. `./dev test webui` covers two simulated firmware nodes + simulated
+hardware; `OSM_HARDWARE_RECOVERY_ERASE=1` additionally verifies confirmed
+safe-mode Erase all data back to fresh Setup (leaves board unprovisioned;
+re-run the UI erase flow afterwards). `./dev test webui` covers two simulated firmware nodes + simulated
 web app. All hardware-gated tests and env vars are listed in
 [Hardware tests](#hardware-tests-real-es3c35p-board).
 **JTAG caveat:** USB-C is the native USB-Serial/JTAG controller (`303a:1001`);
@@ -1163,7 +1176,7 @@ Preferred unified runner (isolated artifacts, no repo churn):
 ```bash
 ./dev test                  # standard: tooling,node,bridge,builtin,touch,firmware_update,fuzz,e2e,webui
 ./dev test quick            # tooling,node,bridge,builtin
-./dev test firmware_update  # 7 signed firmware update protocol/policy/UI tests
+./dev test firmware_update  # 10 signed firmware update protocol/policy/UI tests
 ./dev test fuzz             # 4 fuzz/soak/lock-cooldown regressions
 ./dev test asan             # sanitizer build + builtin/touch/critical E2E/fw-update/fuzz
 ./dev test qemu             # ESP-IDF firmware in ESP32-S3 QEMU
@@ -1693,8 +1706,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   bulk data/UI allocations (~6.88 MiB free), not near OOM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
   engine and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`): app binary
-  1,404,128 B (`0x156ce0`, 33.0% free in each 2 MB OTA slot); QEMU profile app
-  881,584 B (`0xd73b0`, fits its 1 MB factory slot with 15.9% free); 2 KiB
+  1,404,112 B (`0x156cd0`, 33.0% free in each 2 MB OTA slot); QEMU profile app
+  881,568 B (`0xd73a0`, fits its 1 MB factory slot with 15.9% free); 2 KiB
   static internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss`
   ~966,940 B in PSRAM (~944 KiB incl. lock inbox). On the ES3C35P (8 MB PSRAM)
   the allocator has ~7.08 MiB available and measured ~6.88 MiB free; on the
@@ -1714,7 +1727,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,404,128 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,404,112 B, signed
   production image 1,314,816 B (`0x141000`) fits `0x170000` with 192,512 B raw
   headroom (~128 KiB usable aligned growth); production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static

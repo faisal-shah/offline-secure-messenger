@@ -195,6 +195,9 @@ introspection protocol and widget names).
 ./dev test ui                 # built-in + touch + browser UI
 ./dev test all                # standard + ASan/UBSan + QEMU firmware + BLE
 ./dev test e2e --keep-going   # run remaining suites even if one fails
+
+# CI static analysis over first-party simulator C sources (needs osm/build)
+python3 tools/ci/static_analysis.py --build-dir osm/build
 ```
 
 | Suite | Coverage |
@@ -229,7 +232,9 @@ pull requests and `workflow_dispatch`:
 
 - `web`: stages the six static app files + runs Node protocol/firmware-package
   tests and bridge API tests.
-- `simulator`: runs `./dev test quick firmware_update fuzz`.
+- `simulator`: runs `./dev test quick firmware_update fuzz`, then
+  `python3 tools/ci/static_analysis.py --build-dir osm/build` (GCC `-fanalyzer`
+  over the first-party simulator C sources).
 - `firmware`: builds ESP-IDF v5.5.5 dev firmware, stages images and packs
   `osm_firmware-dev.osmfw` with the checked-in dev key; when
   `OSM_PRODUCTION_SIGNING_KEY` (Secure Boot v2 PEM) is set it also builds and
@@ -493,9 +498,9 @@ the stored host token. It leaves hosts removed and the board unlocked. The
 firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, measured full transfers of the 1,399,776
-B dev image took 628.0 s and 633.8 s (1460.69 s / 24:21 for the whole two-way
-test, ~2 KB/s); a modern DLE/2M adapter should be substantially faster. The board must
+4.0 CSR adapter used for bench tests, measured full transfers of the 1,404,112 B dev
+image took 633.6 s and 637.8 s (1477.90 s / 24:37 for the whole
+two-way test, ~2 KB/s); a modern DLE/2M adapter should be substantially faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
 
@@ -520,10 +525,11 @@ OSM_HARDWARE_RECOVERY_TEST=1 OSM_PORT=/dev/ttyACM0 \
 ```
 
 The destructive safe-mode erase path is also covered by the simulator
-safe-mode test and shared `hal_storage_erase_all()` QEMU tests. To validate it
-on the bench board, set `OSM_HARDWARE_RECOVERY_ERASE=1` (with the test file) to
-enter safe mode via three hangs and tap **Erase all data** -> confirm,
-verifying the fresh Setup screen; then re-provision the board with
+safe-mode test and shared `hal_storage_erase_all()` QEMU tests. On the bench
+board it is verified with `OSM_HARDWARE_RECOVERY_ERASE=1` (with the test
+file): the device enters safe mode via three hangs, taps **Erase all data** ->
+confirm, reboots to fresh Setup with no PIN/vault, and generates a fresh
+identity; then re-provision the board with
 `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1`. This wipes internal data and
 NVS (microSD/eFuse untouched).
 

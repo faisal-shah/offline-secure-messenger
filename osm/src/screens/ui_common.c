@@ -528,8 +528,7 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     ui_set_name(battery, "status_battery");
 
     /* [5] Unread messages badge */
-    lv_obj_t *unread = status_badge_create(bar, UI_COL_RED,
-                                           "status_unread_badge");
+    status_badge_create(bar, UI_COL_RED, "status_unread_badge");
 
     /* [6] Queued outbound messages waiting for a host */
     lv_obj_t *outbox = status_badge_create(bar, UI_COL_PRIMARY,
@@ -537,8 +536,7 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_add_event_cb(outbox, status_outbox_tap_cb, LV_EVENT_CLICKED, NULL);
 
     /* [7] Pending pairing request */
-    lv_obj_t *pair = status_badge_create(bar, UI_COL_GREEN,
-                                         "status_pair_badge");
+    status_badge_create(bar, UI_COL_GREEN, "status_pair_badge");
 
     /* [8] microSD mounted indicator (icon only, hidden when unmounted) */
     lv_obj_t *sd_icon = lv_label_create(bar);
