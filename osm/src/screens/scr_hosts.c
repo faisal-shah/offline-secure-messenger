@@ -8,6 +8,7 @@
 #include "scr_diag.h"
 #include "scr_sd.h"
 #include "scr_outbox.h"
+#include "scr_passwords.h"
 #include "scr_contacts.h"
 #include "scr_key_exchange.h"
 #include "scr_inbox.h"
@@ -293,6 +294,14 @@ static void outbox_open_cb(lv_event_t *e)
     scr_outbox_open(SCR_HOSTS);
 }
 
+static void password_manager_open_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_keyboard_hide();
+    app_navigate_to(SCR_PASSWORDS);
+    scr_passwords_refresh();
+}
+
 static void lock_now_cb(lv_event_t *e)
 {
     (void)e;
@@ -474,6 +483,22 @@ void scr_hosts_create(void)
     lv_obj_set_height(device_version_lbl, 16);
     lv_obj_set_pos(device_version_lbl, 12, 92);
     ui_set_name(device_version_lbl, "device_version_value");
+
+    /* Password manager entry (encrypted vault tier) */
+    lv_obj_t *pm_btn = ui_button_create(device_panel,
+                                         LV_SYMBOL_EYE_OPEN " Password Manager",
+                                         300, 44, UI_COL_CARD,
+                                         password_manager_open_cb, NULL);
+    ui_button_set_font(pm_btn, &lv_font_montserrat_16);
+    lv_obj_set_style_pad_left(pm_btn, 12, 0);
+    lv_obj_t *pmlbl = lv_obj_get_child(pm_btn, 0);
+    lv_obj_align(pmlbl, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *pmchev = lv_label_create(pm_btn);
+    lv_label_set_text(pmchev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(pmchev, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(pmchev, &lv_font_montserrat_16, 0);
+    lv_obj_align(pmchev, LV_ALIGN_RIGHT_MID, -10, 0);
+    ui_set_name(pm_btn, "password_manager_btn");
 
     /* Diagnostics entry */
     lv_obj_t *diag_btn = ui_button_create(device_panel,
@@ -809,9 +834,9 @@ void scr_hosts_create(void)
 
     lv_obj_t *ewarn = lv_label_create(ecard);
     lv_label_set_text(ewarn,
-        "Erases identity, PIN, contacts, messages, hosts, queued envelopes "
-        "and settings on this device, then restarts to Setup. The microSD "
-        "card is not erased. This cannot be undone.");
+        "Erases identity, PIN, contacts, messages, saved passwords, hosts, "
+        "queued envelopes and settings on this device, then restarts to Setup. "
+        "The microSD card is not erased. This cannot be undone.");
     lv_obj_set_style_text_color(ewarn, lv_color_white(), 0);
     lv_obj_set_style_text_font(ewarn, &lv_font_montserrat_14, 0);
     lv_obj_set_width(ewarn, 272);

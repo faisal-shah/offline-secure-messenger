@@ -177,6 +177,7 @@ introspection protocol and widget names).
 | `OSM_AUTO_PAIR=1` | Test-only auto-approve pairing |
 | `OSM_AUTO_UNLOCK_PIN=123456` | Test-only create/unlock vault with PIN |
 | `OSM_SD_DISABLE=1` / `OSM_SD_ROOT=DIR` | Disable or relocate microSD emulation |
+| `OSM_SIM_HID=0` | Start the desktop fake HID keyboard sink disconnected (default connected); `CMD:HID_STATE`, `CMD:HID_CONNECT:0\|1`, `CMD:HID_RESET` inspect/control it |
 | `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4600` | Simulator battery telemetry override for status-bar/web tests; the desktop HAL uses the same Li-ion curve as firmware, and `OSM_BATTERY_MV` alone derives percent from the curve |
 | `OSM_SCREEN_POWER=1` | Enable shared display dim/off state machine on the simulator (no physical backlight) |
 | `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Override simulator screen dim/off timeouts (ms, e.g. for touch tests) |

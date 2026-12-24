@@ -2,6 +2,7 @@
 #include "data/contacts.h"
 #include "data/messages.h"
 #include "data/identity.h"
+#include "data/passwords.h"
 #include "screens/scr_setup.h"
 #include "screens/scr_contacts.h"
 #include "screens/scr_key_exchange.h"
@@ -13,6 +14,8 @@
 #include "screens/scr_diag.h"
 #include "screens/scr_sd.h"
 #include "screens/scr_outbox.h"
+#include "screens/scr_passwords.h"
+#include "screens/scr_pm_entry.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
 #include "screens/ui_common.h"
@@ -30,6 +33,7 @@
 #include "hal/hal_sd.h"
 #include "hal/hal_battery.h"
 #include "hal/hal_power.h"
+#include "hal/hal_hid.h"
 #include "version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -1048,6 +1052,8 @@ void app_clear_vault(void)
     g_app.pending_key_count = 0;
     wipe_mem(g_app.outbox, sizeof(g_app.outbox));
     g_app.outbox_count = 0;
+    passwords_clear();
+    hal_hid_clear_recorded();
     g_app.selected_contact_id = 0;
     g_app.nav_back_screen = SCR_CONTACTS;
 }
@@ -1062,7 +1068,8 @@ bool app_load_vault(void)
             secure_storage_exists(SEC_TIER_VAULT, "data_contacts.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_messages.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_outbox.json") ||
-            secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json");
+            secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json") ||
+            secure_storage_exists(SEC_TIER_VAULT, "data_passwords.json");
         if (has_identity_file || has_vault_data) {
             g_app.storage_corrupt = true;
             g_app.storage_error = true;
@@ -1077,7 +1084,9 @@ bool app_load_vault(void)
     bool messages_ok = messages_load();
     bool keys_ok = app_pending_keys_load();
     bool outbox_ok = app_outbox_load();
-    if (!contacts_ok || !messages_ok || !keys_ok || !outbox_ok) {
+    bool passwords_ok = passwords_load();
+    if (!contacts_ok || !messages_ok || !keys_ok || !outbox_ok ||
+        !passwords_ok) {
         g_app.storage_corrupt = true;
         g_app.storage_error = true;
         app_log("Lock", "Vault data corrupt/load failed; refusing unlock and overwrite");
@@ -1138,6 +1147,8 @@ static void app_clear_ui_sensitive(void)
     scr_setup_refresh();
     scr_key_exchange_refresh();
     scr_outbox_refresh();
+    scr_passwords_refresh();
+    scr_pm_entry_refresh();
 }
 
 void app_lock_device(void)
@@ -1757,6 +1768,7 @@ void app_init(lv_display_t *disp,
 
     /* Initialize wall clock (firmware restores NVS-saved RTC time) */
     hal_time_init();
+    hal_hid_init();
 
     /* Initialize storage (LittleFS) + encrypted storage tiers */
     if (!hal_storage_init(".")) {
@@ -1856,6 +1868,8 @@ void app_init(lv_display_t *disp,
     scr_diag_create();
     scr_sd_create();
     scr_outbox_create();
+    scr_passwords_create();
+    scr_pm_entry_create();
     scr_lock_create();
     scr_update_create();
     fw_update_init();
@@ -1939,6 +1953,7 @@ void app_deinit(void)
             messages_save();
             app_outbox_save();
             app_pending_keys_save();
+            passwords_save();
         }
         device_save();
         hosts_save();
@@ -3037,6 +3052,42 @@ static void process_stdin_command(char *cmd)
         printf("CMD:%s:corrupt\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
+    else if (strcmp(cmd, "CMD:HID_STATE") == 0) {
+        /* Desktop simulator fake HID sink state: exact typed text is
+         * base64url-encoded so spaces/symbols survive the line protocol. */
+        size_t tlen = 0;
+        const char *recorded = hal_hid_sim_recorded_text(&tlen);
+        char encoded[768];
+        if (!b64url_encode_text(recorded, encoded, sizeof(encoded)))
+            encoded[0] = '\0';
+        printf("CMD:OK:hid_state:available=%d,sink=%s,count=%u,"
+               "typed_b64=%s,len=%u\n",
+               hal_hid_available() ? 1 : 0, hal_hid_sink_name(),
+               (unsigned)hal_hid_sim_send_count(), encoded,
+               (unsigned)tlen);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:HID_CONNECT:", 16) == 0) {
+        int on = atoi(cmd + 16);
+        hal_hid_sim_set_connected(on != 0);
+        printf("CMD:OK:hid_connect:available=%d\n",
+               hal_hid_available() ? 1 : 0);
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:HID_RESET") == 0) {
+        hal_hid_clear_recorded();
+        printf("CMD:OK:hid_reset\n");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:PM_STATE") == 0) {
+        /* Counts only — never exposes titles or field values. */
+        printf("CMD:OK:pm_state:entries=%u,fields=%u,locked=%d,vault=%d\n",
+               (unsigned)g_app.password_count,
+               (unsigned)passwords_field_count(),
+               g_app.locked ? 1 : 0,
+               secure_storage_vault_ready() ? 1 : 0);
+        fflush(stdout);
+    }
     else if (strcmp(cmd, "CMD:RECOVERY_STATE") == 0) {
         printf("CMD:RECOVERY:available=%d,storage=%d,inbox=%d,lock=%d\n",
                app_recovery_available() ? 1 : 0,
@@ -3103,7 +3154,7 @@ static void process_stdin_command(char *cmd)
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
-            "OUTBOX","LOCK"
+            "OUTBOX","PASSWORDS","PM_ENTRY","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
@@ -3667,7 +3718,7 @@ static void process_stdin_command(char *cmd)
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
-            "OUTBOX","LOCK"
+            "OUTBOX","PASSWORDS","PM_ENTRY","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";

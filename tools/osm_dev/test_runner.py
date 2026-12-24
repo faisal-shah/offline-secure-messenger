@@ -31,7 +31,7 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol, transport + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch-driven device UI E2E suites (27)",
+    "touch": "Touch-driven device UI + password-manager data suites (32)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
@@ -250,7 +250,9 @@ class Runner:
         self.run_checked(
             "touch",
             ["uv", "run", "--with", "pytest", "--with", "pynacl", "--with", "pillow",
-             "--no-project", "pytest", "tests/ui_touch_test.py", "-q"],
+             "--no-project", "pytest", "tests/ui_touch_test.py",
+             "tests/ui_password_manager_test.py",
+             "tests/password_manager_data_test.py", "-q"],
             cwd=REPO_ROOT,
             env=env,
         )
