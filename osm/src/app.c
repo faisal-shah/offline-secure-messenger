@@ -22,6 +22,7 @@
 #include "security/lock.h"
 #include "data/locked_inbox.h"
 #include "hal/hal_log.h"
+#include "hal/hal_coop.h"
 #include "hal/hal_time.h"
 #include "hal/hal_rng.h"
 #include "hal/hal_storage.h"
@@ -152,6 +153,11 @@ static void app_battery_poll(bool force)
     if (hal_power_screen_supported() && s_screen_state == HAL_SCREEN_OFF)
         return;  /* status bar redraws fully on wake */
     ui_status_bar_refresh_all();
+}
+
+void app_battery_refresh(void)
+{
+    app_battery_poll(true);
 }
 
 static void refresh_kex_ui(void)
@@ -419,22 +425,38 @@ static void normalize_active_host(void)
         device_set_active_host("");
 }
 
-static void app_unpair_host_impl(const char *host_id, bool notify_host)
+static bool app_unpair_host_impl(const char *host_id, bool notify_host)
 {
     paired_host_t *h = hosts_find_by_id(host_id);
-    if (!h) return;
+    if (!h) return false;
 
     char removed_id[HOST_ID_LEN];
     snprintf(removed_id, sizeof(removed_id), "%s", h->host_id);
     int active_client = notify_host ? client_for_host_id(removed_id) : -1;
+    paired_host_t backup = *h;
+    uint32_t removed_index = (uint32_t)(h - g_app.hosts);
+    hosts_remove(removed_id);
+    if (!hosts_save()) {
+        /* Restore the exact array order so session host_idx values stay valid. */
+        uint32_t new_count = g_app.host_count;
+        if (new_count < MAX_PAIRED_HOSTS &&
+            removed_index <= new_count) {
+            for (uint32_t j = new_count; j > removed_index; j--)
+                g_app.hosts[j] = g_app.hosts[j - 1];
+            g_app.hosts[removed_index] = backup;
+            g_app.host_count = new_count + 1;
+        }
+        app_log("Hosts", "Could not persist host unpair; host kept");
+        scr_hosts_refresh_if_active();
+        ui_status_bar_refresh_all();
+        return false;
+    }
     if (active_client >= 0) {
         char env[128];
         snprintf(env, sizeof(env), "%s%s:removed", MSG_PREFIX_UNPAIRED, removed_id);
         send_envelope_to_client(active_client, env);
     }
 
-    hosts_remove(removed_id);
-    hosts_save();
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         client_session_t *sess = &g_app.client_sessions[i];
         if (sess->state != CLIENT_SESS_NONE &&
@@ -457,11 +479,12 @@ static void app_unpair_host_impl(const char *host_id, bool notify_host)
     app_log("Hosts", logbuf);
     scr_hosts_refresh_if_active();
     ui_status_bar_refresh_all();
+    return true;
 }
 
 void app_unpair_host(const char *host_id)
 {
-    app_unpair_host_impl(host_id, true);
+    (void)app_unpair_host_impl(host_id, true);
 }
 
 static bool pair_approve_session(int client_idx)
@@ -490,12 +513,8 @@ static bool pair_approve_session(int client_idx)
         sess->state = CLIENT_SESS_DENIED;
         return false;
     }
-    int8_t host_idx = (int8_t)(h - g_app.hosts);
-
-    sess->state = CLIENT_SESS_AUTHED;
-    sess->host_idx = host_idx;
-    snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
-    snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
+    char new_host_id[HOST_ID_LEN];
+    snprintf(new_host_id, sizeof(new_host_id), "%s", h->host_id);
 
     char name_b64[128];
     b64url_encode_text(g_app.device_name, name_b64, sizeof(name_b64));
@@ -503,16 +522,33 @@ static bool pair_approve_session(int client_idx)
     snprintf(env, sizeof(env), "%s%s:%s:%s:%s:%s:%s",
              MSG_PREFIX_PAIR_OK, g_app.device_id, name_b64,
              h->token, h->host_id, osm_get_version(), osm_get_build_id());
-    if (!send_envelope_to_client(client_idx, env)) {
-        /* Never persist a pairing the host never received a token for:
-         * roll back the in-memory record and keep the prompt retryable
-         * (or let disconnect hide it). */
+
+    /* Persist the host/token before the browser ever sees it. A storage
+     * failure leaves the prompt retryable instead of granting a token the
+     * device cannot authenticate after reboot. */
+    if (!hosts_save()) {
         if (had_existing) {
             paired_host_t *cur = hosts_find_by_id(prev_host.host_id);
             if (cur) *cur = prev_host;
         } else {
-            hosts_remove(h->host_id);
+            hosts_remove(new_host_id);
         }
+        app_log("Hosts", "Pairing failed: could not persist host record");
+        scr_hosts_refresh_if_active();
+        ui_status_bar_refresh_all();
+        return false;
+    }
+    if (!send_envelope_to_client(client_idx, env)) {
+        /* Never leave a persisted pairing the host never received a token
+         * for: roll back the in-memory record, best-effort restore disk, and
+         * keep the prompt retryable. */
+        if (had_existing) {
+            paired_host_t *cur = hosts_find_by_id(prev_host.host_id);
+            if (cur) *cur = prev_host;
+        } else {
+            hosts_remove(new_host_id);
+        }
+        (void)hosts_save();
         sess->state = CLIENT_SESS_PAIR_PROMPT;
         sess->host_idx = -1;
         app_log("Hosts", "Pairing failed: PAIR_OK not delivered");
@@ -521,8 +557,15 @@ static bool pair_approve_session(int client_idx)
         return false;
     }
 
+    h = hosts_find_by_id(new_host_id);
+    if (!h) return false;
+    int8_t host_idx = (int8_t)(h - g_app.hosts);
+    sess->state = CLIENT_SESS_AUTHED;
+    sess->host_idx = host_idx;
+    snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
+    snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
+
     session_kick_host_except(h->host_id, client_idx);
-    hosts_save();
     if (!g_app.active_host_id[0]) {
         device_set_active_host(h->host_id);
     }
@@ -727,8 +770,13 @@ static void handle_hello(int client_idx, const char *arg)
     }
 
     if (strcmp(h->host_name, host_name) != 0) {
+        char prev_name[MAX_NAME_LEN];
+        snprintf(prev_name, sizeof(prev_name), "%s", h->host_name);
         snprintf(h->host_name, sizeof(h->host_name), "%s", host_name);
-        hosts_save();
+        if (!hosts_save()) {
+            snprintf(h->host_name, sizeof(h->host_name), "%s", prev_name);
+            app_log("Hosts", "Host rename not persisted; keeping previous name");
+        }
     }
 
     session_kick_host_except(host_id, client_idx);
@@ -776,16 +824,19 @@ static void handle_unpair_request(int client_idx, const char *arg)
         app_log("CA->OSM", "UNPAIR rejected: bad host or token");
         return;
     }
+    if (!app_unpair_host_impl(host_id, false)) {
+        app_log("CA->OSM", "UNPAIR failed to persist; host kept");
+        return;
+    }
     char env[HOST_ID_LEN + 32];
     snprintf(env, sizeof(env), "%s%s:ok", MSG_PREFIX_UNPAIRED, host_id);
     send_envelope_to_client(client_idx, env);
-    app_unpair_host_impl(host_id, false);
 }
 
 /*---------- Lock / vault lifecycle ----------*/
 static bool handle_key_exchange_msg(const char *pubkey_b64);
 static bool handle_encrypted_msg(const char *ciphertext);
-static void app_unpair_host_impl(const char *host_id, bool notify_host);
+static bool app_unpair_host_impl(const char *host_id, bool notify_host);
 static void wipe_mem(void *p, size_t n)
 {
     volatile unsigned char *v = (volatile unsigned char *)p;
@@ -1008,6 +1059,8 @@ bool app_load_vault(void)
             secure_storage_exists(SEC_TIER_VAULT, "data_outbox.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json");
         if (has_identity_file || has_vault_data) {
+            g_app.storage_corrupt = true;
+            g_app.storage_error = true;
             app_log("Lock", "Vault identity missing or corrupt; failing closed");
             secure_storage_lock();
             return false;
@@ -1015,10 +1068,17 @@ bool app_load_vault(void)
         /* Fresh vault with no identity yet (Setup / test auto-unlock). */
         return true;
     }
-    contacts_load();
-    messages_load();
-    app_pending_keys_load();
-    app_outbox_load();
+    bool contacts_ok = contacts_load();
+    bool messages_ok = messages_load();
+    bool keys_ok = app_pending_keys_load();
+    bool outbox_ok = app_outbox_load();
+    if (!contacts_ok || !messages_ok || !keys_ok || !outbox_ok) {
+        g_app.storage_corrupt = true;
+        g_app.storage_error = true;
+        app_log("Lock", "Vault data corrupt/load failed; refusing unlock and overwrite");
+        secure_storage_lock();
+        return false;
+    }
     return true;
 }
 
@@ -1173,6 +1233,10 @@ lock_result_t app_unlock_device(const char *pin)
     }
     g_app.locked = false;
     app_note_activity();
+    if (g_app.locked_inbox_corrupt) {
+        app_log("Lock", "Locked inbox was corrupt; discarding unreadable queue after unlock");
+        locked_inbox_clear();
+    }
     if (!g_app.identity.valid) {
         app_navigate_to(SCR_SETUP);
         scr_setup_refresh();
@@ -1236,13 +1300,20 @@ static void on_ca_ack(int client_idx,
         outbox_entry_t *e = &g_app.outbox[i];
         if (e->host_id[0] && strcmp(e->host_id, host_id) != 0) continue;
         if (memcmp(e->msg_id, msg_id, TRANSPORT_ACK_ID_LEN) == 0) {
-            /* Remove entry by shifting */
-            for (uint32_t j = i; j < g_app.outbox_count - 1; j++)
+            /* Remove entry by shifting; if the removal cannot be persisted,
+             * reload from disk so RAM stays consistent (the host will resend
+             * on reconnect because it never sees the next state). */
+            uint32_t old_count = g_app.outbox_count;
+            for (uint32_t j = i; j + 1 < old_count; j++)
                 g_app.outbox[j] = g_app.outbox[j + 1];
-            g_app.outbox_count--;
+            g_app.outbox_count = old_count - 1;
             memset(&g_app.outbox[g_app.outbox_count], 0,
                    sizeof(outbox_entry_t));
-            app_outbox_save();
+            if (!app_outbox_save()) {
+                (void)app_outbox_load();
+                app_log("Outbox", "ACK removal not persisted; will retry");
+                return;
+            }
             refresh_kex_ui();
 
             char hex[20];
@@ -1282,7 +1353,19 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
     /* Check for duplicate in pending queue */
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
         if (strcmp(g_app.pending_keys[i].pubkey_b64, pubkey_b64) == 0) {
+            /* A previous attempt may have queued the key in RAM but failed to
+             * persist it; ACK only once the save succeeds. */
+            if (!app_pending_keys_save()) {
+                app_log("CA->OSM", "Pending key save failed; retry deferred");
+                return false;
+            }
             app_log("CA->OSM", "KEX pubkey already pending, ignoring");
+            if (g_app.current_screen == SCR_ASSIGN_KEY) {
+                scr_assign_key_refresh();
+            } else {
+                app_navigate_to(SCR_ASSIGN_KEY);
+                scr_assign_key_refresh();
+            }
             return true;
         }
     }
@@ -1292,9 +1375,12 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
         app_log("CA->OSM", "Pending key queue full, deferring");
         return false;
     }
+    if (!app_pending_keys_save()) {
+        app_log("CA->OSM", "Pending key queued but not durable; retry deferred");
+        return false;
+    }
 
     app_log("CA->OSM", "KEX queued for assignment");
-    app_pending_keys_save();
 
     /* Always navigate to the assign screen so the user sees the key */
     if (g_app.current_screen == SCR_ASSIGN_KEY) {
@@ -1317,6 +1403,21 @@ static bool handle_encrypted_msg(const char *ciphertext)
     for (uint32_t i = 0; i < g_app.message_count; i++) {
         if (g_app.messages[i].ciphertext[0] &&
             strcmp(g_app.messages[i].ciphertext, ciphertext) == 0) {
+            /* If the first delivery could not be persisted we kept it in RAM
+             * and withheld the ACK; persist again before acknowledging. */
+            bool msg_ok = messages_save();
+            bool contact_ok = contacts_save();
+            if (!msg_ok || !contact_ok) {
+                app_log("CA->OSM", "Duplicate save failed; retry deferred");
+                return false;
+            }
+            ui_status_bar_refresh_all();
+            if (g_app.current_screen == SCR_CONTACTS)
+                scr_contacts_refresh();
+            else if (g_app.current_screen == SCR_INBOX)
+                scr_inbox_refresh();
+            else if (g_app.current_screen == SCR_CONVERSATION)
+                scr_conversation_refresh();
             app_log("CA->OSM", "Duplicate ciphertext ignored");
             return true;
         }
@@ -1338,8 +1439,16 @@ static bool handle_encrypted_msg(const char *ciphertext)
                 strncpy(msg->plaintext, plaintext, MAX_TEXT_LEN - 1);
                 strncpy(msg->ciphertext, ciphertext, MAX_CIPHER_LEN - 1);
                 c->unread_count++;
-                messages_save();
-                contacts_save();
+                /* ACK only after the message and unread counter are durable.
+                 * On failure keep them in RAM and return false so the host
+                 * retains and retries the envelope (no ACK, no silent loss). */
+                bool msg_ok = messages_save();
+                bool contact_ok = contacts_save();
+                if (!msg_ok || !contact_ok) {
+                    app_log("CA->OSM", "Message save failed; acknowledgement deferred");
+                    secure_zero(plaintext, sizeof(plaintext));
+                    return false;
+                }
                 ui_status_bar_refresh_all();
                 char ctx[128];
                 snprintf(ctx, sizeof(ctx), "Decrypted from %s", c->name);
@@ -1551,7 +1660,15 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
             const char *host_id =
                 g_app.hosts[g_app.client_sessions[client_idx].host_idx].host_id;
             if (locked_inbox_add(host_id, buf)) {
-                locked_inbox_save();
+                if (!locked_inbox_save()) {
+                    /* Roll back the in-memory add so the host's retry does
+                     * not duplicate the buffered ciphertext. */
+                    g_app.locked_inbox_count--;
+                    memset(&g_app.locked_inbox[g_app.locked_inbox_count], 0,
+                           sizeof(g_app.locked_inbox[g_app.locked_inbox_count]));
+                    app_log("Lock", "Locked inbox save failed; acknowledgement deferred");
+                    return false;
+                }
                 char logbuf[48];
                 snprintf(logbuf, sizeof(logbuf), "Buffered while locked (%u waiting)",
                          (unsigned)g_app.locked_inbox_count);
@@ -1832,12 +1949,31 @@ void app_deinit(void)
     g_app.identity.valid = false;
 }
 
-bool app_factory_erase(void)
+bool app_storage_is_corrupt(void)
 {
-    if (g_app.locked || !secure_storage_vault_ready()) return false;
+    return g_app.storage_corrupt || g_app.locked_inbox_corrupt ||
+           lock_is_corrupt();
+}
+
+bool app_recovery_available(void)
+{
+    /* Vault/lock corruption blocks normal unlock. A corrupt device-tier
+     * locked inbox alone is cleared after a successful PIN unlock so the
+     * user does not lose access to an otherwise intact vault. */
+    return g_app.locked && (lock_is_corrupt() || g_app.storage_corrupt);
+}
+
+static bool app_erase_impl(bool recovery)
+{
+    if (!recovery) {
+        if (g_app.locked || !secure_storage_vault_ready()) return false;
+    } else if (!app_recovery_available()) {
+        return false;
+    }
     if (fw_update_is_active() || fw_update_keeps_screen_awake()) return false;
 
-    ui_busy_show("Erasing device data...");
+    ui_busy_show(recovery ? "Erasing corrupted data..."
+                          : "Erasing device data...");
     /* Quiesce the host transports and microSD before touching NVS/flash so
      * BLE bonds/NVS users and FAT writes cannot race the erase. */
     bool sd_was_mounted = hal_sd_is_mounted();
@@ -1849,7 +1985,8 @@ bool app_factory_erase(void)
         if (!transport_start(&g_app.transport))
             app_log("Lock", "Transport restart failed after erase refusal");
         ui_busy_hide();
-        app_log("Lock", "Factory erase unavailable; storage unchanged");
+        app_log("Lock", recovery ? "Recovery erase unavailable; storage unchanged"
+                                 : "Factory erase unavailable; storage unchanged");
         return false;
     }
 
@@ -1857,12 +1994,14 @@ bool app_factory_erase(void)
      * left a pending marker so boot recovery finishes the erase. */
     bool complete = (res == HAL_STORAGE_ERASE_OK);
     if (!complete)
-        app_log("Lock", "Factory erase incomplete; restarting for cleanup");
+        app_log("Lock", "Erase incomplete; restarting for cleanup");
 
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) session_clear(i);
 
     g_app.factory_erased = true;
     g_app.locked = true;
+    g_app.storage_corrupt = false;
+    g_app.locked_inbox_corrupt = false;
     wipe_mem(g_app.locked_inbox, sizeof(g_app.locked_inbox));
     g_app.locked_inbox_count = 0;
     wipe_mem(g_app.hosts, sizeof(g_app.hosts));
@@ -1885,13 +2024,24 @@ bool app_factory_erase(void)
         ui_wipe_text_tree(top);
         hide_modals_rec(top);
     }
-    app_log("Lock", complete ? "Device data erased; restarting"
+    app_log("Lock", complete ? (recovery ? "Corrupted data erased; restarting"
+                                         : "Device data erased; restarting")
                              : "Factory erase pending cleanup; restarting");
     if (!hal_ota_reboot()) {
         ui_busy_hide();
         g_app.quit = true;
     }
     return complete;
+}
+
+bool app_factory_erase(void)
+{
+    return app_erase_impl(false);
+}
+
+bool app_recovery_erase(void)
+{
+    return app_erase_impl(true);
 }
 
 bool app_should_quit(void)
@@ -1910,14 +2060,14 @@ void app_navigate_to(screen_id_t scr)
 /*---------- Outbox (queued messages for CA) ----------*/
 #define OUTBOX_FILE "data_outbox.json"
 
-void app_outbox_enqueue(uint16_t char_uuid, const char *data)
+bool app_outbox_enqueue(uint16_t char_uuid, const char *data)
 {
-    if (g_app.locked || !secure_storage_vault_ready()) return;
-    if (!data) return;
+    if (g_app.locked || !secure_storage_vault_ready()) return false;
+    if (!data) return false;
     size_t dlen = strlen(data);
     if (dlen == 0 || dlen >= MAX_CIPHER_LEN) {
         app_log("Outbox", "Refusing empty or oversized envelope");
-        return;
+        return false;
     }
     if (g_app.outbox_count >= MAX_OUTBOX) {
         app_log("Outbox", "FULL — dropping oldest");
@@ -1937,13 +2087,18 @@ void app_outbox_enqueue(uint16_t char_uuid, const char *data)
     /* Compute message ID for ACK tracking over the stored envelope. */
     transport_compute_msg_id((const uint8_t *)e->data, dlen, e->msg_id);
 
+    if (!app_outbox_save()) {
+        app_log("Outbox", "Could not persist queued envelope; not sending");
+        (void)app_outbox_load();
+        return false;
+    }
     app_log("Outbox", "Queued message");
-    app_outbox_save();
     ui_status_bar_refresh_all();
 
     /* Try to flush immediately */
     app_outbox_flush();
     scr_outbox_refresh_if_active();
+    return true;
 }
 
 void app_outbox_flush(void)
@@ -2046,17 +2201,18 @@ void app_transport_poll(void)
     }
 }
 
-void app_outbox_save(void)
+bool app_outbox_save(void)
 {
-    if (!secure_storage_vault_ready()) return;
+    if (!secure_storage_vault_ready()) return false;
     /* Each entry can be ~2KB (MAX_CIPHER_LEN), use heap */
     size_t buf_size = 64 + g_app.outbox_count * (MAX_CIPHER_LEN + 128);
     char *buf = malloc(buf_size);
-    if (!buf) { g_app.storage_error = true; return; }
+    if (!buf) { g_app.storage_error = true; return false; }
 
     int pos = 0;
     pos += snprintf(buf + pos, buf_size - pos, "[\n");
     for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        hal_cooperate();
         outbox_entry_t *e = &g_app.outbox[i];
         char hex[TRANSPORT_ACK_ID_LEN * 2 + 1];
         for (int k = 0; k < TRANSPORT_ACK_ID_LEN; k++)
@@ -2067,24 +2223,45 @@ void app_outbox_save(void)
                 (i < g_app.outbox_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, buf_size - pos, "]\n");
-    if (!secure_storage_write(SEC_TIER_VAULT, OUTBOX_FILE, buf, (size_t)pos)) {
+    bool ok = secure_storage_write(SEC_TIER_VAULT, OUTBOX_FILE, buf,
+                                   (size_t)pos);
+    if (!ok) {
         g_app.storage_error = true;
         if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
     secure_storage_free(buf, buf_size);
+    return ok;
 }
 
-void app_outbox_load(void)
+bool app_outbox_load(void)
 {
     g_app.outbox_count = 0;
-    if (!secure_storage_vault_ready()) return;
+    if (!secure_storage_vault_ready()) return false;
+    if (!secure_storage_exists(SEC_TIER_VAULT, OUTBOX_FILE)) return true;
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, OUTBOX_FILE, &len);
-    if (!buf) return;
+    if (!buf) {
+        app_log("Outbox", "Outbox file unreadable/corrupt; failing closed");
+        return false;
+    }
+    bool doc_ok = false;
+    {
+        size_t i = 0;
+        while (i < len && (unsigned char)buf[i] <= ' ') i++;
+        size_t j = len;
+        while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
+        doc_ok = i < j && buf[i] == '[' && buf[j - 1] == ']';
+    }
+    if (!doc_ok) {
+        secure_storage_free(buf, len);
+        app_log("Outbox", "Outbox file malformed; failing closed");
+        return false;
+    }
 
     const char *buf_end = buf + len;
     const char *p = buf;
     while (g_app.outbox_count < MAX_OUTBOX) {
+        hal_cooperate();
         const char *entry = strstr(p, "\"uuid\":");
         if (!entry || entry >= buf_end) break;
         const char *line_end = memchr(entry, '\n', (size_t)(buf_end - entry));
@@ -2147,12 +2324,18 @@ void app_outbox_load(void)
         p = (line_end < buf_end) ? line_end + 1 : buf_end;
     }
 
-    if (g_app.outbox_count == 0 && len > 2)
-        app_log("Outbox", "WARNING: file has data but 0 entries parsed");
+    bool bad_entries = (g_app.outbox_count == 0 &&
+                        strstr(buf, "\"uuid\":") != NULL);
     secure_storage_free(buf, len);
+    if (bad_entries) {
+        g_app.outbox_count = 0;
+        app_log("Outbox", "Outbox contained no valid entries; failing closed");
+        return false;
+    }
     char logbuf[48];
     snprintf(logbuf, sizeof(logbuf), "Loaded %u queued messages", g_app.outbox_count);
     app_log("Outbox", logbuf);
+    return true;
 }
 
 /*---------- Message envelope helpers ----------*/
@@ -2163,12 +2346,17 @@ bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN])
         if (memcmp(g_app.outbox[i].msg_id, msg_id,
                    TRANSPORT_ACK_ID_LEN) != 0)
             continue;
-        for (uint32_t j = i; j + 1 < g_app.outbox_count; j++)
+        uint32_t old_count = g_app.outbox_count;
+        for (uint32_t j = i; j + 1 < old_count; j++)
             g_app.outbox[j] = g_app.outbox[j + 1];
-        g_app.outbox_count--;
+        g_app.outbox_count = old_count - 1;
         memset(&g_app.outbox[g_app.outbox_count], 0,
                sizeof(g_app.outbox[g_app.outbox_count]));
-        app_outbox_save();
+        if (!app_outbox_save()) {
+            (void)app_outbox_load();
+            app_log("Outbox", "Could not persist envelope removal");
+            return false;
+        }
         ui_status_bar_refresh_all();
         refresh_kex_ui();
         app_log("Outbox", "Removed queued envelope");
@@ -2177,13 +2365,13 @@ bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN])
     return false;
 }
 
-void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
+bool app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
 {
     char envelope[MAX_CIPHER_LEN];
     if (!build_key_envelope(recipient_name, pubkey_b64,
                             envelope, sizeof(envelope))) {
         app_log("Outbox", "Refusing oversized key envelope");
-        return;
+        return false;
     }
     /* Re-sending a pending key must not duplicate the outbox entry; retarget
      * it to the active host so a new pairing receives it. */
@@ -2194,23 +2382,26 @@ void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
         if (g_app.active_host_id[0])
             snprintf(e->host_id, sizeof(e->host_id), "%s",
                      g_app.active_host_id);
-        app_outbox_save();
+        if (!app_outbox_save()) {
+            (void)app_outbox_load();
+            return false;
+        }
         app_outbox_flush();
-        return;
+        return true;
     }
-    app_outbox_enqueue(CHAR_UUID_TX, envelope);
+    return app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
 /* Remove queued OSM:MSG / OSM:KEY envelopes addressed to one recipient.
  * Compacts matching entries out while preserving host routing and state of
  * unrelated entries. */
-static void outbox_delete_for_recipient(const char *recipient_name)
+static bool outbox_delete_for_recipient(const char *recipient_name)
 {
-    if (!recipient_name || !recipient_name[0]) return;
+    if (!recipient_name || !recipient_name[0]) return true;
     char recipient_b64[128];
     if (!b64url_encode_text(recipient_name, recipient_b64,
                             sizeof(recipient_b64)))
-        return;
+        return false;
 
     char msg_prefix[160];
     char key_prefix[160];
@@ -2220,7 +2411,7 @@ static void outbox_delete_for_recipient(const char *recipient_name)
                       MSG_PREFIX_KEY, recipient_b64);
     if (mn <= 0 || (size_t)mn >= sizeof(msg_prefix) ||
         kn <= 0 || (size_t)kn >= sizeof(key_prefix))
-        return;
+        return false;
 
     uint32_t old_count = g_app.outbox_count;
     uint32_t write = 0;
@@ -2232,15 +2423,19 @@ static void outbox_delete_for_recipient(const char *recipient_name)
         if (write != read) g_app.outbox[write] = g_app.outbox[read];
         write++;
     }
-    if (write == old_count) return;
+    if (write == old_count) return true;
     for (uint32_t i = write; i < old_count; i++)
         memset(&g_app.outbox[i], 0, sizeof(g_app.outbox[i]));
     g_app.outbox_count = write;
-    app_outbox_save();
+    if (!app_outbox_save()) {
+        (void)app_outbox_load();
+        return false;
+    }
     char logbuf[64];
     snprintf(logbuf, sizeof(logbuf), "Removed %u queued envelopes",
              (unsigned)(old_count - write));
     app_log("Outbox", logbuf);
+    return true;
 }
 
 void app_delete_contact(uint32_t id)
@@ -2249,17 +2444,28 @@ void app_delete_contact(uint32_t id)
     if (!c) return;
     char name[MAX_NAME_LEN];
     snprintf(name, sizeof(name), "%s", c->name);
+    /* Persist dependent deletions before deleting the contact itself so a
+     * power loss cannot leave orphaned messages/outbox entries whose IDs or
+     * names can be reused by a later contact. */
     messages_delete_for_contact(id);
+    if (!messages_save()) {
+        app_log("Contacts", "Contact delete aborted: message removal not persisted");
+        (void)messages_load();
+        return;
+    }
+    if (!outbox_delete_for_recipient(name)) {
+        app_log("Contacts", "Contact delete aborted: outbox removal not persisted");
+        return;
+    }
     contacts_delete(id);
-    contacts_save();
-    messages_save();
-    outbox_delete_for_recipient(name);
+    if (!contacts_save())
+        app_log("Contacts", "Contact removal not persisted; will return on reboot");
     refresh_kex_ui();
 }
 
-void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
+bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
 {
-    if (!ciphertext_b64 || !ciphertext_b64[0]) return;
+    if (!ciphertext_b64 || !ciphertext_b64[0]) return false;
     char recipient_b64[128];
     if (!b64url_encode_text(recipient_name ? recipient_name : "",
                             recipient_b64, sizeof(recipient_b64)))
@@ -2274,9 +2480,9 @@ void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b
                      MSG_PREFIX_MSG, ciphertext_b64);
     if (n < 0 || (size_t)n >= sizeof(envelope)) {
         app_log("Outbox", "Refusing oversized message envelope");
-        return;
+        return false;
     }
-    app_outbox_enqueue(CHAR_UUID_TX, envelope);
+    return app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
 /*---------- Pending key queue ----------*/
@@ -2305,19 +2511,20 @@ void app_pending_key_remove(uint32_t index)
     memset(&g_app.pending_keys[g_app.pending_key_count], 0, sizeof(pending_key_t));
 }
 
-void app_pending_keys_save(void)
+bool app_pending_keys_save(void)
 {
-    if (!secure_storage_vault_ready()) return;
+    if (!secure_storage_vault_ready()) return false;
     size_t buf_size = 64 + (size_t)g_app.pending_key_count *
                       (MAX_KEY_LEN + 64);
     char *buf = malloc(buf_size);
     if (!buf) {
         g_app.storage_error = true;
-        return;
+        return false;
     }
     int pos = 0;
     pos += snprintf(buf + pos, buf_size - (size_t)pos, "[\n");
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
+        hal_cooperate();
         pending_key_t *pk = &g_app.pending_keys[i];
         int n = snprintf(buf + pos, buf_size - (size_t)pos,
                 "  {\"pubkey\":\"%s\", \"received\":%lld}%s\n",
@@ -2331,27 +2538,50 @@ void app_pending_keys_save(void)
         if (n < 0 || (size_t)n >= buf_size - (size_t)pos) pos = -1;
         else pos += n;
     }
+    bool ok = false;
     if (pos < 0) {
         g_app.storage_error = true;
         g_app.storage_full = true;
-    } else if (!secure_storage_write(SEC_TIER_VAULT, PENDING_KEYS_FILE, buf,
-                                     (size_t)pos)) {
-        g_app.storage_error = true;
-        if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
+    } else {
+        ok = secure_storage_write(SEC_TIER_VAULT, PENDING_KEYS_FILE, buf,
+                                  (size_t)pos);
+        if (!ok) {
+            g_app.storage_error = true;
+            if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
+        }
     }
     secure_storage_free(buf, buf_size);
+    return ok;
 }
 
-void app_pending_keys_load(void)
+bool app_pending_keys_load(void)
 {
     g_app.pending_key_count = 0;
-    if (!secure_storage_vault_ready()) return;
+    if (!secure_storage_vault_ready()) return false;
+    if (!secure_storage_exists(SEC_TIER_VAULT, PENDING_KEYS_FILE)) return true;
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, PENDING_KEYS_FILE, &len);
-    if (!buf) return;
+    if (!buf) {
+        app_log("PendingKeys", "Pending key file unreadable/corrupt; failing closed");
+        return false;
+    }
+    bool doc_ok = false;
+    {
+        size_t i = 0;
+        while (i < len && (unsigned char)buf[i] <= ' ') i++;
+        size_t j = len;
+        while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
+        doc_ok = i < j && buf[i] == '[' && buf[j - 1] == ']';
+    }
+    if (!doc_ok) {
+        secure_storage_free(buf, len);
+        app_log("PendingKeys", "Pending key file malformed; failing closed");
+        return false;
+    }
 
     const char *p = buf;
     while (g_app.pending_key_count < MAX_PENDING_KEYS) {
+        hal_cooperate();
         const char *pk_str = strstr(p, "\"pubkey\":\"");
         if (!pk_str) break;
         pk_str += 10;
@@ -2386,9 +2616,15 @@ void app_pending_keys_load(void)
         g_app.pending_key_count++;
         p = end + 1;
     }
+    bool bad_entries = (g_app.pending_key_count == 0 &&
+                        strstr(buf, "\"pubkey\":") != NULL);
     secure_storage_free(buf, len);
-    if (g_app.pending_key_count == 0 && len > 2)
-        app_log("PendingKeys", "WARNING: file has data but 0 keys parsed");
+    if (bad_entries) {
+        g_app.pending_key_count = 0;
+        app_log("PendingKeys", "Pending key file contained no valid keys; failing closed");
+        return false;
+    }
+    return true;
 }
 
 #ifndef OSM_MCU_BUILD
@@ -2766,6 +3002,34 @@ static void process_stdin_command(char *cmd)
         } else {
             printf("CMD:ERR:no_pair_prompt\n");
         }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEST_CORRUPT:", 17) == 0) {
+        /* Desktop test harness only: overwrite a LittleFS file with garbage
+         * to exercise fail-closed load and recovery-erase paths. */
+        const char *name = cmd + 17;
+        lfs_t *fs = hal_storage_get();
+        bool ok = false;
+        if (fs && name[0] && !strchr(name, '/') && !strstr(name, "..")) {
+            lfs_file_t f;
+            if (lfs_file_open(fs, &f, name,
+                              LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) == 0) {
+                static const char garbage[] = "not-an-osm2-file";
+                lfs_ssize_t n = lfs_file_write(fs, &f, garbage,
+                                               (lfs_size_t)(sizeof(garbage) - 1));
+                ok = (n == (lfs_ssize_t)(sizeof(garbage) - 1)) &&
+                     (lfs_file_close(fs, &f) == 0);
+            }
+        }
+        printf("CMD:%s:corrupt\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:RECOVERY_STATE") == 0) {
+        printf("CMD:RECOVERY:available=%d,storage=%d,inbox=%d,lock=%d\n",
+               app_recovery_available() ? 1 : 0,
+               g_app.storage_corrupt ? 1 : 0,
+               g_app.locked_inbox_corrupt ? 1 : 0,
+               lock_is_corrupt() ? 1 : 0);
         fflush(stdout);
     }
     else if (strcmp(cmd, "CMD:DIAG") == 0) {

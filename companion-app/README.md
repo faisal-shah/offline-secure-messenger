@@ -71,7 +71,11 @@ for approval on the OSM hardware, regardless of transport.
   preparing/receiving/verification/install progress and error/denial messages.
   The browser does not share the device's Ed25519 key; the OSM device performs
   the authoritative hash/signature/image verification while streaming into the
-  inactive OTA slot and reboots after commit. Devices report their update-key
+  inactive OTA slot and reboots after commit. The device requests a faster BLE
+  connection interval and 2M PHY during the transfer when its central supports
+  them; BLE 4.0 hosts still work at ~2 KB/s (~10-12 min for a full image,
+  within the device's 15-minute transfer limit) and progress stays visible in
+  the modal. Devices report their update-key
   type as `dev`, `prod` or `custom` in diagnostics; the catalog latest-package
   lookup only matches `dev`/`prod`, so owner-signed `custom` builds use a local
   `.osmfw` file (see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md)).

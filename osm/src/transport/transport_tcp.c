@@ -331,3 +331,10 @@ bool transport_send_raw(transport_t *t, int client_idx,
  * All other transport_* functions (send_message, broadcast, connected_count,
  * set_callbacks, compute_msg_id, send_ack, process_fragment) are in
  * transport_common.c shared by all backends. */
+
+/* TCP is not bandwidth constrained by a BLE connection interval. */
+void transport_set_fast_link(transport_t *t, bool enable)
+{
+    (void)t;
+    (void)enable;
+}

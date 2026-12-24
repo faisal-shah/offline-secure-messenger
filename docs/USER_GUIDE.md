@@ -45,7 +45,7 @@ unlock.
 - **Wrong PIN:** an error appears immediately. Five wrong attempts start a
   30 s cooldown; each further wrong attempt doubles the cooldown up to 5
   minutes. The counter and cooldown persist across reboot.
-- **Lost PIN:** there is no recovery from the device UI or lock screen.
+- **Lost PIN:** there is no PIN recovery from the device UI or lock screen.
   Unlocking with the PIN, then using **Device & Hosts → Settings → RESET →
   Erase all data** removes the device's internal identity, vault, contacts,
   messages, hosts, queued envelopes and settings and restarts to Setup.
@@ -54,6 +54,12 @@ unlock.
   removes internal data. The microSD card is an encrypted mirror, not a backup
   that can be imported into a new identity; erase or format the card
   separately if it is being transferred.
+- **Corrupt lock/storage recovery:** if the lock config or vault files fail
+  integrity checks (or storage cannot load), the lock screen hides PIN entry
+  and shows a red **Erase and recover** button. Confirming its warning wipes
+  internal storage and NVS, then restarts to Setup; microSD and one-way eFuse
+  keys are untouched. This path is only offered for fail-closed corruption,
+  not as a PIN bypass.
 - **On-screen keyboard:** every text and numeric field uses the built-in
   keyboard; numbers and symbols have their own pages. Tap a field to open it.
 
@@ -199,8 +205,10 @@ tabs.
   characters). Shows the unique device ID (`OSM-<12 hex>`) and firmware
   version/build ID. Device renames broadcast `OSM:DEV_NAME` to connected hosts.
 - **Diagnostics**: full-screen health view (firmware, build time, reset
-  reason, uptime, internal heap, PSRAM, app/storage flash usage, task stack
-  high-water marks). Refreshes while open; Back returns here.
+  reason, uptime, internal heap, PSRAM, app/storage flash usage, battery
+  percent and voltage or `not detected`, task stack high-water marks). Battery
+  telemetry is voltage-only from GPIO8; charging state is not reported.
+  Refreshes while open; Back returns here.
 - **Outbox**: live count (`Empty`, `1 queued`, `N queued`) and entry to the
   Outbox screen.
 - **microSD Card**: mount state and free-space summary; opens the microSD
@@ -236,8 +244,8 @@ tabs.
     card separately from the **microSD Card** menu if it is leaving with the
     device. If storage/NVS erase is interrupted part-way, the device fails
     closed and a pending marker makes the next boot finish and verify the
-    erase; if cleanup cannot complete, the device refuses to boot until a
-    later reset succeeds (retry cleanup if power/erase fails again).
+    erase; if cleanup cannot complete, the device retries and restarts
+    fail-closed (retry cleanup if power/erase fails again).
 
 ### Hosts tab
 
@@ -269,7 +277,10 @@ The card is optional at all times; the device runs normally without one.
     card.
 - Missing, foreign, unformatted or corrupted cards fail closed to internal
   storage. A newer authenticated card mirror is copied back to internal
-  storage when loaded.
+  storage when loaded. If internal message history is corrupt and the card
+  holds a valid authenticated mirror, messages are recovered from the card and
+  internal storage is repaired; with no valid mirror the vault fails closed to
+  the lock-screen recovery path without overwriting files.
 - The card is not a backup, import vault or transferable identity. A cloned or
   stolen card cannot be decrypted without that device's vault key.
 
@@ -367,10 +378,20 @@ keys; use **Choose file** rather than the public catalog for those builds (see
    `SECURITY_VERSION`; packages with a lower security version are rejected.
 
 If the user denies, connection drops, the prompt/receive timeout fires
-(120 s prompt, 30 s chunk wait, 5 min total transfer limit) or any
+(120 s prompt, 30 s chunk wait, 15 min total transfer limit) or any
 chunk/flash/verification step fails, the open inactive-slot write is aborted
 and the current firmware remains selected. Invalid or test packages can consume flash write cycles in the
 inactive slot only; the running slot is never modified.
+
+During an update the device requests a faster BLE connection interval
+(7.5-15 ms) and prefers LE 2M PHY when the phone/computer supports it, then
+returns to the 80-120 ms low-power interval after a failure, cancellation or
+lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
+transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY and
+take roughly 10-12 minutes for a ~1.3 MB image, still within the 15-minute
+limit. Progress and percentages stay visible on both the OSM screen and the
+Companion App; keep the device powered and nearby until **Update installed**
+appears.
 
 ### Update errors and denials
 
@@ -390,7 +411,7 @@ inactive slot only; the running slot is never modified.
 | `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
 | `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
 | `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
-| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 5-minute total transfer limit); current firmware stays bootable |
+| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 15-minute total transfer limit or 30 s chunk wait); current firmware stays bootable |
 | `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
 | `FW_ERROR:unknown` | Unknown/unrecognized firmware command |
 
@@ -436,7 +457,9 @@ eFuses on a development board.
   device is lost or stolen, treat it as compromised: rotate contacts/keys,
   unpair it from your Companion App and change how you exchange ciphertext.
   On-device **Erase all data** requires the unlocked device and confirmation,
-  so it cannot revoke a lost/stolen device remotely.
+  so it cannot revoke a lost/stolen device remotely. Corrupt lock/storage can
+  be wiped from the lock screen via **Erase and recover** only after explicit
+  confirmation; this is a fail-closed recovery path, not a PIN bypass.
 - Before selling, transferring, returning or retiring the device, unlock it
   and run **Device & Hosts → Settings → RESET → Erase all data** (confirm).
   It erases internal identity/PIN/vault/contacts/messages/hosts/queued
@@ -456,7 +479,9 @@ eFuses on a development board.
 
 - **On device:** **Device & Hosts → Device → Diagnostics**. Shows firmware
   version/build ID, build time, reset reason, uptime, free/min/total internal
-  heap, PSRAM, app/storage flash usage and per-task minimum free stack.
+  heap, PSRAM, app/storage flash usage, battery percent/voltage (or `Battery:
+  not detected`; `GPIO8 ADC; charging state unavailable`) and per-task minimum
+  free stack.
 - **In Companion App:** Device tab snapshot and **Refresh** button. Works while
   locked for paired hosts over diagnostics only.
 
@@ -470,7 +495,8 @@ eFuses on a development board.
 | Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
 | Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
-| Forgot PIN | No recovery from the UI or lock screen: on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
+| Forgot PIN | No PIN recovery from the UI or lock screen: normal on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
+| Lock screen shows `Storage data damaged - recovery required` | Lock/vault integrity failed. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup; microSD and one-way eFuse keys are untouched. This is not a PIN bypass; it erases the vault |
 | Erase all data missing or fails | The RESET section appears only when a PIN and ready vault exist; unlock the device, exit any active firmware update, then retry **Settings → RESET → Erase all data**. Cancel leaves everything untouched; confirm restarts to Setup (desktop simulator exits). Precheck/remove failures show an error with storage usable; an interrupted flash erase reboots and finishes on next boot via the NVS marker |
 | microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card and retry Format card, or eject and run on internal storage |
 | Firmware update fails | Verify the device is unlocked, board matches, package comes from the signed catalog/release, and the device stays nearby. See the error table in Section 9; the current firmware remains bootable |
@@ -488,7 +514,7 @@ eFuses on a development board.
 | Contacts / messages | Up to 32 contacts / 256 messages |
 | Outbox / locked inbox | Up to 32 queued envelopes / 32 encrypted locked inbox entries |
 | Firmware package | 256-byte header + raw app image, <= OTA slot size (2 MB dev slots, 4 MB layout slots `0x170000`) |
-| Update timing | 120 s prompt timeout, 30 s receive timeout, 3000-byte chunks, 1.5 s reboot delay |
+| Update timing | 120 s prompt timeout, 30 s receive timeout, 15 min absolute transfer budget, 3000-byte chunks, 1.5 s reboot delay |
 | microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup; erased only via microSD menu/Format card |
 | Erase all data | Settings RESET section action (unlocked + vault ready, no update active); erases internal storage/NVS, restarts to Setup; leaves microSD and one-way eFuse keys |
 | Dev signing key | Checked-in development key only; production rejects dev-signed packages |

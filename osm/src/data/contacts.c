@@ -3,6 +3,7 @@
 #include "../hal/hal_storage.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
+#include "../hal/hal_coop.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -23,18 +24,39 @@ bool contact_valid_name(const char *name)
     return visible;
 }
 
-void contacts_load(void)
+static bool contacts_doc_valid(const char *buf, size_t len)
+{
+    if (!buf || len < 2) return false;
+    size_t i = 0;
+    while (i < len && (unsigned char)buf[i] <= ' ') i++;
+    size_t j = len;
+    while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
+    return i < j && buf[i] == '[' && buf[j - 1] == ']';
+}
+
+bool contacts_load(void)
 {
     g_app.contact_count = 0;
     g_app.next_contact_id = 1;
+    if (!secure_storage_exists(SEC_TIER_VAULT, CONTACTS_FILE))
+        return true;
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, CONTACTS_FILE, &len);
-    if (!buf) return;
+    if (!buf) {
+        hal_log("Contacts", "Contact file unreadable/corrupt; failing closed");
+        return false;
+    }
+    if (!contacts_doc_valid(buf, len)) {
+        secure_storage_free(buf, len);
+        hal_log("Contacts", "Contact file malformed; failing closed");
+        return false;
+    }
 
     /* Simple JSON-ish parser — one contact per line block */
 
     const char *p = buf;
     while (g_app.contact_count < MAX_CONTACTS) {
+        hal_cooperate();
         const char *id_str = strstr(p, "\"id\":");
         if (!id_str) break;
 
@@ -89,13 +111,19 @@ void contacts_load(void)
         p = id_str + 5;
     }
 
+    bool bad_entries = (g_app.contact_count == 0 && strstr(buf, "\"id\":") != NULL);
     secure_storage_free(buf, len);
 
-    if (g_app.contact_count == 0 && len > 2)
-        hal_log("Contacts", "WARNING: file has data but 0 contacts parsed");
+    if (bad_entries) {
+        g_app.contact_count = 0;
+        g_app.next_contact_id = 1;
+        hal_log("Contacts", "Contact file contained no valid entries; failing closed");
+        return false;
+    }
+    return true;
 }
 
-void contacts_save(void)
+bool contacts_save(void)
 {
     /* Worst case per entry: id/status/unread fields (~64) + escaped name
      * (<=2*(MAX_NAME_LEN-1)) + public_key (MAX_KEY_LEN-1) + syntax. */
@@ -104,7 +132,7 @@ void contacts_save(void)
     char *buf = malloc(buf_size);
     if (!buf) {
         g_app.storage_error = true;
-        return;
+        return false;
     }
     size_t cap = buf_size;
     size_t pos = 0;
@@ -118,6 +146,7 @@ void contacts_save(void)
     } while (0)
     APPEND("[\n");
     for (uint32_t i = 0; i < g_app.contact_count; i++) {
+        hal_cooperate();
         contact_t *c = &g_app.contacts[i];
         if (pos >= cap) break;
         APPEND(
@@ -133,13 +162,15 @@ void contacts_save(void)
         g_app.storage_error = true;
         g_app.storage_full = true;
         secure_storage_free(buf, buf_size);
-        return;
+        return false;
     }
-    if (!secure_storage_write(SEC_TIER_VAULT, CONTACTS_FILE, buf, pos)) {
+    bool ok = secure_storage_write(SEC_TIER_VAULT, CONTACTS_FILE, buf, pos);
+    if (!ok) {
         g_app.storage_error = true;
         if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
     }
     secure_storage_free(buf, buf_size);
+    return ok;
 }
 
 static bool contact_name_in_use(const char *name, uint32_t exclude_id)

@@ -6,6 +6,7 @@
 #include "../hal/hal_sd.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
+#include "../hal/hal_coop.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -65,6 +66,7 @@ static void messages_parse(const char *buf, char *raw, size_t raw_cap)
 {
     const char *p = buf;
     while (g_app.message_count < MAX_MESSAGES) {
+        hal_cooperate();
         const char *id_str = strstr(p, "\"id\":");
         if (!id_str) break;
 
@@ -118,85 +120,171 @@ static void messages_parse(const char *buf, char *raw, size_t raw_cap)
     }
 }
 
-static void messages_parse_buffer(const char *buf, size_t len)
+static void messages_reset_state(void)
 {
-    char *raw = malloc(MAX_TEXT_LEN);
-    if (!raw) {
-        g_app.storage_error = true;
-        return;
-    }
-    messages_parse(buf, raw, MAX_TEXT_LEN);
-    secure_storage_free(raw, MAX_TEXT_LEN);
-    if (g_app.message_count == 0 && len > 2)
-        hal_log("Messages", "WARNING: file has data but 0 messages parsed");
-}
-
-void messages_load(void)
-{
+    memset(g_app.messages, 0, sizeof(g_app.messages));
     g_app.message_count = 0;
     g_app.message_revision = 0;
     g_app.next_message_id = 1;
+}
+
+static bool messages_doc_valid(const char *buf, size_t len)
+{
+    if (!buf || len < 4) return false;
+    size_t i = 0;
+    while (i < len && (unsigned char)buf[i] <= ' ') i++;
+    size_t j = len;
+    while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
+    return i < j && buf[i] == '{' && buf[j - 1] == '}' &&
+           strstr(buf, "\"messages\":") != NULL;
+}
+
+static bool messages_parse_buffer(const char *buf, size_t len)
+{
+    if (!messages_doc_valid(buf, len)) return false;
+    char *raw = malloc(MAX_TEXT_LEN);
+    if (!raw) {
+        g_app.storage_error = true;
+        return false;
+    }
+    messages_parse(buf, raw, MAX_TEXT_LEN);
+    secure_storage_free(raw, MAX_TEXT_LEN);
+    if (g_app.message_count == 0 && strstr(buf, "\"id\":") != NULL)
+        return false;
+    return true;
+}
+
+static bool messages_parse_internal_ram(void)
+{
+    size_t len = 0;
+    if (!secure_storage_exists(SEC_TIER_VAULT, MESSAGES_FILE))
+        return false;
+    char *internal = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE, &len);
+    if (!internal) return false;
+    messages_reset_state();
+    if (!messages_parse_buffer(internal, len)) {
+        messages_reset_state();
+        secure_storage_free(internal, len);
+        return false;
+    }
+    g_app.message_revision = messages_revision_of(internal);
+    secure_storage_free(internal, len);
+    return true;
+}
+
+bool messages_load(void)
+{
+    messages_reset_state();
+    bool internal_present =
+        secure_storage_exists(SEC_TIER_VAULT, MESSAGES_FILE);
+    bool internal_valid = false;
+    bool have_internal_data = false;
+    uint32_t internal_rev = 0;
 
     /* Keep only one decrypted history buffer in RAM at a time: parse internal
      * first, free it, then inspect SD. On a 2 MB PSRAM build two 557 KB JSON
      * copies would otherwise exceed the budget together with g_app. */
-    size_t internal_len = 0;
-    char *internal = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE,
-                                         &internal_len);
-    bool have_internal = false;
-    uint32_t internal_rev = 0;
-    if (internal) {
-        internal_rev = messages_revision_of(internal);
-        messages_parse_buffer(internal, internal_len);
-        g_app.message_revision = internal_rev;
-        have_internal = true;
-        secure_storage_free(internal, internal_len);
+    if (internal_present) {
+        size_t internal_len = 0;
+        char *internal = secure_storage_read(SEC_TIER_VAULT, MESSAGES_FILE,
+                                             &internal_len);
+        if (internal && messages_parse_buffer(internal, internal_len)) {
+            internal_rev = messages_revision_of(internal);
+            g_app.message_revision = internal_rev;
+            internal_valid = true;
+            have_internal_data = true;
+        } else if (internal) {
+            hal_log("Messages", "WARNING: internal history corrupt or unreadable");
+            messages_reset_state();
+        } else {
+            hal_log("Messages", "WARNING: internal history read failed");
+        }
+        if (internal) secure_storage_free(internal, internal_len);
     }
 
-    if (!hal_sd_is_mounted() || !secure_storage_sd_exists(MESSAGES_SD_FILE))
-        return;
+    bool sd_file = hal_sd_is_mounted() &&
+                   secure_storage_sd_exists(MESSAGES_SD_FILE);
+    bool adopted_sd = false;
+    if (!sd_file) {
+        if (!internal_valid && internal_present)
+            return false;
+        return true;
+    }
 
+    bool sd_invalid = false;
     size_t sd_len = 0;
     char *sd = secure_storage_read_sd(MESSAGES_SD_FILE, &sd_len);
     if (!sd) {
-        hal_log("SD", have_internal
+        sd_invalid = true;
+        hal_log("SD", have_internal_data
                 ? "Messages archive failed integrity check; using internal mirror"
                 : "Messages archive failed integrity check; internal copy unavailable");
-        return;
+    } else if (!messages_doc_valid(sd, sd_len)) {
+        sd_invalid = true;
+        hal_log("SD", "Messages archive malformed; ignoring SD mirror");
+    } else {
+        uint32_t sd_rev = messages_revision_of(sd);
+        if (!internal_valid || sd_rev > internal_rev) {
+            if (!internal_valid)
+                hal_log("Messages", internal_present
+                        ? "Internal copy corrupt; recovering from SD mirror"
+                        : "Internal copy unavailable; using SD mirror");
+            messages_reset_state();
+            if (messages_parse_buffer(sd, sd_len)) {
+                g_app.message_revision = sd_rev;
+                adopted_sd = true;
+            } else {
+                hal_log("SD", "Messages archive contained no valid entries; ignoring");
+                sd_invalid = true;
+                /* Restore the valid internal copy if one was already in RAM. */
+                if (internal_valid) {
+                    messages_reset_state();
+                    if (!messages_parse_internal_ram()) {
+                        internal_valid = false;
+                        have_internal_data = false;
+                    }
+                } else {
+                    messages_reset_state();
+                }
+            }
+        }
     }
-    uint32_t sd_rev = messages_revision_of(sd);
-    bool migrated_to_internal = false;
-    if (!have_internal || sd_rev > internal_rev) {
-        if (!have_internal)
-            hal_log("Messages", "Internal copy unavailable; using SD mirror");
-        /* Wipe messages parsed from an older internal copy so deleted
-         * plaintext does not linger in unused array slots. */
-        memset(g_app.messages, 0, sizeof(g_app.messages));
-        g_app.message_count = 0;
-        g_app.next_message_id = 1;
-        g_app.message_revision = sd_rev;
-        messages_parse_buffer(sd, sd_len);
-        migrated_to_internal = true;
+    if (sd) secure_storage_free(sd, sd_len);
+
+    if (!internal_valid && !adopted_sd) {
+        if (internal_present) {
+            hal_log("Messages", "Internal history corrupt and no valid SD mirror; failing closed");
+            return false;
+        }
+        /* Fresh/missing internal history with an unusable card archive:
+         * fall back to empty internal state (card is optional), as long as
+         * the card archive itself was not the only copy of existing history. */
+        return true;
     }
-    secure_storage_free(sd, sd_len);
-    if (migrated_to_internal) {
+    if (adopted_sd) {
         /* Single source of truth: immediately update the internal encrypted
-         * copy after adopting a newer SD archive, so removing the card later
-         * never loses the latest history. */
-        messages_save();
-        hal_log("Messages", "Synced newer SD history to internal storage");
+         * copy after adopting SD history, so removing the card later never
+         * loses it. Repair failure is surfaced as a storage error but the
+         * valid SD copy remains available. */
+        if (!messages_save())
+            hal_log("Messages", "Could not repair internal copy from SD mirror");
+        else
+            hal_log("Messages", "Synced SD history to internal storage");
     }
+    (void)sd_invalid;
+    return true;
 }
 
-void messages_save(void)
+bool messages_save(void)
 {
+    if (!secure_storage_vault_ready()) return false;
     /* Messages can be large; use heap buffer (backed by PSRAM on firmware). */
     size_t buf_size = 320 + (size_t)g_app.message_count *
                       (MAX_TEXT_LEN * 2 + 128);
     char *buf = malloc(buf_size);
     if (!buf) {
         g_app.storage_error = true;
-        return;
+        return false;
     }
 
     uint32_t rev = g_app.message_revision + 1;
@@ -206,6 +294,7 @@ void messages_save(void)
     pos += snprintf(buf + pos, buf_size - (size_t)pos,
                     "{\"rev\":%u,\"messages\":[\n", rev);
     for (uint32_t i = 0; i < g_app.message_count; i++) {
+        hal_cooperate();
         message_t *m = &g_app.messages[i];
         char escaped[MAX_TEXT_LEN * 2];
         json_escape(escaped, m->plaintext, sizeof(escaped));
@@ -231,6 +320,7 @@ void messages_save(void)
     if (wrote_internal || wrote_sd)
         g_app.message_revision = rev;
     secure_storage_free(buf, buf_size);
+    return wrote_internal;
 }
 
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext)

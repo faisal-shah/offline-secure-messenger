@@ -1,19 +1,18 @@
 # Offline Secure Messenger
 
-A secure offline messaging system with two components:
+Offline Secure Messenger (OSM) is an encrypted messaging system built around
+an ESP32-S3 touchscreen device and a static browser Companion App. The OSM
+device is the only place plaintext is created, encrypted, decrypted or stored.
+It holds the identity keypair, contacts, message history, outbox and PIN-locked
+vault. The Companion App moves ciphertext envelopes between the device and
+whatever channel you use (Signal, SMS, email, paper, and so on), and syncs the
+clock and diagnostics.
 
-1. **OSM** (Offline Secure Messenger) — a handheld device (or desktop
-   simulator) that handles all encryption, decryption, key management, host
-   pairing, clock, battery telemetry and diagnostics. Plaintext never leaves
-   the device.
-2. **OSM Companion** — a static web app (Web Bluetooth + `localStorage`) that
-   bridges ciphertext between OSM devices and the user's regular messaging
-   channels. On a desktop it also runs against OSM simulators through a
-   localhost Python bridge; the same static files are published to GitHub
-   Pages.
-
-The browser/phone/PC is treated as a compromised communications pipe — it only
-ever sees ciphertext envelopes and pairing metadata.
+The browser, phone or computer is treated as a compromised communications
+pipe: it sees ciphertext envelopes, pairing metadata, clock requests and
+diagnostic snapshots, never plaintext. The OSM device does not require an
+internet connection; it connects to the Companion App over Bluetooth Low
+Energy (BLE) or, for the desktop simulator, a localhost bridge.
 
 ## Product demo video
 
@@ -21,586 +20,512 @@ ever sees ciphertext envelopes and pairing metadata.
 
 **3:19 narrated walkthrough** ([MP4, 1080p, captions](docs/media/osm_product_demo.mp4))
 covering setup and the PIN vault, pairing approval, encrypted messaging via
-ciphertext copy/paste, locked inbox, microSD mirror, hardware-root storage,
-diagnostics, and the verification suite. The walkthrough mixes live simulator
+ciphertext copy/paste, locked inbox, microSD mirror, device-root key storage,
+diagnostics and the verification suite. The walkthrough mixes live simulator
 and web-app captures with annotated architecture slides and voice-over.
 
-## Documentation
+## Key capabilities
 
-- [User Guide](docs/USER_GUIDE.md): setup, pairing, messaging, Device & Hosts tabs, Outbox, microSD, firmware updates, locked/stolen behavior and troubleshooting.
-- [Architecture](docs/ARCHITECTURE.md): system, runtime, security key hierarchy, lock states, OTA update/rollback, outbox routing, screen map, web app and CI/CD diagrams.
-- [Ownership Guide](docs/OWNERSHIP.md): self-owned builds with your own update keys, Secure Boot/flash-encryption/HMAC root, eFuse limits and data-safe ownership transfer.
-- [Development Guide](docs/DEVELOPMENT.md): unified `./dev` CLI, simulator/web bridge, tests, debugging, JTAG and QEMU.
-- [Firmware Guide](firmware/README.md): ESP-IDF board layout, signed updates, partitions and hardware validation checklist.
-- [Companion App Guide](companion-app/README.md): browser support, pairing, protocol envelopes and local bridge.
-- [Production Provisioning](docs/PRODUCTION_PROVISIONING.md): eFuse root, Secure Boot v2, flash encryption, anti-rollback, key rotation and theft threat model.
+- **Offline end-to-end encryption:** TweetNaCl X25519 authenticated encryption
+  on the OSM; ciphertext envelopes (`OSM:MSG:` and `OSM:KEY:`) can travel over
+  any channel.
+- **PIN-locked encrypted storage:** identity, contacts, messages, outbox and
+  pending keys live in an authenticated encrypted vault unlocked by a 6-12
+  digit PIN. Locking wipes vault plaintext and keys from RAM.
+- **Multi-host and multi-device pairing:** each OSM supports up to 8 paired
+  hosts with device-approved pairing, persistent tokens and per-host routing;
+  the Companion App can manage multiple OSM devices.
+- **Companion App queue and send:** recipient-tagged received ciphertext,
+  copy/paste send, offline queueing, diagnostics, clock sync and battery and
+  microSD status.
+- **Outbox visibility:** inspect or drop queued encrypted envelopes without
+  decrypting them or exposing payload text.
+- **Locked receive:** already-paired hosts can deliver encrypted envelopes
+  while the OSM is locked; the device buffers up to 32 in its encrypted locked
+  inbox for processing after unlock.
+- **Signed firmware updates:** `.osmfw` packages with Ed25519 signatures, SHA-512
+  verification, direct streaming to the inactive A/B OTA slot, rollback on
+  failed boot confirmation and anti-rollback policy for production builds.
+- **Optional microSD mirror:** encrypted message-history mirror on a FAT card;
+  internal encrypted storage remains authoritative.
+- **Watchdog and crash-safe storage:** the 5 s Task WDT panics/reboots on
+  hangs (LVGL/app and boot main task are subscribed at real progress
+  boundaries); PBKDF2, OSM2/LittleFS, flash erase, microSD format, BLE drain
+  and OTA are cooperatively sliced so legitimate work never trips it. Inbound
+  messages/keys are acknowledged only after durable saves; corrupt vault
+  files fail closed without overwrite (a corrupt locked inbox refuses
+  overwrite while locked and is discarded after PIN unlock); an explicit
+  **Erase and recover** action on the lock screen handles corrupt
+  lock/storage; interrupted format/factory erase recover through NVS markers.
+- **On-device diagnostics and clock:** firmware/build ID, reset reason,
+  uptime, heap/PSRAM, flash usage, battery percent/voltage (or not detected),
+  microSD status and clock synchronization.
+- **Desktop simulator:** the same shared C application, LVGL UI and protocol
+  code runs in a 320x480 SDL2 window over TCP for evaluation and development.
 
-## Target Hardware
+## Target hardware
 
-The OSM firmware targets the **LCDwiki ES3C35P**, sold on Amazon as the
-*"Hosyond ESP32-S3 Touchscreen Module, 3.5" 320x480 IPS LCD ... Capacitive Touch"*
-(ASIN `B0H28X8SQ4`; the listing title's "240x320" is wrong — the panel is
-320x480 RGB565).
+The firmware targets the **LCDwiki ES3C35P** board, sold as the *Hosyond
+ESP32-S3 Touchscreen Module, 3.5" 320x480 IPS LCD ... Capacitive Touch*
+(ASIN `B0H28X8SQ4`). The panel is 320x480 portrait; marketplace titles that
+say 240x320 are incorrect.
 
 | Component | Detail |
 |---|---|
-| MCU | ESP32-S3R8, 240 MHz, 16 MB QSPI flash, 8 MB octal PSRAM |
-| Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 (active HIGH) |
-| Touch | Sitronix ST7123 capacitive TDDI, I2C `0x55`, reset GPIO48 (shared I2C bus SDA 38 / SCL 39); factory calibrated, no user calibration needed |
-| Battery | Single-cell lithium battery charger + voltage sense on GPIO8/ADC1_CH7; firmware shows battery percent in the top bar and diagnostics (no charger-status GPIO) |
-| Power | Screen dims to the brightness-scaled dim level (15% at default 65% brightness) after 20 s and turns off (backlight + panel DISPOFF) after 60 s; touch wakes, first off-touch consumed. 80/160 MHz DFS, automatic light sleep and BLE modem sleep (main XTAL) when display is off; unused speaker amp held off |
-| Status LED | WS2812 RGB on GPIO40 (blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full; off while screen is off) |
-| Other onboard | ES8311 audio + speaker/mic, microSD, battery charger |
-| USB | Native USB-Serial/JTAG on USB-C |
-| Identity | Unique device ID `OSM-<12 hex>` from the ESP32-S3 eFuse base MAC |
-| Clock | No battery-backed RTC; ESP32-S3 internal RTC restored from NVS `osmclock`, synced from the web Companion App or set on-device |
+| MCU | ESP32-S3R8, 240 MHz, BLE 5.0, 16 MB QSPI flash, 8 MB octal PSRAM |
+| Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 |
+| Touch | Sitronix ST7123 capacitive touch controller on I2C `0x55`, factory calibrated; no user calibration needed |
+| UI | Touch-only portrait interface with built-in on-screen keyboard |
+| USB-C | ESP32-S3 native USB-Serial/JTAG (`303a:1001`) for development flashing, serial monitor, JTAG and the dev debug console; not an application firmware-update transport |
+| microSD | Optional FAT card on the SDMMC slot, mounted at `/sdcard` |
+| Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected) and Companion App telemetry; no charger-status signal is connected |
+| Status LED | WS2812 RGB on GPIO40: blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full |
+| Clock | No battery-backed RTC; the ESP32-S3 internal RTC is restored from NVS `osmclock` and synced by the Companion App or set on-device |
+| Identity | Unique device ID `OSM-<12 hex>` derived from the ESP32-S3 eFuse base MAC; user-editable device name |
 
-The UI is **portrait 320x480** and **touch-only**: every text field uses the
-built-in on-screen keyboard. The desktop simulator reproduces the same
-resolution, layouts, and touch input path (mouse acts as the touch digitizer).
+The display dims after 20 s and turns off after 60 s of inactivity; the first
+touch while off wakes the screen and is consumed. Incoming pairing prompts
+wake the screen. Active brightness is adjustable from 5% to 100% (default
+65%) and the dim level scales with it. When the display is off, the device
+uses automatic light sleep, BLE modem sleep and a slower touch poll.
 
-## Architecture
+## Security and ownership essentials
 
-```mermaid
-graph LR
-    subgraph "Person A"
-        OSM_A[OSM-A device or simulator]
-        WEB_A[Web Companion A<br/>browser localStorage]
-        APP_A[Signal / SMS / etc.]
-    end
-    subgraph "Person B"
-        OSM_B[OSM-B device or simulator]
-        WEB_B[Web Companion B]
-        APP_B[Signal / SMS / etc.]
-    end
+- **Trust boundary:** the OSM owns the identity private key, vault key,
+  plaintext contacts, messages and outbox. The Companion App stores only
+  ciphertext queues, host identity, paired device records/tokens and the last
+  diagnostics snapshot in browser `localStorage` under `osm.companion.v1`.
+- **Pairing and authentication:** pairing requires physical approval on the OSM
+  touchscreen and issues a random 32-hex host token. Hosts must authenticate
+  with their token before messages, keys, clock updates or diagnostics are
+  accepted. Up to 8 hosts can be paired; locked devices reject new pairings and
+  deny firmware updates.
+- **PIN vault:** the 6-12 digit numeric PIN is processed with
+  PBKDF2-HMAC-SHA512 (12,000 iterations and a per-vault salt) and combined with
+  the device root secret to wrap a random 32-byte vault key. Stored files and
+  the microSD mirror use chunked authenticated XSalsa20-Poly1305 (`OSM2`)
+  encryption with atomic writes. The device tier (name, active host, host
+  records/tokens, lock config, locked inbox) stays available while locked so
+  encrypted receive and host authentication work; vault data loads only after
+  unlock.
+- **Development builds are not theft-resistant:** this development board burns
+  no eFuses and keeps a random device-root key in NVS namespace `osmdev` (the
+  desktop simulator uses `device_root.bin`). JTAG and the dev debug console are
+  available on development firmware.
+- **Production provisioning is documented, not applied to this dev board:**
+  [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md) covers
+  eFuse HMAC_UP device root, Secure Boot v2, flash encryption, anti-rollback,
+  ROM-download/JTAG lockdown and factory acceptance checks. Production
+  eFuses, Secure Boot, flash encryption and anti-rollback have not been burned
+  or tested on this development board.
+- **Ownership:** owners can build firmware with their own Ed25519 update key
+  table (up to 8 keys, supporting bridge-release key rotation) and provision
+  their own blank hardware. Factory-provisioned security keys are one-way
+  eFuses and cannot be fully replaced later. See
+  [`docs/OWNERSHIP.md`](docs/OWNERSHIP.md).
+- **No PIN recovery:** there is no PIN recovery, escrow key or remote wipe.
+  A lost or stolen device should be treated as compromised; see
+  [Locking, erase and theft resistance](#locking-erase-and-theft-resistance).
+  If lock configuration or vault files fail integrity checks, the lock screen
+  exposes only a confirmed **Erase and recover** action that wipes internal
+  storage/NVS to Setup (microSD and one-way eFuse keys are untouched).
 
-    WEB_A <-->|"BLE GATT (Web Bluetooth)<br/>or localhost bridge to TCP sim"| OSM_A
-    WEB_A <-->|"copy / paste ciphertext"| APP_A
-    APP_A -.->|"internet"| APP_B
-    APP_B <-->|"copy / paste ciphertext"| WEB_B
-    WEB_B <-->|"BLE / localhost bridge"| OSM_B
+## Getting started
+
+### First boot and setup on the device
+
+1. Power the OSM board. A device without a configured PIN opens the **Setup**
+   screen.
+2. Tap **Generate Keypair** to create its X25519 identity keypair, then tap
+   **Continue**.
+3. Enter and confirm a **6-12 digit numeric PIN** and tap the green save
+   button. The vault is created with PBKDF2-HMAC-SHA512 and the UI shows
+   progress while it runs.
+4. Once a PIN exists the device always boots **locked** and requires the PIN
+   to unlock. All text fields use the built-in on-screen keyboard.
+
+### Pair with the Companion App
+
+1. Open the Companion App on
+   [GitHub Pages](https://faisal-shah.github.io/offline-secure-messenger/) in
+   Chrome or Edge on desktop or Android over HTTPS (or `localhost`), or run
+   the local simulator bridge described below.
+2. Click **Pair** next to the OSM device and select the `OSM-...` device in
+   the browser chooser.
+3. On the OSM touchscreen verify the host name and shortened host ID in the
+   **Pair new host?** prompt, then tap **Approve**. Tap **Deny** if you did not
+   initiate pairing. The device stores the host and returns a pairing token;
+   the Companion App stores the token locally.
+4. Up to 8 hosts can be paired to one OSM. One browser can manage multiple OSM
+   devices. The active host receives new outbound envelopes; choose it on
+   **Device & Hosts → Hosts**, or tap the status-bar host indicator to open
+   that tab directly.
+
+### Exchange keys and messages
+
+1. On the OSM **Contacts** tab, tap `+`, name the contact and save. The device
+   creates a pending contact and queues an `OSM:KEY:` envelope carrying its
+   public key.
+2. In the Companion App **Queue**, copy the canonical `OSM:KEY:` ciphertext and
+   send it to the other person through any channel.
+3. The recipient pastes that envelope into the Companion App **Send** tab.
+   When their OSM receives the unknown peer key, it opens **Assign Key** (or
+   use the pending-keys status-bar badge) so the key can be assigned to the
+   pending contact or used to create a new contact.
+4. Compose a message on the OSM. It encrypts locally and queues an
+   `OSM:MSG:<recipient>:<ciphertext>` envelope for the active host. Copy it
+   from the Companion App **Queue** and send it through your chosen channel.
+5. The recipient pastes the envelope into their Companion App **Send** tab.
+   Their OSM decrypts and stores the message and shows it in **Inbox**. If
+   their device is locked, the encrypted envelope waits in the locked inbox
+   until PIN unlock.
+
+The retry controls and exact states are covered in
+[`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
+
+### Evaluate with the desktop simulator
+
+The simulator builds the shared C application against LVGL 9.4 and SDL2 in a
+320x480 window (mouse acts as the touch digitizer). It needs Linux build
+dependencies and Python; `./dev doctor` reports anything missing.
+
+```bash
+./dev doctor        # check compiler, SDL2, Python/uv, Node, ESP-IDF tools
+./dev up            # build and start Alice + Bob simulators, web bridge and browser
 ```
 
-### Multi-device and multi-host pairing
+`./dev up` serves the Companion App at `http://127.0.0.1:8787/` and shows live
+logs; Ctrl+C stops everything. Simulator state and logs live under
+`/tmp/osm-dev-$UID/`. Use `./dev up --reset` for a fresh Setup run, or
+`./dev up -d` followed by `./dev status`, `./dev logs -f` and `./dev down` for
+a background session. A single simulator and the bridge can also be started
+directly:
 
-- Each OSM device derives a globally unique ID (`OSM-<eFuse MAC>`) and has a
-  user-editable name (Device & Hosts screen). Its ID, name, firmware version
-  and build ID are shown on-device and in the web app.
-- A device can be paired with up to **8 hosts** (browsers/computers/phones).
-  Each host has a persistent UUID + editable name; pairing requires approval on
-  the OSM device and issues a random 32-hex token stored on both sides.
-- A browser can be paired with **multiple devices**; each device has its own
-  queue, pending outbound items, diagnostics snapshot and credentials.
-- The OSM routes outbound ciphertext to its **active host** only (selected on
-  the Hosts tab of Device & Hosts by tapping a host row); the status bar shows the active
-  host name when connected, or a slashed connection glyph when offline/no
-  host. Incoming ciphertext from any paired host is accepted.
-- Unpairing works from either side: device-side unpair notifies the host
-  (`OSM:UNPAIRED`) and the web app marks the device *Unpaired on device* with
-  **Pair again** / **Remove**; host-side unpair sends `OSM:UNPAIR` when online
-  and removes local state. Stale tokens are rejected on reconnect.
+```bash
+./dev run --name Alice --port 19200
+./companion-app/run_local.py
+```
 
-### Diagnostics and clock
+Open `http://127.0.0.1:8787/`, click **Pair** next to a simulator in the
+sidebar, and approve **Pair new host?** on the simulator screen. The first
+simulator boot starts at Setup; a simulator's `osm_data.img`, emulated
+`device_root.bin` and `sdcard/` live in its device data directory. See
+[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the full simulator walkthrough
+and environment options.
 
-- Each device exposes firmware version, git build ID/date, reset reason
-  (power-on, watchdog, panic, brownout, ...), uptime, internal heap, PSRAM,
-  app/storage flash usage, battery voltage/percent and per-task minimum free
-  stack in a **Diagnostics** screen and over the protocol (`OSM:DIAG_REQ` /
-  `OSM:DIAG:<json>`), queried automatically by the web app on connect and via
-  **Refresh**. The web app Device tab shows microSD mounted/not mounted with
-  total/used/free space and a mounted-only SD icon chip appears in its top bar
-  alongside the selected device's battery percent.
-- **Outbox:** queued encrypted envelopes can be inspected from the status-bar
-  outbox pill or the Device tab **Outbox** row. The Outbox screen lists each
-  envelope's type/recipient (`Message to <contact>` / `Key exchange to
-  <contact>`), envelope size, target host/routing and queued-vs-sent-awaiting-
-  ACK state without decrypting or showing payload text; queue changes refresh
-  live and a confirmed per-row delete drops one envelope (pending key
-  exchanges may be re-queued after unlock while the contact remains pending).
-- Status bar: left notification count badges (unread messages, queued outbox
-  envelopes — tap to open **Outbox**, pending key assignments — tap to open
-  Assign Key, pairing request) and a green microSD glyph (`status_sd_icon`,
-  mounted only, hidden when absent/unmounted/ejected);
-  right group active host name with Bluetooth glyph (host name up to 150 px;
-  slashed glyph only when offline/no host), 12-hour `H:MM AM/PM` clock, and a
-  compact vertical battery fill gauge + percent at top right (device name is
-  not in the status bar; it appears in Device & Hosts). Tapping the clock opens **Date &
-  Time** for manual 24-hour `HH:MM` / `YYYY-MM-DD` entry; tapping the host
-  indicator opens Device & Hosts on its Hosts tab. The web app automatically sends
-  `OSM:TIME:<epoch>:<tz_offset_minutes>` after pairing/reconnect. On firmware
-  the last set epoch and UTC offset persist in NVS namespace `osmclock`
-  (restored at boot; no battery-backed RTC). Conversation and Inbox timestamps
-  also use 12-hour AM/PM. While the screen is off, display refresh invalidation
-  is paused and transport/timeout polling runs at a reduced cadence; the first
-  touch wakes and is consumed, a pairing prompt wakes the screen, and busy
-  progress operations keep it awake. Active display brightness is adjustable
-  from 5–100% (default 65%) with a draggable slider on the Settings tab of
-  Device & Hosts, persisted across reboots; dim level scales with the selected
-  brightness.
+## Companion App browsers and transport
 
-### Security model and at-rest encryption
+The Companion App is a static web app in `companion-app/` with no build step.
+It is published from this repository to GitHub Pages and is also served
+locally by `companion-app/run_local.py` (which binds only `127.0.0.1`).
 
-- TweetNaCl X25519 authenticated encryption on the OSM; ciphertext envelopes
-  (`OSM:MSG:`) carry recipient metadata for the web queue and are decrypted
-  only on the OSM.
-- Pairing approval happens physically on the OSM screen; host sessions must
-  authenticate with their issued token before message/key/clock/diagnostic
-  envelopes are accepted. Unauthenticated sockets are ignored.
-- Web Bluetooth uses OS-managed pairing/encryption at the link layer; the
-  application-level pairing token gates host authorization across multiple
-  hosts.
-- **PIN lock and encrypted storage:** first-time Setup requires a 6–12 digit
-  PIN and confirmation. The PIN (PBKDF2-HMAC-SHA512, 12,000 iterations,
-  per-vault salt) combined with the device root secret wraps a random 32-byte
-  vault key. Identity/private key, contacts, messages, outbox and pending keys
-  are stored in an authenticated chunked XSalsa20-Poly1305 vault tier; device
-  name, active host, paired-host tokens and lock config live in a separate
-  device tier so the device can still accept encrypted messages while locked.
-  Locking wipes vault plaintext and keys from RAM, clears UI text, and shows a
-  lock screen with clock/date and waiting-ciphertext count. Wrong PINs are
-  counted with doubling cooldown (30 s after 5 failures up to 5 min). The
-  device boots locked once a PIN exists; auto-lock defaults to 5 minutes and
-  can be cycled/disabled or triggered immediately from Device & Hosts →
-  Settings.
-- **In-device erase:** **Device & Hosts → Settings → RESET → Erase all data**
-  (shown when a PIN and ready vault exist) opens a destructive confirmation
-  warning that identity, PIN, contacts, messages, hosts, queued envelopes and
-  settings on this device are erased and it restarts to Setup; microSD is not
-  erased and the action cannot be undone. Confirming refuses while locked,
-  vault-not-ready or a firmware update is active (UI error stays in the
-  modal). On success it erases the internal LittleFS `storage` partition and
-  NVS (desktop deletes `osm_data.img`), wipes RAM vault/device/host/outbox/
-  locked-inbox state and zeroizes the vault key, then reboots (desktop
-  simulator exits cleanly). Fresh boot shows Setup with a new identity/PIN and
-  empty data; the hardware-derived device ID stays the same on firmware (the
-  desktop simulator generates a new random ID), and microSD plus one-way eFuse
-  keys (HMAC_UP/Secure Boot/flash encryption) are untouched. If a firmware
-  erase is interrupted part-way, a pending marker in NVS makes the next boot
-  finish erasing storage and NVS.
-- **Asynchronous locked receive:** authenticated hosts keep access to
-  `OSM:HELLO`, `OSM:TIME`, `OSM:DIAG_REQ` while locked; incoming
-  `OSM:MSG`/`OSM:KEY` envelopes are stored in the encrypted device-tier
-  locked inbox (up to 32 entries) and processed after unlock. New pairings are
-  denied with `OSM:PAIR_DENIED:locked` and no prompt.
-- **microSD:** an existing FAT volume is mounted on the ES3C35P SDMMC slot
-  (no auto-format at boot; LFN heap enabled for `osm_messages.dat`) and holds
-  an encrypted message-history mirror under the vault key; the internal
-  LittleFS copy is always maintained. The Device tab of Device & Hosts has a
-  **microSD Card** row showing mount state and free space, opening the
-  **microSD Card** menu: status/usage, Mount/Remount (syncs history to the
-  card), destructive Format card (explicit erases-ALL confirmation, multi-step
-  progress, FAT32 format then sync), and Eject safely (history remains
-  internal). A missing, foreign or corrupted card falls back
-  to internal storage; a newer authenticated SD archive is synced back to
-  internal on load. No identity, private key or host token is written to the
-  card, and it is not a backup/import vault.
-- **Signed BLE firmware updates:** the Companion App uploads a signed `.osmfw`
-  package over BLE (or local bridge) to the OSM. The 256-byte header carries
-  board, version, build, image size, security version, image SHA-512 and an
-  Ed25519 signature; the device asks for physical approval on the touchscreen,
-  streams the image directly into the inactive OTA slot while hashing (no
-  microSD card required), verifies SHA-512 + Ed25519 + the ESP app descriptor,
-  validates it with `esp_ota_end`, selects the slot and reboots.
-  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` rolls back if the new app does not
-  confirm boot (`hal_ota_boot_complete()`, called only after critical init
-  and lock config succeed), and production also enables eFuse anti-rollback tied to
-  `SECURITY_VERSION`. Failed/aborted transfers abort the inactive slot write
-  and leave the running slot selected. Dev builds embed the checked-in
-  development update key; production embeds only the production public key
-  table (multi-key bridge releases support key rotation; `OSM_FW_SIGNING_KEY`
-  secret signs release packages). Details:
-  [`firmware/README.md`](firmware/README.md#signed-ble-firmware-updates).
-- **Device root key:** production firmware uses a per-device eFuse HMAC_UP key
-  (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`) and works with Secure Boot v2 + flash
-  encryption + anti-rollback. Development boards burn no fuses: the default
-  build uses a random root key in NVS namespace `osmdev` (desktop uses
-  `device_root.bin`). The production threat model (stolen/locked device
-  guarantees, residual risks, key custody) is in
-  [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md#8-stolenlost-device-and-locked-state-threat-model).
+| Use | Browser / transport |
+|---|---|
+| Real OSM hardware | Chrome or Edge on desktop or Android with Web Bluetooth, served over HTTPS (GitHub Pages) or `localhost` |
+| Local simulator | Any Chromium browser via `./companion-app/run_local.py`; no Bluetooth adapter required |
+| Safari/iOS and Firefox | No Web Bluetooth support; the app shows a compatibility banner and cannot connect to real hardware over BLE |
 
-## Repository Structure
+The Companion App has three main areas:
+
+- **Queue:** ciphertext received from the OSM appears with recipient metadata
+  and a Copy button for the canonical envelope. Duplicate resends are
+  deduplicated by message ID; items can be dismissed.
+- **Send:** paste an `OSM:MSG:` or `OSM:KEY:` envelope, or bare ciphertext
+  (wrapped as `OSM:MSG:`). Items queue locally while the device is offline and
+  clear on transport ACK. Connected paired hosts can send ciphertext while the
+  OSM is locked; the device buffers it encrypted for processing after unlock.
+- **Device:** firmware version/build, reset reason, uptime, heap/PSRAM,
+  application/storage flash usage, lock/display/brightness state, battery,
+  microSD mount and free space, task stacks, **Refresh**, and the signed
+  **Firmware update** card. Diagnostics are queried automatically after
+  authentication. The top bar shows a battery chip and a microSD chip when a
+  mounted card is reported.
+
+Pairing state, unpairing from either side, host renaming and device rename
+broadcasts follow the same rules on hardware and simulator. If you clear site
+data, the browser loses its local host record and queues; the OSM keeps its
+host record until you remove it on-device or pair from the same browser again.
+See [`companion-app/README.md`](companion-app/README.md) for the wire protocol
+and detailed behavior.
+
+## Using the device
+
+The main screen has two bottom tabs: **Contacts** and **Inbox**.
+
+- **Contacts:** `+` adds a contact; tapping a contact opens its conversation
+  and key-exchange state; long-press renames; swipe right reveals inline
+  delete. Deleting a contact also removes its messages and any queued
+  envelopes addressed to it.
+- **Inbox:** lists conversations with unread badges and latest message time.
+- **Status bar:** left-side badges show unread messages, queued outbox
+  envelopes (tap to open **Outbox**), pending key assignments (tap to open
+  **Assign Key**) and a pending pairing request, plus a green microSD glyph
+  when a card is mounted. The right side shows the active host name with a
+  Bluetooth glyph (or a slashed glyph when offline/no host), a 12-hour
+  `H:MM AM/PM` clock (tap for **Date & Time**) and a compact battery gauge with
+  percentage.
+- **Device & Hosts:** open from the Contacts gear (starts on the **Device**
+  tab) or the status-bar host indicator (starts on the **Hosts** tab). The
+  **Device** tab renames the device and shows its full ID, firmware/build,
+  **Diagnostics**, **Outbox** and **microSD Card** rows. The **Settings** tab
+  has **Lock now**, the **Auto-lock** cycle (5 min, 15 min, Off, 1 min; default
+  5 min), the **Brightness** slider and **RESET → Erase all data**. The
+  **Hosts** tab lists paired hosts with connection state and lets you select
+  the active host or unpair a host (with confirmation).
+- **Outbox:** tap the status-bar outbox pill or the Device tab row. Rows show
+  `Message to <contact>` or `Key exchange to <contact>`, envelope size,
+  target/active-host routing and queued or sent-awaiting-ACK state, without
+  showing plaintext or keys. A row's trash button opens a confirmation to drop
+  just that envelope. Dropping a pending key-exchange envelope leaves the
+  contact pending; it can be re-queued on unlock/pairing or with **Resend key**
+  on the Key Exchange screen.
+- **Date & Time:** the Companion App automatically sends `OSM:TIME` after
+  pairing/reconnect. To set the clock manually, tap the status-bar clock and
+  enter 24-hour `HH:MM` and `YYYY-MM-DD`; the last epoch and UTC offset persist
+  in NVS `osmclock`. A device with no set clock shows `--:--`.
+- **Diagnostics:** the Device tab opens a live view of firmware/build time,
+  reset reason, uptime, internal heap, PSRAM, app/storage flash usage, battery
+  percent/voltage or not detected, and per-task stack high-water marks.
+
+Unpairing a host from the OSM notifies the connected Companion App and removes
+the pairing (the app shows **Unpaired on device** with options to pair again or
+remove local state). Unpairing from the Companion App sends `OSM:UNPAIR` when
+connected; if offline, the device keeps the record until removed on-device or
+re-paired from the same browser.
+
+## Locking, erase and theft resistance
+
+- **Locking:** the device boots locked whenever a PIN exists. **Lock now** or
+  auto-lock clears vault plaintext, the identity private key, contacts,
+  messages, outbox and pending keys from RAM, clears sensitive UI text and
+  shows the lock screen with clock/date, waiting-ciphertext count and numeric
+  PIN field.
+- **Wrong PIN handling:** five wrong attempts start a 30 s cooldown; each
+  extra failure doubles it up to 5 minutes. The failed-attempt counter and
+  cooldown persist across power cycles.
+- **While locked:** paired hosts can still authenticate, sync the clock and
+  query diagnostics. Incoming `OSM:MSG`/`OSM:KEY` envelopes are stored in the
+  encrypted device-tier locked inbox (up to 32) and processed after unlock. New
+  pairings are denied with `OSM:PAIR_DENIED:locked`; firmware updates are
+  denied while locked.
+- **Erase all data:** with the device unlocked, a PIN configured, the vault
+  ready and no firmware update active, open **Device & Hosts → Settings →
+  RESET → Erase all data** and confirm the warning. It erases the internal
+  encrypted storage and NVS (on desktop it removes `osm_data.img` and exits,
+  keeping `device_root.bin`), wipes vault, device, hosts, outbox, pending keys
+  and locked-inbox state from RAM/UI, and restarts to fresh Setup, where you
+  create a new identity and PIN. It cannot be undone.
+  The microSD card and one-way eFuse keys are untouched. On firmware the
+  hardware-derived device ID stays the same; the desktop simulator generates a
+  new random ID. If an erase is interrupted, an NVS marker makes the next boot
+  finish and verify it; failed recovery retries/restarts fail-closed rather
+  than booting an unlocked device with dead storage.
+- **Corrupt lock/storage recovery:** if lock config or vault files fail
+  integrity checks, the lock screen hides PIN entry and shows **Erase and
+  recover** behind an explicit confirmation. It wipes internal storage and NVS
+  and restarts to Setup; microSD and one-way eFuse keys are untouched. This is
+  not a PIN bypass. Corrupt inbound vault data fails closed without
+  overwriting files; a corrupt locked inbox is discarded only after a valid
+  PIN unlock.
+- **Lost or stolen device:** there is no remote wipe. Treat a lost or stolen
+  device as compromised: rotate keys/contacts, unpair it from the Companion
+  App and change how you exchange ciphertext. On-device erase requires the
+  unlocked device and its confirmation, so it cannot revoke a lost unit
+  remotely.
+- **Transferring or retiring a device:** unlock it and run **Erase all data**,
+  then erase or format the microSD card separately from the **microSD Card**
+  menu or destroy the card. Burned eFuse keys (HMAC_UP, Secure Boot, flash
+  encryption) are one-way and remain on factory-provisioned hardware; full
+  ownership transfer limits are in
+  [`docs/OWNERSHIP.md`](docs/OWNERSHIP.md).
+
+## microSD card
+
+The card is optional at all times; the OSM runs normally without one.
+
+- An existing FAT volume is mounted at `/sdcard`; the device never
+  auto-formats a card at boot.
+- The card stores only an encrypted message-history mirror at
+  `/sdcard/osm_messages.dat` under the vault key. Internal encrypted history is
+  always maintained and remains the source of truth; no identity private key,
+  host token or plaintext is written to the card.
+- Open **Device & Hosts → Device → microSD Card** for card status/usage and
+  these actions:
+  - **Mount/Remount** mounts an existing FAT card and syncs the current history
+    to the encrypted mirror.
+  - **Format card (FAT32)** is destructive and requires an explicit
+    erases-all confirmation before formatting and syncing history. It does not
+    touch internal contacts, keys, pairings or history.
+  - **Eject safely** ensures the internal copy is current and unmounts the
+    card.
+- A missing, unformatted, foreign or corrupted card falls back to internal
+  encrypted storage. When loaded, a newer authenticated card mirror is synced
+  back to internal storage so removing or ejecting the card does not lose the
+  latest history. If internal message history is corrupt and the card holds a
+  valid authenticated mirror, messages are recovered from the card and
+  internal storage is repaired; with no valid mirror the vault fails closed to
+  the recovery screen without overwriting files.
+- The card is not a backup or importable identity vault. A cloned or stolen
+  card cannot be decrypted without that device's vault key. Firmware updates
+  do not use the card, and **Erase all data** does not erase the card.
+
+## Signed firmware updates
+
+Firmware updates are uploaded from the Companion App and always require
+physical confirmation on the OSM touchscreen. No microSD card is needed.
+
+- **Package format:** a `.osmfw` file is a 256-byte signed header followed by
+  the raw ESP32-S3 application image. The header carries the board ID, version,
+  build ID, image size, minimum security version, flags, image SHA-512 and a
+  64-byte Ed25519 signature over `SHA-512(header[0:192] || image)`.
+- **Trust and ownership:** development builds trust the checked-in development
+  update key; production builds trust the production update key table;
+  owner-built firmware can embed a custom key table of up to 8 keys and reports
+  `update_key: "custom"`. Production firmware rejects development-signed
+  packages and development firmware rejects untrusted keys. Use **Choose
+  file** for owner-signed custom builds instead of the public catalog; public
+  catalog packages match `dev`/`prod` builds only.
+- **Update flow:** in the Companion App **Device** tab, choose a local `.osmfw`
+  file or tap **Check latest** to download the same-origin catalog package
+  (SHA-256 verified in the browser). Resolve any blockers shown (device
+  locked, board mismatch, OTA unsupported, update in progress), tap **Install firmware
+  update**, verify the host/version/build/board/size prompt on the OSM and tap
+  **Install**. The device streams chunks directly into the inactive A/B OTA
+  slot while hashing. It verifies image SHA-512, the Ed25519 signature, board,
+  version, security version and the ESP application descriptor, validates the
+  written image with `esp_ota_end`, selects the slot only after validation and
+  reboots after 1.5 s.
+- **Boot confirmation and rollback:** the new application confirms a healthy
+  boot only after critical initialization, storage/root-key and lock checks
+  succeed. If the new app fails to confirm boot, the bootloader rolls back to
+  the previous slot. Failed, denied or interrupted transfers abort the
+  inactive-slot write and leave the running slot selected.
+- **Anti-rollback:** update packages with a lower security version than the
+  device requires are rejected. Production builds enable eFuse anti-rollback
+  tied to `SECURITY_VERSION` (`1`); this is documented provisioning and not
+  burned or tested on this development board.
+- **BLE transfer behavior:** during an active transfer the device requests a
+  faster BLE connection interval (7.5-15 ms) and requests LE 2M PHY when the
+  central supports it, returning to the 80-120 ms low-power interval after
+  failure, cancellation or lock. BLE 4.0 centrals stay on 1M PHY and
+  transfer at about 2 KB/s (roughly 10-12 minutes for a full image, within the
+  15-minute total transfer budget). The receive path also aborts after 30 s of
+  inactivity or chunk-wait timeout; the approval prompt times out after 120 s.
+- **Errors:** denial and error messages shown in the Companion App identify
+  the cause (locked device, busy update, board mismatch, security version,
+  size, format, unsupported slot, bad hash/signature/image/chunk, locked
+  during transfer, timeout/disconnect/abort). The current firmware remains
+  bootable after any failure. Details and the complete error table are in
+  [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
+- **Limits:** `.osmfw` packages update the firmware application only. Signed
+  resource or font packs are not implemented. On this development board, the
+  USB-C port is for development flashing, serial monitoring, JTAG and the debug
+  console only; no secure application-level USB firmware update transport is
+  implemented.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Screen is black or unresponsive | Tap once to wake; check brightness is not at minimum and battery level; connect the Companion App and inspect Diagnostics |
+| Pairing prompt does not appear | Unlock the device, make sure no firmware update is active, and confirm fewer than 8 hosts are paired |
+| Browser cannot pair over Bluetooth | Use Chrome or Edge desktop/Android over HTTPS or `localhost`; Safari/iOS and Firefox lack Web Bluetooth. For simulators start `./companion-app/run_local.py` or `./dev up` |
+| Companion App shows a compatibility banner | The browser lacks Web Bluetooth; use Chrome or Edge for real hardware, or the local simulator bridge with Chromium |
+| Outbox count does not clear | The target host is offline or disconnected. Open **Outbox** to see the target and `Queued` / `Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host affects new/unassigned envelopes only |
+| Key exchange stays pending | Use **Resend key** on the Key Exchange screen; make sure the Companion App queue delivered your `OSM:KEY`, paste the peer's key in **Send**, then assign it on **Assign Key** |
+| Wrong PIN or cooldown message | Wait for the displayed cooldown; power-cycling does not clear it. Five wrong attempts start 30 s, doubling up to 5 min |
+| Forgot PIN | No PIN recovery from the device UI or lock screen. Normal on-device **Erase all data** requires unlock; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework removes internal data. The microSD card is not an identity backup |
+| Lock screen shows `Storage data damaged - recovery required` | Lock config or vault files failed integrity checks; PIN entry is hidden. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup (microSD and eFuse keys untouched). This is not a PIN bypass; it erases the vault |
+| Erase all data missing or fails | The action requires an unlocked device with a PIN, ready vault and no active firmware update. Cancel leaves data untouched; confirm restarts to Setup (desktop simulator exits). Check the on-screen error and retry; an interrupted flash erase is finished on next boot |
+| microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card or eject and continue on internal storage |
+| Firmware update fails | Verify the device is unlocked, the package matches the board and build type, and the device stays nearby. Check the error table in the User Guide; the running firmware remains bootable |
+| Device appears stuck on a black screen while updating | Wait for the post-install reboot. On desktop, restart the simulator if needed and inspect diagnostics/logs |
+
+## Detailed documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Complete device and Companion App usage, pairing, messaging, Outbox, microSD, firmware updates, lock/theft behavior, defaults and troubleshooting |
+| [`docs/OWNERSHIP.md`](docs/OWNERSHIP.md) | Self-owned builds, custom update keys, key rotation, provisioning workflow and eFuse ownership limits |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System, runtime, security key hierarchy, lock states, update flow, outbox routing, screens and Companion App architecture |
+| [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md) | Production eFuse root, Secure Boot v2, flash encryption, anti-rollback, ROM/JTAG lockdown and factory acceptance checks |
+| [`docs/HARDENING.md`](docs/HARDENING.md) | Task/interrupt watchdog configuration, cooperative slicing, durable-save ordering, corrupt-storage fail-closed behavior, recovery erase and residual reliability gaps |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Product/engineering decision log, threat-model summary, gap register and validation status matrix |
+| [`docs/SECURITY_ROADMAP.md`](docs/SECURITY_ROADMAP.md) | Hardware-wallet baseline comparison, ESP32-S3 security ceiling, minimal-MCU + secure-element + separate BLE radio plan and staged roadmap |
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | `./dev` CLI, simulator walkthrough, builds, tests, BLE/JTAG hardware workflows, QEMU and debugging |
+| [`firmware/README.md`](firmware/README.md) | Board pinout, firmware layout, BLE stack, encrypted storage, signed updates, QEMU and hardware checklist |
+| [`companion-app/README.md`](companion-app/README.md) | Browser requirements, app features, local bridge and wire protocol |
+
+## Development and contributing
+
+The repository is driven by the `./dev` CLI at the repository root. It wraps
+simulator builds, the web session, test suites, firmware builds and flashing,
+and USB-JTAG debugging. Read [`AGENTS.md`](AGENTS.md) for repository
+conventions and implementation notes, [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
+for the full developer workflow, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+for system and protocol diagrams, and [`firmware/README.md`](firmware/README.md)
+for firmware and hardware details.
+
+Build requirements are GCC or Clang (C11), CMake >= 3.16, SDL2, Python >= 3.10,
+uv for test environments and Node.js >= 18 for protocol unit tests, plus
+ESP-IDF v5.5.x for firmware builds; `libdbus-1-dev` is needed only for the
+simulator BLE build. `./dev doctor` checks the environment and prints fixes;
+`./dev setup udev` installs the Linux USB-Serial/JTAG permission rule.
+
+```bash
+./dev doctor                  # check tools and board readiness
+./dev up                      # two simulators + web bridge + browser
+./dev build                   # simulator build
+./dev test quick              # tooling + Node + bridge + built-in checks
+./dev test                    # standard suite (including touch, update, fuzz, E2E, web UI)
+./dev test firmware_update    # signed firmware update protocol/policy/UI tests
+./dev test fuzz               # fuzz/soak and lock cooldown persistence
+./dev test asan               # ASan/UBSan build and critical suites
+./dev firmware build          # development firmware (no eFuse burn)
+./dev firmware flash --monitor
+./dev firmware qemu-test      # ESP32-S3 QEMU boot/storage/lock/protocol tests
+./dev test qemu               # QEMU suite via test runner
+```
+
+Hardware tests are gated and run only on request against a connected board.
+The signed-update hardware test uses `OSM_HARDWARE_OTA_TEST=1`:
+
+```bash
+OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
+    uv run --with pytest --with playwright --with pynacl --with bleak \
+    --no-project pytest tests/firmware_ota_test.py -v -s
+```
+
+Other gated hardware suites are `tests/firmware_ui_test.py`
+(`OSM_HARDWARE_UI_TEST=1`), `tests/firmware_storage_test.py`
+(`OSM_HARDWARE_STORAGE_TEST=1`) and `tests/firmware_webapp_test.py`
+(`OSM_HARDWARE_WEBAPP_TEST=1`); see `docs/DEVELOPMENT.md` for their setup and
+side effects.
+
+Firmware notes relevant to the update path: BLE link adaptation requests
+7.5-15 ms intervals and LE 2M PHY during signed transfers and restores the
+low-power interval on completion/failure; `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48`
+provides notification buffer headroom. Production provisioning is documented
+but not performed on this development board; builds compile and sign without
+burning fuses.
+
+Repository layout:
 
 ```text
 offline-secure-messenger/
-├── dev                     # unified developer CLI: ./dev --help
-├── VERSION / SECURITY_VERSION # firmware version + anti-rollback/update security version
-├── tools/
-│   ├── osm_dev/            # CLI modules: build, session, tests, doctor, firmware/JTAG/QEMU, fw_pack.py
-│   ├── ci/                 # stage_web, stage_firmware, pack_firmware, make_catalog, make_release
-│   └── udev/99-osm-esp32s3.rules # USB-Serial/JTAG + USB-JTAG permission rule
-├── osm/                    # Shared C app + desktop simulator (LVGL 9.4 + SDL2)
-│   ├── src/
-│   │   ├── hal/            # Platform HAL: storage, RNG, log, time, battery, power/display, OTA, device UID, diagnostics
-│   │   ├── data/           # Persistence: contacts, messages, identity, device/hosts, locked inbox
-│   │   ├── security/       # PIN lock/key wrapping + chunked authenticated encrypted storage
-│   │   ├── transport/      # common + TCP + BlueZ BLE + NimBLE BLE backends
-│   │   └── screens/        # 320x480 touch UI, keyboard, Lock, Setup PIN, Device & Hosts, Date & Time, Diagnostics, Update
-│   ├── src/fw_update.c/.h  # shared signed firmware update engine
-│   └── tests/smoke_test.py
-├── firmware/               # ESP-IDF v5.5 firmware for the ES3C35P / Hosyond board
-│   ├── components/osm_board/  # ST77922 QSPI display, ST7123 touch, I2C, WS2812
-│   ├── main/               # entry point, flash/SD/OTA/root key/RNG/log/time/ID/diag HALs, NimBLE, low-power bench, QEMU harness
-│   ├── partitions*.csv     # dual OTA A/B layouts (16 MB dev/prod, 4 MB dev/prod) + single-slot QEMU layout
-│   └── sdkconfig.qemu.defaults # headless ESP32-S3 QEMU test profile (./dev test qemu)
-├── companion-app/          # Static web app (no build step)
-│   ├── index.html, styles.css, app.js, protocol.js, transports.js, firmware.js
-│   ├── run_local.py        # localhost bridge to OSM simulator TCP ports + static server
-│   └── tests/              # protocol/firmware.test.mjs (Node), bridge_api_test.py, ui_test.py (Playwright)
-├── docs/
-│   ├── USER_GUIDE.md       # device + Companion App usage, updates, lock/theft behavior, troubleshooting
-│   ├── OWNERSHIP.md        # self-owned keys/firmware, Secure Boot/root provisioning, transfer limits
-│   ├── ARCHITECTURE.md     # system/runtime/security/update/outbox/web/CI architecture diagrams
-│   ├── DEVELOPMENT.md      # developer CLI, simulation UX, debugging, JTAG and QEMU guide
-│   └── PRODUCTION_PROVISIONING.md  # eFuse + Secure Boot/flash-encryption/update/threat-model guide
-├── .github/workflows/      # ci.yml (tests, signed builds, Pages catalog, releases) + soak.yml (scheduled fuzz/soak)
-├── tests/                  # C protocol E2E, touch UI, browser/device helpers, BLE + tooling tests
-│   ├── e2e_test.py         # 59 protocol / adversarial / lock / SD integration tests
-│   ├── ui_touch_test.py    # 24 touch-driven UI suites (every screen/feature + brightness + screen power + erase release flow)
-│   ├── fw_update_test.py   # 7 signed firmware update protocol/policy/UI tests
-│   ├── fuzz_soak_test.py   # parser/protocol/header fuzz, reconnect soak, lock cooldown persistence
-│   ├── dev_tool_test.py    # CLI / session / firmware helper tests
-│   ├── osm_touch_helpers.py
-│   ├── ble_integration_test.py
-│   └── screenshots/        # Rendered device + web UI validation screenshots (PNG)
+├── dev                     # unified developer CLI
+├── VERSION, SECURITY_VERSION
+├── osm/                    # shared C app + desktop simulator (LVGL + SDL2)
+├── firmware/               # ESP-IDF v5.5 ESP32-S3 firmware, board BSP and HALs
+├── companion-app/          # static web Companion App + localhost bridge
+├── docs/                   # user, ownership, architecture, provisioning, development guides
+├── tools/                  # dev CLI modules, CI staging/signing/packaging, udev rule
+├── tests/                  # protocol, UI, fuzz, update, browser and gated hardware tests
+├── .github/workflows/      # CI, GitHub Pages, releases and scheduled soak tests
 ├── AGENTS.md
 ├── LICENSE
 └── README.md
 ```
-
-## Companion Web App
-
-- **GitHub Pages (real hardware):**
-  <https://faisal-shah.github.io/offline-secure-messenger/> — Chrome/Edge on
-  desktop or Android over HTTPS. Web Bluetooth connects directly to the OSM
-  GATT service (`0000fe00-…`).
-- **Local simulator mode:** `./companion-app/run_local.py` serves the same
-  static files on `http://127.0.0.1:8787/` and bridges a browser session to
-  running simulators on TCP 19200–19209. The app auto-detects the bridge and
-  lists simulators in the sidebar; pairing still requires approval on the
-  simulator's touch UI.
-- **Browser support:** Safari/iOS and Firefox lack Web Bluetooth; the app
-  shows a compatibility banner. The local simulator bridge works in any
-  Chromium browser without a Bluetooth adapter.
-- **Signed firmware update:** the Device tab chooses a local `.osmfw` file or
-  downloads the matching dev/prod package from the same-origin signed catalog
-  (`firmware/manifest.json`, SHA-256 verified), shows blockers (locked, board
-  mismatch), streams chunks over BLE after touchscreen approval and displays
-  progress/verification/install status and denial/error details.
-  The OSM device performs the authoritative Ed25519 signature and image checks.
-- **Storage:** `localStorage` stores only the host identity, paired device
-  records/tokens, received ciphertext queues (with recipient names), pending
-  outbound envelopes and the last diagnostics snapshot.
-
-See [`companion-app/README.md`](companion-app/README.md) for protocol tables
-and detailed usage.
-
-## Quick Start — Simulator + Web App
-
-```bash
-git clone --recurse-submodules https://github.com/faisal-shah/offline-secure-messenger.git
-cd offline-secure-messenger
-
-./dev doctor        # verify compiler, SDL2, Node/uv, ESP-IDF/OpenOCD/GDB/QEMU
-./dev up            # build + start Alice & Bob simulators + web companion
-```
-
-`./dev up` launches two simulators and the web bridge
-(`http://127.0.0.1:8787/`), opens the browser, and shows live logs; Ctrl+C
-stops everything cleanly. Use `./dev up -d` for a background session with
-`./dev status`, `./dev logs -f` and `./dev down`. State and logs live under
-`/tmp/osm-dev-$UID/`; add `--reset` for a fresh Setup run. See
-[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the full walkthrough, build
-variants, debugging, sanitizers, hardware/JTAG setup and ESP32-S3 QEMU tests.
-
-For a single simulator:
-
-```bash
-./dev run --name Alice --port 19200
-./dev build debug && ./dev debug --break send_reply_cb
-```
-
-Or use the underlying tools directly:
-
-```bash
-cd osm && mkdir -p build && cd build
-cmake .. && make -j$(nproc)
-./secure_communicator              # interactive (port 19200, --zoom 2 for 2x)
-./secure_communicator --help       # CLI options incl. --data-dir
-./secure_communicator --test       # 99 built-in tests + 33 screenshots
-./companion-app/run_local.py       # web companion + simulator bridge
-```
-
-On first run the simulator starts in Setup: tap **Generate Keypair**, then
-**Continue**, and set/confirm a 6–12 digit PIN (the simulator/desktop device
-root key is emulated in `device_root.bin`; nothing is written to eFuses).
-Later boots start on the lock screen until the PIN is entered. In the web app,
-click **Pair** next to a simulator, then approve **Pair new host?** on the
-simulator's touchscreen. The web app receives recipient-tagged ciphertext in
-**Queue** and sends pasted ciphertext from **Send**; **Device** shows
-diagnostics and unpairing. Locked devices reject new pairings and keep
-accepting encrypted messages from already-paired hosts for processing after
-unlock.
-
-### Local interfaces
-
-| Target | Display / Input | Transport | Build / Run |
-|---|---|---|---|
-| **OSM simulator (default)** | SDL2 320x480, mouse = touch + on-screen keyboard | TCP 19200 | `./dev run` (or `./dev up`) |
-| **OSM simulator (BLE)** | SDL2 320x480 | BlueZ GATT via D-Bus | `./dev run --ble` (or `./dev build ble`) |
-| **OSM firmware (ES3C35P)** | ST77922 QSPI 320x480 + ST7123 touch | NimBLE BLE GATT | `./dev firmware flash --monitor` (JTAG: `./dev firmware gdb`) |
-| **ESP32-S3 QEMU firmware tests** | headless LVGL + UART | in-memory harness | `./dev firmware qemu-test` |
-| **Web Companion** | Chrome/Edge (desktop & Android) | Web Bluetooth or local bridge | GitHub Pages or `./dev up` |
-
-## Firmware (ES3C35P / Hosyond)
-
-Requires ESP-IDF v5.5.x (tested v5.5.5) and its `esp32s3` toolchain; `./dev`
-auto-detects `~/opt/esp-idf-v5.5.5` and `~/opt/esp-idf-tools` (or `IDF_PATH` /
-`IDF_TOOLS_PATH`). Managed components (LVGL 9.4.0, `esp_lvgl_port` 2.9.0,
-`esp_lcd_st77922` 2.0.2, `esp_lcd_touch_st7123` 1.0.2, `led_strip` 3.0.3) are
-pinned in `firmware/components/osm_board/idf_component.yml`.
-
-```bash
-./dev setup udev             # one-time Linux permissions for USB-C serial + JTAG
-./dev firmware doctor        # ESP-IDF / OpenOCD / GDB / QEMU / board readiness
-./dev firmware build
-./dev firmware flash --monitor
-./dev firmware gdb           # built-in USB-C JTAG: OpenOCD + GDB at app_main
-./dev firmware qemu-test     # firmware boot/storage/lock/protocol tests in ESP32-S3 QEMU
-```
-
-The board's USB-C port exposes the ESP32-S3 native USB-Serial/JTAG controller
-(`303a:1001`), so the same cable handles flashing, serial monitor and JTAG
-debugging without an external probe. Development builds permit JTAG and burn
-no fuses. See [`firmware/README.md`](firmware/README.md) for pinout, partitions,
-encrypted storage/SD, diagnostics, touch notes, hardware bring-up checks
-(including the mandatory power-cycle after the first flash because the LCD
-reset line is tied to CHIP_PU) and the QEMU profile details. Factory/customer
-provisioning (eFuse HMAC_UP root, Secure Boot v2, flash encryption, debug
-lockdown) is in [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md).
-
-### GitHub Pages
-
-`.github/workflows/ci.yml` stages the six static app files from
-`companion-app/` (`index.html`, `styles.css`, `app.js`, `protocol.js`,
-`transports.js`, `firmware.js`) plus the signed firmware catalog
-(`firmware/*.osmfw` + `manifest.json`) with `tools/ci/stage_web.py` /
-`tools/ci/make_catalog.py`, and deploys them with
-`actions/upload-pages-artifact` + `actions/deploy-pages`. The **Check latest**
-button in the Device tab reads `firmware/manifest.json`, verifies the download
-SHA-256 in the browser and offers the matching dev/prod package. Relative
-asset URLs keep the app working at the project-site subpath. In repository
-settings, Pages Source must be **GitHub Actions**. The repository contains
-firmware, simulator, tests and web app; only the staged web files and signed
-update catalog are served.
-
-### CI / CD
-
-`.github/workflows/ci.yml` runs on pushes to `master`/`main` and `v*` tags,
-pull requests and `workflow_dispatch`:
-
-- **web** stages `_site` with `tools/ci/stage_web.py`, runs the Node protocol
-  and firmware package tests (`node --test
-  companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs`)
-  and bridge API tests (`uv run --with pytest --no-project pytest
-  companion-app/tests/bridge_api_test.py -q`), and uploads the `web-app`
-  artifact.
-- **simulator** installs the SDL2 build dependencies and runs `./dev test
-  quick firmware_update fuzz` (tooling, node, bridge, built-in simulator,
-  signed update protocol/policy/UI and fuzz/soak suites); test logs and
-  screenshots stay in `/tmp/osm-dev-$UID/test-runs/`.
-- **firmware** clones ESP-IDF v5.5.5 into `~/esp/esp-idf`, installs the
-  `esp32s3` tools into `~/.espressif`, and caches the IDF source, toolchain,
-  `firmware/managed_components` and ccache. It builds the dev profile with
-  `python3 dev firmware build`, stages `osm_firmware-dev.bin`, bootloader,
-  partition table, `ota_data_initial`, flash arguments and ELF, then packs the
-  signed dev update package `osm_firmware-dev.osmfw`.
-  If the repository secret `OSM_PRODUCTION_SIGNING_KEY` is configured (PEM
-  contents of the Secure Boot v2 signing key), it also runs
-  `python3 dev firmware build --prod --signing-key ...` and stages the `-prod`
-  counterparts; when `OSM_FW_SIGNING_KEY` (Ed25519 update signing seed hex) is
-  present it packs `osm_firmware-prod.osmfw` after validating the app
-  descriptor/version/`SECURITY_VERSION` against `SECURITY_VERSION`. Missing
-  secrets skip only the production steps; production builds never burn eFuses.
-  Artifacts: `firmware-dev` and, when built, `firmware-prod`.
-- **pages** runs on pushes to `master`/`main` after web/simulator/firmware
-  pass: downloads the web app and firmware artifacts, builds
-  `site/firmware/manifest.json` + `.osmfw` packages with
-  `tools/ci/make_catalog.py`, and deploys Pages.
-- **release** runs only for `v*` tags after tests and firmware builds pass. It
-  downloads the firmware artifacts, assembles release assets (including signed
-  `.osmfw` packages), `SHA256SUMS` and release notes with
-  `tools/ci/make_release.py`, and creates or updates the GitHub Release
-  (`contents: write` is scoped to this job).
-
-`.github/workflows/soak.yml` runs a longer fuzz/reconnect soak (`OSM_SOAK_ITERS`
-default 120, rotating PRNG seed) every 6 hours and on `workflow_dispatch`,
-uploading logs as artifacts. No hardware, QEMU, BLE adapter or long end-to-end
-suites are required in GitHub CI. Verify downloads with `sha256sum -c
-SHA256SUMS` and flash with `esptool.py --chip esp32s3 -p /dev/ttyACM0
-write_flash @flash_args-dev.txt` (or `@flash_args-prod.txt` on provisioned
-production hardware only); update existing devices through the Companion App
-using the signed `.osmfw` package.
-
-## Tests
-
-```bash
-./dev test                 # standard: tooling + node + bridge + builtin + touch + firmware_update + fuzz + e2e + webui
-./dev test quick           # fast pass: tooling + node + bridge + builtin
-./dev test ui              # built-in + touch UI + browser UI
-./dev test firmware_update # signed update protocol/policy/UI tests
-./dev test fuzz            # deterministic fuzz/soak + lock cooldown persistence
-./dev test asan            # ASan/UBSan build: built-in + touch + critical E2E + update + fuzz
-./dev test qemu            # ESP-IDF firmware tests on ESP32-S3 QEMU
-./dev test all             # standard + asan + qemu + ble
-./dev test --list          # list suites/groups
-```
-
-Test logs and screenshots are written under
-`/tmp/osm-dev-$UID/test-runs/latest/` so a normal run does not dirty tracked
-files. The underlying commands remain available for focused debugging:
-
-```bash
-# 1. Built-in simulator tests (99 checks, 33 screenshots)
-cd osm/build && rm -f osm_data.img && SDL_VIDEODRIVER=dummy ./secure_communicator --test
-SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
-
-# 2. Protocol / adversarial / lock / SD E2E tests (59 tests, TCP)
-cd ../..
-SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
-    pytest tests/e2e_test.py -v
-
-# 3. Touch-driven device UI E2E tests (24 suites, 320x480)
-SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v
-# Raw pytest run writes tests/screenshots/*.png; ./dev test isolates them.
-
-# 4. Signed firmware update protocol / security / UI tests (7 tests)
-SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
-    pytest tests/fw_update_test.py -v
-
-# 5. Deterministic fuzz/soak + lock cooldown persistence (4 tests)
-SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --no-project \
-    pytest tests/fuzz_soak_test.py -v
-
-# 6. Companion web protocol + firmware package unit tests (Node, no deps; 20 tests)
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
-
-# 7. Companion bridge HTTP API boundary tests
-uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
-
-# 8. Companion web browser UI test against real simulators via run_local.py
-SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
-    --no-project python companion-app/tests/ui_test.py
-
-# 9. BLE integration tests (real BLE adapter + OSM BLE build or firmware)
-uv run pytest tests/ble_integration_test.py -v
-```
-
-The device touch tests drive the real LVGL pointer path (`CMD:TAP`,
-`CMD:SWIPE`), locate widgets by rendered rectangle, type through the on-screen
-keyboard, and cover Setup + PIN setup, lock screen/wrong PIN/unlock, Contacts
-UX, icon-only confirmations and compact modals, KEX, Assign Key,
-messaging/crypto, Inbox, delete flows, paging, offline outbox, clock set/sync
-and 12-hour timestamps, status bar host/compact-battery/battery/badges/SD
-layout, SD menu format/mount/eject/no-card fallback, device naming, diagnostics,
-pairing approval/denial, locked pairing denial, Device & Hosts
-Device/Settings/Hosts tabs, Outbox inspection/drop/cancel/live-refresh/persist
-flow, erase-all-data cancel/confirm and fresh Setup (microSD untouched,
-desktop new random ID, fresh setup succeeds), multi-host routing and bidirectional unpair, brightness slider
-persistence/dim scaling, and screen dim/off/wake-overlay/pairing-wake behavior. Protocol tests additionally cover
-at-rest encryption, locked ciphertext queueing, boot locked, cooldown,
-microSD mirror/fallback, signed BLE firmware updates (prompt, direct-to-slot
-chunk ACK/progress, verification, install, denial/retry, bad signature/tamper/
-version mismatch, no-SD operation, write/finish/commit failure injection
-with old-slot preservation, irregular chunk splits, total transfer deadline,
-policy/board/security/timeout/disconnect) and
-parser/protocol/random-header fuzz + reconnect soak. Touch tests also verify
-deleting a contact purges its queued outbox
-envelopes and updates the status badge. The browser UI test drives the static web app against
-two real simulators through `run_local.py`, including pre-pair pending key
-delivery, clipboard copy, localStorage persistence, token reconnect,
-diagnostics + battery/microSD top-bar chips and Device tab SD stats, signed
-firmware upload/approve/install with slot image verification, multiple
-devices/hosts, routing, unpair/re-pair and the unsupported-browser banner.
-
-## Persistent Storage
-
-### OSM device (LittleFS encrypted tiers + microSD)
-
-All files are authenticated chunked XSalsa20-Poly1305 `OSM2` blobs (header:
-magic/version/random salt; no plaintext metadata or plaintext length; atomic
-temp+rename writes). `K_device` comes from the device root key; `K_vault` is
-random and wrapped by PIN (PBKDF2-HMAC-SHA512) + device root.
-
-| File | Tier | Contents |
-|---|---|---|
-| `data_identity.json` | Vault | Public/private keypair |
-| `data_contacts.json` | Vault | Contact list with pubkeys and status |
-| `data_messages.json` | Vault | Message history + timestamps (internal mirror) |
-| `data_outbox.json` | Vault | Queued outbound ciphertext with target host ID and ACK ID |
-| `data_pending_keys.json` | Vault | Incoming anonymous keys awaiting assignment |
-| `data_device.json` | Device | Unique device ID, user-set name, active host ID, active brightness (5–100, default 65) |
-| `data_hosts.json` | Device | Paired hosts (host ID, name, token, paired timestamp) |
-| `data_lock.json` | Device | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, persisted failed-attempt counter (cooldown re-armed on boot) |
-| `data_locked_inbox.json` | Device | Encrypted `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) |
-
-On the microSD card `/sdcard/osm_messages.dat` is the same encrypted format
-for the message-history mirror (encrypted with `K_vault`); there is no
-identity or host data on the card, and firmware updates stream directly to
-the inactive OTA slot without using the card (startup removes a legacy
-`osm_fw.part` left by older firmware). Each history save carries an authenticated
-revision: boot chooses the newest authenticated copy (internal on ties), and
-when the SD copy is newer it is immediately synced back to internal storage
-(single source of truth) so ejecting/removing the card never loses the latest
-history. Mounting/remounting or formatting a card copies the current history
-to it. Load keeps only one decrypted history buffer in RAM at a time. The
-device root key on firmware is the
-eFuse HMAC_UP key in production or a development NVS key (`osmdev/root`);
-desktop emulates it with `device_root.bin` in the working directory and SD with
-`./sdcard/` (`OSM_SD_DISABLE=1` to disable). Firmware stores LittleFS in the 2 MB `storage` partition (`0x420000`,
-`0x300000` on the 4 MB layout) and clock state (epoch + UTC offset) in NVS
-namespace `osmclock` (immediate on set and at most every 15 minutes).
-Firmware version comes from repo `VERSION` (`0.2.0`) and update/anti-rollback
-security version from `SECURITY_VERSION` (`1`). The
-simulator uses `osm_data.img` (1 MB virtual flash) and an in-process clock
-offset. Delete `osm_data.img` (and `device_root.bin`/`sdcard`) to reset
-simulator state; on-device **Device & Hosts → Settings → RESET → Erase all
-data** also removes `osm_data.img` and exits the simulator cleanly after
-confirming (firmware erases the entire `storage` partition and NVS, then
-restarts to Setup; microSD and one-way eFuse keys remain untouched). A
-corrupt existing `osm_data.img` or wrong-sized
-`device_root.bin` fails closed instead of being auto-formatted or rotated;
-firmware likewise refuses to format a non-erased corrupt LittleFS partition
-and rejects a corrupt provisioned HMAC_UP/NVS root.
-
-### Companion web app (`localStorage`)
-
-Key `osm.companion.v1`: host identity (`id`, `name`) and per-device records
-(`id`, `name`, `token`, `paired`, transport binding, firmware/build, queues,
-diagnostics snapshot). No plaintext is stored.
-
-## Prerequisites
-
-| Dependency | Version | Notes |
-|---|---|---|
-| GCC or Clang | C11 | OSM simulator build |
-| CMake | ≥ 3.16 | OSM simulator build |
-| SDL2 | ≥ 2.0 | `libsdl2-dev` on Debian/Ubuntu (a local `~/opt/sdl2` prefix is auto-detected too) |
-| ESP-IDF | v5.5.x | Firmware build (includes Xtensa toolchain, OpenOCD, GDB; install `qemu-xtensa` for QEMU tests) |
-| Python | ≥ 3.10 | Test suites, `run_local.py`, bridge |
-| uv | recent | Isolated pytest/Playwright/PyNaCl environments |
-| Node.js | ≥ 18 | `node --test` for protocol unit tests; Playwright via `uv` |
-| libdbus-1 | any | `libdbus-1-dev` — only for simulator BLE build |
-| Chrome or Edge | recent | Web Bluetooth (real device / GitHub Pages) |
-
-```bash
-sudo apt-get install build-essential cmake libsdl2-dev pkg-config git python3
-sudo apt-get install libdbus-1-dev          # optional simulator BLE build
-./dev setup udev                            # Linux: USB-C serial + JTAG permissions (one sudo)
-```
-
-`./dev doctor` checks all of the above, including OpenOCD/GDB/QEMU and the
-USB-JTAG udev rule, and prints exact fixes for anything missing.
 
 ## License
 

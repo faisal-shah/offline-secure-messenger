@@ -41,7 +41,7 @@
 #define FW_HDR_OFF_SIG 192
 #define FW_PROMPT_TIMEOUT_MS 120000u
 #define FW_RECEIVE_TIMEOUT_MS 30000u
-#define FW_TRANSFER_TIMEOUT_MS 300000u
+#define FW_TRANSFER_TIMEOUT_MS 900000u
 #define FW_REBOOT_DELAY_MS 1500u
 #define FW_MIN_IMAGE_SIZE 512u
 #define FW_IMAGE_HEAD_SIZE 288u /* ESP image header + app descriptor */
@@ -161,6 +161,7 @@ static void send_client(const char *fmt, ...)
 
 static void clear_session(void)
 {
+    transport_set_fast_link(&g_app.transport, false);
     hal_ota_abort();
     s_fw.state = FW_ST_IDLE;
     s_fw.client_idx = -1;
@@ -194,6 +195,7 @@ static void fail_update(const char *code, const char *fmt, ...)
     va_end(ap);
 
     bool was_sending = session_valid(s_fw.client_idx);
+    transport_set_fast_link(&g_app.transport, false);
     hal_ota_abort();
     s_fw.state = FW_ST_ERROR;
     s_fw.reboot_at_ms = 0;
@@ -570,6 +572,7 @@ void fw_update_user_approve(void)
                     err[0] ? err : "flash unavailable");
         return;
     }
+    transport_set_fast_link(&g_app.transport, true);
     crypto_sha512_init(&s_fw.hash);
     crypto_sha512_update(&s_fw.hash, s_fw.header, FW_UPDATE_PREFIX_SIZE);
     crypto_sha512_init(&s_fw.image_hash);

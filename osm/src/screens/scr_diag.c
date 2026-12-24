@@ -22,6 +22,8 @@ static lv_obj_t *uptime_lbl;
 static lv_obj_t *heap_lbl;
 static lv_obj_t *psram_lbl;
 static lv_obj_t *flash_lbl;
+static lv_obj_t *battery_lbl;
+static lv_obj_t *battery_note;
 static lv_obj_t *tasks_title;
 static lv_obj_t *task_lbls[HAL_DIAG_MAX_TASKS];
 static lv_obj_t *host_note;
@@ -114,6 +116,13 @@ void scr_diag_create(void)
     psram_lbl = make_label(c2, &lv_font_montserrat_12, 0xFFFFFF, "diag_psram");
     flash_lbl = make_label(c2, &lv_font_montserrat_12, 0xFFFFFF, "diag_flash");
 
+    lv_obj_t *batt_card = section_card(body, 62);
+    battery_lbl = make_label(batt_card, &lv_font_montserrat_14, 0xFFFFFF,
+                             "diag_battery");
+    battery_note = make_label(batt_card, &lv_font_montserrat_12,
+                              UI_COL_MUTED, "diag_battery_note");
+    lv_label_set_text(battery_note, "GPIO8 ADC; charging state unavailable");
+
     lv_obj_t *c3 = lv_obj_create(body);
     lv_obj_set_size(c3, 300, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(c3, lv_color_hex(UI_COL_PANEL), 0);
@@ -182,6 +191,15 @@ void scr_diag_refresh(void)
         }
     } else {
         lv_label_set_text(flash_lbl, "Flash usage unavailable");
+    }
+
+    if (g_app.battery_valid) {
+        lv_label_set_text_fmt(battery_lbl, "Battery: %u%%  %u.%02u V",
+                              (unsigned)g_app.battery_pct,
+                              (unsigned)(g_app.battery_mv / 1000u),
+                              (unsigned)((g_app.battery_mv % 1000u) / 10u));
+    } else {
+        lv_label_set_text(battery_lbl, "Battery: not detected");
     }
 
     lv_label_set_text_fmt(tasks_title, "Tasks (%u)", (unsigned)d.task_count);

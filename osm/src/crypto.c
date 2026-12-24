@@ -1,6 +1,7 @@
 #include "crypto.h"
 #include "tweetnacl.h"
 #include "hal/hal_rng.h"
+#include "hal/hal_coop.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -412,6 +413,9 @@ bool crypto_pbkdf2_sha512_ex(const char *password,
             hmac_sha512((const uint8_t *)password, strlen(password), u, 64, u);
             for (int j = 0; j < 64; j++) t[j] ^= u[j];
         }
+        /* ~75 ms of pure-C SHA-512 per block; feed/yield between blocks so
+         * unlock/setup/chang-PIN cannot starve the idle/task watchdogs. */
+        hal_cooperate();
         if (progress) progress(i, iterations, ctx);
     }
     memcpy(out, t, 32);

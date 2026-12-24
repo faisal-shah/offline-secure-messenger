@@ -119,7 +119,7 @@ static void default_device_name(const char *device_id, char *out, size_t out_len
     snprintf(out, out_len, "OSM-%s", suffix);
 }
 
-void device_save(void)
+bool device_save(void)
 {
     char buf[512];
     int len = snprintf(buf, sizeof(buf),
@@ -128,9 +128,10 @@ void device_save(void)
             g_app.device_id, g_app.device_name, g_app.active_host_id,
             (unsigned)(g_app.screen_brightness ? g_app.screen_brightness
                                                : HAL_POWER_BRIGHTNESS_DEFAULT));
-    if (!secure_storage_write(SEC_TIER_DEVICE, DEVICE_FILE, buf, (size_t)len)) {
-        g_app.storage_error = true;
-    }
+    bool ok = secure_storage_write(SEC_TIER_DEVICE, DEVICE_FILE, buf,
+                                   (size_t)len);
+    if (!ok) g_app.storage_error = true;
+    return ok;
 }
 
 void device_load(const char *override_name)
@@ -282,7 +283,7 @@ bool hosts_remove(const char *host_id)
     return false;
 }
 
-void hosts_save(void)
+bool hosts_save(void)
 {
     char buf[2048];
     int pos = 0;
@@ -296,9 +297,10 @@ void hosts_save(void)
         if (pos >= (int)sizeof(buf) - 1) break;
     }
     pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    if (!secure_storage_write(SEC_TIER_DEVICE, HOSTS_FILE, buf, (size_t)pos)) {
-        g_app.storage_error = true;
-    }
+    bool ok = secure_storage_write(SEC_TIER_DEVICE, HOSTS_FILE, buf,
+                                   (size_t)pos);
+    if (!ok) g_app.storage_error = true;
+    return ok;
 }
 
 void hosts_load(void)

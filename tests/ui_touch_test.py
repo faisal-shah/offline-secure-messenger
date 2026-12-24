@@ -961,6 +961,54 @@ def test_status_bar_battery_badges_and_long_name():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_diagnostics_battery_voltage_and_missing_state():
+    old_batt = os.environ.get("OSM_BATTERY_PERCENT")
+    old_mv = os.environ.get("OSM_BATTERY_MV")
+    os.environ["OSM_BATTERY_PERCENT"] = "67"
+    os.environ.pop("OSM_BATTERY_MV", None)
+    work = tempfile.mkdtemp(prefix="osm_ui_batt_diag_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        assert o.text("status_battery") == "67%"
+        o.tap_obj("settings_btn")
+        o.tap_obj("diag_btn")
+        assert o.ui_state()["screen"] == "DIAG"
+        # 67% maps through the shared Li-ion curve to 3930 mV.
+        assert o.text("diag_battery") == "Battery: 67%  3.93 V"
+        assert "GPIO8 ADC" in o.text("diag_battery_note")
+        o.screenshot("diag_02_battery")
+        diag = o.diag()
+        assert diag["battery_valid"] == 1
+        assert diag["battery_pct"] == 67
+        assert diag["battery_mv"] == 3930
+        o.cleanup()
+        o = None
+        shutil.rmtree(work, ignore_errors=True)
+        os.environ.pop("OSM_BATTERY_PERCENT", None)
+        work = tempfile.mkdtemp(prefix="osm_ui_batt_none_")
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        assert o.find("status_battery", name_only=True) is None
+        o.tap_obj("settings_btn")
+        o.tap_obj("diag_btn")
+        assert o.text("diag_battery") == "Battery: not detected"
+        assert "GPIO8 ADC" in o.text("diag_battery_note")
+        diag = o.diag()
+        assert diag["battery_valid"] == 0
+        assert diag["battery_pct"] == 0 and diag["battery_mv"] == 0
+    finally:
+        _cleanup(o)
+        if old_batt is None:
+            os.environ.pop("OSM_BATTERY_PERCENT", None)
+        else:
+            os.environ["OSM_BATTERY_PERCENT"] = old_batt
+        if old_mv is None:
+            os.environ.pop("OSM_BATTERY_MV", None)
+        else:
+            os.environ["OSM_BATTERY_MV"] = old_mv
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def test_sd_card_menu_format_eject_and_no_card_fallback():
     work = tempfile.mkdtemp(prefix="osm_ui_sd_")
     old_disable = os.environ.pop("OSM_SD_DISABLE", None)
@@ -1543,6 +1591,8 @@ def test_device_identity_settings_diagnostics():
         assert o.text("diag_reset") == "Reset: Simulator"
         assert "Heap" in o.text("diag_heap")
         assert "Flash storage" in o.text("diag_flash")
+        assert "Battery" in o.text("diag_battery")
+        assert "GPIO8 ADC" in o.text("diag_battery_note")
         assert "Tasks" in o.text("diag_tasks_title")
         o.screenshot("hosts_03_diagnostics")
         o.tap_obj("back_btn")
@@ -2091,4 +2141,75 @@ def test_screen_power_dim_scales_with_brightness(monkeypatch):
     finally:
         if o:
             o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_corrupt_vault_fails_closed_and_recovery_erase():
+    work = tempfile.mkdtemp(prefix="osm_ui_corrupt_")
+    o = None
+    o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        pub = osm_pubkey(o)
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+        o.type_text("CorruptPeer")
+        o.tap_obj("modal_ok_btn")
+        assert [c["name"] for c in o.state()["contacts"]] == ["CorruptPeer"]
+        # Overwrite the encrypted contacts file with garbage on disk.
+        assert o.cmd("CMD:TEST_CORRUPT:data_contacts.json") == ["CMD:OK:corrupt"]
+        o.stop()
+        o = None
+
+        # Boot: lock config is valid, so unlock is attempted and vault load
+        # fails closed instead of showing empty contacts or overwriting data.
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False,
+                     auto_pair=False).start()
+        assert o2.ui_state()["screen"] == "LOCK"
+        assert o2.find("recovery_erase_btn", name_only=True) is None
+        o2.open_textarea("lock_pin_input")
+        o2.type_text("123456")
+        o2.tap_obj("unlock_btn")
+        assert o2.ui_state()["screen"] == "LOCK"
+        o2.wait_for(lambda: o2.find("recovery_erase_btn", name_only=True),
+                    desc="recovery button after corrupt vault")
+        assert "damaged" in (o2.text("lock_error") or "").lower()
+        assert o2.cmd("CMD:RECOVERY_STATE") == [
+            "CMD:RECOVERY:available=1,storage=1,inbox=0,lock=0"]
+        assert o2.find("unlock_btn", name_only=True) is None
+        assert o2.find("lock_pin_input", name_only=True) is None
+        o2.screenshot("recovery_01_lock_corrupt")
+
+        # Confirmation modal cancel leaves the device locked and unchanged.
+        o2.tap_obj("recovery_erase_btn")
+        assert o2.text("recovery_warning")
+        assert o2.find("recovery_confirm_btn", name_only=True)
+        o2.tap_obj("recovery_cancel_btn")
+        assert o2.ui_state()["screen"] == "LOCK"
+        assert o2.find("recovery_erase_btn", name_only=True)
+
+        # Confirm erases the corrupt storage and exits for a fresh start.
+        o2.tap_obj("recovery_erase_btn")
+        o2.tap_obj("recovery_confirm_btn")
+        o2.wait_for(lambda: o2.p.poll() is not None, timeout=6.0,
+                    desc="simulator exits after recovery erase")
+        assert o2.p.returncode == 0, o2.p.returncode
+        o2.stop()
+        o2 = None
+
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False,
+                     auto_pair=False).start()
+        assert o2.ui_state()["screen"] == "SETUP"
+        st = o2.state()
+        assert st["contacts"] == [] and st["messages"] == []
+        assert o2.cmd("CMD:RECOVERY_STATE") == [
+            "CMD:RECOVERY:available=0,storage=0,inbox=0,lock=0"]
+        # New identity can be created after recovery (old identity gone).
+        o2.tap_obj("generate_keypair_btn")
+        assert osm_pubkey(o2) != pub
+    finally:
+        if o:
+            o.stop()
+        if o2:
+            o2.stop()
         shutil.rmtree(work, ignore_errors=True)

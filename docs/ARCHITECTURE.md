@@ -89,6 +89,17 @@ app/UI code over TCP or BlueZ with SDL2 display/touch emulation. The display
 is fully off before light sleep is allowed; the separate USB-Serial/JTAG guard
 keeps the console responsive while a dev board is attached over USB.
 
+**Watchdog and cooperative slicing:** the 5 s Task WDT runs with
+`CONFIG_ESP_TASK_WDT_PANIC=y` and idle checks on both cores. The LVGL/app task
+subscribes at runtime; the main task is subscribed during firmware boot and
+unsubscribed before its 300 s sleep loop. Long operations call
+`hal_cooperate()` (`crypto.c` PBKDF2 per 128 iterations, `OSM2` per 4 KB chunk,
+LittleFS block callbacks, 64 KB erase slices and verify scans, per-chunk OTA
+writes, per-write SD format, JSON parse/serialize loops, and a 24-event cap
+per BLE poll). `hal_cooperate()` yields one tick at most every ~50 ms and
+resets only the subscribed task doing the work; no timer/helper task feeds the
+watchdog. Details and residual gaps are in [`HARDENING.md`](HARDENING.md).
+
 ## 3. Security keys, storage tiers and lock states
 
 ```mermaid
@@ -121,6 +132,7 @@ stateDiagram-v2
     Unlocked --> Locked: Lock now / auto-lock (wipe vault+UI RAM)
     Locked --> Unlocked: correct PIN (immediate, or after cooldown)
     Locked --> Locked: wrong PIN (counter, 5th starts 30 s, doubles to 5 min)
+    Locked --> Setup: Erase and recover confirmed (corrupt lock/vault/storage; wipe internal storage/NVS)
     Unlocked --> Setup: Erase all data confirmed (wipe storage/NVS, reboot)
     note right of Locked
         Paired hosts: HELLO, TIME, DIAG, UNPAIR allowed.
@@ -157,14 +169,33 @@ key material via `secure_storage_wipe_keys()`/`lock_wipe_sensitive()`, sets
 If erase is interrupted/fails part-way, the NVS marker makes
 `hal_storage_boot_recover()` on the next boot erase and verify the partial
 storage partition, erase/reinitialize NVS and return to fresh Setup; if that
-recovery fails it returns false and `main.c` refuses to boot until a later
-reset succeeds. Storage/root-key initialization failure also fails closed at
-the lock screen instead of presenting Setup. eFuse HMAC_UP,
-Secure Boot and flash-encryption keys are one-way and untouched; the microSD
-card and desktop `device_root.bin` are untouched (desktop root mirrors the
-one-way eFuse root). Fresh storage comes up at Setup with empty
-contacts/hosts/outbox; the hardware-derived device ID stays the same on
-firmware (desktop regenerates its random ID).
+recovery fails `main.c` retries/restarts instead of silently continuing.
+`hal_storage_erase_all()` erases in 64 KB slices with cooperative yields and
+works for unmounted/corrupt storage; `nvs_init_or_recover()` erases NVS only
+for `ESP_ERR_NVS_NO_FREE_PAGES`/`ESP_ERR_NVS_NEW_VERSION_FOUND` rather than
+arbitrary init errors. First-boot LittleFS format stages an NVS
+`osmfmt/format_pending` marker before `lfs_format()` and clears it only after
+mount, so power loss mid-format is retried next boot; a corrupt non-blank
+partition without the marker still fails closed.
+
+**Corrupt vault/lock recovery:** vault loaders return failure on unreadable,
+malformed or tampered files instead of silently showing empty state. A valid
+microSD message mirror can repair corrupt internal history; with no valid
+mirror, `app_load_vault()` fails closed and preserves the files. When
+`lock_is_corrupt()` or vault/storage load failure leaves the device locked,
+the lock screen hides PIN entry and shows **Erase and recover**
+(`app_recovery_erase()`) after explicit modal confirmation; it performs the
+same confirmed storage/NVS wipe and restarts to Setup. A corrupt device-tier
+locked inbox alone refuses overwrite while locked but is discarded after a
+valid PIN unlock so the vault remains accessible. Inbound messages, keys,
+locked envelopes, pending keys, pairing records and outbox ACK removals are
+persisted before ACK/state success; on save failure they return no ACK (or
+roll back/reload outbox) so the host retries rather than silently losing
+ciphertext. eFuse HMAC_UP, Secure Boot and flash-encryption keys are one-way
+and untouched; the microSD card and desktop `device_root.bin` are untouched
+(desktop root mirrors the one-way eFuse root). Fresh storage comes up at Setup
+with empty contacts/hosts/outbox; the hardware-derived device ID stays the
+same on firmware (desktop regenerates its random ID).
 
 ## 4. Signed firmware update and rollback
 
@@ -224,6 +255,13 @@ sends `ota_failed` before `FW_READY`. `FW_DENIED:unsupported`/`busy`/`board`/
 `security`/`size`/`format`/`locked` cover header and policy failures before a
 prompt opens. `FW_STATUS:verifying` is sent at the start of verification, and
 `FW_STATUS:installing:100` after checks pass before finish/commit.
+
+During an active transfer the device requests a 7.5-15 ms BLE connection
+interval and LE 2M PHY (best-effort: BLE 4.0 centrals stay on 1M/use the faster
+interval) and restores the 80-120 ms low-power interval on failure/cancel; the
+absolute transfer budget is 15 minutes with a 30 s inactivity timeout, so a
+full 1.39 MB image can finish even on older BLE 4.0 adapters while newer
+hardware with Data Length Extension/2M PHY completes faster.
 
 Packages carry a 256-byte v1 header (magic, image size, minimum security
 version, flags, board/version/build ASCII, image SHA-512, reserved, Ed25519

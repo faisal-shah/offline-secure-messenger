@@ -610,3 +610,11 @@ bool transport_can_send(transport_t *t, int client_idx, size_t wire_bytes)
         return false;
     return t->clients[client_idx].state == CLIENT_CONNECTED;
 }
+
+/* BlueZ host-side BLE transport has no peripheral connection-interval
+ * request path; the daemon/kernel chooses the link parameters. */
+void transport_set_fast_link(transport_t *t, bool enable)
+{
+    (void)t;
+    (void)enable;
+}

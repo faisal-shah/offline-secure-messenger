@@ -139,6 +139,12 @@ brand-new Setup flow.
    device ID persists; it erases the `storage` partition and NVS then restarts
    to Setup; eFuse keys and the microSD card are untouched. An interrupted
    firmware erase leaves an NVS pending marker and finishes on next boot.
+9. Corrupt-vault recovery is reproducible in the simulator: run
+   `CMD:TEST_CORRUPT:data_contacts.json` (desktop test hook writing garbage to
+   that LittleFS file), restart, and attempt unlock with the PIN. The device
+   stays locked and shows **Erase and recover** (hiding PIN entry);
+   `CMD:RECOVERY_STATE` reports `available=1,storage=1`; cancel leaves data
+   intact, while confirming erases `osm_data.img` and restarts to fresh Setup.
 
 The same full UX is exercised automatically by `./dev test ui` (touch UI +
 browser) and `./dev test standard` (plus protocol E2E).
@@ -171,7 +177,7 @@ introspection protocol and widget names).
 | `OSM_AUTO_PAIR=1` | Test-only auto-approve pairing |
 | `OSM_AUTO_UNLOCK_PIN=123456` | Test-only create/unlock vault with PIN |
 | `OSM_SD_DISABLE=1` / `OSM_SD_ROOT=DIR` | Disable or relocate microSD emulation |
-| `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4500` | Simulator battery telemetry override for status-bar/web tests |
+| `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4600` | Simulator battery telemetry override for status-bar/web tests; the desktop HAL uses the same Li-ion curve as firmware, and `OSM_BATTERY_MV` alone derives percent from the curve |
 | `OSM_SCREEN_POWER=1` | Enable shared display dim/off state machine on the simulator (no physical backlight) |
 | `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Override simulator screen dim/off timeouts (ms, e.g. for touch tests) |
 | `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` | Override firmware-update prompt (120 s) and chunk receive (30 s) timeouts in desktop tests |
@@ -194,10 +200,10 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 10 protocol + 6 transport + 4 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
+| `node` | 17 protocol/transport + 4 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 24 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data release flow) |
+| `touch` | 26 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase flows) |
 | `firmware_update` | 7 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
@@ -339,7 +345,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
-| `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` |
+| `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` (forces a fresh ADC read) |
 | `CMD:SD` | `CMD:SD:mounted=0/1,total=<bytes>,free=<bytes>` |
 | `CMD:POWER` | `CMD:POWER:state=on/dim/off,level=<effective 0..100>,set=<configured 5..100>,dim_ms=...,off_ms=...,supported=0/1,overlay=0/1` |
 | `CMD:POWER:BRIGHTNESS:<5..100>` | Persist and apply active brightness (`CMD:OK:brightness:<pct>`, out-of-range -> `CMD:ERR:brightness_range`) |
@@ -349,7 +355,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
-| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key) |
+| `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key; forces a fresh battery read) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
@@ -449,6 +455,35 @@ guidance. It leaves the board locked and cleans up its test contact. The board
 must already be provisioned with PIN + identity (`OSM_HW_PIN` defaults to
 `123456`); `OSM_BLE_NAME` defaults to `OSM-F3BC`. The test does not modify
 NVS/LittleFS flash layout.
+
+### Hardware signed-update OTA E2E (BLE, browser, real slots)
+
+`tests/firmware_ota_test.py` drives the same browser → bridge → BLE → firmware
+path through the real signed-update engine using the current dev build
+(`firmware/build/osm_firmware.bin`) and real Ed25519 `.osmfw` packages. It is
+gated and slow on BLE 4.0 hardware:
+
+```bash
+OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
+    uv run --with pytest --with playwright --with pynacl --with bleak \
+    --no-project pytest tests/firmware_ota_test.py -v -s
+```
+
+It covers browser-side image-hash/board guards; device prompt metadata plus
+device denial and web cancellation; device-side bad signature, package/image
+metadata mismatch and invalid ESP image rejection over real BLE; a reset
+mid-transfer leaving the running slot selected; and full signed updates from
+`ota_0` → `ota_1` → `ota_0` through the web app, including automatic reboot,
+boot confirmation surviving a further `CMD:RESET`, and HELLO reconnection with
+the stored host token. It leaves hosts removed and the board unlocked. The
+firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
+transfer, restores 80-120 ms after failures, and raises the absolute transfer
+budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
+4.0 CSR adapter used for bench tests, measured full transfers of the 1,386,256
+B dev image took 616.6 s and 624.3 s (~2 KB/s; 23:42 for the whole two-way
+test); a modern DLE/2M adapter should be substantially faster. The board must
+be running the dev firmware with the debug console and already provisioned
+with PIN `123456` (`OSM_HW_PIN` override).
 
 For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
@@ -551,7 +586,10 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
   enables 80/160 MHz DFS, automatic light sleep and BLE modem sleep),
 - `partitions_qemu.csv`: 1 MB factory + two 2 MB OTA slots + 2 MB LittleFS
   at `0x620000` so QEMU exercises real A/B OTA switching, boot confirmation
-  and rollback-enabled boot,
+  and rollback-enabled boot; the shared dev defaults enable
+  `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s) and cooperative `hal_cooperate()` slices,
+  so the 122-check run validates PBKDF2, saves, erase/format recovery and OTA
+  copying without false watchdog resets,
 - headless LVGL display buffer (all screens/widgets are still built and timers
   run) and an in-memory loopback transport harness,
 - real ESP-IDF NVS + LittleFS storage backend on the emulated flash image.

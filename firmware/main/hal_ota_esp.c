@@ -7,6 +7,7 @@
  * to the previous working slot. */
 #include "hal/hal_ota.h"
 #include "hal/hal_log.h"
+#include "hal/hal_coop.h"
 #include "sdkconfig.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -95,6 +96,7 @@ bool hal_ota_begin(size_t image_size, char *err, size_t err_len)
      * does not erase the whole inactive slot up front. */
     esp_ota_handle_t handle = 0;
     esp_err_t rc = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    hal_cooperate_force();
     if (rc != ESP_OK) {
         fmt_err(err, err_len, "OTA begin failed", (int)rc);
         return false;
@@ -122,14 +124,16 @@ bool hal_ota_write(const uint8_t *data, size_t len, char *err, size_t err_len)
         if (err && err_len) snprintf(err, err_len, "Image exceeds declared size");
         return false;
     }
-    size_t prev_sectors = s_written / 16384u;
     esp_err_t rc = esp_ota_write(s_handle, data, len);
     if (rc != ESP_OK) {
         fmt_err(err, err_len, "OTA write failed", (int)rc);
         return false;
     }
     s_written += len;
-    if (s_written / 16384u != prev_sectors) vTaskDelay(1);
+    /* Flash erase/program inside esp_ota_write can block for milliseconds;
+     * cooperate after every chunk so an OTA stream cannot starve the idle/
+     * task watchdogs. */
+    hal_cooperate();
     return true;
 }
 
@@ -143,7 +147,9 @@ bool hal_ota_finish(char *err, size_t err_len)
         if (err && err_len) snprintf(err, err_len, "Update image incomplete");
         return false;
     }
+    hal_cooperate_force();
     esp_err_t rc = esp_ota_end(s_handle);
+    hal_cooperate_force();
     s_handle = 0;
     s_phase = OTA_PHASE_IDLE;
     if (rc != ESP_OK) {

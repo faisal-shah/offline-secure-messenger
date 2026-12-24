@@ -15,6 +15,7 @@
  */
 #include "transport.h"
 #include "../hal/hal_log.h"
+#include "../hal/hal_coop.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -32,6 +33,7 @@
 #include "host/ble_store.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "os/os_mbuf.h"
 
 #define TAG "Transport"
 
@@ -100,6 +102,7 @@ static volatile bool s_state_dirty;
 static uint8_t s_own_addr_type;
 static uint16_t s_tx_val_handle;
 static bool s_running;
+static bool s_fast_link;
 
 void ble_store_config_init(void);
 
@@ -183,10 +186,19 @@ static void request_conn_params(int slot)
         return;
     struct ble_gap_upd_params params;
     memset(&params, 0, sizeof(params));
-    /* 80-120 ms connection interval: keeps web-app traffic responsive while
-     * cutting radio/CPU wakeups to ~8-12 Hz when connected. */
-    params.itvl_min = BLE_GAP_CONN_ITVL_MS(80);
-    params.itvl_max = BLE_GAP_CONN_ITVL_MS(120);
+    if (s_fast_link) {
+        /* 7.5-15 ms interval while a firmware transfer is active. BLE 4.0
+         * centrals without Data Length Extension deliver only a few LL
+         * packets per interval, so the low-power 80-120 ms interval turns a
+         * 1.4 MB signed update into an hour-long transfer. */
+        params.itvl_min = 6;   /* 7.5 ms */
+        params.itvl_max = 12;  /* 15 ms */
+    } else {
+        /* 80-120 ms connection interval: keeps web-app traffic responsive
+         * while cutting radio/CPU wakeups to ~8-12 Hz when connected. */
+        params.itvl_min = BLE_GAP_CONN_ITVL_MS(80);
+        params.itvl_max = BLE_GAP_CONN_ITVL_MS(120);
+    }
     params.latency = 0;
     params.supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(4000);
     params.min_ce_len = 0;
@@ -194,14 +206,43 @@ static void request_conn_params(int slot)
     int rc = ble_gap_update_params(s_slots[slot].conn_handle, &params);
     if (rc == 0 || rc == BLE_HS_EALREADY) {
         s_slots[slot].params_requested = true;
-        char msg[48];
-        snprintf(msg, sizeof(msg), "BLE low-power conn params (slot %d)", slot);
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BLE %s conn params (slot %d)",
+                 s_fast_link ? "fast" : "low-power", slot);
         hal_log(TAG, msg);
     } else {
         char msg[64];
         snprintf(msg, sizeof(msg), "BLE conn update failed rc=%d (slot %d)",
                  rc, slot);
         hal_log(TAG, msg);
+    }
+}
+
+void transport_set_fast_link(transport_t *t, bool enable)
+{
+    (void)t;
+    if (s_fast_link == enable) return;
+    s_fast_link = enable;
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (!s_slots[i].used || !s_slots[i].subscribed) continue;
+        s_slots[i].params_requested = false;
+        request_conn_params(i);
+        if (enable) {
+            /* Prefer LE 2M PHY when the central supports it; BLE 4.0
+             * centrals reject the LL PHY request and stay on 1M. */
+            int rc = ble_gap_set_prefered_le_phy(
+                s_slots[i].conn_handle, BLE_GAP_LE_PHY_2M_MASK,
+                BLE_GAP_LE_PHY_2M_MASK, 0);
+            char msg[64];
+            if (rc == 0) {
+                snprintf(msg, sizeof(msg),
+                         "BLE fast PHY request 2M (slot %d)", i);
+            } else {
+                snprintf(msg, sizeof(msg),
+                         "BLE fast PHY request failed rc=%d (slot %d)", rc, i);
+            }
+            hal_log(TAG, msg);
+        }
     }
 }
 
@@ -348,6 +389,16 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_ENC_CHANGE:
         /* No bonding/pairing required by the OSM protocol. */
         break;
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE: {
+        char msg[64];
+        snprintf(msg, sizeof(msg),
+                 "BLE PHY update status=0x%x tx=%u rx=%u",
+                 (unsigned)event->phy_updated.status,
+                 (unsigned)event->phy_updated.tx_phy,
+                 (unsigned)event->phy_updated.rx_phy);
+        hal_log(TAG, msg);
+        break;
+    }
     default:
         break;
     }
@@ -557,6 +608,7 @@ void transport_init(transport_t *t, uint16_t port)
     memset(t, 0, sizeof(*t));
     s_transport = t;
     s_running = false;
+    s_fast_link = false;
     memset(s_slots, 0, sizeof(s_slots));
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         s_slots[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -714,7 +766,12 @@ void transport_poll(transport_t *t)
         reconcile_state(t);
 
     ble_evt_t evt;
-    while (xQueueReceive(s_evt_q, &evt, 0) == pdTRUE) {
+    /* Bound RX work per poll. Each completed envelope can trigger a durable
+     * full-history save; draining an unbounded burst in one LVGL tick would
+     * stall UI/ACK handling. Leftover fragments drain on the next 20 ms tick
+     * (24 events/tick = 1200 fragments/s, far above BLE throughput). */
+    for (int drained = 0; drained < 24; drained++) {
+        if (xQueueReceive(s_evt_q, &evt, 0) != pdTRUE) break;
         int slot = evt.slot;
         if (slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) continue;
         if (evt.type != BLE_EVT_RX) continue;
@@ -723,6 +780,7 @@ void transport_poll(transport_t *t)
             s_client_generation[slot] != evt.generation) continue;
         transport_process_fragment(t, slot, CHAR_UUID_RX,
                                    evt.data, evt.len);
+        hal_cooperate();
     }
 }
 
@@ -741,10 +799,23 @@ bool transport_send_raw(transport_t *t, int client_idx,
 
     uint16_t conn_handle = s_slots[client_idx].conn_handle;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
-    if (!om) return false;
+    if (!om) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BLE notify mbuf alloc failed free=%d",
+                 (int)os_msys_num_free());
+        hal_log(TAG, msg);
+        return false;
+    }
 
     int rc = ble_gatts_notify_custom(conn_handle, s_tx_val_handle, om);
-    return rc == 0;
+    if (rc != 0) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BLE notify failed rc=%d slot=%d free=%d",
+                 rc, client_idx, (int)os_msys_num_free());
+        hal_log(TAG, msg);
+        return false;
+    }
+    return true;
 }
 
 /* transport_common.c supplies send_message, broadcast, connected_count,

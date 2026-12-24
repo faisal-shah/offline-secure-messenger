@@ -58,6 +58,7 @@ idf_component_register(
          "hal_battery_esp.c"
          "hal_power_esp.c"
          "hal_ota_esp.c"
+         "hal_coop_esp.c"
          ${OSM_QEMU_SRCS}
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"

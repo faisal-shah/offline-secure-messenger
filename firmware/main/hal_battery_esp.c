@@ -85,28 +85,6 @@ static void battery_adc_init(void)
     }
 }
 
-static uint8_t mv_to_percent(int mv)
-{
-    static const struct { int mv; int pct; } curve[] = {
-        { 3300, 0 }, { 3500, 10 }, { 3650, 25 }, { 3750, 40 },
-        { 3850, 55 }, { 3950, 70 }, { 4050, 85 }, { 4150, 95 },
-        { 4200, 100 },
-    };
-    const int n = (int)(sizeof(curve) / sizeof(curve[0]));
-    if (mv <= curve[0].mv) return 0;
-    if (mv >= curve[n - 1].mv) return 100;
-    for (int i = 1; i < n; i++) {
-        if (mv <= curve[i].mv) {
-            int span_mv = curve[i].mv - curve[i - 1].mv;
-            int span_pct = curve[i].pct - curve[i - 1].pct;
-            int offset = mv - curve[i - 1].mv;
-            return (uint8_t)(curve[i - 1].pct +
-                             (offset * span_pct) / span_mv);
-        }
-    }
-    return 100;
-}
-
 bool hal_battery_read(hal_battery_status_t *out)
 {
     if (!out) return false;
@@ -141,7 +119,7 @@ bool hal_battery_read(hal_battery_status_t *out)
         return false;
     out->valid = true;
     out->millivolts = (uint16_t)battery_mv;
-    out->percent = mv_to_percent(battery_mv);
+    out->percent = hal_battery_mv_to_percent(battery_mv);
     return true;
 }
 
