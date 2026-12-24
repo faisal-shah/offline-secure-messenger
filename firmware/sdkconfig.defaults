@@ -118,6 +118,15 @@ CONFIG_MBEDTLS_ASN1_WRITE_C=y
 # Production builds use sdkconfig.production.defaults (CONFIG_OSM_REQUIRE_EFUSE_ROOT=y).
 # CONFIG_OSM_REQUIRE_EFUSE_ROOT is not set
 
+# USB-OTG composite (CDC-ACM OSM + HID keyboard + FIDO HID) is compiled in
+# but dev boot defaults to USB-Serial/JTAG unless a one-shot NVS flag is set.
+CONFIG_OSM_USB_OTG=y
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_CDC_RX_BUFSIZE=512
+CONFIG_TINYUSB_CDC_TX_BUFSIZE=512
+CONFIG_TINYUSB_HID_COUNT=2
+
 CONFIG_OSM_DEBUG_UI=y
 
 # Stack smashing protection (canaries) in task/function frames.

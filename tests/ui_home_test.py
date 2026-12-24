@@ -109,7 +109,8 @@ def test_home_launcher_tiles_swipe_and_lock():
         _wait_screen(o, "FIDO")
         assert "ready" in (o.text("fido_status") or "")
         assert "Stored credentials: 0" in (o.text("fido_counts") or "")
-        assert "not enabled" in (o.text("fido_transport") or "")
+        transport_text = o.text("fido_transport") or ""
+        assert "BLE" in transport_text and "USB" in transport_text
         o.screenshot("home_02_security_key")
         o.tap_obj("back_btn")
         _wait_screen(o, "HOME")

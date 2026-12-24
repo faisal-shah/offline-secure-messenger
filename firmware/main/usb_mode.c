@@ -1,0 +1,206 @@
+/* One-shot/recovering USB-OTG activation and keepalive watchdog. */
+#include "usb_mode.h"
+#include "sdkconfig.h"
+#include "usb_composite.h"
+
+#if CONFIG_OSM_USB_OTG
+
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "hal/usb_serial_jtag_ll.h"
+#if CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#endif
+#include "nvs.h"
+#include "nvs_flash.h"
+
+#define USB_MODE_NVS_NS "osmusb"
+#define USB_MODE_NVS_KEY "otg_once"
+#define USB_MODE_DEFAULT_TIMEOUT_S 180u
+#define USB_MODE_MIN_TIMEOUT_S 30u
+#define USB_MODE_MAX_TIMEOUT_S 3600u
+#define USB_MODE_WD_PERIOD_US 1000000LL
+
+static bool s_active;
+static bool s_one_shot;
+static uint32_t s_timeout_s;
+static esp_timer_handle_t s_wd_timer;
+static volatile uint32_t s_last_activity_ms;
+#if CONFIG_PM_ENABLE
+static esp_pm_lock_handle_t s_pm_lock;
+#endif
+
+static void usb_mode_wd_cb(void *arg)
+{
+    (void)arg;
+    if (!s_one_shot || s_timeout_s == 0) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000LL);
+    if ((uint32_t)(now - s_last_activity_ms) >= s_timeout_s * 1000u) {
+        /* One-shot NVS flag was already cleared at early boot, so the next
+         * boot returns to normal USB-Serial/JTAG mode. */
+        esp_restart();
+    }
+}
+
+static void usb_mode_takeover_phy(void)
+{
+    /* Route the internal FSLS PHY to the USB-OTG wrapper instead of USJ.
+     * The shared pads must stay enabled (TinyUSB's PHY driver does not set
+     * usb_pad_enable); gate off USJ interrupts so it cannot consume events. */
+    usb_serial_jtag_ll_phy_enable_external(true);
+    usb_serial_jtag_ll_phy_enable_pad(true);
+    usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
+    usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
+}
+
+bool usb_mode_boot_check(void)
+{
+    s_active = false;
+    s_one_shot = false;
+    s_timeout_s = 0;
+
+    nvs_handle_t h;
+    if (nvs_open(USB_MODE_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        uint32_t sec = 0;
+        if (nvs_get_u32(h, USB_MODE_NVS_KEY, &sec) == ESP_OK) {
+            /* Clear the one-shot flag before USB init and verify it persisted;
+             * if clearing fails stay in USB-Serial/JTAG mode rather than risk a
+             * loop that never returns to the dev console. */
+            esp_err_t erase_err = nvs_erase_key(h, USB_MODE_NVS_KEY);
+            esp_err_t commit_err = (erase_err == ESP_OK) ? nvs_commit(h)
+                                                          : erase_err;
+            if (erase_err == ESP_OK && commit_err == ESP_OK) {
+                s_active = true;
+                s_one_shot = true;
+                s_timeout_s = (sec >= USB_MODE_MIN_TIMEOUT_S &&
+                               sec <= USB_MODE_MAX_TIMEOUT_S)
+                                  ? sec : USB_MODE_DEFAULT_TIMEOUT_S;
+            }
+        }
+        nvs_close(h);
+    }
+#if CONFIG_OSM_USB_OTG_DEFAULT_ON
+    if (!s_active) {
+        s_active = true;
+        s_one_shot = false;
+        s_timeout_s = 0;
+    }
+#endif
+    return s_active;
+}
+
+bool usb_mode_is_active(void)
+{
+    return s_active;
+}
+
+bool usb_mode_is_one_shot(void)
+{
+    return s_active && s_one_shot;
+}
+
+uint32_t usb_mode_timeout_ms(void)
+{
+    return s_one_shot ? s_timeout_s * 1000u : 0u;
+}
+
+bool usb_mode_arm_one_shot(uint32_t seconds)
+{
+    if (seconds < USB_MODE_MIN_TIMEOUT_S || seconds > USB_MODE_MAX_TIMEOUT_S)
+        return false;
+    nvs_handle_t h;
+    if (nvs_open(USB_MODE_NVS_NS, NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    esp_err_t rc = nvs_set_u32(h, USB_MODE_NVS_KEY, seconds);
+    if (rc == ESP_OK) rc = nvs_commit(h);
+    nvs_close(h);
+    return rc == ESP_OK;
+}
+
+bool usb_mode_disarm(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(USB_MODE_NVS_NS, NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    esp_err_t rc = nvs_erase_key(h, USB_MODE_NVS_KEY);
+    if (rc == ESP_ERR_NVS_NOT_FOUND) rc = ESP_OK;
+    if (rc == ESP_OK) rc = nvs_commit(h);
+    nvs_close(h);
+    return rc == ESP_OK;
+}
+
+bool usb_mode_is_armed(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(USB_MODE_NVS_NS, NVS_READONLY, &h) != ESP_OK)
+        return false;
+    uint32_t sec = 0;
+    esp_err_t rc = nvs_get_u32(h, USB_MODE_NVS_KEY, &sec);
+    nvs_close(h);
+    return rc == ESP_OK;
+}
+
+void usb_mode_note_activity(void)
+{
+    if (!s_active || !s_one_shot) return;
+    s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+}
+
+bool usb_mode_start_after_app(void)
+{
+    if (!s_active) return false;
+    if (s_one_shot) {
+        esp_timer_create_args_t args = {
+            .callback = usb_mode_wd_cb,
+            .arg = NULL,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "usb_mode_wd",
+        };
+        if (esp_timer_create(&args, &s_wd_timer) != ESP_OK) {
+            /* Fail safe: without a timeout watchdog do not take over the PHY. */
+            s_active = false;
+            return false;
+        }
+        s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    }
+    usb_mode_takeover_phy();
+    esp_log_level_set("*", ESP_LOG_NONE);
+    if (!usb_composite_init()) {
+        if (s_one_shot) {
+            /* Reboot; the one-shot flag is already cleared -> normal USB mode. */
+            esp_restart();
+        }
+        s_active = false;
+        return false;
+    }
+#if CONFIG_PM_ENABLE
+    /* On ESP32-S3 the FSLS PHY cannot wake from light sleep on USB resume;
+     * hold a no-light-sleep lock while USB-OTG is active so the host link is
+     * not dropped during idle. */
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_otg",
+                           &s_pm_lock) == ESP_OK) {
+        (void)esp_pm_lock_acquire(s_pm_lock);
+    }
+#endif
+    if (s_one_shot && s_wd_timer) {
+        if (esp_timer_start_periodic(s_wd_timer, USB_MODE_WD_PERIOD_US) != ESP_OK) {
+            esp_restart();
+        }
+    }
+    return true;
+}
+
+#else /* !CONFIG_OSM_USB_OTG */
+
+bool usb_mode_boot_check(void) { return false; }
+bool usb_mode_is_active(void) { return false; }
+bool usb_mode_is_one_shot(void) { return false; }
+uint32_t usb_mode_timeout_ms(void) { return 0; }
+bool usb_mode_arm_one_shot(uint32_t seconds) { (void)seconds; return false; }
+bool usb_mode_disarm(void) { return false; }
+bool usb_mode_is_armed(void) { return false; }
+bool usb_mode_start_after_app(void) { return false; }
+void usb_mode_note_activity(void) {}
+
+#endif

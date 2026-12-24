@@ -280,17 +280,26 @@ python3 tools/ci/build_release_catalog.py --releases-file /tmp/releases.json \
 
 ### What the USB-C port gives you
 
-The ES3C35P's USB-C connector is wired to the ESP32-S3 **native
-USB-Serial/JTAG** controller (GPIO19/20, USB VID `303a`, PID `1001`). That one
-cable provides:
+The ES3C35P's USB-C connector is wired to the ESP32-S3 native USB PHY
+(GPIO19/20), shared by two firmware modes:
 
-- firmware flashing (`esptool`/`idf.py flash`),
-- serial console/monitor (`idf.py monitor`),
-- **JTAG debugging** via OpenOCD's `board/esp32s3-builtin.cfg` using the
-  chip's built-in USB-JTAG adapter — no external JTAG probe is needed.
+- **USB-Serial/JTAG** (`303a:1001`, dev default): firmware flashing
+  (`esptool`/`idf.py flash`), serial console/monitor (`idf.py monitor`), and
+  **JTAG debugging** via OpenOCD's `board/esp32s3-builtin.cfg` using the
+  chip's built-in USB-JTAG adapter.
+- **USB-OTG composite** (`303a:8053`, TinyUSB): CDC-ACM OSM protocol (Web
+  Serial), HID keyboard and FIDO HID. Dev firmware enters it for one boot via
+  a one-shot NVS flag armed from the debug console or
+  `tools/osm_dev/usb_mode.py`; early boot consumes the flag so any reset or
+  the host-inactivity timeout returns to USB-Serial/JTAG. Production builds
+  set `CONFIG_OSM_USB_OTG_DEFAULT_ON=y` and boot composite every time. The
+  composite holds NO_LIGHT_SLEEP while active. See
+  [`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md) for descriptors, framing,
+  recovery and hardware tests.
 
-Development firmware permits JTAG. Production builds intentionally disable JTAG
-and ROM download through eFuse policy, so this applies to dev boards only.
+Development firmware permits JTAG. Production builds intentionally disable
+JTAG/ROM download through eFuse policy, so USB-Serial/JTAG workflow applies to
+dev boards only.
 
 ### Check readiness
 
@@ -307,6 +316,31 @@ and serial port should show `rw`.
 If the board is not enumerating, verify a data-capable USB-C cable and run
 `lsusb | grep -i 303a`; hold **BOOT** (GPIO0), tap **RESET**, release **BOOT**
 to force ROM download mode.
+
+### One-shot USB-OTG composite (dev bench)
+
+```bash
+./dev firmware flash                 # ensure the composite-capable dev build is flashed
+python3 tools/osm_dev/usb_mode.py status
+python3 tools/osm_dev/usb_mode.py arm --seconds 300 --yes
+lsusb | grep 303a                    # expect 303a:8053 OSM Security Key + /dev/ttyACM*
+# NO_LIGHT_SLEEP is held while OTG owns the PHY; timeout/reset returns to USJ
+python3 tools/osm_dev/usb_mode.py cancel            # only while still in USJ mode
+```
+
+Arming writes the one-shot NVS flag and resets the board. The device remains
+reachable on `/dev/ttyACM*` as a CDC serial port for OSM protocol/Web Serial
+tests, so the USB-Serial/JTAG `CMD:` console is unavailable during that boot.
+If the host stops USB/CDC/HID activity for the timeout (or the device resets),
+early boot clears the flag and the next boot returns to USB-Serial/JTAG. If the
+board becomes unreachable, hold BOOT + tap RESET for ROM download mode and
+reflash dev firmware. Never enable `CONFIG_OSM_USB_OTG_DEFAULT_ON` on a dev
+board without a recovery path. Host harness:
+`OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest
+--with pyserial --with pynacl --with cryptography --with pillow --no-project
+pytest tests/usb_hardware_test.py -v -s` (pairing/FIDO prompts require
+touchscreen approval; see `USB_OTG_COMPOSITE.md`). Unit test
+`tests/usb_cdc_client_test.py` runs in the standard touch suite.
 
 ### Build, flash, monitor
 
@@ -378,6 +412,8 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
+| `CMD:USB_STATE` | USB mode state (`active`, `one_shot`, `timeout_s`, `armed`) |
+| `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL` | Arm one-shot USB-OTG composite for N seconds then reset / clear a pending flag |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key; forces a fresh battery read) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
 | `CMD:TEST_HANG[:ms]` | Dev-only deliberate hang: block the subscribed LVGL task (default 10 s, range 6-60 s) without replies so the 5 s Task WDT panics/resets; used by `tests/firmware_recovery_test.py` to exercise crash counter/safe mode |
@@ -619,13 +655,13 @@ partition table at `0x10000`, production Ed25519 update pubkey via
 `OSM_FW_USE_PROD_KEY`, debug UI/serial console/application logging compiled
 out, stack protection per `sdkconfig.defaults`) into `firmware/build-prod/`
 with `firmware/sdkconfig.prod`. The command only builds; it never burns fuses.
-The merged production app is signed (`0x161000`, 1,445,888 B; 1,441,792 B
-`0x160000` unsigned + 4 KiB signature) and fits the 16 MB 2 MB OTA slots and
-the 4 MB `0x170000` slots with 61,440 B raw headroom; `0x161000` is the
-largest 64 KiB-aligned signed image that fits (zero aligned growth left). The
-merged dev image is 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev
-4 MB slot, 27.5% free in the 2 MB ES3C35P slot); QEMU app 997,696 B
-(`0xf3940`, 4.9% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
+USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
+(1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
+~196 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
+ES3C35P slots. The merged dev image is 1,588,704 B (`0x183de0`, 24% free in
+the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,014,176 B
+(`0xf79d0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,

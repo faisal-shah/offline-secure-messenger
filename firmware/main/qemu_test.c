@@ -25,6 +25,7 @@
 #include "hal/hal_storage.h"
 #include "hal/hal_time.h"
 #include "security/lock.h"
+#include "security/proto_crypto.h"
 #include "security/secure_storage.h"
 #include "screens/ui_common.h"
 #include "transport_qemu.h"
@@ -103,6 +104,64 @@ static bool b64url_text(const char *text, char *out, size_t out_len)
                                     out, out_len);
     if (n == 0 || n >= out_len) return false;
     out[n] = '\0';
+    return true;
+}
+
+/* Drive protocol-v2 host authentication: AUTH_REQ -> challenge -> HMAC
+ * response. Returns true after injecting the response (the resulting
+ * HELLO_OK2/error envelope remains queued for the caller to check). */
+static bool qemu_auth_request(int client_idx, const char *host_id,
+                              const char *host_name, const char *token)
+{
+    char name_b64[64];
+    if (!b64url_text(host_name, name_b64, sizeof(name_b64))) return false;
+    snprintf(s_env, sizeof(s_env), "OSM:AUTH_REQ:%s:%s",
+             host_id, name_b64);
+    qemu_transport_test_inject(&g_app.transport, client_idx, s_env);
+    if (!qemu_transport_test_pop_tx(&g_app.transport, client_idx,
+                                    s_tx, sizeof(s_tx)) ||
+        strncmp(s_tx, "OSM:AUTH_CHALLENGE:", strlen("OSM:AUTH_CHALLENGE:")) != 0)
+        return false;
+    const char *p = s_tx + strlen("OSM:AUTH_CHALLENGE:");
+    const char *c1 = strchr(p, ':');
+    if (!c1) return false;
+    const char *c2 = strchr(c1 + 1, ':');
+    if (!c2 || strchr(c2 + 1, ':')) return false;
+    static char device_id[DEVICE_ID_LEN];
+    static char got_host[HOST_ID_LEN];
+    static char nonce[32];
+    size_t dl = (size_t)(c1 - p);
+    size_t hl = (size_t)(c2 - (c1 + 1));
+    size_t nl = strlen(c2 + 1);
+    if (dl == 0 || dl >= sizeof(device_id) || hl == 0 ||
+        hl >= sizeof(got_host) || nl == 0 || nl >= sizeof(nonce))
+        return false;
+    memcpy(device_id, p, dl); device_id[dl] = '\0';
+    memcpy(got_host, c1 + 1, hl); got_host[hl] = '\0';
+    memcpy(nonce, c2 + 1, nl + 1);
+    if (strcmp(got_host, host_id) != 0) return false;
+
+    uint8_t key[16];
+    if (!proto_hex_decode_exact(token, key, sizeof(key))) return false;
+    static char mac_msg[192];
+    int mlen = snprintf(mac_msg, sizeof(mac_msg), "OSM:AUTH-V1:%s:%s:%s",
+                        host_id, device_id, nonce);
+    uint8_t mac[32];
+    bool hmac_ok = mlen > 0 && (size_t)mlen < sizeof(mac_msg) &&
+        proto_hmac_sha256(key, sizeof(key), (const uint8_t *)mac_msg,
+                          (size_t)mlen, mac);
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(mac_msg, sizeof(mac_msg));
+    if (!hmac_ok) return false;
+    static char mac_b64[64];
+    size_t mn = crypto_b64url_encode(mac, sizeof(mac), mac_b64,
+                                     sizeof(mac_b64));
+    crypto_wipe(mac, sizeof(mac));
+    if (mn == 0 || mn >= sizeof(mac_b64)) return false;
+    mac_b64[mn] = '\0';
+    snprintf(s_env, sizeof(s_env), "OSM:AUTH_RESPONSE:%s:%s:%s",
+             host_id, nonce, mac_b64);
+    qemu_transport_test_inject(&g_app.transport, client_idx, s_env);
     return true;
 }
 
@@ -307,8 +366,19 @@ static bool phase1(void)
     app_pending_keys_save();
 
     b64url_text("QEMU Browser", s_name_b64, sizeof(s_name_b64));
-    snprintf(s_env, sizeof(s_env), "OSM:PAIR:%s:%s",
-             TEST_HOST_ID, s_name_b64);
+    static uint8_t host_pub[PROTO_P256_PUB_LEN];
+    static uint8_t host_priv[PROTO_P256_PRIV_LEN];
+    static char host_pub_b64[128];
+    bool key_ok = proto_p256_keygen(host_pub, host_priv);
+    crypto_wipe(host_priv, sizeof(host_priv));
+    size_t pub_b64_len = key_ok ? crypto_b64url_encode(
+        host_pub, sizeof(host_pub), host_pub_b64, sizeof(host_pub_b64)) : 0;
+    if (pub_b64_len > 0 && pub_b64_len < sizeof(host_pub_b64))
+        host_pub_b64[pub_b64_len] = '\0';
+    else
+        host_pub_b64[0] = '\0';
+    snprintf(s_env, sizeof(s_env), "OSM:PAIR2:%s:%s:%s",
+             TEST_HOST_ID, s_name_b64, host_pub_b64);
     qemu_transport_test_connect(&g_app.transport, 0);
     qemu_transport_test_inject(&g_app.transport, 0, s_env);
     qemu_check(app_pairing_has_prompt(),
@@ -319,8 +389,8 @@ static bool phase1(void)
                "pairing approved and host session authenticated");
     bool got = qemu_transport_test_pop_tx(&g_app.transport, 0,
                                           s_tx, sizeof(s_tx));
-    qemu_check(got && strncmp(s_tx, "OSM:PAIR_OK:", 12) == 0,
-               "PAIR_OK envelope transmitted to host");
+    qemu_check(got && strncmp(s_tx, "OSM:PAIR_OK2:", 13) == 0,
+               "PAIR_OK2 envelope transmitted to host");
 
     if (g_app.host_count > 0)
         snprintf(s_token, sizeof(s_token), "%s", g_app.hosts[0].token);
@@ -330,13 +400,13 @@ static bool phase1(void)
     qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_NONE,
                "disconnect clears client session");
     qemu_transport_test_connect(&g_app.transport, 0);
-    snprintf(s_env, sizeof(s_env), "OSM:HELLO:%s:%s:%s",
-             TEST_HOST_ID, s_token, s_name_b64);
-    qemu_transport_test_inject(&g_app.transport, 0, s_env);
-    qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
+    bool auth_sent = qemu_auth_request(0, TEST_HOST_ID, "QEMU Browser",
+                                       s_token);
+    qemu_check(auth_sent &&
+               g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
                "HELLO re-authenticates with persisted token");
     got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
-    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK:", 13) == 0,
+    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK2:", 14) == 0,
                "HELLO_OK transmitted");
 
     qemu_transport_test_inject(&g_app.transport, 0, "OSM:DIAG_REQ");
@@ -464,19 +534,20 @@ static bool phase2(void)
     snprintf(s_token, sizeof(s_token), "%s", g_app.hosts[0].token);
     b64url_text("QEMU Browser", s_name_b64, sizeof(s_name_b64));
     qemu_transport_test_connect(&g_app.transport, 0);
-    snprintf(s_env, sizeof(s_env), "OSM:HELLO:%s:%s:%s",
-             s_host_id, s_token, s_name_b64);
-    qemu_transport_test_inject(&g_app.transport, 0, s_env);
-    qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
+    bool locked_auth = qemu_auth_request(0, s_host_id, "QEMU Browser",
+                                         s_token);
+    qemu_check(locked_auth &&
+               g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
                "paired host re-authenticates while locked");
     bool got = qemu_transport_test_pop_tx(&g_app.transport, 0,
                                           s_tx, sizeof(s_tx));
-    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK:", 13) == 0,
+    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK2:", 14) == 0,
                "HELLO_OK transmitted while locked");
 
     qemu_transport_test_connect(&g_app.transport, 1);
     const char *host2 = "22222222-3333-4444-5555-666666666666";
-    snprintf(s_env, sizeof(s_env), "OSM:PAIR:%s:%s", host2, s_name_b64);
+    snprintf(s_env, sizeof(s_env), "OSM:PAIR2:%s:%s:AAAA",
+             host2, s_name_b64);
     qemu_transport_test_inject(&g_app.transport, 1, s_env);
     got = qemu_transport_test_pop_tx(&g_app.transport, 1, s_tx, sizeof(s_tx));
     qemu_check(got && strcmp(s_tx, "OSM:PAIR_DENIED:locked") == 0,

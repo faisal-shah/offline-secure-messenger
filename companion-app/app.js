@@ -1,14 +1,17 @@
 /* OSM Companion — static web app (Web Bluetooth + local simulator bridge). */
 import {
-  DIAG_REQUEST, b64urlEncode, buildHelloEnvelope, buildPairEnvelope,
-  buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex, formatBytes,
-  formatKilobytes,
-  formatUptime, isValidHostName, normalizeOutboundPaste, parseEnvelope,
-  sha512Short, utf8Encode,
+  DIAG_REQUEST, b64urlEncode, buildAuthRequestEnvelope,
+  buildAuthResponseEnvelope, buildHelloEnvelope, buildPair2Envelope,
+  buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex, computeAuthMac,
+  createPairingKeypair, decryptPairingPayload, decryptTotpGrant,
+  formatBytes, formatKilobytes, formatUptime, isValidHostName,
+  normalizeOutboundPaste, parseEnvelope, sha512Short, utf8Encode,
 } from "./protocol.js";
 import {
-  LocalBridgeLink, OsmConnection, WebBluetoothLink,
-  getPermittedBluetoothDevices, isWebBluetoothSupported, requestBluetoothDevice,
+  LocalBridgeLink, OsmConnection, WebBluetoothLink, WebSerialLink,
+  describeSerialPort, getPermittedBluetoothDevices,
+  getPermittedSerialPorts, isWebBluetoothSupported, isWebSerialSupported,
+  requestBluetoothDevice, requestSerialPort,
 } from "./transports.js";
 import {
   firmwareChunkB64Url, firmwareDeniedMessage, firmwareErrorMessage,
@@ -38,6 +41,7 @@ const el = {
   batteryChipText: $("battery-chip-text"),
   unsupportedBanner: $("unsupported-banner"),
   pairBtn: $("pair-btn"),
+  pairUsbBtn: $("pair-usb-btn"),
   deviceList: $("device-list"),
   simPanel: $("sim-panel"),
   simCount: $("sim-count"),
@@ -132,9 +136,13 @@ function createDeviceRecord(id) {
     id,
     name: id,
     token: "",
+    totpKey: "",
+    protocol: 1,
     paired: true,
     btId: "",
     bridgePort: null,
+    usb: false,
+    usbLabel: "",
     fw: "",
     build: "",
     lastSeen: null,
@@ -164,9 +172,14 @@ function normalizeState(raw) {
     rec.id = d.id;
     rec.name = typeof d.name === "string" && d.name ? d.name : d.id;
     rec.token = typeof d.token === "string" ? d.token : "";
+    rec.totpKey = typeof d.totpKey === "string" && /^[0-9a-f]{64}$/.test(d.totpKey)
+      ? d.totpKey : "";
+    rec.protocol = d.protocol === 2 && rec.totpKey ? 2 : 1;
     rec.btId = typeof d.btId === "string" ? d.btId : "";
     rec.bridgePort = Number.isInteger(d.bridgePort) &&
       d.bridgePort >= 19200 && d.bridgePort <= 19209 ? d.bridgePort : null;
+    rec.usb = d.usb === true;
+    rec.usbLabel = typeof d.usbLabel === "string" ? d.usbLabel : "";
     rec.paired = d.paired !== false && /^[0-9a-f]{32}$/.test(rec.token);
     rec.fw = typeof d.fw === "string" ? d.fw : "";
     rec.build = typeof d.build === "string" ? d.build : "";
@@ -327,10 +340,18 @@ async function refreshBridge() {
 
 function updateCompatibilityUI() {
   const bt = isWebBluetoothSupported();
-  el.unsupportedBanner.classList.toggle("hidden", bt || bridge.available);
+  const serial = isWebSerialSupported();
+  el.unsupportedBanner.classList.toggle("hidden", bt || serial || bridge.available);
   el.modePill.classList.toggle("hidden", !bridge.available);
   el.pairBtn.disabled = !bt;
   el.pairBtn.title = bt ? "Pair a device over Web Bluetooth" : "Web Bluetooth is unavailable in this browser";
+  if (el.pairUsbBtn) {
+    el.pairUsbBtn.classList.toggle("hidden", !serial);
+    el.pairUsbBtn.disabled = !serial;
+    el.pairUsbBtn.title = serial
+      ? "Pair a device over USB serial (Web Serial)"
+      : "Web Serial is unavailable in this browser";
+  }
 }
 
 /* ---- Toast ---- */
@@ -559,57 +580,139 @@ async function copyText(text) {
 let currentHandshake = null;
 let handshakeSeq = 0;
 
-function performPairing({ link, mode, existing = null, label, btId = null, bridgePort = null }) {
+function performPairing({ link, mode, existing = null, label, btId = null, bridgePort = null, usb = false }) {
   if (currentHandshake) {
     return Promise.reject(new Error("Another pairing is already in progress."));
   }
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer = null;
+    let legacyTimer = null;
     let conn = null;
     let deviceId = null;
     let modal = null;
+    let pairKey = null;
     const handshakeId = ++handshakeSeq;
+    const legacyRecord = mode === "hello" &&
+      (!existing || existing.protocol !== 2 || !/^[0-9a-f]{64}$/.test(existing.totpKey || ""));
+    const applyTransport = (dev) => {
+      if (usb) {
+        dev.usb = true;
+        dev.usbLabel = label || dev.usbLabel || "";
+        dev.btId = "";
+        dev.bridgePort = null;
+      } else if (bridgePort != null) {
+        dev.usb = false;
+        dev.bridgePort = bridgePort;
+        dev.btId = "";
+      } else if (btId) {
+        dev.usb = false;
+        dev.btId = btId;
+        dev.bridgePort = null;
+      }
+    };
 
+    const clearTimers = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (legacyTimer) { clearTimeout(legacyTimer); legacyTimer = null; }
+    };
     const fail = (message) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       if (currentHandshake?.id === handshakeId) currentHandshake = null;
       try { conn?.close(); } catch {}
       modal?.close(false);
       reject(new Error(message));
     };
-
-    const onEnvelope = (text, msgId) => {
-      const msg = parseEnvelope(text);
-      if (!settled) {
-        if (msg.type === "pair_ok") return finishPair(msg);
-        if (msg.type === "hello_ok") return finishHello(msg);
-        if (msg.type === "pair_denied") {
-          return fail(msg.reason === "locked"
-            ? "The OSM device is locked. Unlock it on the device and try again."
-            : "Pairing was denied on the OSM device.");
-        }
-        if (msg.type === "pair_full") return fail("The OSM already has the maximum of 8 paired hosts.");
-        if (msg.type === "unpaired") {
-          if (msg.hostId && msg.hostId !== state.host.id) {
-            return fail("Unexpected response from the OSM device.");
-          }
-          if (existing) markUnpaired(existing.id, msg.reason, false);
-          return fail(msg.reason === "unknown"
-            ? "The OSM no longer recognizes this browser. Pair again."
-            : "The OSM unpaired this browser.");
-        }
-        return;
-      }
-      if (deviceId) handleEnvelope(deviceId, conn, msg, msgId);
+    const sendLegacyHello = () => {
+      if (settled || !existing?.token || !conn) return;
+      if (legacyTimer) { clearTimeout(legacyTimer); legacyTimer = null; }
+      conn.sendEnvelope(buildHelloEnvelope(state.host.id, existing.token, state.host.name))
+        .catch(() => {});
     };
-
+    const finishPair2 = async (msg) => {
+      if (settled) return;
+      try {
+        if (!pairKey || msg.hostId !== state.host.id ||
+            (existing && msg.deviceId !== existing.id)) {
+          throw new Error("Unexpected pairing response");
+        }
+        const payload = await decryptPairingPayload({
+          privateKey: pairKey.privateKey,
+          hostPubBytes: pairKey.pubBytes,
+          devicePubBytes: msg.devicePub,
+          hostId: state.host.id,
+          deviceId: msg.deviceId,
+          nonceBytes: msg.nonce,
+          cipherBytes: msg.cipher,
+        });
+        const m = /^([0-9a-f]{32}):([0-9a-f]{64})$/.exec(payload);
+        if (!m) throw new Error("Malformed pairing secrets");
+        if (settled) return;
+        let dev = findDevice(msg.deviceId);
+        if (!dev) {
+          dev = createDeviceRecord(msg.deviceId);
+          state.devices.push(dev);
+        }
+        dev.name = validDeviceName(msg.deviceName, dev.name || msg.deviceId);
+        dev.token = m[1];
+        dev.totpKey = m[2];
+        dev.protocol = 2;
+        dev.paired = true;
+        dev.fw = msg.version || dev.fw || "";
+        dev.build = msg.buildId || dev.build || "";
+        applyTransport(dev);
+        dev.lastSeen = Date.now();
+        finishSuccess(dev);
+      } catch {
+        fail("Could not verify the encrypted pairing response.");
+      }
+    };
+    const finishHello2 = async (msg) => {
+      if (settled) return;
+      try {
+        if (!existing || msg.deviceId !== existing.id ||
+            msg.hostId !== state.host.id) {
+          throw new Error("Unexpected auth response");
+        }
+        const totpKey = await decryptTotpGrant(
+          existing.token, state.host.id, msg.deviceId, msg.grant);
+        if (settled) return;
+        const dev = existing;
+        dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
+        dev.fw = msg.version || dev.fw || "";
+        dev.build = msg.buildId || dev.build || "";
+        dev.totpKey = totpKey;
+        dev.protocol = 2;
+        dev.paired = true;
+        dev.lastSeen = Date.now();
+        applyTransport(dev);
+        finishSuccess(dev);
+      } catch {
+        fail("Could not verify the OSM device auth response.");
+      }
+    };
+    const finishHelloLegacy = (msg) => {
+      if (settled) return;
+      if (!existing || msg.deviceId !== existing.id ||
+          existing.protocol === 2) {
+        return fail("Unexpected response from the OSM device.");
+      }
+      const dev = existing;
+      dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
+      dev.fw = msg.version || dev.fw || "";
+      dev.build = msg.buildId || dev.build || "";
+      dev.protocol = 1;
+      dev.paired = true;
+      dev.lastSeen = Date.now();
+      applyTransport(dev);
+      finishSuccess(dev);
+    };
     const finishSuccess = (dev) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       if (currentHandshake?.id === handshakeId) currentHandshake = null;
       deviceId = dev.id;
       const old = runtime.get(dev.id);
@@ -629,45 +732,70 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       }, 0);
       resolve(dev);
     };
-
-    const finishPair = (msg) => {
+    const sendAuthResponse = async (msg) => {
       if (settled) return;
-      if (!DEVICE_ID_RE.test(msg.deviceId || "") ||
-          !HOST_TOKEN_RE.test(msg.token || "") ||
-          msg.hostId !== state.host.id ||
-          (existing && msg.deviceId !== existing.id)) {
+      if (!existing || msg.deviceId !== existing.id ||
+          msg.hostId !== state.host.id) {
         return fail("Unexpected response from the OSM device.");
       }
-      let dev = findDevice(msg.deviceId);
-      if (!dev) {
-        dev = createDeviceRecord(msg.deviceId);
-        state.devices.push(dev);
+      if (legacyTimer) { clearTimeout(legacyTimer); legacyTimer = null; }
+      try {
+        const mac = await computeAuthMac(
+          existing.token, state.host.id, msg.deviceId, msg.nonce);
+        if (settled) return;
+        await conn.sendEnvelope(
+          buildAuthResponseEnvelope(state.host.id, msg.nonce, mac));
+      } catch {
+        fail("Could not authenticate with the OSM device.");
       }
-      dev.name = validDeviceName(msg.deviceName, dev.name || msg.deviceId);
-      dev.token = msg.token;
-      dev.paired = true;
-      dev.fw = msg.version || dev.fw || "";
-      dev.build = msg.buildId || dev.build || "";
-      if (btId) dev.btId = btId;
-      if (bridgePort != null) dev.bridgePort = bridgePort;
-      dev.lastSeen = Date.now();
-      finishSuccess(dev);
     };
-
-    const finishHello = (msg) => {
-      if (settled) return;
-      if (!existing || msg.deviceId !== existing.id) {
-        return fail("Connected to a different OSM device.");
+    const onEnvelope = (text, msgId) => {
+      const msg = parseEnvelope(text);
+      if (!settled) {
+        switch (msg.type) {
+        case "pair_ok2":
+          finishPair2(msg);
+          return;
+        case "hello_ok2":
+          finishHello2(msg);
+          return;
+        case "auth_challenge":
+          sendAuthResponse(msg);
+          return;
+        case "hello_ok":
+          finishHelloLegacy(msg);
+          return;
+        case "pair_ok":
+          fail("Unexpected response from the OSM device.");
+          return;
+        case "hello_err":
+          fail(msg.code === "storage"
+            ? "The OSM device could not save the pairing. Try again."
+            : "The OSM device could not authenticate this browser.");
+          return;
+        case "pair_denied":
+          fail(msg.reason === "locked"
+            ? "The OSM device is locked. Unlock it on the device and try again."
+            : "Pairing was denied on the OSM device.");
+          return;
+        case "pair_full":
+          fail("The OSM already has the maximum of 8 paired hosts.");
+          return;
+        case "unpaired":
+          if (msg.hostId && msg.hostId !== state.host.id) {
+            fail("Unexpected response from the OSM device.");
+            return;
+          }
+          if (existing) markUnpaired(existing.id, msg.reason, false);
+          fail(msg.reason === "unknown"
+            ? "The OSM no longer recognizes this browser. Pair again."
+            : "The OSM unpaired this browser.");
+          return;
+        default:
+          return;
+        }
       }
-      const dev = existing;
-      dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
-      dev.fw = msg.version || dev.fw || "";
-      dev.build = msg.buildId || dev.build || "";
-      dev.paired = true;
-      dev.lastSeen = Date.now();
-      if (btId) dev.btId = btId;
-      if (bridgePort != null) dev.bridgePort = bridgePort;
-      finishSuccess(dev);
+      if (deviceId) handleEnvelope(deviceId, conn, msg, msgId);
     };
 
     currentHandshake = {
@@ -696,10 +824,20 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         });
         await link.connect();
         if (settled) return;
-        const envelope = mode === "pair"
-          ? buildPairEnvelope(state.host.id, state.host.name)
-          : buildHelloEnvelope(state.host.id, existing.token, state.host.name);
-        await conn.sendEnvelope(envelope);
+        if (mode === "pair") {
+          pairKey = await createPairingKeypair();
+          await conn.sendEnvelope(
+            buildPair2Envelope(state.host.id, state.host.name, pairKey.pubBytes));
+        } else {
+          if (!existing?.token) throw new Error("Pair this device again.");
+          await conn.sendEnvelope(
+            buildAuthRequestEnvelope(state.host.id, state.host.name));
+          if (legacyRecord) {
+            /* Older (pre-v2) firmware ignores AUTH_REQ; fall back only when
+             * the stored record has no v2 credentials. */
+            legacyTimer = setTimeout(sendLegacyHello, 1500);
+          }
+        }
       } catch (e) {
         if (!settled) fail(e?.message || "Connection failed.");
       }
@@ -740,6 +878,47 @@ async function pairNewBluetooth() {
   }
 }
 
+async function acquireSerialPort() {
+  const ports = await getPermittedSerialPorts();
+  if (ports.length === 1) return ports[0];
+  if (ports.length > 1) {
+    const inUse = new Set();
+    for (const r of runtime.values()) {
+      if (r?.link instanceof WebSerialLink && r.link.port) inUse.add(r.link.port);
+    }
+    const free = ports.filter((port) => !inUse.has(port));
+    if (free.length === 1) return free[0];
+  }
+  return requestSerialPort();
+}
+
+async function pairNewUsb() {
+  if (currentHandshake) return;
+  if (!isWebSerialSupported()) {
+    showToast("Web Serial is not available in this browser.", "error");
+    return;
+  }
+  let port;
+  try {
+    port = await requestSerialPort();
+  } catch (e) {
+    reportPairingError(e);
+    return;
+  }
+  const label = describeSerialPort(port);
+  try {
+    const dev = await performPairing({
+      link: new WebSerialLink(port, label),
+      mode: "pair",
+      label,
+      usb: true,
+    });
+    showToast(`Paired with ${dev.name}.`);
+  } catch (e) {
+    reportPairingError(e);
+  }
+}
+
 async function pairSimulator(port) {
   if (currentHandshake) return;
   const label = `OSM simulator :${port}`;
@@ -764,6 +943,15 @@ async function repairDevice(dev) {
       await performPairing({
         link: new LocalBridgeLink(dev.bridgePort, label),
         mode: "pair", existing: dev, label, bridgePort: dev.bridgePort,
+      });
+    } else if (dev.usb) {
+      if (!isWebSerialSupported())
+        throw new Error("Web Serial is not available in this browser.");
+      const port = await acquireSerialPort();
+      const label = describeSerialPort(port);
+      await performPairing({
+        link: new WebSerialLink(port, label),
+        mode: "pair", existing: dev, label, usb: true,
       });
     } else {
       let btDevice = null;
@@ -807,6 +995,17 @@ async function connectDevice(dev) {
       label = `OSM simulator :${dev.bridgePort}`;
       link = new LocalBridgeLink(dev.bridgePort, label);
       bridgePort = dev.bridgePort;
+    } else if (dev.usb) {
+      if (!isWebSerialSupported())
+        throw new Error("Web Serial is not available in this browser.");
+      const port = await acquireSerialPort();
+      label = describeSerialPort(port);
+      link = new WebSerialLink(port, label);
+      await performPairing({
+        link, mode: "hello", existing: dev, label, usb: true,
+      });
+      showToast(`Connected to ${dev.name}.`);
+      return;
     } else {
       let btDevice = null;
       if (dev.btId) {
@@ -912,6 +1111,8 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       saveState();
       renderAll();
       break;
+    case "hello_ok2":
+      break;
     case "diag":
       if (!msg.data || typeof msg.data !== "object" || Array.isArray(msg.data)) break;
       dev.diag = msg.data;
@@ -962,6 +1163,8 @@ function markUnpaired(deviceId, reason, notify = true) {
   if (!dev) return;
   dev.paired = false;
   dev.token = "";
+  dev.totpKey = "";
+  dev.protocol = 1;
   saveState();
   const r = runtime.get(deviceId);
   if (r?.conn) {
@@ -1091,7 +1294,8 @@ async function unpairDevice(deviceId) {
           resolve(ok);
         };
         pendingUnpairResolve = done;
-        r.conn.sendEnvelope(buildUnpairEnvelope(state.host.id, dev.token))
+        r.conn.sendEnvelope(buildUnpairEnvelope(
+          state.host.id, dev.protocol === 2 ? null : dev.token))
           .catch(() => {
             if (pendingUnpairResolve === done) pendingUnpairResolve = null;
             done(false);
@@ -1213,7 +1417,11 @@ function openHostSettings() {
           for (const dev of state.devices) {
             const r = runtime.get(dev.id);
             if (r?.conn && r.status === "connected" && dev.paired && dev.token) {
-              r.conn.sendEnvelope(buildHelloEnvelope(state.host.id, dev.token, name)).catch(() => {});
+              if (dev.protocol === 2) {
+                r.conn.sendEnvelope(`OSM:HOST_NAME:${b64urlEncode(name)}`).catch(() => {});
+              } else {
+                r.conn.sendEnvelope(buildHelloEnvelope(state.host.id, dev.token, name)).catch(() => {});
+              }
             }
           }
           showToast("Browser name updated.");
@@ -1956,7 +2164,8 @@ async function sendTotpProvision(dev, entry) {
     throw new Error("Connect the OSM device before sending.");
   }
   const envelope = await buildTotpProvisionEnvelope({
-    token: dev.token,
+    token: dev.protocol === 2 ? null : dev.token,
+    totpKey: dev.protocol === 2 ? dev.totpKey : null,
     hostId: state.host.id,
     deviceId: dev.id,
     entry,
@@ -2057,6 +2266,10 @@ function renderSidebarDevices() {
     if (dev.bridgePort != null) {
       const tag = document.createElement("span");
       tag.textContent = `sim :${dev.bridgePort}`;
+      sub.appendChild(tag);
+    } else if (dev.usb) {
+      const tag = document.createElement("span");
+      tag.textContent = "usb";
       sub.appendChild(tag);
     } else if (status === "unpaired") {
       const tag = document.createElement("span");
@@ -2195,11 +2408,17 @@ function renderDeviceHeader(dev) {
     el.devConnectBtn.disabled = true;
   } else {
     el.devConnectBtn.textContent = "Connect";
-    el.devConnectBtn.disabled = !dev.paired || (dev.bridgePort == null && !isWebBluetoothSupported());
+    const transportReady = dev.bridgePort != null ||
+      (dev.usb ? isWebSerialSupported() : isWebBluetoothSupported());
+    el.devConnectBtn.disabled = !dev.paired || !transportReady;
   }
+  const transportText = dev.bridgePort != null
+    ? `Local simulator on port ${dev.bridgePort}.`
+    : dev.usb
+      ? `USB serial${dev.usbLabel ? ` (${dev.usbLabel})` : ""} via Web Serial.`
+      : "Connected over Web Bluetooth.";
   el.pairingInfo.textContent = dev.paired
-    ? `Paired with host "${state.host.name}" (${state.host.id.slice(0, 8)}…). ` +
-      (dev.bridgePort != null ? `Local simulator on port ${dev.bridgePort}.` : "Connected over Web Bluetooth.")
+    ? `Paired with host "${state.host.name}" (${state.host.id.slice(0, 8)}…). ${transportText}`
     : "This device is not paired with this browser.";
   el.unpairBtn.disabled = !dev.paired;
   el.unpairBtn.classList.toggle("hidden", !dev.paired);
@@ -2559,6 +2778,7 @@ function renderAll() {
 
 /* ---- Event wiring ---- */
 el.pairBtn.addEventListener("click", pairNewBluetooth);
+if (el.pairUsbBtn) el.pairUsbBtn.addEventListener("click", pairNewUsb);
 el.hostSettingsBtn.addEventListener("click", openHostSettings);
 el.tabs.addEventListener("click", (e) => {
   const btn = e.target.closest(".tab");

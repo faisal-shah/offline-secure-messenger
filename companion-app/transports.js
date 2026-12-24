@@ -360,6 +360,217 @@ export class LocalBridgeLink {
   }
 }
 
+/* ---- USB CDC-ACM Web Serial link (TinyUSB composite firmware) ---- */
+
+export const USB_SERIAL_VENDOR_ID = 0x303A;
+export const USB_SERIAL_PRODUCT_ID = 0x8053;
+export const USB_SERIAL_FILTERS = Object.freeze([
+  { usbVendorId: USB_SERIAL_VENDOR_ID, usbProductId: USB_SERIAL_PRODUCT_ID },
+]);
+export const USB_CDC_HEADER_BYTES = 6;
+export const USB_CDC_MAX_FRAME = 4096;
+export const USB_CDC_RX_CHAR_UUID = 0xFE03;
+export const USB_CDC_TX_CHAR_UUID = 0xFE02;
+
+/* CDC framing matches the firmware OSM transport frames:
+ *   [4-byte big-endian payload length][2-byte big-endian char UUID][payload]
+ * A USB bulk transfer may split or coalesce frames, so the decoder keeps a
+ * byte buffer and emits complete payload fragments in arrival order. */
+export class UsbCdcFrameDecoder {
+  constructor({ onFragment, onError } = {}) {
+    this.onFragment = onFragment;
+    this.onError = onError;
+    this.buffer = new Uint8Array(0);
+    this.failed = false;
+  }
+
+  push(chunk) {
+    if (this.failed || !chunk || chunk.length === 0) return;
+    const merged = new Uint8Array(this.buffer.length + chunk.length);
+    merged.set(this.buffer, 0);
+    merged.set(chunk, this.buffer.length);
+    this.buffer = merged;
+    while (this.buffer.length >= USB_CDC_HEADER_BYTES) {
+      const view = new DataView(
+        this.buffer.buffer, this.buffer.byteOffset, USB_CDC_HEADER_BYTES);
+      const len = view.getUint32(0, false);
+      const uuid = view.getUint16(4, false);
+      if (len === 0 || len > USB_CDC_MAX_FRAME) {
+        this.failed = true;
+        this.buffer = new Uint8Array(0);
+        this.onError?.(new Error("Invalid USB CDC frame length"));
+        return;
+      }
+      if (this.buffer.length < USB_CDC_HEADER_BYTES + len) return;
+      const payload = this.buffer.slice(
+        USB_CDC_HEADER_BYTES, USB_CDC_HEADER_BYTES + len);
+      this.buffer = this.buffer.slice(USB_CDC_HEADER_BYTES + len);
+      // Firmware emits transport fragments on TX (0xFE02); ignore a frame
+      // addressed to another characteristic rather than feeding it to the
+      // fragment reassembler.
+      if (uuid === USB_CDC_TX_CHAR_UUID) this.onFragment?.(payload);
+    }
+  }
+}
+
+export function encodeUsbCdcFrame(uuid, payload) {
+  if (!payload || payload.length === 0 || payload.length > USB_CDC_MAX_FRAME)
+    throw new Error("Invalid USB CDC payload");
+  const frame = new Uint8Array(USB_CDC_HEADER_BYTES + payload.length);
+  const view = new DataView(frame.buffer);
+  view.setUint32(0, payload.length, false);
+  view.setUint16(4, uuid & 0xFFFF, false);
+  frame.set(payload, USB_CDC_HEADER_BYTES);
+  return frame;
+}
+
+export class WebSerialLink {
+  constructor(port, label = "") {
+    this.port = port;
+    this.serialLabel = label;
+    this.onFragment = null;
+    this.onDisconnect = null;
+    this.closed = false;
+    this.opened = false;
+    this.reader = null;
+    this.writer = null;
+    this.decoder = null;
+    this._readLoopPromise = null;
+    this._shutdownPromise = null;
+    this._disconnectNotified = false;
+  }
+
+  get label() {
+    return this.serialLabel || "USB serial device";
+  }
+
+  async connect() {
+    if (!this.port) throw new Error("USB serial port is unavailable");
+    if (this.closed) throw new Error("USB connection was cancelled.");
+    try {
+      await this.port.open({ baudRate: 115200 });
+      this.opened = true;
+      if (this.closed) {
+        /* Cancelled while open() was in flight; shut the freshly opened port. */
+        try { await this.port.close(); } catch { /* ignored */ }
+        this.opened = false;
+        return;
+      }
+      if (!this.port.readable || !this.port.writable)
+        throw new Error("USB serial streams are unavailable");
+      this.decoder = new UsbCdcFrameDecoder({
+        onFragment: (payload) => {
+          if (!this.closed) this.onFragment?.(payload);
+        },
+        onError: () => this._handleLinkLoss(),
+      });
+      this.reader = this.port.readable.getReader();
+      this.writer = this.port.writable.getWriter();
+      this._readLoopPromise = this._readLoop();
+    } catch (err) {
+      this.closed = true;
+      await this._startShutdown();
+      throw err;
+    }
+  }
+
+  async _readLoop() {
+    try {
+      while (!this.closed) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        if (this.closed) break;
+        if (value && value.length) this.decoder.push(value);
+        if (this.decoder.failed) break;
+      }
+    } catch {
+      /* Unplug/close errors are surfaced as a single disconnect event. */
+    }
+    if (this.closed) return;
+    this._handleLinkLoss();
+  }
+
+  _handleLinkLoss() {
+    if (this.closed) return;
+    if (!this._disconnectNotified) {
+      this._disconnectNotified = true;
+      try { this.onDisconnect?.(); } catch { /* listener error */ }
+    }
+    /* OsmConnection's onDisconnect normally calls link.disconnect(); when no
+     * listener consumes the event, make sure the port is still released. */
+    if (!this.closed) queueMicrotask(() => { void this._startShutdown(); });
+  }
+
+  async _startShutdown() {
+    if (this._shutdownPromise) return this._shutdownPromise;
+    this.closed = true;
+    this._shutdownPromise = (async () => {
+      if (this.reader) {
+        try { await this.reader.cancel(); } catch { /* already closed */ }
+      }
+      if (this._readLoopPromise) {
+        try { await this._readLoopPromise; } catch { /* ignored */ }
+      }
+      if (this.reader) {
+        try { this.reader.releaseLock(); } catch { /* ignored */ }
+        this.reader = null;
+      }
+      if (this.writer) {
+        try { await this.writer.close(); } catch { /* ignored */ }
+        try { this.writer.releaseLock(); } catch { /* ignored */ }
+        this.writer = null;
+      }
+      if (this.opened) {
+        this.opened = false;
+        try { await this.port.close(); } catch { /* already closed */ }
+      }
+    })();
+    return this._shutdownPromise;
+  }
+
+  async writeFragment(bytes) {
+    if (this.closed || !this.writer)
+      throw new Error("USB serial connection is closed");
+    const frame = encodeUsbCdcFrame(USB_CDC_RX_CHAR_UUID, bytes);
+    await this.writer.write(frame);
+  }
+
+  disconnect() {
+    void this._startShutdown();
+  }
+}
+
+export function isWebSerialSupported() {
+  return typeof navigator !== "undefined" && !!navigator.serial &&
+    typeof navigator.serial.requestPort === "function";
+}
+
+export async function requestSerialPort() {
+  if (!isWebSerialSupported())
+    throw new Error("Web Serial is not available in this browser.");
+  return navigator.serial.requestPort({ filters: USB_SERIAL_FILTERS });
+}
+
+export async function getPermittedSerialPorts() {
+  if (typeof navigator === "undefined" || !navigator.serial?.getPorts) return [];
+  try {
+    return await navigator.serial.getPorts();
+  } catch {
+    return [];
+  }
+}
+
+export function describeSerialPort(port) {
+  const info = typeof port?.getInfo === "function" ? port.getInfo() : {};
+  if (typeof info?.usbVendorId === "number" &&
+      typeof info?.usbProductId === "number") {
+    const vid = info.usbVendorId.toString(16).padStart(4, "0");
+    const pid = info.usbProductId.toString(16).padStart(4, "0");
+    return `USB ${vid}:${pid}`;
+  }
+  return "USB serial device";
+}
+
 export function isWebBluetoothSupported() {
   return typeof navigator !== "undefined" && !!navigator.bluetooth &&
     typeof navigator.bluetooth.requestDevice === "function";

@@ -13,6 +13,7 @@
 
 #ifndef CONFIG_OSM_QEMU_TEST
 #include "ble_services.h"
+#include "usb_composite.h"
 #endif
 
 typedef struct {
@@ -83,7 +84,7 @@ static bool ascii_to_hid(char c, uint8_t *usage, bool *shift)
 static bool backend_ready(void)
 {
 #ifndef CONFIG_OSM_QEMU_TEST
-    return ble_hid_ready();
+    return usb_hid_ready() || ble_hid_ready();
 #else
     return false;
 #endif
@@ -92,6 +93,7 @@ static bool backend_ready(void)
 static const char *backend_name(void)
 {
 #ifndef CONFIG_OSM_QEMU_TEST
+    if (usb_hid_ready()) return "usb-hid";
     if (ble_hid_ready()) return "ble-hogp";
 #endif
     return "none";
@@ -100,6 +102,7 @@ static const char *backend_name(void)
 static bool backend_send(const uint8_t report[8])
 {
 #ifndef CONFIG_OSM_QEMU_TEST
+    if (usb_hid_ready()) return usb_hid_send_report(report);
     return ble_hid_send_report(report);
 #else
     (void)report;
@@ -110,6 +113,7 @@ static bool backend_send(const uint8_t report[8])
 static bool backend_caps_lock(void)
 {
 #ifndef CONFIG_OSM_QEMU_TEST
+    if (usb_hid_ready()) return usb_hid_caps_lock();
     return ble_hid_caps_lock();
 #else
     return false;
@@ -178,9 +182,8 @@ hal_hid_result_t hal_hid_type_text(const char *text)
 void hal_hid_clear_recorded(void)
 {
 #ifndef CONFIG_OSM_QEMU_TEST
-    if (ble_hid_ready()) {
-        uint8_t release[8] = {0};
-        (void)ble_hid_send_report(release);
-    }
+    uint8_t release[8] = {0};
+    if (usb_hid_ready()) (void)usb_hid_send_report(release);
+    if (ble_hid_ready()) (void)ble_hid_send_report(release);
 #endif
 }

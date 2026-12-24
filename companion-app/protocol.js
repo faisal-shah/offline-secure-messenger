@@ -46,6 +46,30 @@ export function b64urlDecode(value) {
   return utf8Decode(bytes);
 }
 
+export function b64urlToBytes(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]*$/.test(value) ||
+      value.length % 4 === 1) {
+    throw new Error("invalid base64url");
+  }
+  const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export function hexToBytes(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 ||
+      !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error("invalid hex");
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++)
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
 export function isValidHostName(name) {
   if (typeof name !== "string") return false;
   const bytes = utf8Encode(name).length;
@@ -88,8 +112,107 @@ export function buildHelloEnvelope(hostId, token, hostName) {
   return `OSM:HELLO:${hostId}:${token}:${b64urlEncode(hostName)}`;
 }
 
-export function buildUnpairEnvelope(hostId, token) {
-  return `OSM:UNPAIR:${hostId}:${token}`;
+export function buildUnpairEnvelope(hostId, token = null) {
+  if (token) return `OSM:UNPAIR:${hostId}:${token}`;
+  return `OSM:UNPAIR:${hostId}`;
+}
+
+/* Protocol v2: encrypted pairing, challenge-HMAC reconnect auth. */
+export function buildPair2Envelope(hostId, hostName, hostPubBytes) {
+  if (!(hostPubBytes instanceof Uint8Array) || hostPubBytes.length !== 65 ||
+      hostPubBytes[0] !== 0x04) {
+    throw new Error("Invalid pairing public key");
+  }
+  return `OSM:PAIR2:${hostId}:${b64urlEncode(hostName)}:${b64urlEncode(hostPubBytes)}`;
+}
+
+export function buildAuthRequestEnvelope(hostId, hostName) {
+  return `OSM:AUTH_REQ:${hostId}:${b64urlEncode(hostName)}`;
+}
+
+export function buildAuthResponseEnvelope(hostId, nonce, macB64url) {
+  return `OSM:AUTH_RESPONSE:${hostId}:${nonce}:${macB64url}`;
+}
+
+/* Browser-side P-256 ECDH and HMAC helpers (WebCrypto). */
+export async function createPairingKeypair() {
+  if (!globalThis.crypto?.subtle) throw new Error("WebCrypto unavailable");
+  const keyPair = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const pubBytes = new Uint8Array(
+    await crypto.subtle.exportKey("raw", keyPair.publicKey));
+  if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
+    throw new Error("Unexpected P-256 public key encoding");
+  }
+  return { privateKey: keyPair.privateKey, publicKey: keyPair.publicKey, pubBytes };
+}
+
+export async function derivePairingKey(privateKey, hostPubBytes, devicePubBytes) {
+  if (!privateKey || !(hostPubBytes instanceof Uint8Array) ||
+      hostPubBytes.length !== 65 || !(devicePubBytes instanceof Uint8Array) ||
+      devicePubBytes.length !== 65) {
+    throw new Error("Invalid pairing key material");
+  }
+  const deviceKey = await crypto.subtle.importKey(
+    "raw", devicePubBytes, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: "ECDH", public: deviceKey }, privateKey, 256));
+  if (shared.length !== 32) throw new Error("Invalid ECDH shared secret");
+  const transcript = concatBytes([
+    utf8Encode("OSM:PAIR-KEY-V2:"), shared, hostPubBytes, devicePubBytes,
+  ]);
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", transcript));
+}
+
+export async function decryptPairingPayload({
+  privateKey, hostPubBytes, devicePubBytes, hostId, deviceId,
+  nonceBytes, cipherBytes,
+}) {
+  if (!(nonceBytes instanceof Uint8Array) || nonceBytes.length !== 12 ||
+      !(cipherBytes instanceof Uint8Array) || cipherBytes.length < 16) {
+    throw new Error("Invalid pairing payload");
+  }
+  const keyBytes = await derivePairingKey(privateKey, hostPubBytes, devicePubBytes);
+  const key = await crypto.subtle.importKey(
+    "raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
+  const aad = utf8Encode(`OSM:PAIR2:1:${hostId}:${deviceId}`);
+  const pt = new Uint8Array(await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: nonceBytes, additionalData: aad, tagLength: 128 },
+    key, cipherBytes));
+  return utf8Decode(pt);
+}
+
+export async function computeAuthMac(token, hostId, deviceId, nonce) {
+  if (typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)) {
+    throw new Error("Invalid host token");
+  }
+  const key = await crypto.subtle.importKey(
+    "raw", hexToBytes(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const msg = utf8Encode(`OSM:AUTH-V1:${hostId}:${deviceId}:${nonce}`);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  return b64urlEncode(mac);
+}
+
+export async function decryptTotpGrant(token, hostId, deviceId, grantBytes) {
+  if (typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)) {
+    throw new Error("Invalid host token");
+  }
+  if (!(grantBytes instanceof Uint8Array) || grantBytes.length !== 92) {
+    throw new Error("Invalid TOTP grant");
+  }
+  const material = utf8Encode(`OSM:TOTP-GRANT-V1:${token}:${hostId}:${deviceId}`);
+  const keyBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", material));
+  const key = await crypto.subtle.importKey(
+    "raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
+  const nonce = grantBytes.slice(0, 12);
+  const cipher = grantBytes.slice(12);
+  const aad = utf8Encode(`OSM:TOTP-GRANT-V1:${hostId}:${deviceId}`);
+  const pt = new Uint8Array(await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    key, cipher));
+  const totpKey = utf8Decode(pt);
+  if (!/^[0-9a-f]{64}$/.test(totpKey)) throw new Error("Invalid TOTP key");
+  return totpKey;
 }
 
 export function buildTimeSyncEnvelope(nowMs = Date.now()) {
@@ -114,6 +237,73 @@ export function parseEnvelope(payload) {
     }
   }
 
+  if (payload.startsWith("OSM:PAIR_OK2:")) {
+    const parts = payload.slice("OSM:PAIR_OK2:".length).split(":");
+    if (parts.length !== 8) return { type: "invalid", raw: payload };
+    const [deviceId, nameB64, version, buildId, hostId, devPubB64,
+      nonceB64, cipherB64] = parts;
+    if (!/^OSM-[0-9A-Fa-f]{12}$/.test(deviceId) || !hostId ||
+        hostId.length > 39) {
+      return { type: "invalid", raw: payload };
+    }
+    let deviceName, devicePub, nonce, cipher;
+    try {
+      deviceName = b64urlDecode(nameB64);
+      devicePub = b64urlToBytes(devPubB64);
+      nonce = b64urlToBytes(nonceB64);
+      cipher = b64urlToBytes(cipherB64);
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
+    if (devicePub.length !== 65 || devicePub[0] !== 0x04 ||
+        nonce.length !== 12 || cipher.length < 16 || cipher.length > 256) {
+      return { type: "invalid", raw: payload };
+    }
+    return {
+      type: "pair_ok2", deviceId, deviceName, version, buildId, hostId,
+      devicePub, nonce, cipher,
+    };
+  }
+  if (payload.startsWith("OSM:HELLO_OK2:")) {
+    const parts = payload.slice("OSM:HELLO_OK2:".length).split(":");
+    if (parts.length !== 6) return { type: "invalid", raw: payload };
+    const [deviceId, nameB64, version, buildId, hostId, grantB64] = parts;
+    if (!/^OSM-[0-9A-Fa-f]{12}$/.test(deviceId) || !hostId ||
+        hostId.length > 39) {
+      return { type: "invalid", raw: payload };
+    }
+    let deviceName, grant;
+    try {
+      deviceName = b64urlDecode(nameB64);
+      grant = b64urlToBytes(grantB64);
+    } catch {
+      return { type: "invalid", raw: payload };
+    }
+    if (grant.length !== 92) return { type: "invalid", raw: payload };
+    return {
+      type: "hello_ok2", deviceId, deviceName, version, buildId, hostId, grant,
+    };
+  }
+  if (payload.startsWith("OSM:HELLO_ERR:")) {
+    const code = payload.slice("OSM:HELLO_ERR:".length);
+    if (!/^[a-z_]+$/.test(code)) return { type: "invalid", raw: payload };
+    return { type: "hello_err", code };
+  }
+  if (payload.startsWith("OSM:AUTH_CHALLENGE:")) {
+    const parts = payload.slice("OSM:AUTH_CHALLENGE:".length).split(":");
+    if (parts.length !== 3) return { type: "invalid", raw: payload };
+    const [deviceId, hostId, nonce] = parts;
+    if (!/^OSM-[0-9A-Fa-f]{12}$/.test(deviceId) || !hostId ||
+        hostId.length > 39) {
+      return { type: "invalid", raw: payload };
+    }
+    let nonceBytes;
+    try { nonceBytes = b64urlToBytes(nonce); } catch {
+      return { type: "invalid", raw: payload };
+    }
+    if (nonceBytes.length !== 16) return { type: "invalid", raw: payload };
+    return { type: "auth_challenge", deviceId, hostId, nonce, nonceBytes };
+  }
   if (payload.startsWith("OSM:PAIR_OK:")) {
     const parts = payload.slice("OSM:PAIR_OK:".length).split(":");
     if (parts.length < 4) return { type: "invalid", raw: payload };
