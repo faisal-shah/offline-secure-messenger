@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config libsdl2-dev
+            build-essential cmake ninja-build pkg-config libsdl2-dev libmbedtls-dev
 
       - uses: actions/setup-node@v4
         with:

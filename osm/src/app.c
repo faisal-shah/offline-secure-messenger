@@ -18,6 +18,11 @@
 #include "screens/scr_pm_entry.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
+#include "screens/scr_fido_prompt.h"
+#include "fido/fido.h"
+#include "fido/fido_store.h"
+#include "fido/fido_hid.h"
+#include "fido/fido_ble.h"
 #include "screens/ui_common.h"
 #include "fw_update.h"
 #include "hal/hal_ota.h"
@@ -74,6 +79,70 @@ static bool s_screen_inited;
 
 static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
+
+/* ---- FIDO2/U2F test-harness transport sinks (desktop simulator) ---- */
+static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
+                            size_t *out_len)
+{
+    if (!src || !out || !out_len) return false;
+    size_t slen = strlen(src);
+    if ((slen & 1u) != 0) return false;
+    size_t n = slen / 2;
+    if (n > cap) return false;
+    for (size_t i = 0; i < n; i++) {
+        int hi, lo;
+        char a = src[i * 2], b = src[i * 2 + 1];
+        if (a >= '0' && a <= '9') hi = a - '0';
+        else if (a >= 'a' && a <= 'f') hi = a - 'a' + 10;
+        else if (a >= 'A' && a <= 'F') hi = a - 'A' + 10;
+        else return false;
+        if (b >= '0' && b <= '9') lo = b - '0';
+        else if (b >= 'a' && b <= 'f') lo = b - 'a' + 10;
+        else if (b >= 'A' && b <= 'F') lo = b - 'A' + 10;
+        else return false;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    *out_len = n;
+    return true;
+}
+
+#ifdef OSM_MCU_BUILD
+static void fido_emit_hex_line(const char *prefix, const uint8_t *data,
+                               size_t len)
+{
+    (void)prefix; (void)data; (void)len;
+}
+#else
+static void fido_emit_hex_line(const char *prefix, const uint8_t *data,
+                               size_t len)
+{
+    printf("%s", prefix);
+    for (size_t i = 0; i < len; i++) printf("%02x", data[i]);
+    printf("\n");
+    fflush(stdout);
+}
+#endif
+
+static void fido_hid_send_report_cb(void *ctx,
+                                    const uint8_t report[FIDO_HID_PACKET_SIZE])
+{
+    (void)ctx;
+#ifndef OSM_MCU_BUILD
+    fido_emit_hex_line("CMD:FIDO_HID_OUT:", report, FIDO_HID_PACKET_SIZE);
+#else
+    (void)report;
+#endif
+}
+
+static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
+{
+    (void)ctx;
+#ifndef OSM_MCU_BUILD
+    fido_emit_hex_line("CMD:FIDO_BLE_OUT:", frag, len);
+#else
+    (void)frag; (void)len;
+#endif
+}
 
 /* Build the outbound OSM:KEY:<recipient_b64url>:<pubkey_b64> envelope. */
 static bool build_key_envelope(const char *recipient_name, const char *pubkey_b64,
@@ -1008,7 +1077,8 @@ static void app_screen_poll(uint32_t now)
         return;
     /* Never dim or blank the panel while a blocking progress dialog is
      * active (format/unlock may run for many seconds). */
-    if (ui_busy_is_visible() || fw_update_keeps_screen_awake()) {
+    if (ui_busy_is_visible() || fw_update_keeps_screen_awake() ||
+        fido_user_presence_pending()) {
         s_screen_activity_ms = now;
         return;
     }
@@ -1056,6 +1126,7 @@ void app_clear_vault(void)
     hal_hid_clear_recorded();
     g_app.selected_contact_id = 0;
     g_app.nav_back_screen = SCR_CONTACTS;
+    fido_wipe();
 }
 
 bool app_load_vault(void)
@@ -1069,7 +1140,8 @@ bool app_load_vault(void)
             secure_storage_exists(SEC_TIER_VAULT, "data_messages.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_outbox.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json") ||
-            secure_storage_exists(SEC_TIER_VAULT, "data_passwords.json");
+            secure_storage_exists(SEC_TIER_VAULT, "data_passwords.json") ||
+            secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE);
         if (has_identity_file || has_vault_data) {
             g_app.storage_corrupt = true;
             g_app.storage_error = true;
@@ -1078,6 +1150,13 @@ bool app_load_vault(void)
             return false;
         }
         /* Fresh vault with no identity yet (Setup / test auto-unlock). */
+        if (fido_load() == FIDO_STORE_LOAD_CORRUPT) {
+            g_app.storage_corrupt = true;
+            g_app.storage_error = true;
+            app_log("Lock", "FIDO credential store corrupt; failing closed");
+            secure_storage_lock();
+            return false;
+        }
         return true;
     }
     bool contacts_ok = contacts_load();
@@ -1085,8 +1164,9 @@ bool app_load_vault(void)
     bool keys_ok = app_pending_keys_load();
     bool outbox_ok = app_outbox_load();
     bool passwords_ok = passwords_load();
+    fido_store_load_result_t fido_res = fido_load();
     if (!contacts_ok || !messages_ok || !keys_ok || !outbox_ok ||
-        !passwords_ok) {
+        !passwords_ok || fido_res == FIDO_STORE_LOAD_CORRUPT) {
         g_app.storage_corrupt = true;
         g_app.storage_error = true;
         app_log("Lock", "Vault data corrupt/load failed; refusing unlock and overwrite");
@@ -1135,6 +1215,7 @@ static void app_clear_ui_sensitive(void)
             hide_modals_rec(g_app.screens[i]);
         }
     }
+    scr_fido_prompt_hide();
     lv_obj_t *top = lv_layer_top();
     if (top) {
         wipe_text_rec(top, false);
@@ -1184,6 +1265,13 @@ bool app_setup_device_pin(const char *pin)
             app_log("Lock", "Setup failed: identity not saved; vault rolled back");
         else
             app_log("Lock", "Setup failed: identity not saved; rollback failed");
+        g_app.locked = true;
+        return false;
+    }
+    if (fido_load() == FIDO_STORE_LOAD_CORRUPT) {
+        g_app.storage_corrupt = true;
+        g_app.storage_error = true;
+        app_log("Lock", "FIDO credential store corrupt during PIN setup");
         g_app.locked = true;
         return false;
     }
@@ -1759,6 +1847,20 @@ void app_init(lv_display_t *disp,
     g_app.next_contact_id = 1;
     g_app.next_message_id = 1;
     g_app.transport_port = port;
+    fido_init();
+#ifndef OSM_MCU_BUILD
+    const char *fido_timeout = getenv("OSM_FIDO_UP_TIMEOUT_MS");
+    if (fido_timeout && fido_timeout[0]) {
+        char *end = NULL;
+        unsigned long v = strtoul(fido_timeout, &end, 10);
+        if (end && *end == '\0' && v >= 50 && v <= 120000)
+            fido_set_up_timeout_ms((uint32_t)v);
+        else
+            fprintf(stderr, "Ignoring invalid OSM_FIDO_UP_TIMEOUT_MS (50-120000)\n");
+    }
+#endif
+    fido_hid_init(fido_hid_send_report_cb, NULL);
+    fido_ble_init(FIDO_BLE_DEFAULT_MAX_FRAG, fido_ble_send_frag_cb, NULL);
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
         g_app.client_sessions[i].host_idx = -1;
 #ifndef OSM_MCU_BUILD
@@ -1872,6 +1974,8 @@ void app_init(lv_display_t *disp,
     scr_pm_entry_create();
     scr_lock_create();
     scr_update_create();
+    scr_fido_prompt_create();
+    fido_set_ui_hooks(scr_fido_prompt_show, scr_fido_prompt_hide);
     fw_update_init();
 
     s_screen_state = HAL_SCREEN_ON;
@@ -2176,6 +2280,9 @@ void app_transport_poll(void)
         last_time_tick_ms = now;
         hal_time_tick();
     }
+
+    fido_tick(now);
+    scr_fido_prompt_tick();
 
     if (hal_power_screen_supported())
         app_screen_poll(now);
@@ -3736,6 +3843,88 @@ static void process_stdin_command(char *cmd)
     else if (strncmp(cmd, "CMD:SCREENSHOT:", 15) == 0) {
         app_take_screenshot(cmd + 15);
         printf("CMD:OK:screenshot:%s\n", cmd + 15);
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:FIDO_STATE") == 0) {
+        fido_state_t st;
+        fido_get_state(&st);
+        printf("CMD:FIDO_STATE:unlocked=%d,pending=%d,storage_error=%d,"
+               "creds=%u,resident=%u\n",
+               st.loaded ? 1 : 0, st.pending ? 1 : 0,
+               st.storage_error ? 1 : 0, (unsigned)st.cred_count,
+               (unsigned)st.resident_count);
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:FIDO_CREDS") == 0) {
+        for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++) {
+            fido_credential_t *c = fido_store_get(i);
+            if (!c || !c->used) continue;
+            char rp_b64[200], un_b64[100];
+            size_t rplen = crypto_b64url_encode((const uint8_t *)c->rp_id,
+                                                strlen(c->rp_id),
+                                                rp_b64, sizeof(rp_b64));
+            if (rplen == 0) snprintf(rp_b64, sizeof(rp_b64), "~");
+            size_t unlen = crypto_b64url_encode((const uint8_t *)c->user_name,
+                                                strlen(c->user_name),
+                                                un_b64, sizeof(un_b64));
+            if (unlen == 0) snprintf(un_b64, sizeof(un_b64), "~");
+            printf("CMD:FIDO_CRED:%u:%d:%u:%s:%s:",
+                   (unsigned)i, c->resident ? 1 : 0,
+                   (unsigned)c->sign_count, rp_b64, un_b64);
+            for (size_t j = 0; j < FIDO_CRED_ID_LEN; j++)
+                printf("%02x", c->cred_id[j]);
+            printf(":");
+            for (size_t j = 0; j < 32; j++) printf("%02x", c->pub_x[j]);
+            for (size_t j = 0; j < 32; j++) printf("%02x", c->pub_y[j]);
+            printf(":");
+            if (c->user_id_len == 0) printf("-");
+            else for (uint8_t j = 0; j < c->user_id_len; j++)
+                printf("%02x", c->user_id[j]);
+            printf("\n");
+        }
+        printf("CMD:FIDO_CREDS:END\n");
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:FIDO_HID:", 13) == 0) {
+        uint8_t report[FIDO_HID_PACKET_SIZE];
+        size_t rlen = 0;
+        if (!fido_hex_decode(cmd + 13, report, sizeof(report), &rlen) ||
+            rlen != FIDO_HID_PACKET_SIZE) {
+            printf("CMD:ERR:fido_hid_format\n");
+        } else {
+            fido_hid_on_report(report);
+            printf("CMD:OK:fido_hid\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:FIDO_BLE:", 13) == 0) {
+        uint8_t frag[FIDO_BLE_DEFAULT_MAX_FRAG];
+        size_t flen = 0;
+        if (!fido_hex_decode(cmd + 13, frag, sizeof(frag), &flen) ||
+            flen == 0) {
+            printf("CMD:ERR:fido_ble_format\n");
+        } else {
+            fido_ble_on_fragment(frag, flen);
+            printf("CMD:OK:fido_ble\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:FIDO_UP:", 12) == 0) {
+        const char *what = cmd + 12;
+        bool ok = false;
+        if (strcmp(what, "approve") == 0)
+            ok = fido_user_presence_approve();
+        else if (strcmp(what, "deny") == 0)
+            ok = fido_user_presence_deny();
+        else if (strcmp(what, "cancel") == 0)
+            ok = fido_cancel_request();
+        else {
+            printf("CMD:ERR:fido_up_action\n");
+            fflush(stdout);
+            return;
+        }
+        if (ok) printf("CMD:OK:fido_up:%s\n", what);
+        else printf("CMD:ERR:no_fido_prompt\n");
         fflush(stdout);
     }
     else {
