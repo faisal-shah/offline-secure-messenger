@@ -99,6 +99,14 @@ def _check_sim_web(checks: list[tuple[str, str, str, str]]) -> None:
             "fail", "SDL2 dev", "sdl2.pc not found",
             "Install libsdl2-dev or place SDL2 under ~/opt/sdl2.",
         ))
+    mbed = _pkg_version("mbedcrypto", env)
+    if mbed:
+        checks.append(("ok", "Mbed TLS dev", f"{mbed} (mbedcrypto)", ""))
+    else:
+        checks.append((
+            "fail", "Mbed TLS dev", "mbedcrypto.pc not found",
+            "Install libmbedtls-dev (host P-256/ECDSA for FIDO2 prototype).",
+        ))
     lvgl_ok = (REPO_ROOT / "osm" / "lvgl" / "lvgl.h").is_file()
     checks.append((
         "ok" if lvgl_ok else "fail",
