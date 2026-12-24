@@ -199,8 +199,8 @@ Feasible in hardware but conflicts with the current developer workflow:
 - `./dev firmware build` — passed (dev image 1,418,400 B / `0x15a4a0`, 32% free).
 - `./dev test quick` — passed: tooling (5), node (21), bridge, builtin (99
   built-in checks + smoke test).
-- `node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs`
-  — 21 passed.
+- `node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs`
+  — 28 passed.
 - `./dev test touch` — 32 passed in 92.3 s: existing 27 touch suites plus 5 new
   tests in `tests/ui_password_manager_test.py` and
   `tests/password_manager_data_test.py` (wired into `suite_touch`).

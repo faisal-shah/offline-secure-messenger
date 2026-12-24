@@ -201,14 +201,14 @@ introspection protocol and widget names).
 | Suite | Coverage |
 |---|---|
 | `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 17 protocol/transport + 4 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
+| `node` | 17 protocol/transport + 4 firmware-package + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 27 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard) |
+| `touch` | 38 tests: 27 touch device UI suites + 5 password-manager + 6 TOTP authenticator/protocol/data/RFC suites |
 | `firmware_update` | 9 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
-| `webui` | Playwright browser flows against two live simulators (pairing, messages, signed firmware update) |
+| `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset + firmware update + fuzz |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
 | `ble` | GATT integration test (skips gracefully without adapter/peripheral) |
@@ -228,8 +228,9 @@ teardown (`ASAN_OPTIONS=detect_leaks=0`) while keeping UBSan fatal.
 `.github/workflows/ci.yml` runs on pushes to `master`/`main` and `v*` tags,
 pull requests and `workflow_dispatch`:
 
-- `web`: stages the six static app files + runs Node protocol/firmware-package
-  tests and bridge API tests.
+- `web`: stages the ten static app files (including `totp.js` and vendored
+  `vendor/jsQR.js`/license) + runs Node protocol/firmware/TOTP/QR tests and
+  bridge API tests.
 - `simulator`: runs `./dev test quick firmware_update fuzz`.
 - `firmware`: builds ESP-IDF v5.5.5 dev firmware, stages images and packs
   `osm_firmware-dev.osmfw` with the checked-in dev key; when

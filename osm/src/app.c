@@ -16,6 +16,9 @@
 #include "screens/scr_outbox.h"
 #include "screens/scr_passwords.h"
 #include "screens/scr_pm_entry.h"
+#include "screens/scr_totp.h"
+#include "screens/scr_totp_entry.h"
+#include "totp.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
 #include "screens/scr_fido_prompt.h"
@@ -1008,6 +1011,10 @@ static void app_refresh_after_wake(void)
         scr_lock_refresh();
     else if (g_app.current_screen == SCR_DIAG)
         scr_diag_refresh();
+    else if (g_app.current_screen == SCR_TOTP)
+        scr_totp_refresh();
+    else if (g_app.current_screen == SCR_TOTP_ENTRY)
+        scr_totp_entry_refresh();
     if (!g_app.dev_disp) return;
     lv_obj_t *scr = lv_screen_active();
     if (scr) lv_obj_invalidate(scr);
@@ -1123,6 +1130,7 @@ void app_clear_vault(void)
     wipe_mem(g_app.outbox, sizeof(g_app.outbox));
     g_app.outbox_count = 0;
     passwords_clear();
+    totp_clear();
     hal_hid_clear_recorded();
     g_app.selected_contact_id = 0;
     g_app.nav_back_screen = SCR_CONTACTS;
@@ -1141,6 +1149,7 @@ bool app_load_vault(void)
             secure_storage_exists(SEC_TIER_VAULT, "data_outbox.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_passwords.json") ||
+            secure_storage_exists(SEC_TIER_VAULT, "data_totp.json") ||
             secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE);
         if (has_identity_file || has_vault_data) {
             g_app.storage_corrupt = true;
@@ -1164,9 +1173,10 @@ bool app_load_vault(void)
     bool keys_ok = app_pending_keys_load();
     bool outbox_ok = app_outbox_load();
     bool passwords_ok = passwords_load();
+    bool totp_ok = totp_load();
     fido_store_load_result_t fido_res = fido_load();
     if (!contacts_ok || !messages_ok || !keys_ok || !outbox_ok ||
-        !passwords_ok || fido_res == FIDO_STORE_LOAD_CORRUPT) {
+        !passwords_ok || !totp_ok || fido_res == FIDO_STORE_LOAD_CORRUPT) {
         g_app.storage_corrupt = true;
         g_app.storage_error = true;
         app_log("Lock", "Vault data corrupt/load failed; refusing unlock and overwrite");
@@ -1230,6 +1240,8 @@ static void app_clear_ui_sensitive(void)
     scr_outbox_refresh();
     scr_passwords_refresh();
     scr_pm_entry_refresh();
+    scr_totp_refresh();
+    scr_totp_entry_refresh();
 }
 
 void app_lock_device(void)
@@ -1614,6 +1626,10 @@ static void handle_time_msg(const char *arg)
     ui_status_bar_refresh_all();
     if (g_app.current_screen == SCR_TIME && !ui_keyboard_is_visible())
         scr_time_refresh();
+    if (g_app.current_screen == SCR_TOTP)
+        scr_totp_refresh();
+    else if (g_app.current_screen == SCR_TOTP_ENTRY)
+        scr_totp_entry_refresh();
 }
 
 static void json_safe_copy(const char *in, char *out, size_t out_len)
@@ -1694,6 +1710,138 @@ bool app_send_diag_to_client(int client_idx)
     return send_envelope_to_client(client_idx, env);
 }
 
+static bool totp_b64url_valid(const char *s, size_t min_len, size_t max_len)
+{
+    size_t n = strlen(s);
+    if (n < min_len || n > max_len) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return false;
+    }
+    return true;
+}
+
+static void totp_send_error(int client_idx, const char *code)
+{
+    char env[64];
+    snprintf(env, sizeof(env), "%s%s", MSG_PREFIX_TOTP_ERR, code);
+    app_send_to_client(client_idx, env);
+}
+
+static void handle_totp_provision(int client_idx, const char *payload)
+{
+    /* OSM:TOTP:1:<host_id>:<nonce_b64url>:<ciphertext_b64url>
+     * Authenticated paired-host provisioning; payload is AES-256-GCM sealed
+     * with SHA-256("OSM:TOTP-KEY-V1:" || host_token) and AAD binding host +
+     * device IDs. Never log the payload or decrypted JSON. */
+    const char *rest = payload;
+    const char *c1 = strchr(rest, ':');
+    if (!c1 || (size_t)(c1 - rest) != 1 || rest[0] != '1') {
+        totp_send_error(client_idx, "invalid");
+        return;
+    }
+    rest = c1 + 1;
+    const char *c2 = strchr(rest, ':');
+    if (!c2) { totp_send_error(client_idx, "invalid"); return; }
+    size_t host_len = (size_t)(c2 - rest);
+    if (host_len == 0 || host_len >= HOST_ID_LEN) {
+        totp_send_error(client_idx, "invalid");
+        return;
+    }
+    char host_id[HOST_ID_LEN];
+    memcpy(host_id, rest, host_len);
+    host_id[host_len] = '\0';
+    rest = c2 + 1;
+    const char *c3 = strchr(rest, ':');
+    if (!c3) { totp_send_error(client_idx, "invalid"); return; }
+    size_t nonce_len = (size_t)(c3 - rest);
+    if (nonce_len == 0 || nonce_len >= 32) {
+        totp_send_error(client_idx, "invalid");
+        return;
+    }
+    char nonce_b64[32];
+    memcpy(nonce_b64, rest, nonce_len);
+    nonce_b64[nonce_len] = '\0';
+    if (!totp_b64url_valid(nonce_b64, 16, 16)) {
+        totp_send_error(client_idx, "invalid");
+        return;
+    }
+    rest = c3 + 1;
+    if (!rest[0] || strlen(rest) >= 1400 || strchr(rest, ':') ||
+        !totp_b64url_valid(rest, 22, 1368)) {
+        totp_send_error(client_idx, "invalid");
+        return;
+    }
+    char ct_b64[1400];
+    snprintf(ct_b64, sizeof(ct_b64), "%s", rest);
+
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    if (!sess || !session_is_authed(client_idx) ||
+        strcmp(sess->host_id, host_id) != 0) {
+        totp_send_error(client_idx, "unauth");
+        return;
+    }
+    paired_host_t *host = hosts_find_by_id(host_id);
+    if (!host) { totp_send_error(client_idx, "unauth"); return; }
+
+    char plaintext[1024];
+    size_t pt_len = 0;
+    bool dec_ok = totp_provision_decrypt(host->token, host_id,
+                                         g_app.device_id, nonce_b64, ct_b64,
+                                         plaintext, sizeof(plaintext),
+                                         &pt_len);
+    if (!dec_ok) {
+        crypto_wipe(plaintext, sizeof(plaintext));
+        app_log("Authenticator", "TOTP provisioning rejected: bad crypto");
+        totp_send_error(client_idx, "bad_crypto");
+        return;
+    }
+    char title[TOTP_MAX_TITLE_LEN];
+    totp_parsed_t parsed;
+    totp_err_t perr = totp_parse_provision_json(plaintext, pt_len, title,
+                                                sizeof(title), &parsed);
+    crypto_wipe(plaintext, sizeof(plaintext));
+    if (perr != TOTP_OK) {
+        totp_parsed_wipe(&parsed);
+        app_log("Authenticator", "TOTP provisioning rejected: invalid payload");
+        totp_send_error(client_idx, "invalid");
+        return;
+    }
+    totp_entry_t *dup = totp_find_duplicate(parsed.issuer, parsed.account,
+                                            parsed.secret, parsed.secret_len,
+                                            parsed.algorithm, parsed.digits,
+                                            parsed.period);
+    uint32_t entry_id = 0;
+    if (dup) {
+        entry_id = dup->id;
+    } else if (g_app.totp_count >= MAX_TOTP_ENTRIES) {
+        totp_parsed_wipe(&parsed);
+        totp_send_error(client_idx, "full");
+        return;
+    } else {
+        totp_entry_t *added = totp_add(title, parsed.issuer, parsed.account,
+                                       parsed.secret, parsed.secret_len,
+                                       parsed.algorithm, parsed.digits,
+                                       parsed.period);
+        if (!added) {
+            totp_parsed_wipe(&parsed);
+            app_log("Authenticator", "TOTP provisioning save failed");
+            totp_send_error(client_idx, "storage");
+            return;
+        }
+        entry_id = added->id;
+    }
+    totp_parsed_wipe(&parsed);
+    char env[64];
+    snprintf(env, sizeof(env), "%s%u", MSG_PREFIX_TOTP_OK,
+             (unsigned)entry_id);
+    app_send_to_client(client_idx, env);
+    app_log("Authenticator", "TOTP entry provisioned");
+    if (g_app.current_screen == SCR_TOTP) scr_totp_refresh();
+}
+
 static bool on_ca_message(int client_idx, uint16_t char_uuid,
                           const uint8_t *data, size_t len)
 {
@@ -1731,7 +1879,8 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
 
     if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0 ||
         strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0 ||
-        strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0) {
+        strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0 ||
+        strncmp(buf, MSG_PREFIX_TOTP, strlen(MSG_PREFIX_TOTP)) == 0) {
         app_log("CA->OSM", "[control envelope]");
     } else {
         app_log("CA->OSM", buf);
@@ -1748,6 +1897,18 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
     }
     if (strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0) {
         handle_unpair_request(client_idx, buf + strlen(MSG_PREFIX_UNPAIR));
+        return true;
+    }
+    if (strncmp(buf, MSG_PREFIX_TOTP, strlen(MSG_PREFIX_TOTP)) == 0) {
+        if (!session_is_authed(client_idx)) {
+            app_send_to_client(client_idx, MSG_PREFIX_TOTP_ERR "unauth");
+            return true;
+        }
+        if (g_app.locked || !secure_storage_vault_ready()) {
+            app_send_to_client(client_idx, MSG_PREFIX_TOTP_ERR "locked");
+            return true;
+        }
+        handle_totp_provision(client_idx, buf + strlen(MSG_PREFIX_TOTP));
         return true;
     }
 
@@ -1972,6 +2133,8 @@ void app_init(lv_display_t *disp,
     scr_outbox_create();
     scr_passwords_create();
     scr_pm_entry_create();
+    scr_totp_create();
+    scr_totp_entry_create();
     scr_lock_create();
     scr_update_create();
     scr_fido_prompt_create();
@@ -2058,6 +2221,7 @@ void app_deinit(void)
             app_outbox_save();
             app_pending_keys_save();
             passwords_save();
+            totp_save();
         }
         device_save();
         hosts_save();
@@ -2279,6 +2443,8 @@ void app_transport_poll(void)
     if ((uint32_t)(now - last_time_tick_ms) >= 1000u) {
         last_time_tick_ms = now;
         hal_time_tick();
+        scr_totp_tick();
+        scr_totp_entry_tick();
     }
 
     fido_tick(now);
@@ -3195,6 +3361,104 @@ static void process_stdin_command(char *cmd)
                secure_storage_vault_ready() ? 1 : 0);
         fflush(stdout);
     }
+    else if (strcmp(cmd, "CMD:TOTP_STATE") == 0) {
+        /* Counts only — never exposes secrets, titles or issuer/account. */
+        printf("CMD:OK:totp_state:entries=%u,locked=%d,vault=%d\n",
+               (unsigned)g_app.totp_count, g_app.locked ? 1 : 0,
+               secure_storage_vault_ready() ? 1 : 0);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TOTP_CALC:", 14) == 0) {
+        /* Desktop test hook: compute RFC 6238 vector through shared code. */
+        char tmp[768];
+        size_t tlen = strlen(cmd + 14);
+        if (tlen >= sizeof(tmp)) {
+            printf("CMD:ERR:totp_calc:length\n");
+            fflush(stdout);
+        } else {
+            memcpy(tmp, cmd + 14, tlen + 1);
+            char *fields[5];
+        int nf = 0;
+        char *p = tmp;
+        while (nf < 5) {
+            fields[nf++] = p;
+            char *sep = strchr(p, ':');
+            if (!sep) break;
+            *sep = '\0';
+            p = sep + 1;
+        }
+        if (nf != 5 || fields[4][0] == '\0') {
+            printf("CMD:ERR:totp_calc:fields\n");
+            fflush(stdout);
+        } else {
+            uint8_t alg = 0;
+            char *end = NULL;
+            unsigned long digits = strtoul(fields[1], &end, 10);
+            if (!totp_algorithm_parse(fields[0], &alg) || !end ||
+                *end != '\0' || (digits != 6 && digits != 7 && digits != 8)) {
+                printf("CMD:ERR:totp_calc:params\n");
+                fflush(stdout);
+            } else {
+                end = NULL;
+                unsigned long period = strtoul(fields[2], &end, 10);
+                if (!end || *end != '\0' || period < 1 || period > 300) {
+                    printf("CMD:ERR:totp_calc:period\n");
+                    fflush(stdout);
+                } else {
+                    end = NULL;
+                    unsigned long long ts = strtoull(fields[3], &end, 10);
+                    if (!end || *end != '\0') {
+                        printf("CMD:ERR:totp_calc:time\n");
+                        fflush(stdout);
+                    } else {
+                        uint8_t secret[TOTP_MAX_SECRET_BYTES];
+                        size_t slen = 0;
+                        totp_err_t derr = totp_decode_secret(
+                            fields[4], secret, sizeof(secret), &slen);
+                        uint32_t code = 0;
+                        if (derr != TOTP_OK ||
+                            !totp_generate_code(alg, secret, slen,
+                                                (uint8_t)digits,
+                                                (uint16_t)period,
+                                                (uint64_t)ts, &code)) {
+                            printf("CMD:ERR:totp_calc:%s\n",
+                                   totp_err_str(derr));
+                            fflush(stdout);
+                        } else {
+                            char out[16];
+                            totp_code_format(code, (uint8_t)digits, out,
+                                             sizeof(out));
+                            printf("CMD:OK:totp_calc:%s\n", out);
+                            fflush(stdout);
+                        }
+                        crypto_wipe(secret, sizeof(secret));
+                    }
+                }
+            }
+        }
+        }
+    }
+    else if (strncmp(cmd, "CMD:TOTP_URI_PARSE:", 19) == 0) {
+        /* Desktop test hook: parse otpauth Key URI through shared C parser;
+         * never prints the raw secret (only decoded length and metadata). */
+        totp_parsed_t parsed;
+        totp_err_t err = totp_parse_uri(cmd + 19, &parsed);
+        if (err != TOTP_OK) {
+            printf("CMD:ERR:totp_uri:%s\n", totp_err_str(err));
+            fflush(stdout);
+        } else {
+            char ib64[256], ab64[256];
+            b64url_encode_text(parsed.issuer, ib64, sizeof(ib64));
+            b64url_encode_text(parsed.account, ab64, sizeof(ab64));
+            printf("CMD:OK:totp_uri:alg=%s,digits=%u,period=%u,"
+                   "issuer=%s,account=%s,secret_len=%u\n",
+                   totp_algorithm_name(parsed.algorithm),
+                   (unsigned)parsed.digits, (unsigned)parsed.period,
+                   ib64, ab64, (unsigned)parsed.secret_len);
+            fflush(stdout);
+            totp_parsed_wipe(&parsed);
+        }
+    }
     else if (strcmp(cmd, "CMD:RECOVERY_STATE") == 0) {
         printf("CMD:RECOVERY:available=%d,storage=%d,inbox=%d,lock=%d\n",
                app_recovery_available() ? 1 : 0,
@@ -3261,7 +3525,7 @@ static void process_stdin_command(char *cmd)
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
-            "OUTBOX","PASSWORDS","PM_ENTRY","LOCK"
+            "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
@@ -3825,7 +4089,7 @@ static void process_stdin_command(char *cmd)
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
-            "OUTBOX","PASSWORDS","PM_ENTRY","LOCK"
+            "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";

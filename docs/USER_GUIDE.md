@@ -238,6 +238,22 @@ tabs.
   storage. See `docs/PASSWORD_MANAGER_EXPLORATION.md` for the BLE HOGP/USB-HID
   plan and security limits (no secure element; typed plaintext leaves the
   encrypted boundary once sent to an operating-system keyboard target).
+- **Authenticator**: encrypted vault-tier TOTP entries (`data_totp.json` under
+  `K_vault`). The list shows each entry's name, issuer/account (when set), live
+  TOTP code, remaining seconds and progress bar; codes update once per second
+  from the device clock (if the clock is not set, entries show `------` and a
+  warning instead of codes). Tap `+` to add an entry by pasting an
+  `otpauth://totp/...` URI or a Base32 secret (with an optional name); RFC 6238
+  SHA1/SHA256/SHA512, 6/7/8 digits and 1–300 s periods are supported; HOTP and
+  invalid Base32/URIs are rejected with clear errors. Tap an entry to view its
+  live code and metadata, then the header edit icon to rename or delete it
+  (similar to Password Manager). Entries can also be provisioned from the
+  Companion App's **Authenticator** tab (URI, raw Base32 or QR code image).
+  Locking wipes TOTP secrets from RAM and factory erase deletes the store;
+  codes are shown on-screen like passwords, so guard against shoulder-surfing.
+  See `docs/TOTP_AUTHENTICATOR_EXPLORATION.md` for formats, protocol/security
+  design and gaps (no BLE link encryption; provisioning payloads are AES-GCM
+  encrypted with the paired host token).
 
 ### Settings tab
 
@@ -253,7 +269,8 @@ tabs.
 - **RESET** (shown when a PIN and unlocked vault exist):
   - **Erase all data** (red): opens the **Erase all device data?**
     confirmation. The warning states that erasing removes identity, PIN,
-    contacts, messages, saved passwords, hosts, queued envelopes and settings on this device
+    contacts, messages, saved passwords, TOTP authenticator entries, hosts,
+    queued envelopes and settings on this device
     and restarts to Setup; the microSD card is not erased and this cannot be
     undone. Cancel (`X`) closes the modal without changing anything; the red
     trash confirm button erases and restarts (on the desktop simulator the
@@ -354,6 +371,16 @@ until reset.
   update** card. Diagnostics are queried automatically after authentication.
 - Top bar: battery chip (when battery telemetry is present) and a green
   microSD chip when the selected device has a mounted card.
+- **Authenticator tab:** paste an `otpauth://totp/...` URI or a raw Base32
+  secret (optional entry name, issuer, account, algorithm SHA1/SHA256/SHA512,
+  digits 6/7/8, period 1–300 s; defaults SHA1/6/30), or pick/drop/paste a QR
+  code image. The parsed entry previews name, issuer, account, algorithm,
+  digits, period and a masked secret. **Send to OSM device** requires a paired
+  connected device; the secret is AES-256-GCM encrypted with the paired host
+  token and sent as `OSM:TOTP:1:...`. The device replies `OSM:TOTP_OK:<id>` or
+  a clear error (locked device, unauthenticated, invalid entry, full,
+  storage); unlock the OSM and retry after a locked denial. The secret is not
+  saved in browser storage.
 - **Local storage:** browser `localStorage` stores the host identity, paired
   device records/tokens, queued ciphertext with recipient names, pending
   outbound envelopes and the last diagnostics snapshot. Clearing site data

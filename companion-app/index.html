@@ -135,6 +135,7 @@
           Queue <span id="queue-count" class="count-badge hidden">0</span>
         </button>
         <button class="tab" data-tab="send" id="tab-send" role="tab" aria-selected="false" aria-controls="panel-send">Send</button>
+        <button class="tab" data-tab="totp" id="tab-totp" role="tab" aria-selected="false" aria-controls="panel-totp">Authenticator</button>
         <button class="tab" data-tab="device" id="tab-device" role="tab" aria-selected="false" aria-controls="panel-device">Device</button>
       </nav>
 
@@ -170,6 +171,79 @@
           <div id="outbox-section" class="outbox-section hidden">
             <h4>Pending delivery</h4>
             <div id="outbox-list" class="card-list compact"></div>
+          </div>
+        </section>
+
+        <section id="panel-totp" class="panel" role="tabpanel" aria-labelledby="tab-totp">
+          <div class="panel-head">
+            <div>
+              <h3>Authenticator provisioning</h3>
+              <p class="muted small">Add a TOTP entry to the OSM device from an <code>otpauth://totp/...</code> URI, a raw Base32 secret, or a QR code image. The secret is encrypted with the paired host token before it is sent over the authenticated session; it is never saved in this browser.</p>
+            </div>
+          </div>
+          <div class="totp-grid">
+            <div class="totp-form">
+              <label for="totp-input" class="field-label">otpauth URI or Base32 secret</label>
+              <textarea id="totp-input" rows="3" maxlength="2048" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="otpauth://totp/... or JBSWY3DPEHPK3PXP"></textarea>
+              <p class="muted small">Optional fields below apply to raw Base32 secrets; <code>otpauth://</code> URIs and QR codes provide their own metadata. Defaults: SHA1, 6 digits, 30 seconds.</p>
+              <div class="totp-fields">
+                <label class="field-label" for="totp-name-input">Entry name
+                  <input id="totp-name-input" type="text" maxlength="47" autocomplete="off" placeholder="Optional">
+                </label>
+                <label class="field-label" for="totp-issuer-input">Issuer
+                  <input id="totp-issuer-input" type="text" maxlength="63" autocomplete="off" placeholder="Optional">
+                </label>
+                <label class="field-label" for="totp-account-input">Account
+                  <input id="totp-account-input" type="text" maxlength="63" autocomplete="off" placeholder="Optional">
+                </label>
+                <label class="field-label" for="totp-algorithm-select">Algorithm
+                  <select id="totp-algorithm-select">
+                    <option value="SHA1" selected>SHA1</option>
+                    <option value="SHA256">SHA256</option>
+                    <option value="SHA512">SHA512</option>
+                  </select>
+                </label>
+                <label class="field-label" for="totp-digits-select">Digits
+                  <select id="totp-digits-select">
+                    <option value="6" selected>6</option>
+                    <option value="7">7</option>
+                    <option value="8">8</option>
+                  </select>
+                </label>
+                <label class="field-label" for="totp-period-input">Period (seconds)
+                  <input id="totp-period-input" type="number" min="1" max="300" step="1" value="30" inputmode="numeric">
+                </label>
+              </div>
+              <div id="totp-error" class="totp-error hidden" role="alert"></div>
+              <div id="totp-preview" class="totp-preview hidden" aria-live="polite">
+                <h4>Preview</h4>
+                <dl class="totp-preview-grid">
+                  <dt>Name</dt><dd id="totp-preview-name"></dd>
+                  <dt>Issuer</dt><dd id="totp-preview-issuer"></dd>
+                  <dt>Account</dt><dd id="totp-preview-account"></dd>
+                  <dt>Algorithm</dt><dd id="totp-preview-algorithm"></dd>
+                  <dt>Digits</dt><dd id="totp-preview-digits"></dd>
+                  <dt>Period</dt><dd id="totp-preview-period"></dd>
+                  <dt>Secret</dt><dd id="totp-preview-secret" class="mono"></dd>
+                </dl>
+              </div>
+              <div class="totp-actions">
+                <span id="totp-status" class="muted small" role="status"></span>
+                <button id="totp-send-btn" class="btn primary" type="button" disabled>
+                  <svg class="icon"><use href="#i-send"/></svg>
+                  <span>Send to OSM device</span>
+                </button>
+              </div>
+            </div>
+            <div class="totp-qr-side">
+              <div id="totp-drop" class="totp-drop" tabindex="0" role="button" aria-label="Choose or drop a QR code image">
+                <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+                <strong>QR code image</strong>
+                <span class="muted small">Drop an image here, click to choose, or paste an image from the clipboard.</span>
+              </div>
+              <input id="totp-qr-input" type="file" accept="image/*" class="hidden">
+              <span id="totp-qr-status" class="muted small" role="status"></span>
+            </div>
           </div>
         </section>
 
@@ -243,6 +317,7 @@
 <div id="modal-root"></div>
 <div id="toast" class="toast hidden" role="status"></div>
 
+<script src="./vendor/jsQR.js"></script>
 <script type="module" src="./app.js"></script>
 </body>
 </html>

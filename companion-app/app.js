@@ -14,6 +14,9 @@ import {
   firmwareChunkB64Url, firmwareDeniedMessage, firmwareErrorMessage,
   firmwareHeaderB64Url, verifyFirmwarePackage,
 } from "./firmware.js";
+import {
+  buildTotpProvisionEnvelope, maskTotpSecret, parseTotpInput,
+} from "./totp.js";
 
 const STORAGE_KEY = "osm.companion.v1";
 const DEVICE_ID_RE = /^OSM-[0-9A-Fa-f]{12}$/;
@@ -51,10 +54,12 @@ const el = {
   tabs: document.querySelector(".tabs"),
   tabQueue: $("tab-queue"),
   tabSend: $("tab-send"),
+  tabTotp: $("tab-totp"),
   tabDevice: $("tab-device"),
   queueCount: $("queue-count"),
   panelQueue: $("panel-queue"),
   panelSend: $("panel-send"),
+  panelTotp: $("panel-totp"),
   panelDevice: $("panel-device"),
   queueList: $("queue-list"),
   pasteInput: $("paste-input"),
@@ -81,6 +86,27 @@ const el = {
   fwInstallBtn: $("fw-install-btn"),
   pairingInfo: $("pairing-info"),
   unpairBtn: $("unpair-btn"),
+  totpInput: $("totp-input"),
+  totpNameInput: $("totp-name-input"),
+  totpIssuerInput: $("totp-issuer-input"),
+  totpAccountInput: $("totp-account-input"),
+  totpAlgorithmSelect: $("totp-algorithm-select"),
+  totpDigitsSelect: $("totp-digits-select"),
+  totpPeriodInput: $("totp-period-input"),
+  totpError: $("totp-error"),
+  totpPreview: $("totp-preview"),
+  totpPreviewName: $("totp-preview-name"),
+  totpPreviewIssuer: $("totp-preview-issuer"),
+  totpPreviewAccount: $("totp-preview-account"),
+  totpPreviewAlgorithm: $("totp-preview-algorithm"),
+  totpPreviewDigits: $("totp-preview-digits"),
+  totpPreviewPeriod: $("totp-preview-period"),
+  totpPreviewSecret: $("totp-preview-secret"),
+  totpStatus: $("totp-status"),
+  totpSendBtn: $("totp-send-btn"),
+  totpDrop: $("totp-drop"),
+  totpQrInput: $("totp-qr-input"),
+  totpQrStatus: $("totp-qr-status"),
   modalRoot: $("modal-root"),
   toast: $("toast"),
 };
@@ -237,6 +263,11 @@ function currentDevice() {
 /* ---- Runtime connection state ---- */
 const runtime = new Map(); // deviceId -> { conn, link, status, sent:Set }
 let pendingUnpairResolve = null;
+
+/* ---- Authenticator provisioning state (memory only, never persisted) ---- */
+let totpPreview = null;
+let totpSendingDeviceId = null;
+const pendingTotp = new Map();
 
 /* ---- Firmware update state ---- */
 let selectedFirmware = null;
@@ -815,6 +846,7 @@ function handleConnectionClosed(deviceId, conn) {
   if (conn) {
     try { conn.close(); } catch { /* already closed */ }
   }
+  rejectPendingTotp(deviceId, "Connection lost before the OSM device confirmed the entry.");
   for (const timer of r.ackTimers?.values() || []) clearTimeout(timer);
   r.ackTimers?.clear();
   r.conn = null;
@@ -912,6 +944,10 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
     case "fw_denied":
       handleFirmwareEnvelope(deviceId, msg);
       break;
+    case "totp_ok":
+    case "totp_err":
+      handleTotpResponse(deviceId, msg);
+      break;
     default:
       break;
   }
@@ -931,6 +967,7 @@ function markUnpaired(deviceId, reason, notify = true) {
     r.status = "disconnected";
     try { conn.close(); } catch {}
   }
+  rejectPendingTotp(deviceId, "This device is no longer paired.");
   renderAll();
   if (notify) {
     showToast(reason === "removed"
@@ -1672,6 +1709,272 @@ function handleFirmwareEnvelope(deviceId, msg) {
   }
 }
 
+/* ---- Authenticator provisioning ---- */
+function totpErrorMessage(code) {
+  switch (code) {
+    case "locked": return "Unlock the OSM device before provisioning authenticator entries.";
+    case "unauth": return "This browser is not authenticated with the OSM device. Pair or reconnect and try again.";
+    case "bad_crypto": return "The OSM device could not verify this encrypted provisioning message.";
+    case "invalid": return "The OSM device rejected the authenticator entry (invalid or unsupported fields).";
+    case "full": return "The authenticator on the OSM device is full (16 entries).";
+    case "storage": return "The OSM device could not save the entry to encrypted storage.";
+    default: return `The OSM device rejected the authenticator entry (${code || "error"}).`;
+  }
+}
+
+function setTotpStatus(text, isError = false) {
+  if (!el.totpStatus) return;
+  el.totpStatus.textContent = text || "";
+  el.totpStatus.style.color = isError ? "var(--red)" : "";
+}
+
+function updateTotpSendButton() {
+  if (!el.totpSendBtn) return;
+  const dev = currentDevice();
+  const r = dev ? runtime.get(dev.id) : null;
+  const connected = !!(dev && dev.paired && r?.status === "connected" && r.conn);
+  const busy = !!(dev && totpSendingDeviceId === dev.id);
+  el.totpSendBtn.disabled = !(totpPreview && connected && !busy);
+  let title = "";
+  if (!totpPreview) title = "Enter a valid otpauth URI or Base32 secret first";
+  else if (!dev) title = "Select a paired device";
+  else if (!dev.paired) title = "Pair this device first";
+  else if (!connected) title = "Connect the device before provisioning";
+  else if (busy) title = "Waiting for the OSM device response";
+  el.totpSendBtn.title = title;
+  const span = el.totpSendBtn.querySelector("span");
+  if (span) span.textContent = busy ? "Sending…" : "Send to OSM device";
+}
+
+function showTotpError(message) {
+  if (!el.totpError) return;
+  if (message) {
+    el.totpError.textContent = message;
+    el.totpError.classList.remove("hidden");
+  } else {
+    el.totpError.textContent = "";
+    el.totpError.classList.add("hidden");
+  }
+}
+
+function refreshTotpPreview() {
+  if (!el.totpInput) return;
+  const res = parseTotpInput({
+    text: el.totpInput.value,
+    name: el.totpNameInput?.value || "",
+    issuer: el.totpIssuerInput?.value || "",
+    account: el.totpAccountInput?.value || "",
+    algorithm: el.totpAlgorithmSelect?.value || "SHA1",
+    digits: el.totpDigitsSelect?.value || "6",
+    period: el.totpPeriodInput?.value || "30",
+  });
+  if (!res.ok) {
+    totpPreview = null;
+    el.totpPreview?.classList.add("hidden");
+    showTotpError(el.totpInput.value.trim() ? res.error : "");
+    updateTotpSendButton();
+    return;
+  }
+  totpPreview = res.entry;
+  showTotpError("");
+  if (el.totpPreview) {
+    el.totpPreviewName.textContent = res.entry.title;
+    el.totpPreviewIssuer.textContent = res.entry.issuer || "—";
+    el.totpPreviewAccount.textContent = res.entry.account || "—";
+    el.totpPreviewAlgorithm.textContent = res.entry.algorithm;
+    el.totpPreviewDigits.textContent = String(res.entry.digits);
+    el.totpPreviewPeriod.textContent = `${res.entry.period} s`;
+    el.totpPreviewSecret.textContent = maskTotpSecret(res.entry);
+    el.totpPreview.classList.remove("hidden");
+  }
+  updateTotpSendButton();
+}
+
+function renderTotpPanel() {
+  updateTotpSendButton();
+}
+
+async function decodeQrImageFile(file) {
+  if (!file || !String(file.type || "").startsWith("image/")) {
+    throw new Error("Choose an image file containing a QR code.");
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error("QR image is too large (maximum 8 MB).");
+  }
+  if (typeof globalThis.jsQR !== "function") {
+    throw new Error("QR decoder is unavailable.");
+  }
+  let bitmap = null;
+  let img = null;
+  let url = "";
+  try {
+    if (typeof createImageBitmap === "function") {
+      bitmap = await createImageBitmap(file);
+    } else {
+      url = URL.createObjectURL(file);
+      img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error("Could not read that image."));
+        img.src = url;
+      });
+    }
+    const source = bitmap || img;
+    const sw = bitmap ? bitmap.width : img.naturalWidth;
+    const sh = bitmap ? bitmap.height : img.naturalHeight;
+    if (!sw || !sh) throw new Error("Image has no dimensions.");
+    const maxDim = 1400;
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * scale));
+    const h = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Could not create image decoder canvas.");
+    ctx.drawImage(source, 0, 0, w, h);
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const result = globalThis.jsQR(imageData.data, w, h, { inversionAttempts: "attemptBoth" });
+    if (!result || typeof result.data !== "string" || !result.data) {
+      throw new Error("No QR code found in that image.");
+    }
+    return result.data;
+  } finally {
+    if (bitmap && typeof bitmap.close === "function") {
+      try { bitmap.close(); } catch {}
+    }
+    if (url) URL.revokeObjectURL(url);
+  }
+}
+
+async function handleTotpQrFile(file) {
+  if (!file) return;
+  el.totpQrStatus.style.color = "";
+  el.totpQrStatus.textContent = "Decoding QR image…";
+  try {
+    const text = await decodeQrImageFile(file);
+    el.totpInput.value = text;
+    refreshTotpPreview();
+    if (totpPreview) {
+      el.totpQrStatus.textContent = "QR decoded — review the preview and send.";
+      showToast("QR code decoded.");
+    } else {
+      const msg = el.totpError.textContent || "QR code did not contain a valid TOTP URI.";
+      el.totpQrStatus.textContent = msg;
+      el.totpQrStatus.style.color = "var(--red)";
+      showToast(msg, "error");
+    }
+  } catch (err) {
+    const msg = err?.message || "Could not decode QR image.";
+    el.totpQrStatus.textContent = msg;
+    el.totpQrStatus.style.color = "var(--red)";
+    showToast(msg, "error");
+  }
+}
+
+function rejectPendingTotp(deviceId, message) {
+  const pending = pendingTotp.get(deviceId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingTotp.delete(deviceId);
+  if (totpSendingDeviceId === deviceId) totpSendingDeviceId = null;
+  pending.reject(new Error(message));
+  updateTotpSendButton();
+}
+
+function handleTotpResponse(deviceId, msg) {
+  const pending = pendingTotp.get(deviceId);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingTotp.delete(deviceId);
+    if (totpSendingDeviceId === deviceId) totpSendingDeviceId = null;
+    updateTotpSendButton();
+  }
+  if (msg.type === "totp_ok") {
+    if (pending) {
+      pending.resolve({ entry: pending.entry, entryId: msg.entryId });
+    } else {
+      showToast(`Authenticator entry #${msg.entryId} saved on the OSM device.`);
+    }
+    return;
+  }
+  const message = totpErrorMessage(msg.code);
+  if (pending) {
+    pending.reject(new Error(message));
+  } else {
+    setTotpStatus(message, true);
+    showToast(message, "error");
+  }
+}
+
+async function sendTotpProvision(dev, entry) {
+  if (!dev || !dev.paired) {
+    throw new Error("Pair this device before provisioning authenticator entries.");
+  }
+  const r = runtime.get(dev.id);
+  if (!r || r.status !== "connected" || !r.conn) {
+    throw new Error("Connect the OSM device before sending.");
+  }
+  const envelope = await buildTotpProvisionEnvelope({
+    token: dev.token,
+    hostId: state.host.id,
+    deviceId: dev.id,
+    entry,
+  });
+  return new Promise((resolve, reject) => {
+    const existing = pendingTotp.get(dev.id);
+    if (existing) {
+      clearTimeout(existing.timer);
+      pendingTotp.delete(dev.id);
+      existing.reject(new Error("Superseded by a new provisioning request."));
+    }
+    const pending = { entry, resolve, reject, timer: null };
+    pending.timer = setTimeout(() => {
+      if (pendingTotp.get(dev.id) !== pending) return;
+      pendingTotp.delete(dev.id);
+      if (totpSendingDeviceId === dev.id) totpSendingDeviceId = null;
+      updateTotpSendButton();
+      reject(new Error("Timed out waiting for the OSM device."));
+    }, 15000);
+    pendingTotp.set(dev.id, pending);
+    r.conn.sendEnvelope(envelope).catch((err) => {
+      if (pendingTotp.get(dev.id) !== pending) return;
+      clearTimeout(pending.timer);
+      pendingTotp.delete(dev.id);
+      if (totpSendingDeviceId === dev.id) totpSendingDeviceId = null;
+      updateTotpSendButton();
+      reject(new Error(err?.message || "Could not send provisioning envelope."));
+    });
+  });
+}
+
+async function onTotpSendClick() {
+  const dev = currentDevice();
+  if (!dev || !totpPreview) return;
+  const r = runtime.get(dev.id);
+  if (!dev.paired || !r?.conn || r.status !== "connected") {
+    setTotpStatus("Connect a paired OSM device before sending.", true);
+    updateTotpSendButton();
+    return;
+  }
+  const entry = totpPreview;
+  totpSendingDeviceId = dev.id;
+  setTotpStatus("Encrypting and sending to the OSM device…");
+  updateTotpSendButton();
+  try {
+    const result = await sendTotpProvision(dev, entry);
+    setTotpStatus(`Saved on device (entry #${result.entryId}).`);
+    showToast(`Authenticator entry #${result.entryId} saved on the OSM device.`);
+  } catch (err) {
+    const message = err?.message || "Provisioning failed.";
+    setTotpStatus(message, true);
+    showToast(message, "error");
+  } finally {
+    if (totpSendingDeviceId === dev.id) totpSendingDeviceId = null;
+    updateTotpSendButton();
+  }
+}
+
 /* ---- Rendering ---- */
 function renderHostChip() {
   el.hostNameChip.textContent = state.host.name;
@@ -1868,6 +2171,7 @@ function switchTab(tab) {
   for (const [name, btn, panel] of [
     ["queue", el.tabQueue, el.panelQueue],
     ["send", el.tabSend, el.panelSend],
+    ["totp", el.tabTotp, el.panelTotp],
     ["device", el.tabDevice, el.panelDevice],
   ]) {
     const active = name === tab;
@@ -1876,6 +2180,9 @@ function switchTab(tab) {
     panel.classList.toggle("active", active);
   }
   const dev = currentDevice();
+  if (tab === "totp") {
+    renderTotpPanel();
+  }
   if (tab === "device") {
     renderDeviceTab();
     const r = dev ? runtime.get(dev.id) : null;
@@ -2173,6 +2480,7 @@ function renderMain() {
   renderQueue();
   renderOutbox();
   renderDeviceTab();
+  renderTotpPanel();
   switchTabVisualOnly(activeTab);
   if (activeTab === "device") renderDeviceTab();
 }
@@ -2181,6 +2489,7 @@ function switchTabVisualOnly(tab) {
   for (const [name, btn, panel] of [
     ["queue", el.tabQueue, el.panelQueue],
     ["send", el.tabSend, el.panelSend],
+    ["totp", el.tabTotp, el.panelTotp],
     ["device", el.tabDevice, el.panelDevice],
   ]) {
     const active = name === tab;
@@ -2195,6 +2504,7 @@ function renderAll() {
   renderSidebarDevices();
   renderSimPanel();
   renderMain();
+  renderTotpPanel();
   updateCompatibilityUI();
 }
 
@@ -2285,6 +2595,70 @@ el.fwFile.addEventListener("change", async (e) => {
 });
 el.fwInstallBtn.addEventListener("click", installSelectedFirmware);
 el.fwLatestBtn.addEventListener("click", useLatestFirmware);
+
+/* ---- Authenticator provisioning wiring ---- */
+if (el.totpInput) {
+  for (const node of [
+    el.totpInput, el.totpNameInput, el.totpIssuerInput, el.totpAccountInput,
+    el.totpAlgorithmSelect, el.totpDigitsSelect, el.totpPeriodInput,
+  ]) {
+    if (!node) continue;
+    node.addEventListener("input", () => {
+      setTotpStatus("");
+      refreshTotpPreview();
+    });
+    node.addEventListener("change", () => {
+      setTotpStatus("");
+      refreshTotpPreview();
+    });
+  }
+  refreshTotpPreview();
+}
+if (el.totpSendBtn) el.totpSendBtn.addEventListener("click", onTotpSendClick);
+if (el.totpDrop && el.totpQrInput) {
+  el.totpDrop.addEventListener("click", () => el.totpQrInput.click());
+  el.totpDrop.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      el.totpQrInput.click();
+    }
+  });
+  for (const type of ["dragenter", "dragover"]) {
+    el.totpDrop.addEventListener(type, (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      el.totpDrop.classList.add("dragover");
+    });
+  }
+  el.totpDrop.addEventListener("dragleave", () => {
+    el.totpDrop.classList.remove("dragover");
+  });
+  el.totpDrop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    el.totpDrop.classList.remove("dragover");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleTotpQrFile(file);
+  });
+  el.totpQrInput.addEventListener("change", () => {
+    const file = el.totpQrInput.files?.[0];
+    el.totpQrInput.value = "";
+    if (file) handleTotpQrFile(file);
+  });
+}
+document.addEventListener("paste", (e) => {
+  if (activeTab !== "totp" || !currentDevice()) return;
+  const items = Array.from(e.clipboardData?.items || []);
+  for (const item of items) {
+    if (item.kind === "file" && String(item.type || "").startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) {
+        e.preventDefault();
+        handleTotpQrFile(file);
+        break;
+      }
+    }
+  }
+});
 
 function closeAllConnectionsOnUnload() {
   for (const r of runtime.values()) {

@@ -221,6 +221,20 @@ export function parseEnvelope(payload) {
       build: parts.slice(1).join(":") || "",
     };
   }
+  if (payload.startsWith("OSM:TOTP_OK:")) {
+    const raw = payload.slice("OSM:TOTP_OK:".length);
+    if (!/^[0-9]+$/.test(raw)) return { type: "invalid", raw: payload };
+    const entryId = Number(raw);
+    if (!Number.isSafeInteger(entryId) || entryId <= 0) {
+      return { type: "invalid", raw: payload };
+    }
+    return { type: "totp_ok", entryId };
+  }
+  if (payload.startsWith("OSM:TOTP_ERR:")) {
+    const code = payload.slice("OSM:TOTP_ERR:".length);
+    if (!/^[a-z_]+$/.test(code)) return { type: "invalid", raw: payload };
+    return { type: "totp_err", code };
+  }
   return { type: "unknown", raw: payload };
 }
 
