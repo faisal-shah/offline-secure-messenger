@@ -404,11 +404,17 @@ features. Keep separate build directories for dev (`build/`) and production
   signs `osm_firmware-prod.osmfw` via `tools/ci/pack_firmware.py`, validating
   the app descriptor, version, `SECURITY_VERSION`, shared `0x170000` slot limit
   and that the signing seed matches the built-in production public key (use
-  `--update-keys-file` for custom owner trust tables). CI publishes the
-  packages plus `manifest.json` (with SHA-256) to GitHub Pages for the
-  Companion App's **Check latest** flow and attaches signed `.osmfw` files and
-  `SHA256SUMS` to releases. Production devices only accept production-key
-  packages; development `.osmfw` files are for dev boards only.
+  `--update-keys-file` for custom owner trust tables). CI attaches signed
+  `.osmfw` files, firmware images and `SHA256SUMS` to the GitHub Release for
+  each `vX.Y.Z` tag; the `catalog.yml` workflow rebuilds the GitHub Pages
+  catalog from all stable GitHub Releases (verifying each package against its
+  release `SHA256SUMS`, keeping same-origin copies under
+  `firmware/releases/<tag>/` and listing versions newest-first in
+  `manifest.json`), and the tag release job dispatches it after publishing.
+  The Companion App's **Check latest** flow shows all stable releases for the
+  device's board/update key; production devices only accept production-key
+  packages, development `.osmfw` files are for dev boards only, and
+  drafts/prereleases/unreleased master builds are not listed.
 - Never ship a unit whose eFuse summary shows a development-only configuration
   or missing Secure Boot/flash encryption.
 

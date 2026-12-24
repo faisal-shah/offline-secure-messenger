@@ -96,8 +96,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | Path | Contents / entry points |
 |---|---|
 | `dev`, `tools/osm_dev/` | Single `./dev` entry point and modules: `cli.py`, `build.py` (simulator variants), `session.py` (`up/run/status/logs/down`), `test_runner.py`, `firmware.py` (ESP-IDF build/flash/JTAG/QEMU), `doctor.py`, `util.py`, `hw_ui.py` (hardware debug console helper), `ble_tcp_proxy.py` (BLE GATT <-> virtual TCP simulator port), `fw_pack.py` (`.osmfw` pack/keygen/inspect), `owner_init.py` (owner key bundle). |
-| `tools/ci/` | `stage_web.py`, `stage_firmware.py`, `pack_firmware.py`, `firmware_assets.py`, `gen_update_keys.py`, `make_catalog.py`, `make_release.py`; `tools/udev/99-osm-esp32s3.rules`. |
-| `.github/workflows/` | `ci.yml` (web/node/bridge, simulator quick+firmware_update+fuzz, firmware dev/prod builds+signing, Pages catalog, releases) and `soak.yml` (scheduled fuzz/reconnect soak). |
+| `tools/ci/` | `stage_web.py`, `stage_firmware.py`, `pack_firmware.py`, `firmware_assets.py`, `gen_update_keys.py`, `make_catalog.py` (local schema 1 catalog), `build_release_catalog.py` (stable GitHub Releases → Pages schema 2 catalog), `make_release.py`; `tools/udev/99-osm-esp32s3.rules`. |
+| `.github/workflows/` | `ci.yml` (web/node/bridge, simulator quick+firmware_update+fuzz, firmware dev/prod builds+signing, tag Release publication + catalog workflow dispatch), `catalog.yml` (master/main push + dispatch: stage web app, fetch stable GitHub Releases, verify SHA256SUMS, publish Pages), and `soak.yml` (scheduled fuzz/reconnect soak). |
 | `osm/src/` | Shared C11 app/UI/crypto/data/transport compiled by both simulator and firmware: `main.c` (desktop main + stdin `CMD:` protocol), `app.c/.h` (state, routing, transport poll, lock/erase flow, diagnostics JSON), `crypto.c/.h` + `tweetnacl.*`, `fw_update.c/.h`, `fw_update_pubkey.h`, `version.c/.h`. |
 | `osm/src/screens/` | LVGL 9 screens/widgets: `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls), `scr_setup`, `scr_lock`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar helpers). |
 | `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`; `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption). |
@@ -106,7 +106,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`, `osm/tests/smoke_test.py`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `CMakeLists.txt`); `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults`; `partitions*.csv`; `firmware/README.md`. |
 | `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`, `firmware.js`; `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `bridge_api_test.py`, `ui_test.py`). Persistent state key `localStorage["osm.companion.v1"]`. |
-| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (10), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
+| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (11), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
 | `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap); `docs/media/`. |
 | Root metadata | `VERSION` (`0.2.0`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
@@ -995,9 +995,15 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   the built-in or `--update-keys-file` trust table before signing; production
   seed via `OSM_FW_SIGNING_KEY` (hex seed in CI secret) or `--key-file PATH`
   (for example a local `~/.config/osm/fw_prod_signing_key.hex`; never
-  committed); `tools/ci/make_catalog.py` publishes Pages catalog
-  `manifest.json` with SHA-256; Pages/CI workflows and soak workflow cover
-  tests/builds/releases.
+  committed); `tools/ci/make_catalog.py` builds local schema 1 catalogs;
+  `tools/ci/build_release_catalog.py` builds the Pages schema 2 stable-release
+  catalog from GitHub Releases (downloads `osm_firmware-dev/prod.osmfw` assets,
+  verifies release `SHA256SUMS`, stores them under
+  `firmware/releases/<tag>/`, writes manifest newest release first, skips
+  drafts/prereleases/non-v semver tags, validates header version == tag, caps
+  the newest 20 stable releases). `catalog.yml` runs on master/main push and
+  dispatch; `release` job dispatches it after creating/updating a tag release.
+  CI/soak workflows cover tests/builds/releases.
 - Storage erase: `hal_storage_erase_all()` returns `OK` / `UNCHANGED` /
   `FAILED`; firmware stages NVS marker `osmstore/erase_pending`, erases and
   verifies all-`0xFF` storage partition, retries NVS erase, and
@@ -1055,11 +1061,20 @@ cmake .. && make -j$(nproc)
 
 No build step. Production URL from GitHub Pages:
 `https://faisal-shah.github.io/offline-secure-messenger/`.
-Workflow `.github/workflows/ci.yml` stages `index.html`, `styles.css`,
-`app.js`, `protocol.js`, `transports.js`, `firmware.js` plus the signed
-firmware catalog (`firmware/manifest.json` + `.osmfw`) via `tools/ci/` and
+Workflow `.github/workflows/catalog.yml` stages `index.html`, `styles.css`,
+`app.js`, `protocol.js`, `transports.js`, `firmware.js` via
+`tools/ci/stage_web.py`, then runs `tools/ci/build_release_catalog.py` to pull
+all stable GitHub Releases (`osm_firmware-dev/prod.osmfw` + `SHA256SUMS`) into
+`firmware/releases/<tag>/` and write `firmware/manifest.json` (schema 2), then
 deploys with `actions/upload-pages-artifact` + `actions/deploy-pages` (Pages
-source must be GitHub Actions). `run_local.py` serves static files + sim bridge on
+source must be GitHub Actions; environment allows only the `master` branch, so
+`ci.yml`'s tag `release` job dispatches `catalog.yml --ref <default-branch>` after
+publishing a release). The Companion App shows stable releases for the
+device's board/update key newest-first in a selectable list (`#fw-release-select`,
+default latest; local/owner builds use local file selection). Unreleased master
+builds are not published in the stable catalog. GitHub release asset downloads
+lack CORS headers, so the browser downloads the server-built same-origin copies
+under `./firmware/releases/...`. `run_local.py` serves static files + sim bridge on
 `127.0.0.1:8787`:
 
 ```bash
@@ -1199,7 +1214,7 @@ dim/off/wake-overlay/pairing-wake behavior
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs   # 21 tests
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs   # 22 tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 5 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py

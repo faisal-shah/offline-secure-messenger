@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Build the Companion App's stable firmware catalog from GitHub Releases.
+
+GitHub release asset downloads do not send CORS headers, so the static web
+app cannot fetch release binaries directly from github.com. This script runs
+in the Pages catalog workflow: it queries the repository's stable GitHub
+Releases (non-draft, non-prerelease `v*` tags), downloads every
+`osm_firmware-<profile>.osmfw` asset, verifies it against the release's
+`SHA256SUMS`, copies it under `firmware/releases/<tag>/` for same-origin
+downloads, and writes `firmware/manifest.json` listing all stable packages
+(newest release first).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from make_catalog import parse_header, sha256_bytes  # noqa: E402
+
+PROFILES = ("dev", "prod")
+STABLE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+PACKAGE_NAME_RE = re.compile(r"^osm_firmware-(dev|prod)\.osmfw$")
+MAX_RELEASES = 20
+MANIFEST_SCHEMA = 2
+DEFAULT_API = "https://api.github.com"
+USER_AGENT = "osm-release-catalog"
+
+AssetFetcher = Callable[[str, str | None], bytes]
+
+
+def parse_sha256sums(text: str) -> dict[str, str]:
+    sums: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            raise ValueError(f"malformed SHA256SUMS line: {line!r}")
+        digest, name = parts
+        name = name.lstrip("*")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            raise ValueError(f"invalid SHA256SUMS digest: {digest!r}")
+        if "/" in name or "\\" in name or name in ("", ".", ".."):
+            raise ValueError(f"unsafe SHA256SUMS name: {name!r}")
+        sums[name] = digest.lower()
+    return sums
+
+
+def _parse_time(value: object) -> datetime:
+    if not isinstance(value, str) or not value:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    text = value.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _asset_map(release: dict) -> dict[str, dict]:
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        return {}
+    result: dict[str, dict] = {}
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        url = asset.get("browser_download_url")
+        if not isinstance(url, str) or not url:
+            url = asset.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        result[name] = asset
+    return result
+
+
+def _asset_url(asset: dict) -> str:
+    url = asset.get("browser_download_url")
+    if isinstance(url, str) and url:
+        return url
+    return str(asset.get("url") or "")
+
+
+def fetch_url(url: str, token: str | None = None) -> bytes:
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/octet-stream"}
+    if token and urllib.parse.urlparse(url).hostname == "api.github.com":
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read()
+
+
+def fetch_releases(
+    api_url: str,
+    repository: str,
+    token: str | None = None,
+    *,
+    opener: Callable[[urllib.request.Request], object] | None = None,
+) -> list[dict]:
+    url = f"{api_url.rstrip('/')}/repos/{repository}/releases?per_page=100"
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/vnd.github+json",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        if opener is not None:
+            with opener(req) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        else:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(
+            f"GitHub releases request failed: HTTP {exc.code} for {url}"
+        ) from exc
+    if not isinstance(data, list):
+        raise RuntimeError("GitHub releases response was not a JSON list")
+    return data
+
+
+def select_stable_releases(releases: list[dict]) -> list[dict]:
+    stable: list[tuple[datetime, str, dict]] = []
+    for release in releases:
+        if not isinstance(release, dict):
+            continue
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or not STABLE_TAG_RE.fullmatch(tag):
+            continue
+        published = release.get("published_at") or release.get("created_at")
+        stable.append((_parse_time(published), tag, release))
+    stable.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [release for _, _, release in stable[:MAX_RELEASES]]
+
+
+def build_catalog_from_releases(
+    releases: list[dict],
+    out_dir: Path,
+    fetch_asset: AssetFetcher,
+    *,
+    token: str | None = None,
+) -> dict:
+    out = out_dir.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    release_root = out / "releases"
+    if release_root.exists():
+        shutil.rmtree(release_root)
+    release_root.mkdir(parents=True, exist_ok=True)
+
+    packages: list[dict] = []
+    releases_meta: list[dict] = []
+    cache: dict[str, bytes] = {}
+
+    def get_asset(url: str) -> bytes:
+        if url not in cache:
+            cache[url] = fetch_asset(url, token)
+        return cache[url]
+
+    for release in select_stable_releases(releases):
+        tag = str(release["tag_name"])
+        assets = _asset_map(release)
+        package_assets = [
+            (PACKAGE_NAME_RE.fullmatch(name).group(1), name, asset)
+            for name, asset in assets.items()
+            if PACKAGE_NAME_RE.fullmatch(name)
+        ]
+        if not package_assets:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
+            raise ValueError(f"unsafe release tag: {tag!r}")
+        sums: dict[str, str] = {}
+        if "SHA256SUMS" in assets:
+            sums_text = get_asset(_asset_url(assets["SHA256SUMS"])).decode("utf-8")
+            sums = parse_sha256sums(sums_text)
+        published_at = release.get("published_at") or release.get("created_at") or ""
+        html_url = release.get("html_url") or ""
+        release_added = False
+        for profile, name, asset in sorted(package_assets):
+            blob = get_asset(_asset_url(asset))
+            digest = sha256_bytes(blob)
+            if name in sums and sums[name] != digest:
+                raise ValueError(
+                    f"{tag}/{name} SHA-256 does not match release SHA256SUMS"
+                )
+            try:
+                meta = parse_header(blob)
+            except ValueError as exc:
+                raise ValueError(f"{tag}/{name}: {exc}") from exc
+            if meta["version"] != tag[1:]:
+                raise ValueError(
+                    f"{tag}/{name}: header version {meta['version']!r} "
+                    f"does not match release tag {tag}"
+                )
+            dest_dir = release_root / tag
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / name
+            dest.write_bytes(blob)
+            rel_file = f"releases/{tag}/{name}"
+            packages.append({
+                "profile": profile,
+                "key": profile,
+                "channel": "stable",
+                "release": tag,
+                "released_at": published_at,
+                "release_url": html_url,
+                "prerelease": False,
+                "board": meta["board"],
+                "version": meta["version"],
+                "build": meta["build"],
+                "secure_version": meta["secure_version"],
+                "image_size": meta["image_size"],
+                "file": rel_file,
+                "size": len(blob),
+                "sha256": digest,
+            })
+            release_added = True
+        if release_added:
+            releases_meta.append({
+                "tag": tag,
+                "published_at": published_at,
+                "url": html_url,
+                "channel": "stable",
+            })
+
+    packages.sort(key=lambda p: PROFILES.index(p["profile"]))
+    packages.sort(key=lambda p: (p["released_at"], p["release"]), reverse=True)
+    manifest = {
+        "schema": MANIFEST_SCHEMA,
+        "channel": "stable",
+        "releases": releases_meta,
+        "packages": packages,
+    }
+    (out / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    return manifest
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out-dir", required=True, type=Path,
+                    help="site firmware directory (writes manifest.json + releases/)")
+    ap.add_argument("--releases-file", type=Path,
+                    help="optional local GitHub releases API JSON instead of fetching")
+    ap.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""),
+                    help="owner/repo (default: GITHUB_REPOSITORY)")
+    ap.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", DEFAULT_API))
+    args = ap.parse_args(argv)
+
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if args.releases_file:
+        releases = json.loads(args.releases_file.read_text(encoding="utf-8"))
+        if not isinstance(releases, list):
+            ap.error("--releases-file must contain a JSON list")
+    else:
+        if not args.repository:
+            ap.error("--repository or GITHUB_REPOSITORY is required")
+        releases = fetch_releases(args.api_url, args.repository, token)
+    manifest = build_catalog_from_releases(
+        releases, args.out_dir, fetch_url, token=token
+    )
+    print(
+        f"Stable firmware catalog: {len(manifest['releases'])} release(s), "
+        f"{len(manifest['packages'])} package(s) in {args.out_dir}"
+    )
+    for pkg in manifest["packages"]:
+        print(
+            f"  {pkg['release']} {pkg['profile']} {pkg['file']} "
+            f"v{pkg['version']} build {pkg['build']} {pkg['size']} bytes"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

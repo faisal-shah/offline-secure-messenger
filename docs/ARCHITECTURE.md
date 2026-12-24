@@ -405,14 +405,13 @@ flowchart LR
     CI --> WEBJOB["web job<br/>stage_web.py, Node tests,<br/>bridge API tests"]
     CI --> SIMJOB["simulator job<br/>quick + firmware_update + fuzz"]
     CI --> FWJOB["firmware job<br/>ESP-IDF v5.5.5 build/sign<br/>dev always; prod when<br/>OSM_PRODUCTION_SIGNING_KEY set;<br/>prod .osmfw needs OSM_FW_SIGNING_KEY"]
-    WEBJOB --> PAGES["Pages job (master/main, non-PR):<br/>static app + signed catalog<br/>manifest.json + .osmfw"]
-    SIMJOB --> PAGES
-    FWJOB --> PAGES
     WEBJOB --> RELEASE["Release job (v* tags):<br/>firmware/package assets,<br/>SHA256SUMS, notes"]
     SIMJOB --> RELEASE
     FWJOB --> RELEASE
-    PAGES --> SITE["GitHub Pages<br/>Companion App + signed catalog"]
-    RELEASE --> ASSETS["GitHub Release downloads"]
+    RELEASE --> ASSETS["GitHub Releases<br/>(stable firmware assets)"]
+    RELEASE -. "dispatch after publish" .-> CATALOG
+    CATALOG["catalog.yml (master/main push + dispatch):<br/>stage static app, list stable GitHub Releases,<br/>verify SHA256SUMS, copy packages, write schema 2 manifest"] --> PAGES["GitHub Pages<br/>Companion App + stable release catalog"]
+    ASSETS --> CATALOG
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 

@@ -395,8 +395,11 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   file** for owner-signed custom builds instead of the public catalog; public
   catalog packages match `dev`/`prod` builds only.
 - **Update flow:** in the Companion App **Device** tab, choose a local `.osmfw`
-  file or tap **Check latest** to download the same-origin catalog package
-  (SHA-256 verified in the browser). Resolve any blockers shown (device
+  file or tap **Check latest** to load the stable release catalog built from
+  GitHub Releases, which lists all available stable versions for the
+  board/update key (newest first, selectable). The chosen package downloads same-origin and
+  its catalog SHA-256 is verified in the browser; unreleased builds are not
+  listed. Resolve any blockers shown (device
   locked, board mismatch, OTA unsupported, update in progress), tap **Install firmware
   update**, verify the host/version/build/board/size prompt on the OSM and tap
   **Install**; both screens show progress in whole kilobytes during the slow

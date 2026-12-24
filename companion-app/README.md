@@ -61,8 +61,12 @@ for approval on the OSM hardware, regardless of transport.
   the connected device.
 - **Signed firmware updates:** Device tab **Firmware update** card selects a
   local `.osmfw` package (validated in-browser: header fields and image
-  SHA-512 match) or fetches the latest package from the same-origin catalog
-  (`./firmware/manifest.json` + `.osmfw`, SHA-256 verified before selection).
+  SHA-512 match) or taps **Check latest** to load the stable release catalog
+  built from GitHub Releases (`./firmware/manifest.json` + same-origin
+  `releases/<tag>/*.osmfw` copies, SHA-256 verified before selection). All
+  stable releases matching the device's board and update-key type are listed
+  newest-first in a dropdown (default latest; drafts, prereleases and
+  unreleased master builds are excluded; up to 20 newest stable releases).
   The card shows blockers (device locked, board mismatch, update in progress;
   no microSD card is required for current firmware) and only enables **Install
   firmware update** when connected and ready. The modal sends `OSM:FW_BEGIN`

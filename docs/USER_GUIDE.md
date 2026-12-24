@@ -367,8 +367,15 @@ keys; use **Choose file** rather than the public catalog for those builds (see
 ### Update flow
 
 1. In the Companion App Device tab, select a local `.osmfw` or tap **Check
-   latest** to download the same-origin catalog package (SHA-256 verified).
-   The browser checks the file header and image SHA-512 before selection.
+   latest** to load the stable release catalog generated from GitHub Releases.
+   For the device's board and update-key type, the card lists every available
+   stable release (newest first, with version/build/date and size); the latest
+   is selected by default and you can choose an earlier stable release from
+   the dropdown before **Use latest**/**Use selected**. The package is
+   downloaded same-origin and its catalog SHA-256 is verified before the
+   browser checks the header and image SHA-512. Unreleased master builds,
+   drafts and prereleases are not listed; local/owner-signed builds use
+   **Choose file**.
 2. Resolve any blockers shown in the card: device locked, board mismatch,
   OTA unsupported, or another update in progress.
 3. Tap **Install firmware update**. The app sends `OSM:FW_BEGIN` with the
