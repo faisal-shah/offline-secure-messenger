@@ -245,7 +245,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   with hosts removed; `firmware_recovery_test.py` non-destructive run leaves
   it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
   Setup and requires re-provisioning with the UI erase flow. Latest recorded
-  runs on final 0.3.0 dev image (`0x1734a0`, 1,520,800 B): `firmware_ui_test` 2 passed 74.00 s (`ERASE=1`), `firmware_features_test` 1 passed 37.81 s, `firmware_storage_test` 1 passed 49.47 s, `firmware_webapp_test` 1 passed 37.27 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.02 s (destructive erase skipped); QEMU 122/122; ASan suite 252.3 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
+  runs on final 0.3.0 dev image (`0x1734a0`, 1,520,800 B): `firmware_ui_test` 2 passed 74.68 s (`ERASE=1`), `firmware_features_test` 1 passed 43.71 s, `firmware_storage_test` 1 passed 48.15 s, `firmware_webapp_test` 1 passed 39.06 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.48 s (destructive erase skipped); QEMU 122/122; ASan suite 252.3 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
 
 ## Environment Variables
 
