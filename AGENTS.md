@@ -11,12 +11,16 @@ Two-component secure messaging system:
 - **OSM Companion** — static web app in `companion-app/` (vanilla JS/CSS, no
   build step). Uses Web Bluetooth on GitHub Pages/real hardware and a local
   Python bridge (`companion-app/run_local.py`) to the simulator TCP transport.
-  Published from this repo by `.github/workflows/ci.yml` (stages the six
-  static app files plus the signed firmware catalog).
+  Published from this repo by `.github/workflows/ci.yml` (stages the static
+  app files including `totp.js` and `vendor/jsQR.js` plus the signed firmware
+  catalog).
 
-Plaintext never leaves the OSM. The web app handles only ciphertext envelopes
-plus pairing metadata, clock sync and diagnostics. Its only persistent state
-is `localStorage["osm.companion.v1"]` (host identity + per-device records,
+Plaintext never leaves the OSM. The web app handles ciphertext envelopes
+plus pairing metadata, clock sync, diagnostics, and (for the Authenticator
+feature) locally parsed TOTP provisioning that is AES-256-GCM encrypted under
+the paired host token before sending; pasted/QR TOTP secrets are not persisted
+in the browser. Its only persistent state is
+`localStorage["osm.companion.v1"]` (host identity + per-device records,
 tokens, queues, diagnostics snapshot). At-rest storage is encrypted on-device
 and on microSD; access is gated by a device PIN whose wrapped vault key is
 bound to the device root secret. Development builds burn no eFuses;
@@ -99,15 +103,15 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `tools/ci/` | `stage_web.py`, `stage_firmware.py`, `pack_firmware.py`, `firmware_assets.py`, `gen_update_keys.py`, `make_catalog.py`, `make_release.py`; `tools/udev/99-osm-esp32s3.rules`. |
 | `.github/workflows/` | `ci.yml` (web/node/bridge, simulator quick+firmware_update+fuzz, firmware dev/prod builds+signing, Pages catalog, releases) and `soak.yml` (scheduled fuzz/reconnect soak). |
 | `osm/src/` | Shared C11 app/UI/crypto/data/transport compiled by both simulator and firmware: `main.c` (desktop main + stdin `CMD:` protocol), `app.c/.h` (state, routing, transport poll, lock/erase flow, diagnostics JSON), `crypto.c/.h` + `tweetnacl.*`, `fw_update.c/.h`, `fw_update_pubkey.h`, `version.c/.h`. |
-| `osm/src/screens/` | LVGL 9 screens/widgets: `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls; Password Manager entry on Device tab), `scr_passwords` (encrypted entry list), `scr_pm_entry` (entry view/edit + HID send), `scr_setup`, `scr_lock`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar helpers). |
-| `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON); `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption). |
+| `osm/src/screens/` | LVGL 9 screens/widgets: `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls; Password Manager and Authenticator entries on Device tab), `scr_passwords` (encrypted entry list), `scr_pm_entry` (entry view/edit + HID send), `scr_totp` (TOTP list with live codes/countdown + add modal), `scr_totp_entry` (live code view/edit rename/delete), `scr_setup`, `scr_lock`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar helpers). |
+| `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON), `totp_store.c` (vault-tier `data_totp.json` entries, fail-closed JSON); `totp.c` (RFC 6238/4226 TOTP, Base32, otpauth URI parser, AES-GCM provisioning crypto via mbedTLS); `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption). |
 | `osm/src/transport/` | `transport.h`, `transport_common.c` (fragmentation/ACK/broadcast/routing), `transport_tcp.c`, `transport_ble_bluez.c`, plus firmware-only `transport_ble_nimble.c`. |
 | `osm/src/hal/` | Platform HAL headers and desktop implementations (`hal_storage_filebd.c`, `hal_secret_posix.c`, `hal_sd_posix.c`, `hal_power_posix.c`, `hal_ota_posix.c`, `hal_time_posix.c`+`hal_time_util.c`, `hal_battery_posix.c`, `hal_diag_posix.c`, `hal_id_posix.c`, `hal_rng_posix.c`, `hal_log_posix.c`, `hal_coop_posix.c`, `hal_hid.h` + `hal_hid_sim.c` fake keyboard sink). Cooperative slicing/Task WDT interface in `hal_coop.h`; firmware implementation `firmware/main/hal_coop_esp.c`; firmware HID stub `firmware/main/hal_hid_esp.c` (BLE HOGP/USB-OTG plan in `docs/PASSWORD_MANAGER_EXPLORATION.md`). |
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`, `osm/tests/smoke_test.py`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `CMakeLists.txt`); `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults`; `partitions*.csv`; `firmware/README.md`. |
-| `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`, `firmware.js`; `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `bridge_api_test.py`, `ui_test.py`). Persistent state key `localStorage["osm.companion.v1"]`. |
-| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (password manager UI/HID/encryption/fail-closed/erase, 5 tests), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (10), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
-| `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap), `PASSWORD_MANAGER_EXPLORATION.md` (password manager data model/UI/HID HAL/BLE+USB feasibility/security/gaps); `docs/media/`. |
+| `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`, `firmware.js`, `totp.js`; vendored `vendor/jsQR.js` (jsQR 1.4.0, Apache-2.0 + license/README); `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `totp.test.mjs`, `bridge_api_test.py`, `ui_test.py`, `totp_ui_test.py`, `make_qr_fixtures.py`, generated `fixtures/*.png`). Persistent state key `localStorage["osm.companion.v1"]`. |
+| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (password manager UI/HID/encryption/fail-closed/erase, 5 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (authenticator UI/RFC vectors/protocol/encrypted storage/fail-closed/erase, 6 tests), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (11), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
+| `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap), `PASSWORD_MANAGER_EXPLORATION.md` (password manager data model/UI/HID HAL/BLE+USB feasibility/security/gaps), `FIDO2_TOKEN_EXPLORATION.md`, `TOTP_AUTHENTICATOR_EXPLORATION.md` (TOTP RFC/URI conventions, QR jsQR licensing, provisioning protocol/security, storage/UI, validation/gaps); `docs/media/`. |
 | Root metadata | `VERSION` (`0.2.0`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
 ## Current State and Scope
@@ -1032,8 +1036,12 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   activate), `tests/ui_password_manager_test.py` +
   `tests/password_manager_data_test.py` (5; entry/field CRUD, view/edit,
   persistence, long-press HID typing/no-keyboard, lock wipe, at-rest
-  encryption, corrupt-store fail-closed/recovery and factory erase), web UI
-  test flow.
+  encryption, corrupt-store fail-closed/recovery and factory erase),
+  `tests/ui_totp_test.py` + `tests/totp_data_test.py` +
+  `tests/totp_protocol_test.py` (6; RFC 6238 vectors, otpauth/Base32 parser,
+  live codes/countdown, rename/delete, companion provisioning protocol
+  success/denial/locked/full, encrypted at-rest wipe/fail-closed/erase), web
+  UI test flows (`ui_test.py`, `totp_ui_test.py`).
 
 ## Building & Running
 
@@ -1177,9 +1185,11 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 ### Touch UI E2E tests (320x480)
 
 ```bash
-SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py tests/ui_password_manager_test.py \
-    tests/password_manager_data_test.py -v     # 32 suites (~100 s)
+SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with cryptography \
+    --with pillow --no-project pytest tests/ui_touch_test.py \
+    tests/ui_password_manager_test.py tests/password_manager_data_test.py \
+    tests/ui_totp_test.py tests/totp_data_test.py tests/totp_protocol_test.py \
+    -v                                         # 38 suites (~127 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -1201,17 +1211,22 @@ untouched, desktop new random ID, new PIN setup works), and screen
 dim/off/wake-overlay/pairing-wake behavior
 (`OSM_SCREEN_POWER=1`), plus Password Manager encrypted entries/fields
 view-edit-persistence, long-press HID send exact-text/`No keyboard connected`,
-lock wipe, corrupt-store fail-closed/recovery and factory erase.
+lock wipe, corrupt-store fail-closed/recovery and factory erase, and
+Authenticator TOTP entries (device local add via Base32/otpauth URI, live
+codes/countdown/progress, rename/delete, companion provisioning with metadata/
+algorithms, lock wipe, corrupt-store fail-closed/recovery, factory erase).
 Saves PNGs to `tests/screenshots/` when run raw
 (`./dev test` isolates artifacts).
 
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs   # 21 tests
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs   # 28 tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 5 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
+SDL_VIDEODRIVER=dummy uv run --with playwright --with cryptography --with pillow \
+    --no-project python companion-app/tests/totp_ui_test.py
 ```
 
 Browser UI test runs the static app against two real simulators through
@@ -1223,13 +1238,18 @@ host unpair, unsupported-browser banner. Saves `tests/screenshots/web_*.png`. Re
 Playwright Chromium; `uv` provides Playwright/PyNaCl/Pillow. Covers locked
 device pairing denial message as well as the pairing/queue/diag flow, and
 signed firmware file selection/upload/device approval/install with slot image
-verification. `npm test` = `node --test companion-app/tests/protocol.test.mjs
-companion-app/tests/firmware.test.mjs`.
+verification. `totp_ui_test.py` covers Authenticator provisioning: pasted
+`otpauth://` URI preview, raw Base32 metadata/defaults, QR image pick/drop/
+paste decode with vendored jsQR and committed generated PNG fixtures, invalid
+HOTP/non-QR feedback, encrypted send + device ACK verification, and locked
+device denial/retry. `npm test` = `node --test
+companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
+companion-app/tests/totp.test.mjs`.
 
 ### Tooling tests (`tests/dev_tool_test.py`)
 
 ```bash
-./dev test tooling       # 10 tests: CLI/session lifecycle/udev/firmware helpers/signing tools
+./dev test tooling       # 11 tests: CLI/session lifecycle/udev/firmware helpers/signing tools/stage_web
 ```
 
 Starts a real isolated two-simulator + web bridge session via
@@ -1354,6 +1374,9 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:TEST_CORRUPT:<file>` | Desktop test hook: overwrite a LittleFS file with garbage (`CMD:OK:corrupt`) to exercise fail-closed load/recovery |
 | `CMD:HID_STATE` / `CMD:HID_CONNECT:0\|1` / `CMD:HID_RESET` | Desktop simulator fake HID sink: report `CMD:OK:hid_state:available=,sink=,count=,typed_b64=,len=` (exact recorded text base64url), connect/disconnect, wipe record |
 | `CMD:PM_STATE` | Password-manager RAM summary (counts only): `CMD:OK:pm_state:entries=,fields=,locked=,vault=`, used to verify lock wipe/fail-closed reload without exposing secrets |
+| `CMD:TOTP_STATE` | Authenticator RAM summary (counts only): `CMD:OK:totp_state:entries=,locked=,vault=` |
+| `CMD:TOTP_CALC:<alg>:<digits>:<period>:<epoch>:<base32>` | Desktop test hook: compute TOTP via shared C code (`CMD:OK:totp_calc:<code>`; RFC vectors/invalid inputs) |
+| `CMD:TOTP_URI_PARSE:<uri>` | Desktop test hook: parse otpauth Key URI through shared C parser (`CMD:OK:totp_uri:alg=,digits=,period=,issuer=<b64url>,account=<b64url>,secret_len=` or `CMD:ERR:totp_uri:<error>`; secret never echoed) |
 | `CMD:RECOVERY_STATE` | `CMD:RECOVERY:available=...,storage=...,inbox=...,lock=...` recovery/corruption flags |
 
 ### UI-Driven Commands
@@ -1375,7 +1398,7 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:UI_STATE` | `screen=...,keyboard=0/1,ta=<name>,text=...,modals=<n>` |
 | `CMD:SCREENSHOT:<name>` | Save `screenshots/<name>.bmp` (320x480) |
 
-Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,SD,OUTBOX,PASSWORDS,PM_ENTRY,LOCK`.
+Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,SD,OUTBOX,PASSWORDS,PM_ENTRY,TOTP,TOTP_ENTRY,LOCK`.
 Stable widget names include `status_clock_btn`, `status_clock`,
 `status_host_btn`, `status_host`, `status_host_slash`,
 `status_battery_icon`, `status_battery_terminal`, `status_battery_body`,
@@ -1418,7 +1441,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 `update_host`, `update_version`, `update_meta`, `update_warning`,
 `update_stage`, `update_percent`, `update_progress`, `update_detail`,
 `update_install_btn`, `update_cancel_btn`, `update_close_btn`, `kb_popup`,
-`kb_popup_label`. Password Manager (Device tab `password_manager_btn` → `SCR_PASSWORDS` → `SCR_PM_ENTRY`): `pm_empty`, `pm_add_entry_btn`, `pm_new_title_input`, `pm_new_title_error`, `pm_new_cancel_btn`, `pm_new_save_btn`, `pm_entry_row:<id>`, `pm_entry_title:<id>`, `pm_entry_meta:<id>`, `pm_entry_title`, `pm_entry_meta`, `pm_edit_btn`, `pm_done_btn`, `pm_send_status`, `pm_view_empty`, `pm_edit_empty`, `pm_add_field_btn`, `pm_field_row:<idx>`, `pm_field_type:<idx>`, `pm_field_value:<idx>`, `pm_field_question:<idx>`, `pm_field_send:<idx>`, `pm_edit_field_row:<idx>`, `pm_edit_field_type:<idx>`, `pm_edit_field_value:<idx>`, `pm_edit_field_question:<idx>`, `pm_field_edit:<idx>`, `pm_field_delete:<idx>`, `pm_type_{email,username,password,pin,security_question,note}_btn`, `pm_type_cancel_btn`, `pm_field_question_input`, `pm_field_value_input`, `pm_field_error`, `pm_field_cancel_btn`, `pm_field_save_btn`, `pm_rename_entry_btn`, `pm_delete_entry_btn`, `pm_rename_input`, `pm_rename_error`, `pm_rename_cancel_btn`, `pm_rename_save_btn`, `pm_delete_prompt`, `pm_delete_cancel_btn`, `pm_delete_confirm_btn`. Use `ui_set_name()` / `ui_set_name_fmt()` for new widgets.
+`kb_popup_label`. Password Manager (Device tab `password_manager_btn` → `SCR_PASSWORDS` → `SCR_PM_ENTRY`): `pm_empty`, `pm_add_entry_btn`, `pm_new_title_input`, `pm_new_title_error`, `pm_new_cancel_btn`, `pm_new_save_btn`, `pm_entry_row:<id>`, `pm_entry_title:<id>`, `pm_entry_meta:<id>`, `pm_entry_title`, `pm_entry_meta`, `pm_edit_btn`, `pm_done_btn`, `pm_send_status`, `pm_view_empty`, `pm_edit_empty`, `pm_add_field_btn`, `pm_field_row:<idx>`, `pm_field_type:<idx>`, `pm_field_value:<idx>`, `pm_field_question:<idx>`, `pm_field_send:<idx>`, `pm_edit_field_row:<idx>`, `pm_edit_field_type:<idx>`, `pm_edit_field_value:<idx>`, `pm_edit_field_question:<idx>`, `pm_field_edit:<idx>`, `pm_field_delete:<idx>`, `pm_type_{email,username,password,pin,security_question,note}_btn`, `pm_type_cancel_btn`, `pm_field_question_input`, `pm_field_value_input`, `pm_field_error`, `pm_field_cancel_btn`, `pm_field_save_btn`, `pm_rename_entry_btn`, `pm_delete_entry_btn`, `pm_rename_input`, `pm_rename_error`, `pm_rename_cancel_btn`, `pm_rename_save_btn`, `pm_delete_prompt`, `pm_delete_cancel_btn`, `pm_delete_confirm_btn`. Authenticator (Device tab `totp_btn` → `SCR_TOTP` → `SCR_TOTP_ENTRY`): `totp_empty`, `totp_add_btn`, `totp_entry_row:<id>`, `totp_entry_name:<id>`, `totp_entry_meta:<id>`, `totp_entry_code:<id>`, `totp_entry_remaining:<id>`, `totp_entry_progress:<id>`, `totp_new_title_input`, `totp_new_uri_input`, `totp_new_error`, `totp_new_cancel_btn`, `totp_new_save_btn`, `totp_entry_title`, `totp_entry_subtitle`, `totp_code`, `totp_progress`, `totp_remaining`, `totp_clock_warning`, `totp_meta`, `totp_issuer`, `totp_account`, `totp_secret_masked`, `totp_entry_hint`, `totp_edit_btn`, `totp_done_btn`, `totp_rename_entry_btn`, `totp_delete_entry_btn`, `totp_rename_input`, `totp_rename_error`, `totp_rename_cancel_btn`, `totp_rename_save_btn`, `totp_delete_prompt`, `totp_delete_cancel_btn`, `totp_delete_confirm_btn`. Use `ui_set_name()` / `ui_set_name_fmt()` for new widgets.
 
 ## UI Conventions
 
@@ -1541,7 +1564,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   Desktop tests set `SDL_VIDEODRIVER=dummy`.
 - Persistent storage (LittleFS encrypted tiers): vault = `data_identity.json`,
   `data_contacts.json`, `data_messages.json`, `data_outbox.json` (includes
-  `"host"`), `data_pending_keys.json`; device = `data_device.json` (includes
+  `"host"`), `data_pending_keys.json`, `data_fido.dat`, `data_passwords.json`,
+  `data_totp.json`; device = `data_device.json` (includes
   `brightness`), `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json`.
   microSD encrypted mirror: `/sdcard/osm_messages.dat`; firmware updates
   stream directly into the inactive OTA slot (legacy `/sdcard/osm_fw.part` is
@@ -1565,8 +1589,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   innerHTML (use textContent); localStorage versioned `osm.companion.v1`.
   `run_local.py` binds 127.0.0.1 only, serves static root safely, and bridges
   fragments over TCP with same 200-byte fragment framing. GitHub Actions Pages
-  stages the six static files (`firmware.js` included) plus the signed firmware
-  catalog (tests/run_local not published).
+  stages the static app files (`index.html`, `styles.css`, `app.js`,
+  `protocol.js`, `transports.js`, `firmware.js`, `totp.js`,
+  `vendor/jsQR.js`, `vendor/JSQR_LICENSE.txt`, `vendor/README.md`) plus the
+  signed firmware catalog (tests/run_local not published).
 - No user touch calibration: ST7123 capacitive TDDI is factory calibrated and
   driver reports logical coordinates from controller max-X/Y; only verify
   orientation/edges on hardware.
@@ -1667,9 +1693,15 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   (tasks/stacks ~50 KiB, NimBLE buffers, LVGL/driver allocations); PSRAM holds
   bulk data/UI allocations (~6.88 MiB free), not near OOM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
-  engine and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`): app binary
-  1,400,400 B (`0x155e50`, 33.3% free in each 2 MB OTA slot); QEMU profile app
-  876,944 B (`0xd6190`, fits its 1 MB factory slot with 16.4% free); 2 KiB
+  engine, FIDO2 prototype and TOTP authenticator, and
+  `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`): app binary **1,508,256 B
+  (`0x1703a0`, 28% free in each 2 MB OTA slot)**; this dev image is 928 B
+  larger than the optional FH4R2 4 MB layout's `0x170000` OTA slots and the
+  production signed image (previously 1,314,816 B / `0x141000`) was not
+  rebuilt after TOTP, so trim size or adjust those partitions before shipping
+  them; QEMU profile app
+  876,944 B (`0xd6190`, fits its 1 MB factory slot with 16.4% free; measured
+  before TOTP); 2 KiB
   static internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss`
   ~966,940 B in PSRAM (~944 KiB incl. lock inbox). On the ES3C35P (8 MB PSRAM)
   the allocator has ~7.08 MiB available and measured ~6.88 MiB free; on the
@@ -1689,9 +1721,11 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,400,400 B, signed
-  production image 1,314,816 B (`0x141000`) fits `0x170000` with 192,512 B raw
-  headroom (~128 KiB usable aligned growth); production
+  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary
+  1,508,256 B (`0x1703a0`) exceeds the `0x170000` OTA slot by 928 B, and the
+  pre-TOTP signed production image 1,314,816 B (`0x141000`) fit `0x170000`
+  with 192,512 B raw headroom (~128 KiB usable aligned growth) but was not
+  rebuilt after TOTP; production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static
   PSRAM ~966,940 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See
   `firmware/README.md` migration section and `docs/PRODUCTION_PROVISIONING.md`.

@@ -469,3 +469,31 @@ def test_session_start_status_logs_and_stop(tmp_path):
     res = run_dev(["status"], env=env)
     assert res.returncode == 0
     assert "No active OSM dev session" in res.stdout
+
+
+def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path):
+    out = tmp_path / "site"
+    res = subprocess.run(
+        [sys.executable, str(REPO / "tools" / "ci" / "stage_web.py"),
+         "--out", str(out)],
+        cwd=REPO, text=True, capture_output=True, timeout=30,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    for name in (
+        "index.html", "styles.css", "app.js", "protocol.js",
+        "transports.js", "firmware.js", "totp.js",
+        "vendor/jsQR.js", "vendor/JSQR_LICENSE.txt", "vendor/README.md",
+    ):
+        assert (out / name).is_file(), name
+    index = (out / "index.html").read_text()
+    assert './vendor/jsQR.js' in index and './app.js' in index
+    assert "Apache License" in (out / "vendor" / "JSQR_LICENSE.txt").read_text()
+    app = (out / "app.js").read_text()
+    assert './totp.js' in app
+    # Refuses to stage into the repository itself.
+    res_bad = subprocess.run(
+        [sys.executable, str(REPO / "tools" / "ci" / "stage_web.py"),
+         "--out", str(REPO)],
+        cwd=REPO, text=True, capture_output=True, timeout=30,
+    )
+    assert res_bad.returncode != 0

@@ -608,16 +608,20 @@ offset, no `TZ` dependency.
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection and
-  direct signed BLE update engine): 1,400,400 B app binary (`0x155e50`, 33.3%
-  free in each 2 MB OTA slot; QEMU profile app 876,944 B / `0xd6190` fits its
-  1 MB factory slot with 16.4% free); static `.ext_ram.bss`/PSRAM budget
-  ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.34 MiB. The
-  production profile disables application logging and the serial console and
-  compiles out their strings/formatting, reducing the Secure Boot v2 + flash
-  encryption + anti-rollback signed app to 1,314,816 B (`0x141000`, 1,310,720
-  B unsigned plus the 4 KiB signature sector; 37.3% free in a 2 MB slot, fits
-  the 4 MB layout's `0x170000` slot with 192,512 B raw headroom / 128 KiB
+- Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
+  direct signed BLE update engine, FIDO2 prototype and TOTP authenticator):
+  **1,508,256 B app binary (`0x1703a0`, 28% free in each 2 MB OTA slot)**;
+  this dev image is 928 B larger than the optional 4 MB FH4R2 `0x170000` OTA
+  slots (adjust partitions or trim size before using that layout); QEMU
+  profile app 876,944 B / `0xd6190` fits its 1 MB factory slot with 16.4%
+  free (measured before TOTP); static `.ext_ram.bss`/PSRAM budget ~966,940 B
+  plus lock/FIDO/TOTP state, plus the 2 KiB DMA buffer; flash image total
+  ~1.44 MiB. The production profile disables application logging and the
+  serial console and compiles out their strings/formatting, reducing the
+  Secure Boot v2 + flash encryption + anti-rollback signed app to 1,314,816 B
+  (`0x141000`, 1,310,720 B unsigned plus the 4 KiB signature sector; 37.3%
+  free in a 2 MB slot, measured before TOTP and not rebuilt here; the 4 MB
+  layout's `0x170000` slot had 192,512 B raw headroom / 128 KiB
   usable aligned growth). Production signed bootloader is `0xc000` (16 KiB free
   below the `0x10000` partition table).
 - Conversation history renders 20 messages per page, bounding LVGL objects.

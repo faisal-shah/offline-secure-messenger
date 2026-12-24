@@ -53,6 +53,21 @@ for approval on the OSM hardware, regardless of transport.
 - **Clock sync:** on every authenticated connection the app sends
   `OSM:TIME:<utc_epoch>:<tz_offset_minutes>` using host time; the OSM updates
   its status-bar clock and timezone offset.
+- **Authenticator provisioning:** the **Authenticator** tab accepts a pasted
+  `otpauth://totp/...` URI, a pasted raw Base32 secret with optional
+  name/issuer/account and algorithm/digits/period controls (defaults
+  SHA1/6/30), or a QR code image picked, dropped, or pasted from the
+  clipboard. QR images are decoded locally with the vendored `jsQR` 1.4.0
+  library (`vendor/jsQR.js`, Apache-2.0; see `vendor/JSQR_LICENSE.txt`), with
+  no runtime CDN or network dependency. A preview shows name, issuer, account,
+  algorithm, digits, period and a masked secret before **Send to OSM device**
+  is enabled (requires a paired, connected device). The payload is sent as
+  `OSM:TOTP:1:<host_id>:<nonce>:<ciphertext>` (AES-256-GCM under a key derived
+  from the paired host token, AAD bound to host + device IDs); the device
+  replies `OSM:TOTP_OK:<id>` or `OSM:TOTP_ERR:<code>` and the UI shows ACK or
+  a clear error (including locked/unauth/bad_crypto/invalid/full/storage).
+  Pasted/QR secrets stay in page memory while editing and are never stored in
+  `localStorage`. See `../docs/TOTP_AUTHENTICATOR_EXPLORATION.md`.
 - **Diagnostics:** after authentication the app sends `OSM:DIAG_REQ` and renders
   firmware version, build ID, build time, reset reason, uptime, internal heap,
   PSRAM, app/storage flash usage, device lock state, display state/brightness,
@@ -128,8 +143,10 @@ session without a display; `./dev down` stops a background session
 (`./dev up -d`). See [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for the
 full UI walkthrough and debugging tools.
 
-The bridge binds only `127.0.0.1`; it serves the six static app files
-(including `firmware.js`) plus `/api/devices`, `/api/connect`,
+The bridge binds only `127.0.0.1`; it serves the ten staged static app files
+(`index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`,
+`firmware.js`, `totp.js`, `vendor/jsQR.js`, `vendor/JSQR_LICENSE.txt`,
+`vendor/README.md`) plus `/api/devices`, `/api/connect`,
 `/api/session/<id>/send|poll|disconnect`. Requests must carry a loopback
 `Host` and loopback `Origin`/`Referer` on the bridge port when present; POSTs require
 `Content-Type: application/json`, active sessions are capped, and sessions
@@ -143,12 +160,16 @@ reconnects instead of silently losing fragments.
 ./dev test node bridge webui
 
 # Or directly:
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs \
+    companion-app/tests/totp.test.mjs
 
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q
 
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
+
+SDL_VIDEODRIVER=dummy uv run --with playwright --with cryptography --with pillow \
+    --no-project python companion-app/tests/totp_ui_test.py
 ```
 
 `ui_test.py` covers pairing approval, pre-pair pending key-exchange delivery,
@@ -161,8 +182,13 @@ firmware upload/prompt/approve/install with slot image verification (plus
 invalid package rejection), multiple devices, multiple hosts routing,
 device-side unpair/re-pair, host-side and offline unpair messaging, mobile
 overflow, locked device pairing denial (with unlock guidance) and the
-unsupported-browser banner. `firmware.test.mjs` covers `.osmfw` header parsing,
-hash verification, base64url helpers and error/denial strings.
+unsupported-browser banner. `totp_ui_test.py` covers Authenticator provisioning
+(preview, QR pick/drop/paste decode, encrypted send, locked denial/retry);
+`totp.test.mjs` covers RFC 4226/6238 vectors, Base32/URI parsing and limits,
+protocol responses, provisioning envelope crypto and decoding the generated QR
+PNG fixtures with vendored `jsQR`; `make_qr_fixtures.py` regenerates the
+committed fixtures. `firmware.test.mjs` covers `.osmfw` header parsing, hash
+verification, base64url helpers and error/denial strings.
 
 ## Wire protocol additions
 
@@ -188,6 +214,9 @@ this app:
 | `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Firmware image chunk (<=3000 bytes) |
 | `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
 | `OSM:FW_STATUS:prompt|preparing|verifying|installing:<pct>` | device → host | Update stage/progress (`installing:100` while validating/committing) |
+| `OSM:TOTP:1:<host_id>:<nonce_b64url>:<ct_b64url>` | host → device | Authenticated, AES-256-GCM encrypted TOTP entry provisioning |
+| `OSM:TOTP_OK:<entry_id>` | device → host | Authenticator entry stored (or idempotent duplicate) |
+| `OSM:TOTP_ERR:<code>` | device → host | Provisioning rejected (`unauth`, `locked`, `bad_crypto`, `invalid`, `full`, `storage`) |
 | `OSM:FW_READY:<chunk_max>:<image_size>` | device → host | Prompt approved; device ready for chunks |
 | `OSM:FW_ACK:<received>` | device → host | Chunk received/written to inactive OTA slot |
 | `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |

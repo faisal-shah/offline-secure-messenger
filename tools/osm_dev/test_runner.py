@@ -28,15 +28,15 @@ from .util import (
 
 SUITE_DESCRIPTIONS = {
     "tooling": "Developer CLI unit + live session lifecycle tests",
-    "node": "Companion protocol, transport + firmware package unit tests (node --test)",
+    "node": "Companion protocol, transport, TOTP/QR + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch-driven device UI + password-manager data suites (32)",
+    "touch": "Touch device UI + password-manager/TOTP data, protocol and RFC vector suites (38)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
-    "webui": "Playwright browser UI flows against live simulators",
+    "webui": "Playwright browser UI flows (pairing/messages/firmware/authenticator) against live simulators",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
     "qemu": "ESP32-S3 firmware under QEMU: boot, A/B OTA, storage, erase, lock, protocol",
     "ble": "BLE GATT integration test (skips without an OSM peripheral)",
@@ -179,7 +179,8 @@ class Runner:
         self.run_checked(
             "node",
             ["node", "--test", "companion-app/tests/protocol.test.mjs",
-             "companion-app/tests/firmware.test.mjs"],
+             "companion-app/tests/firmware.test.mjs",
+             "companion-app/tests/totp.test.mjs"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )
@@ -250,10 +251,14 @@ class Runner:
         env = self.base_env({"OSM_SCREENSHOT_DIR": str(self.artifacts / "touch-screenshots")})
         self.run_checked(
             "touch",
-            ["uv", "run", "--with", "pytest", "--with", "pynacl", "--with", "pillow",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--with", "cryptography", "--with", "pillow",
              "--no-project", "pytest", "tests/ui_touch_test.py",
              "tests/ui_password_manager_test.py",
-             "tests/password_manager_data_test.py", "-q"],
+             "tests/password_manager_data_test.py",
+             "tests/ui_totp_test.py",
+             "tests/totp_data_test.py",
+             "tests/totp_protocol_test.py", "-q"],
             cwd=REPO_ROOT,
             env=env,
         )
@@ -311,6 +316,16 @@ class Runner:
         )
         if rc == 0 and "WEB UI TEST PASSED" not in (self.artifacts / "webui.log").read_text(errors="replace"):
             raise ToolError("Browser UI test did not print WEB UI TEST PASSED")
+        self.run_checked(
+            "totp-webui",
+            ["uv", "run", "--with", "playwright", "--with", "cryptography",
+             "--with", "pillow", "--no-project", "python",
+             "companion-app/tests/totp_ui_test.py"],
+            cwd=REPO_ROOT,
+            env=self.base_env({"OSM_SCREENSHOT_DIR": str(self.artifacts / "totp-web-screenshots")}),
+        )
+        if "TOTP WEB UI TEST PASSED" not in (self.artifacts / "totp-webui.log").read_text(errors="replace"):
+            raise ToolError("TOTP browser UI test did not print TOTP WEB UI TEST PASSED")
 
     def suite_asan(self) -> None:
         if self.no_build:

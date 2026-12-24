@@ -4,6 +4,7 @@
 #include "lvgl.h"
 #include "crypto.h"
 #include "data/passwords.h"
+#include "data/totp_store.h"
 #include "transport/transport.h"
 #include "security/lock.h"
 #include "hal/hal_power.h"
@@ -89,6 +90,8 @@ typedef enum {
     SCR_OUTBOX,
     SCR_PASSWORDS,
     SCR_PM_ENTRY,
+    SCR_TOTP,
+    SCR_TOTP_ENTRY,
     SCR_LOCK,
     SCR_COUNT
 } screen_id_t;
@@ -201,6 +204,11 @@ typedef struct {
     pm_entry_t    passwords[MAX_PM_ENTRIES];
     uint32_t      password_count;
     uint32_t      next_password_id;
+
+    /* TOTP authenticator entries (vault tier, wiped on lock) */
+    totp_entry_t  totp_entries[MAX_TOTP_ENTRIES];
+    uint32_t      totp_count;
+    uint32_t      next_totp_id;
 
     /* Storage health flags — set on write/load failure */
     bool          storage_error;
@@ -324,6 +332,9 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_UNPAIR     "OSM:UNPAIR:"
 #define MSG_PREFIX_DEV_NAME   "OSM:DEV_NAME:"
 #define MSG_PREFIX_DIAG_REQ   "OSM:DIAG_REQ"
+#define MSG_PREFIX_TOTP       "OSM:TOTP:"
+#define MSG_PREFIX_TOTP_OK    "OSM:TOTP_OK:"
+#define MSG_PREFIX_TOTP_ERR   "OSM:TOTP_ERR:"
 #define MSG_PREFIX_DIAG       "OSM:DIAG:"
 #define MSG_PREFIX_FW_BEGIN   "OSM:FW_BEGIN:"
 #define MSG_PREFIX_FW_CHUNK   "OSM:FW_CHUNK:"

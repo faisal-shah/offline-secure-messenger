@@ -33,7 +33,7 @@ jobs:
         run: python3 tools/ci/stage_web.py --out _site
 
       - name: Companion protocol and firmware package tests
-        run: node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs
+        run: node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs
 
       - name: Companion bridge API tests
         run: uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q

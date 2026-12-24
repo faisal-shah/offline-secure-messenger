@@ -14,6 +14,10 @@ WEB_FILES = (
     "protocol.js",
     "transports.js",
     "firmware.js",
+    "totp.js",
+    "vendor/jsQR.js",
+    "vendor/JSQR_LICENSE.txt",
+    "vendor/README.md",
 )
 
 
@@ -53,7 +57,9 @@ def main(argv: list[str] | None = None) -> int:
 
     reset_dir(out)
     for name in WEB_FILES:
-        shutil.copy2(source / name, out / name)
+        dest = out / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / name, dest)
 
     print(f"Staged {len(WEB_FILES)} static web files in {out}")
     for name in WEB_FILES:

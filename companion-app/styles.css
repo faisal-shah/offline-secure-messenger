@@ -618,3 +618,84 @@ code, .mono { font-family: var(--mono); }
   .composer-row .btn { width: 100%; }
   .task-row { grid-template-columns: minmax(80px, 1.2fr) 44px 1fr; gap: 6px; }
 }
+
+/* ---- Authenticator provisioning ---- */
+.totp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(220px, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}
+.totp-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.field-label {
+  display: flex; flex-direction: column; gap: 5px;
+  font-size: 12px; color: var(--muted);
+}
+.totp-form textarea,
+.totp-fields input,
+.totp-fields select {
+  width: 100%;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  color: var(--text);
+  outline: none;
+}
+.totp-form textarea:focus,
+.totp-fields input:focus,
+.totp-fields select:focus { border-color: var(--primary); }
+.totp-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.totp-error {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 77, 109, 0.35);
+  background: var(--red-soft);
+  color: #ffd9e0;
+  font-size: 12.5px;
+}
+.totp-preview {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  padding: 11px 13px;
+}
+.totp-preview h4 { margin: 0 0 8px; font-size: 13px; }
+.totp-preview-grid {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0;
+  font-size: 12.5px;
+}
+.totp-preview-grid dt { color: var(--muted); }
+.totp-preview-grid dd { margin: 0; overflow-wrap: anywhere; }
+.totp-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex-wrap: wrap;
+}
+.totp-qr-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.totp-drop {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  justify-content: center; text-align: center;
+  min-height: 156px; padding: 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.totp-drop:hover, .totp-drop.dragover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.totp-drop .icon { width: 22px; height: 22px; color: var(--primary); }
+@media (max-width: 900px) {
+  .totp-grid { grid-template-columns: minmax(0, 1fr); }
+  .totp-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

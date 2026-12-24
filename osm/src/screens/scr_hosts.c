@@ -9,6 +9,7 @@
 #include "scr_sd.h"
 #include "scr_outbox.h"
 #include "scr_passwords.h"
+#include "scr_totp.h"
 #include "scr_contacts.h"
 #include "scr_key_exchange.h"
 #include "scr_inbox.h"
@@ -300,6 +301,14 @@ static void password_manager_open_cb(lv_event_t *e)
     ui_keyboard_hide();
     app_navigate_to(SCR_PASSWORDS);
     scr_passwords_refresh();
+}
+
+static void totp_open_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_keyboard_hide();
+    app_navigate_to(SCR_TOTP);
+    scr_totp_refresh();
 }
 
 static void lock_now_cb(lv_event_t *e)
@@ -599,6 +608,22 @@ void scr_hosts_create(void)
     lv_obj_set_style_text_font(schev, &lv_font_montserrat_16, 0);
     lv_obj_align(schev, LV_ALIGN_RIGHT_MID, -10, 0);
 
+    /* Authenticator (TOTP entries, encrypted vault tier) */
+    lv_obj_t *totp_btn = ui_button_create(device_panel,
+                                           LV_SYMBOL_SHUFFLE " Authenticator",
+                                           300, 44, UI_COL_CARD,
+                                           totp_open_cb, NULL);
+    ui_button_set_font(totp_btn, &lv_font_montserrat_16);
+    lv_obj_set_style_pad_left(totp_btn, 12, 0);
+    lv_obj_t *totplbl = lv_obj_get_child(totp_btn, 0);
+    lv_obj_align(totplbl, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *totpchev = lv_label_create(totp_btn);
+    lv_label_set_text(totpchev, LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(totpchev, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(totpchev, &lv_font_montserrat_16, 0);
+    lv_obj_align(totpchev, LV_ALIGN_RIGHT_MID, -10, 0);
+    ui_set_name(totp_btn, "totp_btn");
+
     /* Settings tab: security + display */
     lv_obj_t *settings_panel = hosts_panel_create(scr, "settings_panel");
     tab_panels[HOSTS_TAB_SETTINGS] = settings_panel;
@@ -834,7 +859,7 @@ void scr_hosts_create(void)
 
     lv_obj_t *ewarn = lv_label_create(ecard);
     lv_label_set_text(ewarn,
-        "Erases identity, PIN, contacts, messages, saved passwords, hosts, "
+        "Erases identity, PIN, contacts, messages, passwords, TOTP, hosts, "
         "queued envelopes and settings on this device, then restarts to Setup. "
         "The microSD card is not erased. This cannot be undone.");
     lv_obj_set_style_text_color(ewarn, lv_color_white(), 0);

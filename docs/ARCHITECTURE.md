@@ -27,10 +27,12 @@ flowchart TB
         PROTO["protocol.js<br/>envelopes, fragments, ACKs"]
         TRANS["transports.js<br/>OsmConnection,<br/>WebBluetoothLink,<br/>LocalBridgeLink"]
         FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
+        TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM provisioning"]
         LS["localStorage<br/>osm.companion.v1"]
         WUI --> PROTO
         WUI --> TRANS
         WUI --> FWJS
+        WUI --> TOTPJS
         WUI --> LS
         TRANS --> PROTO
     end
@@ -375,6 +377,7 @@ flowchart TB
         APP --> PROTO["protocol.js<br/>envelopes, fragments, ACKs"]
         APP --> TRANS["transports.js<br/>OsmConnection,<br/>WebBluetoothLink, LocalBridgeLink"]
         APP --> FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
+        APP --> TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM provisioning"]
         APP --> LS["localStorage<br/>osm.companion.v1"]
         TRANS --> PROTO
         TRANS --> BT["Web Bluetooth GATT"]
