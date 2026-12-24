@@ -353,6 +353,8 @@ flowchart LR
     TRIGGER -->|"Erase all data (Settings RESET)<br/>confirmed: wipe storage/NVS"| RESET["Setup after reboot<br/>(desktop: simulator exits)"]
     LOCK -->|"correct PIN: normally"| CONTACTS["Contacts"]
     LOCK -->|"correct PIN: queued key"| ASSIGN
+    SAFE["Safe mode (3 abnormal resets)<br/>minimal pre-storage/pre-BLE screen"] -->|"Retry boot (clear counter)"| CONTACTS
+    SAFE -->|"confirmed Erase all data<br/>storage/NVS + reboot recovery"| RESET
     MODAL["Pair new host? and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
 ```
 
@@ -362,8 +364,13 @@ PIN/security controls, brightness, and the gated **RESET → Erase all data**
 confirmation flow described in Section 3 (confirmed erase wipes internal
 storage/NVS and restarts to Setup; microSD and eFuse keys remain). Pairing
 prompts and the firmware-update modal live on `lv_layer_top()` so they appear
-over any screen; auto-lock can fire from any unlocked screen. The UI is
-portrait 320x480 and touch-only with a shared on-screen keyboard.
+over any screen; auto-lock can fire from any unlocked screen. A persistent
+boot guard (`hal_boot_guard_*`, NVS `osmcrash/count`) counts consecutive
+abnormal resets and enters the minimal safe screen before storage/root/BLE
+initialization after 3; Retry clears the count and restarts, while confirmed
+erase runs the same internal storage/NVS wipe + boot recovery (microSD/eFuse
+untouched). A healthy 30 s boot clears the reset streak. The UI is portrait
+320x480 and touch-only with a shared on-screen keyboard.
 
 ## 7. Companion App structure
 

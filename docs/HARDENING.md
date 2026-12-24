@@ -29,7 +29,8 @@ Related documents: [Architecture](ARCHITECTURE.md),
 | Bootloader RTC WDT | `CONFIG_BOOTLOADER_WDT_ENABLE=y`, 9 s | Protects bootloader/startup before app code runs |
 | Panic policy | `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y`, reboot delay 0, no GDB stub panic by default | Panic prints a backtrace and immediately reboots |
 | Brownout | `CONFIG_ESP_BROWNOUT_DET=y`, level 7, interrupt enabled, flash brownout reset enabled | Brownout resets the chip; reset reason is reported by `hal_diag_esp.c` |
-| Battery | Voltage/percent telemetry on GPIO8/ADC1_CH7 with shared Li-ion curve; low-battery state at <=15% | Diagnostics warning note and red status gauge; blocks firmware-update approval (`FW_ERROR:low_battery`) and normal factory erase when a battery is reported (missing battery does not block); no charger-status/charge-control input, no graceful shutdown; recovery erase stays available |
+| Battery | Voltage/percent telemetry on GPIO8/ADC1_CH7 with shared Li-ion curve; low-battery state at <=15% | Diagnostics warning note and red status gauge; blocks firmware-update approval (`FW_ERROR:low_battery`), re-checks every 2 s while receiving and aborts before further flash writes if low, and blocks normal factory erase when a battery is reported (missing battery does not block); no charger-status/charge-control input, no graceful shutdown; recovery erase stays available |
+| Crash guard / safe mode | `hal_boot_guard_begin()` runs in `app_init()` after NVS init; NVS `osmcrash/count` counts consecutive abnormal resets (panic, Int/Task/RTC WDT, CPU lockup, power glitch), clears on normal reset reasons, and clears after 30 s healthy uptime (`HAL_BOOT_GUARD_STABLE_UPTIME_MS`) | Threshold 3 enters a minimal pre-storage/pre-BLE safe screen (`screens/scr_safe.c`) with Retry (clear count + reboot) and confirmed Erase all data (`hal_storage_erase_all()` + marker/recovery; microSD/eFuse untouched). Diagnostics include `crash_count`, `crash_limit`, `safe_mode`; dev-only `CMD:TEST_HANG[:ms]` blocks the subscribed LVGL task to exercise Task WDT panic/reset/counter on hardware |
 
 `nimble_port_stop()` during factory/recovery erase runs on the subscribed LVGL
 task; the vendor call has no timeout, so an indefinite wait resets via the
@@ -130,10 +131,15 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   normal firmware initialization; QEMU and bootloader early phases rely on
   bootloader RTC WDT/idle checks. Long boot scans in QEMU test helpers should
   call `hal_cooperate()` if they grow beyond the 5 s task-WDT budget.
-- **No persistent crash counter/safe mode:** a confirmed image that crashes
-  after `hal_ota_boot_complete()` restarts in a loop; bootloader rollback only
-  protects an unconfirmed OTA. A persistent abnormal-reset counter and
-  recovery/safe mode remain a future addition.
+- **Crash-guard limits:** safe mode triggers after 3 consecutive abnormal
+  resets that occur before 30 s of healthy runtime; a confirmed image that
+  only crashes after >30 s uptime clears the reset streak each time and can
+  still restart repeatedly without entering safe mode. Brownout/power-on/
+  software resets clear the streak, and a corrupt display/touch init can still
+  prevent the minimal safe screen from appearing. Hardware recovery coverage
+  exercises Task WDT panic/reset, counter increment/clear, safe-screen render
+  and Retry; the destructive safe-mode erase path is covered by shared
+  HAL/QEMU/simulator tests, not a destructive hardware run on the bench board.
 - **Aggressive failures remain fail-closed:** RNG self-test failure logs but
   continues; display/touch initialization errors can leave `app_main()`
   returning or abort. No runtime display recovery loop exists.
@@ -141,18 +147,23 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   charge-current signal is wired on the ES3C35P, so charging state cannot be
   reported and voltage-only sensing cannot distinguish a full cell, charging
   voltage or a charger rail on USB. A reported battery <=15% shows the warning
-  and blocks OTA approval and normal factory erase (recovery erase remains
-  available so a corrupt unit stays recoverable); missing battery does not
-  block. There is no graceful low-battery shutdown and no mid-transfer abort
-  when voltage falls after approval. Battery-only discharge/charging behavior
-  still needs a physical USB-unplug test; readings are taken while USB-powered.
+  and blocks OTA approval, re-checks every 2 s while receiving (aborting the
+  inactive-slot write before further chunks when low), and blocks normal
+  factory erase (recovery erase remains available so a corrupt unit stays
+  recoverable); missing battery does not block. There is no graceful
+  low-battery shutdown. The owner observed the device continuing to run
+  normally on battery after unplugging USB (no charging indicator); voltage
+  telemetry was read only while USB-powered (4.124-4.204 V / 92-100% while
+  rising), so battery-only discharge/charge voltage characterization still
+  needs a bench measurement while powered from the cell alone.
 - **Memory safety:** GCC stack-canary protection
   (`CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`) and FreeRTOS task stack
-  high-water diagnostics are enabled in dev, QEMU and production builds.
-  Firmware ASan/UBSan, allocator-failure injection and stack-depth stress tests
-  are not enabled (sanitizers run on the simulator only); several 1–2 KB
-  staging buffers remain on task stacks, and static analysis remains future
-  work.
+  high-water diagnostics are enabled in dev, QEMU and production builds; the
+  hardware recovery test asserts internal `heap_min >= 32 KiB` and every task
+  high-water mark `>= 256 B`. Firmware ASan/UBSan, allocator-failure injection
+  and stack-depth stress tests are not enabled (sanitizers run on the
+  simulator only); several 1–2 KB staging buffers remain on task stacks, and
+  static analysis remains future work.
 - **Storage capacity/wear:** the 4 MB FH4R2 production layout has 192,512 B raw
   OTA headroom for the signed production image (1,314,816 B / `0x141000` in a
   `0x170000` slot; maximum 64 KiB-aligned signed image `0x161000`, i.e. ~128
@@ -167,39 +178,42 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`.
 
-- **Simulator suites (final):** tooling 10 (4.8 s), Node protocol/transport/
-  firmware 21, bridge 5 (2.3 s), built-in 99 checks + 33 screenshots (8.8 s),
-  touch UI 26/26 (including corrupt vault fail-closed/recovery-erase modal and
-  low-battery warning/erase refusal; 78.6 s standard, 79.4 s under ASan),
-  firmware update 8/8 (23.2 s standard, 32.0 s ASan; low-battery refusal
-  included), fuzz/soak 4, E2E 59 (345.6 s), ASan/UBSan suite passed in 203.3 s
-  (built-in 99, 26 touch, 4 critical E2E, firmware update 8, fuzz 4), and
-  Playwright web UI passed (8.2 s).
+- **Simulator suites:** tooling 11 (4.7 s), Node protocol/transport/firmware
+  22, bridge 5 (2.3 s), built-in 99 checks + 33 screenshots (9.6 s), touch UI
+  28/28 (including corrupt vault fail-closed/recovery-erase modal,
+  low-battery warning/erase refusal and safe-mode Retry/confirmed erase;
+  71.8 s standard), firmware update 10/10 (29.4 s standard; approval and
+  mid-transfer low-battery refusal plus whole-KB progress), fuzz/soak 4
+  (21.9 s), E2E 59 (346.0 s), and Playwright web UI passed (8.1 s). ASan/UBSan
+  suite passed in 198.2 s (built-in 99, 28 touch in 83.8 s, 4 critical E2E in
+  52.7 s, firmware update 10 in 32.5 s, fuzz 4 in 23.1 s).
 - **ESP32-S3 QEMU:** 122/122 checks across three boots (`RESULT:PASS pass=122
   fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox,
   raw-flash plaintext scans, full storage/NVS erase, injected erase failures
   and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation
   under the panic-enabled Task WDT and cooperative slicing (no false resets).
-- **Physical dev board (final dev build `0x155e50`, 1,400,400 B, stack
-  protection enabled):** UI/touch/lock fresh-setup and PBKDF2 under Task WDT
-  panic (2 passed in 75.03 s), storage/persistence (1 passed in 46.52 s),
-  browser web-app E2E (1 passed in 22.93 s), and full two-way signed BLE OTA
-  over the Companion App (`ota_0`→`ota_1`→`ota_0`, boot-confirmation resets,
-  HELLO reconnect, unpair; 1 passed in 1460.69 s = 24:21, transfers 628.0 s /
-  633.8 s on the 1,399,776 B `0x155be0` pre-guard build on the BLE 4.0 bench
-  adapter within the 15 min per-transfer budget); see
-  [Firmware README](../firmware/README.md) and [Development](DEVELOPMENT.md)
-  for commands and test-state side effects. Battery telemetry was read on
-  hardware with a connected cell while USB was attached (GPIO8 ADC/curve/
-  Diagnostics card; 4.124-4.204 V / 92-100% while rising to full, Companion
-  top-bar/Device tab matching), consistent with charging; a physical
-  battery-only/unplug and charge characterization test remains pending because
-  the USB host cannot cut VBUS.
-- **Not executed:** deliberate hang/WDT-panic injection (reset path relies on
-  IDF Task WDT semantics; legitimate-work runs confirm no false resets),
-  hardware power-cut at every save/format/erase/OTA point, forced-rollback
-  hardware fixture, and production eFuse/Secure Boot/flash-encryption
-  provisioning.
+- **Physical dev board (final dev build `0x156ce0`, 1,404,128 B, version
+  0.2.1, stack protection enabled):** UI/touch/lock fresh-setup and PBKDF2
+  under Task WDT panic (2 passed in 72.59 s), storage/persistence (1 passed in
+  46.41 s), browser web-app E2E (1 passed in 39.07 s), Task-WDT hang/reset,
+  crash counter (30 s healthy clear), safe mode after 3 hangs and Retry
+  preserving data (1 passed, destructive erase skipped, in 76.34 s), and full
+  two-way signed BLE OTA over the Companion App (`ota_0`→`ota_1`→`ota_0`,
+  boot-confirmation resets, HELLO reconnect, unpair; 1 passed in 1460.69 s =
+  24:21, transfers 628.0 s / 633.8 s on the 1,399,776 B `0x155be0` pre-guard
+  build on the BLE 4.0 bench adapter within the 15 min per-transfer budget);
+  see [Firmware README](../firmware/README.md) and
+  [Development](DEVELOPMENT.md) for commands and test-state side effects.
+  Battery telemetry was read on hardware with a connected cell while USB was
+  attached (GPIO8 ADC/curve/Diagnostics card; 4.124-4.204 V / 92-100% while
+  rising to full, Companion top-bar/Device tab matching), consistent with
+  charging; the owner observed the device running normally on battery after
+  unplugging USB. Voltage telemetry while battery-only still needs a bench
+  measurement because the USB host cannot cut VBUS.
+- **Not executed:** hardware power-cut at every save/format/erase/OTA point,
+  forced-rollback hardware fixture, destructive safe-mode erase hardware run
+  (simulator + QEMU cover the shared HAL/UI; gated test exists), and
+  production eFuse/Secure Boot/flash-encryption provisioning.
 
 ## 6. Operating and tuning notes
 

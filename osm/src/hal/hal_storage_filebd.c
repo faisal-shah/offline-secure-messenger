@@ -14,7 +14,7 @@ static lfs_filebd_t bd;
 static struct lfs_config cfg;
 static struct lfs_filebd_config bd_cfg;
 static bool mounted;
-static char backing_path[512];
+static char backing_path[512] = "./osm_data.img";
 
 bool hal_storage_init(const char *data_dir)
 {

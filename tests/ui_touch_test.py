@@ -24,7 +24,9 @@ import base64
 import calendar
 import os
 import re
+import select
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -33,11 +35,14 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osm_touch_helpers import (  # noqa: E402
-    CHAR_UUID_RX, SCREEN_W, UI_KB_TOP, OsmProc, TcpClient, b64url_decode,
+    BINARY, CHAR_UUID_RX, SCREEN_W, UI_KB_TOP, OsmProc, TcpClient, b64url_decode,
     b64url_encode,
     complete_pin_setup, encrypt_from_peer, establish_pair_via_ui, free_port,
     make_peer_keys, osm_pubkey, pair_host_via_ui, start_ready, unlock_via_ui,
 )
+
+APP_VERSION = open(os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "VERSION"), encoding="utf-8").read().strip()
 
 SYM_OK = "\uf00c"
 SYM_CLOSE = "\uf00d"
@@ -1571,7 +1576,7 @@ def test_device_identity_settings_diagnostics():
         o.tap_obj("settings_btn")
         assert o.ui_state()["screen"] == "HOSTS"
         assert info["id"] in o.text("device_id_value")
-        assert "0.2.0" in o.text("device_version_value")
+        assert APP_VERSION in o.text("device_version_value")
         assert o.text("device_version_value").split("(build ", 1)[1].rstrip(")") in o.cmd("CMD:DIAG")[0]
         assert o.find("hosts_empty") is None
         assert o.find("brightness_slider") is None
@@ -1607,9 +1612,9 @@ def test_device_identity_settings_diagnostics():
         o.tap_obj("diag_btn")
         assert o.ui_state()["screen"] == "DIAG"
         diag = o.diag()
-        assert diag["fw"] == "0.2.0" and diag["build"], diag
+        assert diag["fw"] == APP_VERSION and diag["build"], diag
         assert diag["reset"] == "Simulator"
-        assert "0.2.0" in o.text("diag_fw")
+        assert APP_VERSION in o.text("diag_fw")
         assert o.text("diag_reset") == "Reset: Simulator"
         assert "Heap" in o.text("diag_heap")
         assert "Flash storage" in o.text("diag_flash")
@@ -1661,7 +1666,7 @@ def test_pairing_multi_host_routing_and_unpair():
         assert ca1._wait_auth(b"OSM:PAIR_OK:", 3.0)
         assert len(ca1.token) == 32
         assert ca1.device_id == o.device_info()["id"]
-        assert ca1.fw_version == "0.2.0" and ca1.build_id
+        assert ca1.fw_version == APP_VERSION and ca1.build_id
         assert o.text("status_host") == host_label("Laptop")
         st = o.state()
         assert len(st["hosts"]) == 1 and st["hosts"][0]["connected"]
@@ -2283,4 +2288,102 @@ def test_tap_requires_release_on_same_widget_and_swipes_do_not_activate():
         assert o.ui_state()["modals"] == "0"
     finally:
         _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+
+def test_safe_mode_retry_and_erase_paths():
+    work = tempfile.mkdtemp(prefix="osm_ui_safe_")
+    p = None
+    try:
+        # Existing storage image must be removable from the minimal safe-mode
+        # screen without mounting the vault/app.
+        data_path = os.path.join(work, "osm_data.img")
+        with open(data_path, "wb") as f:
+            f.write(b"old-storage" * 256)
+        env = os.environ.copy()
+        env["SDL_VIDEODRIVER"] = "dummy"
+        env["LD_LIBRARY_PATH"] = (
+            env.get("LD_LIBRARY_PATH", "") + ":" +
+            os.path.expanduser("~/opt/sdl2/lib"))
+        env["OSM_SIM_SAFE_MODE"] = "1"
+        p = subprocess.Popen(
+            [BINARY, "--port", str(free_port())], cwd=work, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        buf = b""
+
+        def cmd(line, timeout=3.0):
+            nonlocal buf
+            p.stdin.write((line + "\n").encode())
+            p.stdin.flush()
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    text = raw.decode(errors="replace").rstrip("\r")
+                    if text.startswith("CMD:"):
+                        return text
+                r, _, _ = select.select([p.stdout], [], [], 0.05)
+                if r:
+                    chunk = os.read(p.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+            raise AssertionError(f"no CMD response for {line}: {buf!r}")
+
+        def find(name):
+            resp = cmd("CMD:FIND_NAME:" + name)
+            if not resp.startswith("CMD:RECT:"):
+                return None
+            vals = list(map(int, resp.split(":")[2:]))
+            return {"cx": vals[0], "cy": vals[1]}
+
+        def tap(name):
+            r = find(name)
+            assert r, f"safe widget not found: {name}"
+            resp = cmd(f"CMD:TAP:{r['cx']}:{r['cy']}")
+            assert resp.startswith("CMD:OK:tap:"), resp
+
+        deadline = time.time() + 5.0
+        while find("safe_title") is None:
+            assert time.time() < deadline, "safe screen did not appear"
+            time.sleep(0.05)
+        assert cmd("CMD:TEXT:safe_title") == "CMD:TEXT:Safe mode"
+        detail = cmd("CMD:TEXT:safe_detail")
+        assert "3 abnormal resets" in detail and "limit 3" in detail, detail
+        import json as _json
+        diag_line = cmd("CMD:DIAG")
+        diag = _json.loads(diag_line[len("CMD:DIAG:"):])
+        assert diag["safe_mode"] == 1 and diag["crash_limit"] == 3
+        assert diag["crash_count"] >= 3
+        # Storage is untouched until the confirmed erase action.
+        tap("safe_erase_btn")
+        assert find("safe_erase_confirm_btn") is not None
+        assert os.path.exists(data_path)
+        tap("safe_erase_cancel_btn")
+        assert find("safe_erase_confirm_btn") is None
+        assert os.path.exists(data_path)
+        tap("safe_erase_btn")
+        tap("safe_erase_confirm_btn")
+        status = cmd("CMD:TEXT:safe_status")
+        assert "erased" in status.lower(), status
+        assert not os.path.exists(data_path)
+        tap("safe_retry_btn")
+        status = cmd("CMD:TEXT:safe_status")
+        assert "restart" in status.lower(), status
+    finally:
+        if p:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            for stream in (p.stdin, p.stdout, p.stderr):
+                try:
+                    stream.close()
+                except Exception:
+                    pass
         shutil.rmtree(work, ignore_errors=True)

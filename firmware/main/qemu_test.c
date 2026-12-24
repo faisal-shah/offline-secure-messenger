@@ -28,6 +28,7 @@
 #include "security/secure_storage.h"
 #include "screens/ui_common.h"
 #include "transport_qemu.h"
+#include "version.h"
 
 #include "esp_attr.h"
 #include "esp_image_format.h"
@@ -340,12 +341,16 @@ static bool phase1(void)
 
     qemu_transport_test_inject(&g_app.transport, 0, "OSM:DIAG_REQ");
     got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
+    static char fw_needle[48];
+    snprintf(fw_needle, sizeof(fw_needle), "\"fw\":\"%s\"", osm_get_version());
     qemu_check(got && strncmp(s_tx, "OSM:DIAG:", 9) == 0 &&
                strstr(s_tx, "\"psram_total\":") &&
                strstr(s_tx, "\"storage_total\":2097152") &&
                strstr(s_tx, "\"locked\":0") &&
-               strstr(s_tx, "\"fw\":\"0.2.0\""),
-               "DIAG JSON reports firmware, PSRAM, storage and lock state");
+               strstr(s_tx, fw_needle) &&
+               strstr(s_tx, "\"crash_limit\":3") &&
+               strstr(s_tx, "\"safe_mode\":0"),
+               "DIAG JSON reports firmware, PSRAM, storage, lock and crash guard");
 
     qemu_check(app_set_device_name("QEMU Device"), "device rename accepted");
     got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));

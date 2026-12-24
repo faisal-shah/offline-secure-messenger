@@ -593,7 +593,7 @@ def test_hardware_webapp_signed_ota():
             _wait_web_connected(page)
             page.locator("#tab-device").click()
             page.wait_for_selector("#diag-content:not(.hidden)", timeout=8000)
-            assert "0.2.0" in page.locator("#diag-content").inner_text()
+            assert APP_VERSION in page.locator("#diag-content").inner_text()
             print("PASS: web app paired with physical board over BLE")
 
             # Browser-side package guards (no BLE traffic to device).

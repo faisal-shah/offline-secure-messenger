@@ -95,8 +95,8 @@ for approval on the OSM hardware, regardless of transport.
     unpaired state.
   - Battery percent appears in the top bar (with voltage tooltip) and in the
     Device tab diagnostics; missing battery telemetry hides it. A low-battery
-    update refusal surfaces the device's `low_battery` message advising the
-    user to connect power. A green
+    update refusal (at approval or during transfer) surfaces the device's
+    `low_battery` message advising the user to connect power and retry. A green
     microSD chip appears in the top bar only while the selected device
     reports a mounted card (tooltip has free/total space); the Device tab
     microSD card shows mounted/not mounted, used, total and free.

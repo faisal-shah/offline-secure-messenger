@@ -15,7 +15,9 @@
 #include "screens/scr_outbox.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
+#include "screens/scr_safe.h"
 #include "screens/ui_common.h"
+#include "hal/hal_boot_guard.h"
 #include "fw_update.h"
 #include "hal/hal_ota.h"
 #include "security/secure_storage.h"
@@ -67,6 +69,7 @@ static uint32_t s_screen_activity_ms;
 static uint32_t s_screen_dim_ms = SCREEN_DIM_DEFAULT_MS;
 static uint32_t s_screen_off_ms = SCREEN_OFF_DEFAULT_MS;
 static bool s_screen_inited;
+static bool s_boot_guard_cleared;
 
 static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
@@ -1542,6 +1545,9 @@ void app_build_diag_json(char *out, size_t out_len)
     uint64_t diag_sd_total = 0, diag_sd_free = 0;
     if (hal_sd_is_mounted())
         hal_sd_get_usage(&diag_sd_total, &diag_sd_free);
+    hal_boot_guard_state_t bg;
+    memset(&bg, 0, sizeof(bg));
+    hal_boot_guard_get(&bg);
 
     int pos = snprintf(out, out_len,
         "{\"fw\":\"%s\",\"build\":\"%s\",\"built\":\"%s\",\"reset\":\"%s\","
@@ -1555,6 +1561,7 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"update_key\":\"%s\",\"sd_mounted\":%d,"
         "\"sd_total\":%llu,\"sd_free\":%llu,"
         "\"battery_valid\":%d,\"battery_pct\":%u,\"battery_mv\":%u,"
+        "\"crash_count\":%u,\"crash_limit\":%u,\"safe_mode\":%d,"
         "\"tasks\":[",
         fw_s, build_s, built_s, reset_s,
         (unsigned)d.uptime_s,
@@ -1569,7 +1576,9 @@ void app_build_diag_json(char *out, size_t out_len)
         hal_sd_is_mounted() ? 1 : 0,
         (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
         g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
-        (unsigned)g_app.battery_mv);
+        (unsigned)g_app.battery_mv,
+        (unsigned)bg.count, (unsigned)bg.threshold,
+        bg.safe_mode ? 1 : 0);
     if (pos < 0) pos = 0;
     for (uint32_t i = 0; i < d.task_count && (size_t)pos + 96 < out_len; i++) {
         char name[24];
@@ -1755,6 +1764,34 @@ void app_init(lv_display_t *disp,
     if (auto_pair && atoi(auto_pair) != 0) g_app.auto_pair = true;
 #endif
 
+    /* Persistent crash-loop guard: NVS is initialized before app_init by the
+     * firmware; desktop tests inject safe mode with OSM_SIM_SAFE_MODE=1. */
+    s_boot_guard_cleared = false;
+    hal_boot_guard_begin();
+    hal_boot_guard_state_t bg;
+    hal_boot_guard_get(&bg);
+    if (bg.safe_mode) {
+        g_app.safe_mode = true;
+        lv_display_set_default(disp);
+        lv_theme_t *safe_th = lv_theme_default_init(
+            disp, lv_color_hex(0x00B0FF), lv_color_hex(0xFF6D00), true,
+            &lv_font_montserrat_14);
+        lv_display_set_theme(disp, safe_th);
+#ifndef OSM_MCU_BUILD
+        extern void app_test_input_init(void);
+        app_test_input_init();
+#endif
+        ui_touch_guard_attach(mouse);
+        ui_touch_guard_attach(kb);
+        hal_power_init();
+        hal_power_set_brightness(HAL_POWER_BRIGHTNESS_DEFAULT);
+        scr_safe_create();
+        s_screen_state = HAL_SCREEN_ON;
+        s_screen_activity_ms = hal_get_ms();
+        s_screen_inited = true;
+        return;
+    }
+
     /* Initialize wall clock (firmware restores NVS-saved RTC time) */
     hal_time_init();
 
@@ -1932,6 +1969,7 @@ static void secure_zero(void *p, size_t n)
 
 void app_deinit(void)
 {
+    if (g_app.safe_mode) return;
     transport_stop(&g_app.transport);
     if (!g_app.factory_erased) {
         if (!g_app.locked && secure_storage_vault_ready()) {
@@ -2149,6 +2187,12 @@ void app_outbox_flush(void)
 
 void app_transport_poll(void)
 {
+    if (g_app.safe_mode) return;
+    if (!s_boot_guard_cleared &&
+        hal_get_ms() >= HAL_BOOT_GUARD_STABLE_UPTIME_MS) {
+        hal_boot_guard_mark_stable();
+        s_boot_guard_cleared = true;
+    }
     transport_poll(&g_app.transport);
 
     /* Try to flush outbox on each poll (in case CA just connected) */
@@ -3049,6 +3093,24 @@ static void process_stdin_command(char *cmd)
         static char json[2200];
         app_build_diag_json(json, sizeof(json));
         printf("CMD:DIAG:%s\n", json);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SIM_BATTERY:", 16) == 0) {
+        const char *arg = cmd + 16;
+        if (strcmp(arg, "off") == 0 || strcmp(arg, "-1") == 0) {
+            hal_battery_sim_set(-1);
+            app_battery_refresh();
+            printf("CMD:OK:sim_battery:off\n");
+        } else {
+            long pct = strtol(arg, NULL, 10);
+            if (pct >= 0 && pct <= 100) {
+                hal_battery_sim_set((int)pct);
+                app_battery_refresh();
+                printf("CMD:OK:sim_battery:%ld\n", pct);
+            } else {
+                printf("CMD:ERR:sim_battery_range\n");
+            }
+        }
         fflush(stdout);
     }
     else if (strcmp(cmd, "CMD:LOCK") == 0) {
