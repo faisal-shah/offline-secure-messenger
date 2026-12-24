@@ -319,7 +319,7 @@ app `0x141000` with `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and
 `0x10000`, OTA data at `0x17000`, app at `0x20000`). The signed production app
 is 1,314,816 B (`0x141000`; 1,310,720 B / `0x140000` unsigned plus 4 KiB
 signature), fits the 4 MB layout's `0x170000` OTA slot with ~196 KiB raw
-headroom; the current dev image is 1,588,704 B (`0x183de0`, over the optional
+headroom; the current dev image is 1,588,848 B (`0x183e70`, over the optional
 dev 4 MB slot, 24% free in the 2 MB ES3C35P slot); re-check size before new
 features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired

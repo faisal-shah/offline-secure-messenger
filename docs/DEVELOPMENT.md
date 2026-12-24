@@ -34,10 +34,11 @@ dependency is missing it prints the exact fix.
 `./dev setup udev` installs `tools/udev/99-osm-esp32s3.rules` to
 `/etc/udev/rules.d/99-osm-esp32s3.rules` and reloads udev. The rule grants
 `plugdev` access and systemd `uaccess` to Espressif VID `303a` PIDs `1001`
-(USB-Serial/JTAG) and `1002` for both the `/dev/ttyACM*` serial port and the
-USB device node used by OpenOCD. Replug the board's USB-C cable after adding
-the rule. `./dev setup udev --dry-run` prints the exact commands if you prefer
-to run them manually.
+(USB-Serial/JTAG) and `1002` for the `/dev/ttyACM*` serial port and USB
+device node used by OpenOCD, plus PID `8053` (USB-OTG composite) for its
+`/dev/ttyACM*`, `/dev/hidraw*` and `/dev/input/event*` nodes. Replug the
+board's USB-C cable after adding the rule. `./dev setup udev --dry-run`
+prints the exact commands if you prefer to run them manually.
 
 ## Simulation workflow
 
@@ -659,7 +660,7 @@ The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
 (1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
 ~196 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
-ES3C35P slots. The merged dev image is 1,588,704 B (`0x183de0`, 24% free in
+ES3C35P slots. The merged dev image is 1,588,848 B (`0x183e70`, 24% free in
 the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,014,176 B
 (`0xf79d0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
