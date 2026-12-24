@@ -99,15 +99,15 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `tools/ci/` | `stage_web.py`, `stage_firmware.py`, `pack_firmware.py`, `firmware_assets.py`, `gen_update_keys.py`, `make_catalog.py`, `make_release.py`; `tools/udev/99-osm-esp32s3.rules`. |
 | `.github/workflows/` | `ci.yml` (web/node/bridge, simulator quick+firmware_update+fuzz, firmware dev/prod builds+signing, Pages catalog, releases) and `soak.yml` (scheduled fuzz/reconnect soak). |
 | `osm/src/` | Shared C11 app/UI/crypto/data/transport compiled by both simulator and firmware: `main.c` (desktop main + stdin `CMD:` protocol), `app.c/.h` (state, routing, transport poll, lock/erase flow, diagnostics JSON), `crypto.c/.h` + `tweetnacl.*`, `fw_update.c/.h`, `fw_update_pubkey.h`, `version.c/.h`. |
-| `osm/src/screens/` | LVGL 9 screens/widgets: `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls), `scr_setup`, `scr_lock`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar helpers). |
-| `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`; `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption). |
+| `osm/src/screens/` | LVGL 9 screens/widgets: `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls; Password Manager entry on Device tab), `scr_passwords` (encrypted entry list), `scr_pm_entry` (entry view/edit + HID send), `scr_setup`, `scr_lock`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar helpers). |
+| `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON); `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption). |
 | `osm/src/transport/` | `transport.h`, `transport_common.c` (fragmentation/ACK/broadcast/routing), `transport_tcp.c`, `transport_ble_bluez.c`, plus firmware-only `transport_ble_nimble.c`. |
-| `osm/src/hal/` | Platform HAL headers and desktop implementations (`hal_storage_filebd.c`, `hal_secret_posix.c`, `hal_sd_posix.c`, `hal_power_posix.c`, `hal_ota_posix.c`, `hal_time_posix.c`+`hal_time_util.c`, `hal_battery_posix.c`, `hal_diag_posix.c`, `hal_id_posix.c`, `hal_rng_posix.c`, `hal_log_posix.c`, `hal_coop_posix.c`). Cooperative slicing/Task WDT interface in `hal_coop.h`; firmware implementation `firmware/main/hal_coop_esp.c`. |
+| `osm/src/hal/` | Platform HAL headers and desktop implementations (`hal_storage_filebd.c`, `hal_secret_posix.c`, `hal_sd_posix.c`, `hal_power_posix.c`, `hal_ota_posix.c`, `hal_time_posix.c`+`hal_time_util.c`, `hal_battery_posix.c`, `hal_diag_posix.c`, `hal_id_posix.c`, `hal_rng_posix.c`, `hal_log_posix.c`, `hal_coop_posix.c`, `hal_hid.h` + `hal_hid_sim.c` fake keyboard sink). Cooperative slicing/Task WDT interface in `hal_coop.h`; firmware implementation `firmware/main/hal_coop_esp.c`; firmware HID stub `firmware/main/hal_hid_esp.c` (BLE HOGP/USB-OTG plan in `docs/PASSWORD_MANAGER_EXPLORATION.md`). |
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`, `osm/tests/smoke_test.py`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `CMakeLists.txt`); `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults`; `partitions*.csv`; `firmware/README.md`. |
 | `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`, `firmware.js`; `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `bridge_api_test.py`, `ui_test.py`). Persistent state key `localStorage["osm.companion.v1"]`. |
-| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (10), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
-| `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap); `docs/media/`. |
+| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (password manager UI/HID/encryption/fail-closed/erase, 5 tests), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (10), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
+| `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap), `PASSWORD_MANAGER_EXPLORATION.md` (password manager data model/UI/HID HAL/BLE+USB feasibility/security/gaps); `docs/media/`. |
 | Root metadata | `VERSION` (`0.2.0`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
 ## Current State and Scope
@@ -234,6 +234,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `OSM_SD_DISABLE=1` / `OSM_SD_ROOT=DIR` | Disable or relocate desktop `./sdcard` emulation. |
 | `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4600` | Inject desktop battery telemetry using the shared Li-ion curve (3.3-4.2 V display curve; `OSM_BATTERY_MV` overrides millivolts when given, and alone derives percent from the curve). |
 | `OSM_SCREEN_POWER=1` / `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Opt into desktop screen dim/off state machine (defaults 20 s / 60 s; ms overrides >=100; desktop has no physical backlight). |
+| `OSM_SIM_HID=0` / `OSM_SIM_HID=1` | Desktop simulator fake HID keyboard sink starts disconnected (`0`, default connected) or connected; runtime test commands `CMD:HID_CONNECT:0|1`, `CMD:HID_STATE`, `CMD:HID_RESET`. |
 | `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` / `OSM_FW_TRANSFER_TIMEOUT_MS` | Desktop-only update timeout overrides in ms; defaults 120000 / 30000 / 900000. Parser accepts 50..600000 ms (`OSM_FW_TRANSFER_TIMEOUT_MS` values above 600000 are ignored, leaving the 900000 default). |
 | `OSM_OTA_SLOT_SIZE` | Desktop OTA slot byte limit (default 2 MiB; values >=1024 accepted). |
 | `OSM_OTA_FAIL_BEGIN` / `OSM_OTA_FAIL_FINISH` / `OSM_OTA_FAIL_COMMIT` | Desktop OTA HAL failure injection (non-empty, not `0`). |
@@ -1028,7 +1029,11 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   includes erase-all-data cancel/confirm, microSD untouched, fresh Setup with
   new desktop random ID, screen dim/off/wake behavior, and tap requires
   release on the same widget/slop while swipes starting on buttons do not
-  activate), web UI test flow.
+  activate), `tests/ui_password_manager_test.py` +
+  `tests/password_manager_data_test.py` (5; entry/field CRUD, view/edit,
+  persistence, long-press HID typing/no-keyboard, lock wipe, at-rest
+  encryption, corrupt-store fail-closed/recovery and factory erase), web UI
+  test flow.
 
 ## Building & Running
 
@@ -1173,7 +1178,8 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 27 suites (~75 s)
+    pytest tests/ui_touch_test.py tests/ui_password_manager_test.py \
+    tests/password_manager_data_test.py -v     # 32 suites (~100 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -1193,7 +1199,10 @@ reconnect + host rename + device-name broadcast, brightness slider clamping/
 persistence/dim scaling, erase-all-data cancel/confirm/fresh Setup (microSD
 untouched, desktop new random ID, new PIN setup works), and screen
 dim/off/wake-overlay/pairing-wake behavior
-(`OSM_SCREEN_POWER=1`). Saves PNGs to `tests/screenshots/` when run raw
+(`OSM_SCREEN_POWER=1`), plus Password Manager encrypted entries/fields
+view-edit-persistence, long-press HID send exact-text/`No keyboard connected`,
+lock wipe, corrupt-store fail-closed/recovery and factory erase.
+Saves PNGs to `tests/screenshots/` when run raw
 (`./dev test` isolates artifacts).
 
 ### Web app tests
@@ -1343,6 +1352,8 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:SET_AUTO_LOCK:<0-60 minutes>` | Set auto-lock delay (`0` = off) |
 | `CMD:AUTO_PAIR:0|1` / `CMD:PAIR_APPROVE` / `CMD:PAIR_DENY` | Pairing test controls |
 | `CMD:TEST_CORRUPT:<file>` | Desktop test hook: overwrite a LittleFS file with garbage (`CMD:OK:corrupt`) to exercise fail-closed load/recovery |
+| `CMD:HID_STATE` / `CMD:HID_CONNECT:0\|1` / `CMD:HID_RESET` | Desktop simulator fake HID sink: report `CMD:OK:hid_state:available=,sink=,count=,typed_b64=,len=` (exact recorded text base64url), connect/disconnect, wipe record |
+| `CMD:PM_STATE` | Password-manager RAM summary (counts only): `CMD:OK:pm_state:entries=,fields=,locked=,vault=`, used to verify lock wipe/fail-closed reload without exposing secrets |
 | `CMD:RECOVERY_STATE` | `CMD:RECOVERY:available=...,storage=...,inbox=...,lock=...` recovery/corruption flags |
 
 ### UI-Driven Commands
@@ -1364,7 +1375,7 @@ Newline-delimited stdin commands; stdout responses prefixed `CMD:`.
 | `CMD:UI_STATE` | `screen=...,keyboard=0/1,ta=<name>,text=...,modals=<n>` |
 | `CMD:SCREENSHOT:<name>` | Save `screenshots/<name>.bmp` (320x480) |
 
-Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,SD,OUTBOX,LOCK`.
+Screens: `SETUP,CONTACTS,KEY_EXCHANGE,INBOX,CONVERSATION,ASSIGN_KEY,TIME,HOSTS,DIAG,SD,OUTBOX,PASSWORDS,PM_ENTRY,LOCK`.
 Stable widget names include `status_clock_btn`, `status_clock`,
 `status_host_btn`, `status_host`, `status_host_slash`,
 `status_battery_icon`, `status_battery_terminal`, `status_battery_body`,
@@ -1407,7 +1418,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 `update_host`, `update_version`, `update_meta`, `update_warning`,
 `update_stage`, `update_percent`, `update_progress`, `update_detail`,
 `update_install_btn`, `update_cancel_btn`, `update_close_btn`, `kb_popup`,
-`kb_popup_label`. Use `ui_set_name()` / `ui_set_name_fmt()` for new widgets.
+`kb_popup_label`. Password Manager (Device tab `password_manager_btn` → `SCR_PASSWORDS` → `SCR_PM_ENTRY`): `pm_empty`, `pm_add_entry_btn`, `pm_new_title_input`, `pm_new_title_error`, `pm_new_cancel_btn`, `pm_new_save_btn`, `pm_entry_row:<id>`, `pm_entry_title:<id>`, `pm_entry_meta:<id>`, `pm_entry_title`, `pm_entry_meta`, `pm_edit_btn`, `pm_done_btn`, `pm_send_status`, `pm_view_empty`, `pm_edit_empty`, `pm_add_field_btn`, `pm_field_row:<idx>`, `pm_field_type:<idx>`, `pm_field_value:<idx>`, `pm_field_question:<idx>`, `pm_field_send:<idx>`, `pm_edit_field_row:<idx>`, `pm_edit_field_type:<idx>`, `pm_edit_field_value:<idx>`, `pm_edit_field_question:<idx>`, `pm_field_edit:<idx>`, `pm_field_delete:<idx>`, `pm_type_{email,username,password,pin,security_question,note}_btn`, `pm_type_cancel_btn`, `pm_field_question_input`, `pm_field_value_input`, `pm_field_error`, `pm_field_cancel_btn`, `pm_field_save_btn`, `pm_rename_entry_btn`, `pm_delete_entry_btn`, `pm_rename_input`, `pm_rename_error`, `pm_rename_cancel_btn`, `pm_rename_save_btn`, `pm_delete_prompt`, `pm_delete_cancel_btn`, `pm_delete_confirm_btn`. Use `ui_set_name()` / `ui_set_name_fmt()` for new widgets.
 
 ## UI Conventions
 
@@ -1574,6 +1585,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 | Battery | `hal_battery.h` (shared Li-ion mv↔percent curve) | `hal_battery_posix.c` (`OSM_BATTERY_PERCENT`/`OSM_BATTERY_MV` test override using shared curve; else unavailable) | `firmware/main/hal_battery_esp.c` (ADC1_CH7/GPIO8 oneshot + curve/line calibration, 2:1 divider, shared Li-ion percent curve; QEMU stub unavailable) |
 | microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`, simulated format) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT volume `/sdcard` with LFN heap, no auto-format at boot, 2 KiB persistent DMA bounce buffer, progress-aware `hal_sd_format` using f_fdisk/explicit FAT32 f_mkfs + custom diskio + progress callback yield + remount, `esp_vfs_fat_info` stats; QEMU stub) |
 | Display power | `hal_power.h` | `hal_power_posix.c` (state/brightness query, 5–100% active + scaled dim; auto dim/off only when `OSM_SCREEN_POWER=1`; no-op panel) | `firmware/main/hal_power_esp.c` (backlight 5–100% active / scaled dim / 0% off, panel `DISPOFF`/`DISPON`, speaker amp GPIO1 shutdown HIGH, `ESP_PM_NO_LIGHT_SLEEP` lock while lit; QEMU stub unsupported) |
+| HID keyboard | `hal_hid.h` | `hal_hid_sim.c` fake sink records exact text (`OSM_SIM_HID=0` starts disconnected; `CMD:HID_STATE`/`CONNECT`/`RESET`) | `firmware/main/hal_hid_esp.c` stub returns unavailable/no sink; BLE HOGP + USB-OTG design in `docs/PASSWORD_MANAGER_EXPLORATION.md` |
 | OTA/update | `hal_ota.h` | `hal_ota_posix.c` (atomic `fw_slot_image.bin`, slot size env) | `firmware/main/hal_ota_esp.c` (`esp_ota_*` inactive slot, validate, set boot partition, rollback confirmation) |
 | Version | `version.h` | `version.c` with CMake `OSM_BUILD_ID` (git short hash + dirty) | same shared `version.c` + firmware CMake definitions |
 

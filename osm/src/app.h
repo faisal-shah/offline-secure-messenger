@@ -3,6 +3,7 @@
 
 #include "lvgl.h"
 #include "crypto.h"
+#include "data/passwords.h"
 #include "transport/transport.h"
 #include "security/lock.h"
 #include "hal/hal_power.h"
@@ -86,6 +87,8 @@ typedef enum {
     SCR_DIAG,
     SCR_SD,
     SCR_OUTBOX,
+    SCR_PASSWORDS,
+    SCR_PM_ENTRY,
     SCR_LOCK,
     SCR_COUNT
 } screen_id_t;
@@ -193,6 +196,11 @@ typedef struct {
     /* Ciphertext received while locked; processed on unlock */
     locked_inbox_entry_t locked_inbox[MAX_LOCKED_INBOX];
     uint32_t      locked_inbox_count;
+
+    /* Password manager entries (vault tier, wiped on lock) */
+    pm_entry_t    passwords[MAX_PM_ENTRIES];
+    uint32_t      password_count;
+    uint32_t      next_password_id;
 
     /* Storage health flags — set on write/load failure */
     bool          storage_error;

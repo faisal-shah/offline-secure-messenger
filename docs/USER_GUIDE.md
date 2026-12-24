@@ -221,6 +221,23 @@ tabs.
   Outbox screen.
 - **microSD Card**: mount state and free-space summary; opens the microSD
   menu (Section 7).
+- **Password Manager**: encrypted vault-tier entries (`data_passwords.json`
+  under `K_vault`). The list screen shows saved entries; `+` creates an empty
+  entry after naming it. Opening an entry starts in view mode, which shows its
+  fields; the header check/edit icon enters edit mode to add typed fields
+  (Email address, Username, Password, PIN code, Security question with
+  question and answer, Other / Note), edit values, delete fields, rename or
+  delete the entry. Tap **Done** to return to view mode. In view mode,
+  long-press a field row (or its send icon) to type its value as HID keyboard
+  input; the status line reports `Sent to keyboard (N chars)` or
+  `No keyboard connected`. HID output requires an unlocked vault and a
+  connected keyboard sink; the current firmware has no HID backend and
+  reports `No keyboard connected`, while the desktop simulator uses a test
+  sink. Locking wipes password data and any typed-text record from RAM; the
+  existing factory erase deletes saved entries as part of erasing internal
+  storage. See `docs/PASSWORD_MANAGER_EXPLORATION.md` for the BLE HOGP/USB-HID
+  plan and security limits (no secure element; typed plaintext leaves the
+  encrypted boundary once sent to an operating-system keyboard target).
 
 ### Settings tab
 
@@ -236,7 +253,7 @@ tabs.
 - **RESET** (shown when a PIN and unlocked vault exist):
   - **Erase all data** (red): opens the **Erase all device data?**
     confirmation. The warning states that erasing removes identity, PIN,
-    contacts, messages, hosts, queued envelopes and settings on this device
+    contacts, messages, saved passwords, hosts, queued envelopes and settings on this device
     and restarts to Setup; the microSD card is not erased and this cannot be
     undone. Cancel (`X`) closes the modal without changing anything; the red
     trash confirm button erases and restarts (on the desktop simulator the

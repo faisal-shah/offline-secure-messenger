@@ -477,7 +477,8 @@ static void handle_command(char *cmd)
     } else if (strcmp(cmd, "UI_STATE") == 0) {
         static const char *const scr_names[] = {
             "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
-            "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "OUTBOX", "LOCK"
+            "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "OUTBOX",
+            "PASSWORDS", "PM_ENTRY", "LOCK"
         };
         const char *scr_name = ((unsigned)g_app.current_screen < SCR_COUNT)
                                    ? scr_names[g_app.current_screen]
