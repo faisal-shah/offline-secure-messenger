@@ -737,7 +737,7 @@ replaces the ES3C35P display/touch with a headless LVGL display and replaces
 NimBLE with an in-memory loopback transport harness. It runs real ESP-IDF NVS,
 LittleFS, PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox
 ACK and encrypted-at-rest raw-flash checks across a software reboot
-(46 phase-1 + 64 phase-2 + 12 phase-3 checks, 122 total; real A/B OTA copies
+(49 phase-1 + 64 phase-2 + 12 phase-3 checks, 125 total; real A/B OTA copies
 run factory→`ota_0` then `ota_0`→`ota_1` through `hal_ota_begin/write/finish/
 commit`, with boot confirmation and committed-slot verification; phase 2 runs
 `hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,

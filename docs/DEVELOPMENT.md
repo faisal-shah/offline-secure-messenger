@@ -658,7 +658,7 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
   at `0x620000` so QEMU exercises real A/B OTA switching, boot confirmation
   and rollback-enabled boot; the shared dev defaults enable
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s) and cooperative `hal_cooperate()` slices,
-  so the 122-check run validates PBKDF2, saves, erase/format recovery and OTA
+  so the 125-check run validates PBKDF2, saves, erase/format recovery and OTA
   copying without false watchdog resets,
 - headless LVGL display buffer (all screens/widgets are still built and timers
   run) and an in-memory loopback transport harness,
@@ -701,7 +701,7 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   RAM state, hardware device ID and committed `ota_1` slot preserved, old
   vault/device files and NVS namespace/marker gone, no old plaintext in flash
   storage, and storage writable with a regenerated dev root (12 phase-3
-  checks; 122 total).
+  checks; 125 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

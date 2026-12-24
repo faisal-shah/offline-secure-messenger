@@ -20,6 +20,8 @@
 #include "data/identity.h"
 #include "data/locked_inbox.h"
 #include "data/messages.h"
+#include "fido/fido_crypto.h"
+#include "totp.h"
 #include "hal/hal_diag.h"
 #include "hal/hal_rng.h"
 #include "hal/hal_ota.h"
@@ -38,6 +40,7 @@
 #include "esp_system.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "mbedtls/gcm.h"
 #include "sdkconfig.h"
 
 #include <stdio.h>
@@ -260,6 +263,56 @@ static bool phase1(void)
         qemu_check(!crypto_decrypt(s_tampered, self.pubkey, peer.privkey,
                                    s_pt, sizeof(s_pt)),
                    "crypto_decrypt rejects tampered ciphertext");
+    }
+
+    {
+        uint8_t fp_priv[32], fp_x[32], fp_y[32], der[72];
+        size_t der_len = 0;
+        bool fp_ok =
+            fido_es256_keygen(fp_priv, fp_x, fp_y) &&
+            fido_es256_pubkey_valid(fp_x, fp_y) &&
+            fido_es256_sign(fp_priv, (const uint8_t *)"osm-qemu", 8,
+                            der, sizeof(der), &der_len) &&
+            der_len > 0 && der_len <= sizeof(der);
+        qemu_check(fp_ok, "trimmed mbedTLS P-256 ECDSA works (FIDO2)");
+
+        totp_entry_t te;
+        memset(&te, 0, sizeof(te));
+        memcpy(te.secret, "12345678901234567890", 20);
+        te.secret_len = 20;
+        te.algorithm = TOTP_ALG_SHA1;
+        te.digits = 8;
+        te.period = 30;
+        uint32_t code = 0;
+        qemu_check(totp_generate_entry(&te, 59, &code) &&
+                   code == 94287082u,
+                   "TOTP RFC 6238 SHA1 vector works");
+    }
+    {
+        mbedtls_gcm_context gcm;
+        mbedtls_gcm_init(&gcm);
+        uint8_t gkey[32];
+        memset(gkey, 0x11, sizeof(gkey));
+        const uint8_t giv[12] = {0};
+        const uint8_t gaad[4] = {1, 2, 3, 4};
+        const uint8_t gpt[8] = "osm-gcm";
+        uint8_t gct[8], gtag[16], gout[8];
+        memset(gct, 0, sizeof(gct));
+        memset(gtag, 0, sizeof(gtag));
+        memset(gout, 0, sizeof(gout));
+        int grc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, gkey, 256);
+        if (grc == 0)
+            grc = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT,
+                                            sizeof(gpt), giv, sizeof(giv),
+                                            gaad, sizeof(gaad), gpt, gct,
+                                            sizeof(gtag), gtag);
+        if (grc == 0)
+            grc = mbedtls_gcm_auth_decrypt(&gcm, sizeof(gpt), giv, sizeof(giv),
+                                           gaad, sizeof(gaad), gtag,
+                                           sizeof(gtag), gct, gout);
+        mbedtls_gcm_free(&gcm);
+        qemu_check(grc == 0 && memcmp(gout, gpt, sizeof(gpt)) == 0,
+                   "trimmed mbedTLS AES-256-GCM works (TOTP provisioning)");
     }
 
     g_app.identity = self;

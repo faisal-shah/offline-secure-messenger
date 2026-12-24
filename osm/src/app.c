@@ -1227,51 +1227,32 @@ bool app_load_vault(void)
     return true;
 }
 
-static void wipe_text_rec(lv_obj_t *obj, bool in_keyboard)
+static void wipe_text_rec(lv_obj_t *obj)
 {
     if (!obj) return;
-    const char *oname = lv_obj_get_name(obj);
-    if (oname && strcmp(oname, "keyboard") == 0) in_keyboard = true;
-    if (!in_keyboard) {
-        if (lv_obj_check_type(obj, &lv_textarea_class)) {
-            char *t = (char *)lv_textarea_get_text(obj);
-            if (t && t[0]) {
-                for (size_t i = 0; t[i]; i++) t[i] = '*';
-            }
-            lv_textarea_set_text(obj, "");
+    if (lv_obj_check_type(obj, &lv_textarea_class)) {
+        char *t = (char *)lv_textarea_get_text(obj);
+        if (t && t[0]) {
+            for (size_t i = 0; t[i]; i++) t[i] = '*';
         }
+        lv_textarea_set_text(obj, "");
     }
     uint32_t n = lv_obj_get_child_count(obj);
     for (uint32_t i = 0; i < n; i++)
-        wipe_text_rec(lv_obj_get_child(obj, i), in_keyboard);
-}
-
-static void hide_modals_rec(lv_obj_t *obj)
-{
-    if (!obj) return;
-    const char *name = lv_obj_get_name(obj);
-    if (name && strcmp(name, "modal") == 0)
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-    uint32_t n = lv_obj_get_child_count(obj);
-    for (uint32_t i = 0; i < n; i++)
-        hide_modals_rec(lv_obj_get_child(obj, i));
+        wipe_text_rec(lv_obj_get_child(obj, i));
 }
 
 static void app_clear_ui_sensitive(void)
 {
     ui_keyboard_hide();
     for (int i = 0; i < SCR_COUNT; i++) {
-        if (g_app.screens[i]) {
-            wipe_text_rec(g_app.screens[i], false);
-            hide_modals_rec(g_app.screens[i]);
-        }
+        if (g_app.screens[i])
+            wipe_text_rec(g_app.screens[i]);
     }
     scr_fido_prompt_hide();
     lv_obj_t *top = lv_layer_top();
-    if (top) {
-        wipe_text_rec(top, false);
-        hide_modals_rec(top);
-    }
+    if (top) wipe_text_rec(top);
+    ui_modal_hide_all();
     scr_contacts_refresh();
     scr_inbox_refresh();
     scr_conversation_refresh();
@@ -2415,16 +2396,12 @@ static bool app_erase_impl(bool recovery)
     lock_wipe_sensitive();
     secure_storage_wipe_keys();
     for (int i = 0; i < SCR_COUNT; i++) {
-        if (g_app.screens[i]) {
+        if (g_app.screens[i])
             ui_wipe_text_tree(g_app.screens[i]);
-            hide_modals_rec(g_app.screens[i]);
-        }
     }
     lv_obj_t *top = lv_layer_top();
-    if (top) {
-        ui_wipe_text_tree(top);
-        hide_modals_rec(top);
-    }
+    if (top) ui_wipe_text_tree(top);
+    ui_modal_hide_all();
     app_log("Lock", complete ? (recovery ? "Corrupted data erased; restarting"
                                          : "Device data erased; restarting")
                              : "Factory erase pending cleanup; restarting");
@@ -3059,23 +3036,6 @@ bool app_pending_keys_load(void)
     return true;
 }
 
-static int count_visible_modals_rec(lv_obj_t *obj)
-{
-    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
-    int count = 0;
-    const char *name = lv_obj_get_name(obj);
-    if (name && strcmp(name, "modal") == 0) count++;
-    uint32_t cnt = lv_obj_get_child_count(obj);
-    for (uint32_t i = 0; i < cnt; i++)
-        count += count_visible_modals_rec(lv_obj_get_child(obj, i));
-    return count;
-}
-
-static bool has_visible_modal_rec(lv_obj_t *obj)
-{
-    return count_visible_modals_rec(obj) > 0;
-}
-
 static bool app_home_gesture_blocked(void)
 {
     if (ui_keyboard_is_visible() || ui_busy_is_visible() ||
@@ -3083,14 +3043,7 @@ static bool app_home_gesture_blocked(void)
         scr_update_is_active() || scr_fido_prompt_visible() ||
         app_pairing_has_prompt())
         return true;
-    if (has_visible_modal_rec(lv_screen_active())) return true;
-    lv_obj_t *layers[] = {
-        lv_layer_top(), lv_layer_sys(), lv_layer_bottom(),
-    };
-    for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); i++) {
-        if (has_visible_modal_rec(layers[i])) return true;
-    }
-    return false;
+    return ui_modal_visible_count() > 0;
 }
 
 static void app_home_swipe_cb(void)
@@ -4299,7 +4252,7 @@ static void process_stdin_command(char *cmd)
         const char *ta_text = (ta && lv_obj_check_type(ta, &lv_textarea_class))
             ? lv_textarea_get_text(ta) : "";
         lv_obj_t *screen = lv_screen_active();
-        int modals = screen ? count_visible_modals_rec(screen) : 0;
+        int modals = screen ? ui_modal_visible_count() : 0;
         printf("CMD:UI:screen=%s,keyboard=%d,ta=%s,text=%s,modals=%d\n",
                scr_name, ui_keyboard_is_visible() ? 1 : 0,
                ta_name, ta_text, modals);
@@ -4778,7 +4731,8 @@ static void test_execute_step(void)
         lv_obj_t *add_btn = scr_contacts_get_add_btn();
         lv_obj_send_event(add_btn, LV_EVENT_CLICKED, NULL);
         lv_timer_handler();
-        bool visible = count_visible_modals_rec(contacts_scr) > 0;
+        (void)contacts_scr;
+        bool visible = ui_modal_visible_count() > 0;
         if (visible) test_pass("Add contact dialog opened");
         else test_fail("Dialog not visible");
         break;

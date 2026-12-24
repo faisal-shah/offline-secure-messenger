@@ -53,6 +53,9 @@ size_t crypto_b64url_encode(const uint8_t *src, size_t src_len,
                             char *dst, size_t dst_len);
 bool   crypto_b64url_decode(const char *src,
                             uint8_t *dst, size_t dst_len, size_t *out_len);
+/* Length-aware base64url decode for slices of a larger protocol buffer. */
+bool   crypto_b64url_decode_n(const char *src, size_t src_len,
+                            uint8_t *dst, size_t dst_len, size_t *out_len);
 
 /* Pubkey ↔ base64 convenience */
 void crypto_pubkey_to_b64(const uint8_t pubkey[CRYPTO_PUBKEY_BYTES],

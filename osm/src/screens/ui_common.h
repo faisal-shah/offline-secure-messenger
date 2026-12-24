@@ -46,15 +46,27 @@ void ui_home_swipe_set_callback(ui_home_swipe_cb_t cb);
 typedef bool (*ui_home_swipe_blocked_t)(void);
 void ui_home_swipe_set_blocked_cb(ui_home_swipe_blocked_t cb);
 
-/* Assign a stable object name (used by touch-driven test harness). */
+/* Object names are a test/debug affordance (touch harness + dev serial
+ * console). Production firmware compiles the setters to no-ops so the name
+ * strings and per-object name storage/allocations disappear. */
+#if !defined(OSM_MCU_BUILD) || defined(OSM_DEBUG_UI)
+#define UI_OBJ_NAMES 1
+#else
+#define UI_OBJ_NAMES 0
+#endif
+#if UI_OBJ_NAMES
 /* Set an object name. The pointer is stored without copying, so name must
  * point to static storage (string literals). Use ui_set_name_fmt for dynamic
  * names. */
 void ui_set_name(lv_obj_t *obj, const char *name);
+void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...);
+#else
+#define ui_set_name(obj, name) ((void)0)
+#define ui_set_name_fmt(obj, ...) ((void)0)
+#endif
 /* Overwrite label/textarea text buffers in place with mask chars (for
  * clearing sensitive UI state before rebuilding or locking). */
 void ui_wipe_text_tree(lv_obj_t *root);
-void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...);
 
 /* Convenience widget factories */
 lv_obj_t *ui_button_create(lv_obj_t *parent, const char *text,
@@ -98,6 +110,8 @@ lv_obj_t *ui_back_button_create(lv_obj_t *header, lv_event_cb_t cb);
 
 /* Modal overlay helpers: full-screen dimmed backdrop that swallows touches. */
 lv_obj_t *ui_modal_create(lv_obj_t *parent);
+int ui_modal_visible_count(void);
+void ui_modal_hide_all(void);
 void ui_modal_open(lv_obj_t *overlay);
 void ui_modal_close(lv_obj_t *overlay);
 lv_obj_t *ui_modal_card(lv_obj_t *overlay, int32_t w, int32_t h, int32_t y);

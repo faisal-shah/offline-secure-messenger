@@ -59,3 +59,8 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 # No console in production: a silent panic reboot still runs the crash-loop
 # guard/safe-mode counting on the next boot but drops the register-dump path.
 CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y
+
+# Object names are only for the dev touch/debug harness; production replaces
+# modal/keyboard name lookups with an explicit registry (see ui_common.c).
+# CONFIG_LV_USE_OBJ_NAME is not set
+# CONFIG_ESP_ERR_TO_NAME_LOOKUP is not set
