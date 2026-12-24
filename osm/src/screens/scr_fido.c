@@ -1,8 +1,8 @@
 /**
  * Security Key — FIDO2 / U2F status screen opened from the Home launcher.
  * Shows the credential store state/counts and the user-presence behavior.
- * Real host transport (BLE GATT / USB HID) is not wired yet; prompts from
- * host-side CTAP2/U2F requests appear in the top-layer scr_fido_prompt.
+ * Host requests arrive over the BLE FIDO GATT service (0xFFFD) or the USB
+ * OTG composite FIDO HID interface; prompts appear in scr_fido_prompt.
  */
 #include "scr_fido.h"
 #include "scr_home.h"
@@ -95,7 +95,7 @@ void scr_fido_create(void)
                                      &lv_font_montserrat_10, UI_COL_AMBER,
                                      "fido_transport");
     lv_label_set_text(transport,
-        "Prototype build: BLE/USB host transport is not enabled yet.");
+        "Host transports: BLE GATT and USB HID (when connected).");
 
     lv_obj_t *hint_card = lv_obj_create(body);
     lv_obj_set_size(hint_card, 300, 120);

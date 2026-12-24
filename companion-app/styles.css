@@ -159,6 +159,7 @@ code, .mono { font-family: var(--mono); }
 .sidebar-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .sidebar-header h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .sidebar-header p { margin: 2px 0 0; }
+.pair-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
 .device-list { display: flex; flex-direction: column; gap: 8px; }
 .device-list-empty {
   border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);

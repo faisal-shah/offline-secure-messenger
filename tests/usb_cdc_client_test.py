@@ -1,0 +1,98 @@
+"""Unit tests for the USB CDC host adapter framing (no hardware needed)."""
+from __future__ import annotations
+
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from usb_cdc_client import SerialSocket, UsbCdcClient  # noqa: E402
+from osm_touch_helpers import (  # noqa: E402
+    ACK_ID_LEN, CHAR_UUID_RX, CHAR_UUID_TX, FRAG_FLAG_ACK,
+    FRAG_FLAG_END, FRAG_FLAG_START, MTU,
+)
+
+
+class FakeSerial:
+    def __init__(self):
+        self.rx = bytearray()
+        self.tx = bytearray()
+        self.timeout = 0.05
+        self.closed = False
+
+    def read(self, n):
+        if not self.rx:
+            return b""
+        data = bytes(self.rx[:n])
+        del self.rx[:n]
+        return data
+
+    def write(self, data):
+        self.tx.extend(data)
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def test_serial_socket_and_cdc_frames_round_trip():
+    ser = FakeSerial()
+    sock = SerialSocket(ser)
+    try:
+        sock.recv(8)
+    except BlockingIOError:
+        pass
+    else:
+        raise AssertionError("empty serial read should raise BlockingIOError")
+    ser.rx.extend(b"abc")
+    assert sock.recv(8) == b"abc"
+    sock.sendall(b"xyz")
+    assert bytes(ser.tx) == b"xyz"
+    sock.setblocking(False)
+    assert ser.timeout == sock.read_timeout
+    sock.close()
+    assert ser.closed
+
+
+def test_usb_cdc_client_wire_framing_matches_firmware():
+    ser = FakeSerial()
+    client = UsbCdcClient.from_serial(ser, "USB Test", host_id="usb-host-1")
+    msg = b"OSM:FW_BEGIN:" + b"A" * 300
+    client.send_message(CHAR_UUID_RX, msg)
+    tx = bytes(ser.tx)
+    pos = 0
+    frags = []
+    while pos < len(tx):
+        assert pos + 6 <= len(tx), "truncated CDC frame header"
+        ln, uuid = struct.unpack("!IH", tx[pos:pos + 6])
+        assert uuid == CHAR_UUID_RX
+        assert ln <= MTU and ln >= 3
+        frags.append(tx[pos + 6:pos + 6 + ln])
+        pos += 6 + ln
+    assert pos == len(tx)
+    assert len(frags) >= 2
+    flags, seq = struct.unpack("<BH", frags[0][:3])
+    assert flags == FRAG_FLAG_START and seq == 0
+    total = struct.unpack("<H", frags[0][3:5])[0]
+    assert total == len(msg)
+    last_flags, last_seq = struct.unpack("<BH", frags[-1][:3])
+    assert last_flags & FRAG_FLAG_END and last_seq == len(frags) - 1
+
+    # Incoming reply (START|END) is parsed and ACKed with the message id.
+    reply = b"OSM:HELLO_OK:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc"
+    frag = struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
+    frag += struct.pack("<H", len(reply)) + reply
+    ser.rx.extend(struct.pack("!IH", len(frag), CHAR_UUID_TX) + frag)
+    ser.tx.clear()
+    msgs = client.poll(timeout=0.3)
+    assert any(d == reply for _, d in msgs), msgs
+    tx = bytes(ser.tx)
+    assert tx[:6] == struct.pack("!IH", 3 + ACK_ID_LEN, CHAR_UUID_RX)
+    assert tx[6] == FRAG_FLAG_ACK
+    assert len(tx) == 6 + 3 + ACK_ID_LEN
+    client.disconnect()
+    assert ser.closed

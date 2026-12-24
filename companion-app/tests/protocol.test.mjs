@@ -1,13 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  Reassembler, b64urlDecode, b64urlEncode, buildAckFragment, buildHelloEnvelope,
-  buildPairEnvelope, buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex,
-  formatBytes, formatKilobytes, formatUptime, fragmentMessage, isValidHostName,
+  Reassembler, b64urlDecode, b64urlEncode, buildAckFragment,
+  buildAuthRequestEnvelope, buildAuthResponseEnvelope, buildHelloEnvelope,
+  buildPair2Envelope, buildPairEnvelope, buildTimeSyncEnvelope,
+  buildUnpairEnvelope, bytesToHex, computeAuthMac, concatBytes,
+  createPairingKeypair, decryptPairingPayload, decryptTotpGrant, formatBytes,
+  formatKilobytes, formatUptime, fragmentMessage, isValidHostName,
   MAX_ENVELOPE_SIZE, normalizeOutboundPaste, parseEnvelope, sha512Short,
-  utf8Encode,
+  utf8Encode, b64urlToBytes,
 } from "../protocol.js";
-import { LocalBridgeLink, OsmConnection, WebBluetoothLink } from "../transports.js";
+import {
+  LocalBridgeLink, OsmConnection, USB_CDC_RX_CHAR_UUID, USB_CDC_TX_CHAR_UUID,
+  UsbCdcFrameDecoder, WebBluetoothLink, WebSerialLink, describeSerialPort,
+  encodeUsbCdcFrame, USB_SERIAL_FILTERS,
+} from "../transports.js";
 
 test("base64url round-trip for unicode names", () => {
   for (const s of ["Laptop", "Work Chrome", "Büro", "Phone 2"]) {
@@ -481,4 +488,222 @@ test("LocalBridgeLink drains bridge write response bodies", async () => {
   }
   assert.equal(drained, true, "write response body must be consumed");
   assert.match(url, /\/api\/session\/sess\/send$/);
+});
+
+
+test("protocol v2 auth envelope builders and parser boundaries", () => {
+  assert.match(buildAuthRequestEnvelope("host-1234", "Laptop"),
+    /^OSM:AUTH_REQ:host-1234:/);
+  assert.match(buildAuthResponseEnvelope("host-1234", "nonce", "mac"),
+    /^OSM:AUTH_RESPONSE:host-1234:nonce:mac$/);
+  assert.equal(buildUnpairEnvelope("host-1234"), "OSM:UNPAIR:host-1234");
+  assert.equal(buildUnpairEnvelope("host-1234", "abc"),
+    "OSM:UNPAIR:host-1234:abc");
+  const hostPub = new Uint8Array(65); hostPub[0] = 0x04; hostPub[64] = 1;
+  assert.match(buildPair2Envelope("host-1", "Laptop", hostPub),
+    /^OSM:PAIR2:host-1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
+  assert.throws(() => buildPair2Envelope("host-1", "Laptop", new Uint8Array(64)));
+
+  const chal = parseEnvelope(`OSM:AUTH_CHALLENGE:OSM-AABBCCDDEEFF:host-1:${b64urlEncode(new Uint8Array(16).fill(3))}`);
+  assert.equal(chal.type, "auth_challenge");
+  assert.equal(chal.deviceId, "OSM-AABBCCDDEEFF");
+  assert.equal(chal.hostId, "host-1");
+  assert.equal(chal.nonceBytes.length, 16);
+  assert.deepEqual(parseEnvelope("OSM:HELLO_ERR:storage"),
+    { type: "hello_err", code: "storage" });
+  for (const raw of [
+    "OSM:AUTH_CHALLENGE:bad:host-1:AAAA",
+    "OSM:AUTH_CHALLENGE:OSM-AABBCCDDEEFF:host-1:short",
+    "OSM:HELLO_ERR:Bad!",
+    "OSM:PAIR_OK2:OSM-AABBCCDDEEFF:!!!bad:1:2:host-1:AAAA:AAAA:AAAA",
+    "OSM:PAIR_OK2:OSM-AABBCCDDEEFF:HOST:1:2:host-1:AAAA:AAAA",
+    "OSM:HELLO_OK2:OSM-AABBCCDDEEFF:HOST:1:2:host-1:AAAA",
+  ]) {
+    assert.equal(parseEnvelope(raw).type, "invalid", raw);
+  }
+});
+
+test("protocol v2 pairing payload round-trips through WebCrypto ECDH", async () => {
+  const host = await createPairingKeypair();
+  const devKeys = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const devPub = new Uint8Array(await crypto.subtle.exportKey("raw", devKeys.publicKey));
+  const hostPubKey = await crypto.subtle.importKey(
+    "raw", host.pubBytes, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: "ECDH", public: hostPubKey }, devKeys.privateKey, 256));
+  const keyBytes = new Uint8Array(await crypto.subtle.digest("SHA-256",
+    concatBytes([utf8Encode("OSM:PAIR-KEY-V2:"), shared,
+      host.pubBytes, devPub])));
+  const token = "0123456789abcdef0123456789abcdef";
+  const totpKey = "ab".repeat(32);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const key = await crypto.subtle.importKey(
+    "raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt"]);
+  const aad = utf8Encode("OSM:PAIR2:1:host-1:OSM-AABBCCDDEEFF");
+  const cipher = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    key, utf8Encode(`${token}:${totpKey}`)));
+  const envelope = `OSM:PAIR_OK2:OSM-AABBCCDDEEFF:${b64urlEncode("OSM Test")}:` +
+    `0.4.0:abc123:host-1:${b64urlEncode(devPub)}:` +
+    `${b64urlEncode(nonce)}:${b64urlEncode(cipher)}`;
+  const parsed = parseEnvelope(envelope);
+  assert.equal(parsed.type, "pair_ok2");
+  assert.equal(parsed.deviceName, "OSM Test");
+  assert.equal(parsed.hostId, "host-1");
+  const payload = await decryptPairingPayload({
+    privateKey: host.privateKey, hostPubBytes: host.pubBytes,
+    devicePubBytes: parsed.devicePub, hostId: "host-1",
+    deviceId: parsed.deviceId, nonceBytes: parsed.nonce,
+    cipherBytes: parsed.cipher,
+  });
+  assert.equal(payload, `${token}:${totpKey}`);
+  // Wrong device ID changes the AAD and must fail authentication.
+  await assert.rejects(() => decryptPairingPayload({
+    privateKey: host.privateKey, hostPubBytes: host.pubBytes,
+    devicePubBytes: parsed.devicePub, hostId: "host-1",
+    deviceId: "OSM-111122223333", nonceBytes: parsed.nonce,
+    cipherBytes: parsed.cipher,
+  }));
+});
+
+test("protocol v2 challenge MAC and TOTP grant round-trip", async () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  const hostId = "host-1", deviceId = "OSM-AABBCCDDEEFF", nonce = "ABCDEFGHIJKL";
+  const mac = await computeAuthMac(token, hostId, deviceId, nonce);
+  const { createHmac, createHash } = await import("node:crypto");
+  const expected = createHmac("sha256", Buffer.from(token, "hex"))
+    .update(`OSM:AUTH-V1:${hostId}:${deviceId}:${nonce}`).digest("base64url");
+  assert.equal(mac, expected);
+
+  const totpKey = "cd".repeat(32);
+  const grantKey = new Uint8Array(createHash("sha256")
+    .update(`OSM:TOTP-GRANT-V1:${token}:${hostId}:${deviceId}`).digest());
+  const iv = new Uint8Array(12).fill(5);
+  const aes = await crypto.subtle.importKey(
+    "raw", grantKey, { name: "AES-GCM" }, false, ["encrypt"]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv,
+      additionalData: utf8Encode(`OSM:TOTP-GRANT-V1:${hostId}:${deviceId}`),
+      tagLength: 128 }, aes, utf8Encode(totpKey)));
+  const grant = new Uint8Array(12 + ct.length);
+  grant.set(iv, 0); grant.set(ct, 12);
+  const okEnvelope = `OSM:HELLO_OK2:${deviceId}:${b64urlEncode("OSM Test")}:` +
+    `0.4.0:abc123:${hostId}:${b64urlEncode(grant)}`;
+  const parsed = parseEnvelope(okEnvelope);
+  assert.equal(parsed.type, "hello_ok2");
+  assert.equal(await decryptTotpGrant(token, hostId, deviceId, parsed.grant), totpKey);
+  // Wrong token fails authentication.
+  await assert.rejects(() => decryptTotpGrant("f".repeat(32), hostId, deviceId, parsed.grant));
+  assert.equal(parseEnvelope(okEnvelope.replace(/\.([A-Za-z0-9_-])/, ".A")).grant instanceof Uint8Array, true);
+});
+
+
+test("USB CDC frame decoder handles split/coalesced frames and rejects bad lengths", () => {
+  const got = [];
+  const decoder = new UsbCdcFrameDecoder({
+    onFragment: (payload) => got.push(Array.from(payload)),
+  });
+  const f1 = encodeUsbCdcFrame(USB_CDC_TX_CHAR_UUID, new Uint8Array([1, 2, 3, 4]));
+  const f2 = encodeUsbCdcFrame(USB_CDC_TX_CHAR_UUID, new Uint8Array([9, 8]));
+  const other = encodeUsbCdcFrame(0x1234, new Uint8Array([7, 7]));
+  const all = new Uint8Array(f1.length + other.length + f2.length);
+  all.set(f1, 0); all.set(other, f1.length); all.set(f2, f1.length + other.length);
+  decoder.push(all.slice(0, 2));
+  assert.deepEqual(got, []);
+  decoder.push(all.slice(2, 11));
+  assert.deepEqual(got, [[1, 2, 3, 4]]);
+  decoder.push(all.slice(11));
+  assert.deepEqual(got, [[1, 2, 3, 4], [9, 8]]);
+  assert.equal(decoder.failed, false);
+
+  for (const len of [0, 4097]) {
+    let err = null;
+    const bad = new UsbCdcFrameDecoder({ onError: (e) => { err = e; } });
+    const buf = new Uint8Array(6);
+    new DataView(buf.buffer).setUint32(0, len, false);
+    bad.push(buf);
+    assert.ok(err instanceof Error);
+    assert.equal(bad.failed, true);
+  }
+  assert.deepEqual(USB_SERIAL_FILTERS, [{ usbVendorId: 0x303A, usbProductId: 0x8053 }]);
+});
+
+function mockSerialPort() {
+  let controller;
+  let opened = false;
+  let closeCount = 0;
+  const writes = [];
+  let writable;
+  const readable = new ReadableStream({
+    start(c) { controller = c; },
+  });
+  const port = {
+    readable,
+    get writable() { return writable; },
+    async open(opts) { opened = true; port.openOpts = opts; },
+    async close() { closeCount++; port.isClosed = true; },
+    getInfo() { return { usbVendorId: 0x303A, usbProductId: 0x8053 }; },
+    get opened() { return opened; },
+    get closeCount() { return closeCount; },
+    writes,
+    push(bytes) { controller.enqueue(new Uint8Array(bytes)); },
+  };
+  writable = new WritableStream({
+    write(chunk) { writes.push(new Uint8Array(chunk)); },
+  });
+  return port;
+}
+
+async function waitFor(cond, ms = 500) {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for condition");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test("WebSerialLink frames writes and decodes incoming USB CDC fragments", async () => {
+  const port = mockSerialPort();
+  const link = new WebSerialLink(port, "OSM USB");
+  const fragments = [];
+  link.onFragment = (bytes) => fragments.push(Array.from(bytes));
+  await link.connect();
+  assert.equal(port.openOpts.baudRate, 115200);
+  assert.equal(link.label, "OSM USB");
+  assert.equal(describeSerialPort(port), "USB 303a:8053");
+
+  const tx = encodeUsbCdcFrame(USB_CDC_TX_CHAR_UUID, new Uint8Array([4, 5, 6]));
+  port.push(tx.slice(0, 4));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fragments, []);
+  port.push(tx.slice(4));
+  await waitFor(() => fragments.length === 1);
+  assert.deepEqual(fragments, [[4, 5, 6]]);
+
+  await link.writeFragment(new Uint8Array([0xaa, 0xbb]));
+  await waitFor(() => port.writes.length === 1);
+  assert.deepEqual(Array.from(port.writes[0]),
+    [0, 0, 0, 2, 0xfe, USB_CDC_RX_CHAR_UUID & 0xff, 0xaa, 0xbb]);
+
+  link.disconnect();
+  await waitFor(() => port.isClosed === true);
+  await assert.rejects(() => link.writeFragment(new Uint8Array([1])));
+  assert.equal(port.closeCount, 1);
+});
+
+test("WebSerialLink notifies once and releases the port on malformed/lost link", async () => {
+  const port = mockSerialPort();
+  const link = new WebSerialLink(port);
+  let disconnects = 0;
+  link.onDisconnect = () => {
+    disconnects++;
+    link.disconnect();
+  };
+  await link.connect();
+  const bad = new Uint8Array([0, 0, 0, 0, 0xfe, 2]);
+  port.push(bad);
+  await waitFor(() => disconnects === 1 && port.isClosed === true);
+  assert.equal(disconnects, 1);
+  await assert.rejects(() => link.writeFragment(new Uint8Array([1])));
 });

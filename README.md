@@ -12,7 +12,9 @@ The browser, phone or computer is treated as a compromised communications
 pipe: it sees ciphertext envelopes, pairing metadata, clock requests and
 diagnostic snapshots, never plaintext. The OSM device does not require an
 internet connection; it connects to the Companion App over Bluetooth Low
-Energy (BLE) or, for the desktop simulator, a localhost bridge.
+Energy (BLE), over the USB-OTG composite CDC-ACM interface (Web Serial), or,
+for the desktop simulator, a localhost bridge. The same USB composite also
+exposes HID keyboard and FIDO2/U2F HID functions.
 
 ## Product demo video
 
@@ -33,8 +35,19 @@ and web-app captures with annotated architecture slides and voice-over.
   pending keys live in an authenticated encrypted vault unlocked by a 6-12
   digit PIN. Locking wipes vault plaintext and keys from RAM.
 - **Multi-host and multi-device pairing:** each OSM supports up to 8 paired
-  hosts with device-approved pairing, persistent tokens and per-host routing;
-  the Companion App can manage multiple OSM devices.
+  hosts with device-approved pairing, per-host routing and protocol v2
+  security; the Companion App can manage multiple OSM devices. BLE links
+  require bonded/encrypted connections (LE Secure Connections, Just Works or
+  passkey as supported by the host); USB pairing runs over the physical cable.
+  Protocol v2 encrypts the pairing token/TOTP key to the browser's ephemeral
+  P-256 key, authenticates reconnects with an HMAC challenge and grants an
+  independent TOTP key on every auth.
+- **Password Manager HID output:** long-press sends non-empty fields as
+  US-layout keyboard reports over BLE HOGP and/or the USB HID keyboard
+  interface when connected.
+- **FIDO2/U2F security key:** CTAP2/U2F credentials live in the encrypted
+  vault; CTAPHID/KEEPALIVE/prompts are exposed over BLE FIDO GATT (`0xFFFD`)
+  and USB FIDO HID (usage page `0xF1D0`).
 - **Companion App queue and send:** recipient-tagged received ciphertext,
   copy/paste send, offline queueing, diagnostics, clock sync and battery and
   microSD status.
@@ -45,7 +58,9 @@ and web-app captures with annotated architecture slides and voice-over.
   inbox for processing after unlock.
 - **Signed firmware updates:** `.osmfw` packages with Ed25519 signatures, SHA-512
   verification, direct streaming to the inactive A/B OTA slot, rollback on
-  failed boot confirmation and anti-rollback policy for production builds.
+  failed boot confirmation and anti-rollback policy for production builds;
+  transfers work over BLE or the USB CDC-ACM interface with the same on-device
+  approval and verification.
 - **Optional microSD mirror:** encrypted message-history mirror on a FAT card;
   internal encrypted storage remains authoritative.
 - **Watchdog and crash-safe storage:** the 5 s Task WDT panics/reboots on
@@ -87,7 +102,7 @@ say 240x320 are incorrect.
 | Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 |
 | Touch | Sitronix ST7123 capacitive touch controller on I2C `0x55`, factory calibrated; no user calibration needed |
 | UI | Touch-only portrait interface with built-in on-screen keyboard |
-| USB-C | ESP32-S3 native USB-Serial/JTAG (`303a:1001`) for development flashing, serial monitor, JTAG and the dev debug console; not an application firmware-update transport |
+| USB-C | ESP32-S3 native USB PHY. Dev builds default to USB-Serial/JTAG (`303a:1001`) for flashing, serial monitor, JTAG and the debug console, and can enter a one-shot self-recovering USB-OTG composite mode (`303a:8053`: CDC-ACM OSM + HID keyboard + FIDO HID); production builds boot the composite device by default. See [`docs/USB_OTG_COMPOSITE.md`](docs/USB_OTG_COMPOSITE.md) |
 | microSD | Optional FAT card on the SDMMC slot, mounted at `/sdcard` |
 | Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected), Companion App telemetry and <=15% warning/OTA/factory-erase gating; no charger-status signal is connected |
 | Status LED | WS2812 RGB on GPIO40: blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full |
@@ -107,10 +122,13 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
   ciphertext queues, host identity, paired device records/tokens and the last
   diagnostics snapshot in browser `localStorage` under `osm.companion.v1`.
 - **Pairing and authentication:** pairing requires physical approval on the OSM
-  touchscreen and issues a random 32-hex host token. Hosts must authenticate
-  with their token before messages, keys, clock updates or diagnostics are
-  accepted. Up to 8 hosts can be paired; locked devices reject new pairings and
-  deny firmware updates.
+  touchscreen. Protocol v2 uses ephemeral P-256 ECDH to encrypt the pairing
+  response (`token` plus an independent TOTP key) to the browser, challenge-
+  response HMAC-SHA256 reconnect authentication with 10-second nonces, and
+  encrypted TOTP key grants. Legacy clear-token pairing is denied; pre-v2 host
+  records are supported only for migration and upgraded on first v2 auth. Up
+  to 8 hosts can be paired; locked devices reject new pairings and deny
+  firmware updates. BLE GATT/HOGP/FIDO requires a bonded encrypted link.
 - **PIN vault:** the 6-12 digit numeric PIN is processed with
   PBKDF2-HMAC-SHA512 (12,000 iterations and a per-vault salt) and combined with
   the device root secret to wrap a random 32-byte vault key. Stored files and
@@ -156,6 +174,11 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
    to unlock. All text fields use the built-in on-screen keyboard.
 
 ### Pair with the Companion App
+
+Pair over Bluetooth with **Pair device**, or over the USB-OTG composite
+CDC-ACM interface with **Pair USB** (Web Serial in Chrome/Edge desktop, after
+activating the one-shot dev USB mode or on production firmware). Both ask for
+approval on the OSM touchscreen and use the same host records.
 
 1. Open the Companion App on
    [GitHub Pages](https://faisal-shah.github.io/offline-secure-messenger/) in
@@ -435,10 +458,13 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   bootable after any failure. Details and the complete error table are in
   [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
 - **Limits:** `.osmfw` packages update the firmware application only. Signed
-  resource or font packs are not implemented. On this development board, the
-  USB-C port is for development flashing, serial monitoring, JTAG and the debug
-  console only; no secure application-level USB firmware update transport is
-  implemented.
+  resource or font packs are not implemented. The USB-C port carries OSM
+  protocol and signed updates only while the firmware is booted into the
+  USB-OTG composite mode (dev one-shot or production default; see
+  [`docs/USB_OTG_COMPOSITE.md`](docs/USB_OTG_COMPOSITE.md)). The dev build's
+  default USB-Serial/JTAG mode remains the flashing/monitor/JTAG/debug console
+  path; production images disable ROM download through fuses as documented in
+  production provisioning.
 
 ## Troubleshooting
 
@@ -446,8 +472,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 |---|---|
 | Screen is black or unresponsive | Tap once to wake; check brightness is not at minimum and battery level; connect the Companion App and inspect Diagnostics |
 | Pairing prompt does not appear | Unlock the device, make sure no firmware update is active, and confirm fewer than 8 hosts are paired |
-| Browser cannot pair over Bluetooth | Use Chrome or Edge desktop/Android over HTTPS or `localhost`; Safari/iOS and Firefox lack Web Bluetooth. For simulators start `./companion-app/run_local.py` or `./dev up` |
-| Companion App shows a compatibility banner | The browser lacks Web Bluetooth; use Chrome or Edge for real hardware, or the local simulator bridge with Chromium |
+| Browser cannot pair over Bluetooth | Use Chrome or Edge desktop/Android over HTTPS or `localhost`; Safari/iOS and Firefox lack Web Bluetooth. For simulators start `./companion-app/run_local.py` or `./dev up`. For USB serial use Chrome/Edge desktop with Web Serial on a board booted into the composite mode |
+| Companion App shows a compatibility banner | The browser lacks Web Bluetooth and Web Serial; use Chrome or Edge for real hardware, or the local simulator bridge with Chromium |
 | Outbox count does not clear | The target host is offline or disconnected. Open **Outbox** to see the target and `Queued` / `Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host affects new/unassigned envelopes only |
 | Key exchange stays pending | Use **Resend key** on the Key Exchange screen; make sure the Companion App queue delivered your `OSM:KEY`, paste the peer's key in **Send**, then assign it on **Assign Key** |
 | Wrong PIN or cooldown message | Wait for the displayed cooldown; power-cycling does not clear it. Five wrong attempts start 30 s, doubling up to 5 min |
@@ -470,7 +496,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Product/engineering decision log, threat-model summary, gap register and validation status matrix |
 | [`docs/SECURITY_ROADMAP.md`](docs/SECURITY_ROADMAP.md) | Hardware-wallet baseline comparison, ESP32-S3 security ceiling, minimal-MCU + secure-element + separate BLE radio plan and staged roadmap |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | `./dev` CLI, simulator walkthrough, builds, tests, BLE/JTAG hardware workflows, QEMU and debugging |
-| [`docs/FIDO2_TOKEN_EXPLORATION.md`](docs/FIDO2_TOKEN_EXPLORATION.md) | FIDO2/U2F security-key prototype: protocols, credential storage, UP prompt, validation, limits and USB HID/BLE enablement next steps |
+| [`docs/FIDO2_TOKEN_EXPLORATION.md`](docs/FIDO2_TOKEN_EXPLORATION.md) | FIDO2/U2F security-key implementation: protocols, credential storage, UP prompt, validation, limits and enablement notes |
+| [`docs/USB_OTG_COMPOSITE.md`](docs/USB_OTG_COMPOSITE.md) | USB-OTG composite CDC-ACM/HID keyboard/FIDO HID: descriptors, framing, one-shot dev activation/recovery, Web Serial and host harnesses |
 | [`firmware/README.md`](firmware/README.md) | Board pinout, firmware layout, BLE stack, encrypted storage, signed updates, QEMU and hardware checklist |
 | [`companion-app/README.md`](companion-app/README.md) | Browser requirements, app features, local bridge and wire protocol |
 

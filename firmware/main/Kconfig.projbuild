@@ -50,3 +50,27 @@ config OSM_LP_TEST
         strand the board. Never enable in production builds.
 
 endmenu
+
+menu "OSM USB"
+
+config OSM_USB_OTG
+    bool "USB-OTG composite device (CDC-ACM OSM + HID keyboard + FIDO HID)"
+    default y
+    depends on !OSM_QEMU_TEST
+    help
+        Build TinyUSB composite support on the native USB-OTG peripheral
+        (shared GPIO19/20 PHY with USB-Serial/JTAG). Development builds keep
+        USB-Serial/JTAG as the default boot mode and enter USB-OTG only via a
+        one-shot NVS flag; production images may boot USB-OTG by default.
+
+config OSM_USB_OTG_DEFAULT_ON
+    bool "Boot into USB-OTG composite mode by default"
+    depends on OSM_USB_OTG
+    default n
+    help
+        Production/custom-PCB profile: init USB-OTG composite on every boot
+        instead of waiting for the one-shot dev flag. Never enable on dev
+        bench boards without an external recovery path (USB-Serial/JTAG will
+        not enumerate while USB-OTG owns the shared PHY).
+
+endmenu

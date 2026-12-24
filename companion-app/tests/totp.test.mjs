@@ -385,3 +385,42 @@ test("vendored jsQR decodes generated QR PNG fixtures", () => {
   const plain = readPng(join(fixtures, "totp_not_qr.png"));
   assert.equal(jsQR(plain.data, plain.width, plain.height), null);
 });
+
+
+test("TOTP provisioning v2 uses independent keys and domain-separated AAD", async () => {
+  const totpKey = "ab".repeat(32);
+  const hostId = "host-1234";
+  const deviceId = "OSM-AABBCCDDEEFF";
+  const entry = parseTotpInput({
+    text: "otpauth://totp/ACME%20Co:alice%40example.com" +
+      "?secret=JBSWY3DPEHPK3PXP&issuer=ACME%20Co",
+  }).entry;
+  const nonce = new Uint8Array(12).fill(9);
+  const envelope = await buildTotpProvisionEnvelope({
+    totpKey, token: "0123456789abcdef0123456789abcdef",
+    hostId, deviceId, entry, nonce,
+  });
+  assert.match(envelope, /^OSM:TOTP:2:host-1234:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
+  const decrypted = await decryptTotpProvisionEnvelope(envelope, {
+    totpKey, hostId, deviceId,
+  });
+  assert.equal(decrypted.secret, "JBSWY3DPEHPK3PXP");
+  await assert.rejects(
+    () => decryptTotpProvisionEnvelope(envelope, {
+      totpKey: "cd".repeat(32), hostId, deviceId,
+    }), /Could not decrypt/);
+  await assert.rejects(
+    () => buildTotpProvisionEnvelope({
+      totpKey: "short", hostId, deviceId, entry,
+    }), /Invalid TOTP key/);
+  // Legacy v1 envelopes remain decryptable with the legacy token key.
+  const legacy = await buildTotpProvisionEnvelope({
+    token: "0123456789abcdef0123456789abcdef",
+    hostId, deviceId, entry, nonce,
+  });
+  assert.match(legacy, /^OSM:TOTP:1:/);
+  const legacyOut = await decryptTotpProvisionEnvelope(legacy, {
+    token: "0123456789abcdef0123456789abcdef", hostId, deviceId,
+  });
+  assert.equal(legacyOut.secret, "JBSWY3DPEHPK3PXP");
+});

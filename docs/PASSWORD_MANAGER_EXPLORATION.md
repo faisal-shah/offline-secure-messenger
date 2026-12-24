@@ -1,10 +1,10 @@
 # Password Manager Exploration (Feature Branch)
 
-Status: greenfield, simulator-first implementation on `feature/password-manager-fido`;
-shared C application code builds for both the desktop simulator and ESP32-S3
-firmware (dev image built: 1,520,800 B / `0x1734a0`, 27.5% free in a 2 MiB OTA
-slot). Firmware HID output is a stub; real BLE/USB keyboard backends are
-designed below but not implemented.
+Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
+HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
+links) and/or the USB-OTG composite HID keyboard interface; see
+[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). Current dev firmware image is
+1,588,704 B (`0x183de0`, 24% free in a 2 MiB OTA slot).
 
 ## 1. Data model and encrypted storage
 
@@ -101,10 +101,13 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   concatenated typed text (512-byte buffer), send count and availability;
   default available, `OSM_SIM_HID=0` starts disconnected, debug commands
   toggle/query/reset it. The record is wiped on lock/erase/teardown.
-- Firmware backend (`firmware/main/hal_hid_esp.c`): compiles into the dev
-  build; reports unavailable (`sink "none"`, `NO_SINK`) so the shared UI shows
-  `No keyboard connected`. No BLE transport changes were made; the existing
-  OSM GATT service is untouched.
+- Firmware backends (`firmware/main/hal_hid_esp.c`,
+  `firmware/main/ble_services.c`, `firmware/main/usb_composite.c`): selects
+  USB composite HID first when mounted/ready, otherwise BLE HOGP when a
+  bonded/encrypted connected host has subscribed to the boot or report input
+  report; returns `NO_SINK` when neither is connected. ASCII maps to US-layout
+  HID usage + shift; Caps Lock state is read from the host LED output report
+  per backend. `CMD:HID_STATE` reports available/sink/caps/secure BLE peers.
 - UI gating: `scr_pm_entry.c:send_field_by_index()` requires unlocked vault,
   vault-ready, view mode, non-empty value and `hal_hid_available()`; it never
   logs values and requires an explicit long-press per field. `app_clear_vault()`
@@ -132,9 +135,9 @@ unchanged.
   Works is weaker), persist bonds in NVS (`CONFIG_BT_NIMBLE_MAX_BONDS`,
   bond/CCCD storage), and keep HID pairing **separate** from OSM host pairing:
   the device's OSM host tokens do not authenticate an OS keyboard bond.
-- Availability: `hal_hid_available()` returns true only when BLE is connected,
-  the link is encrypted and the HID input report CCCD `0x2902` is enabled for
-  at least one host. `hal_hid_type_text()` maps ASCII (US layout first) to HID
+- Availability (implemented): `hal_hid_available()` returns true when the USB
+  composite HID keyboard is mounted/ready or when a BLE host is connected on
+  an encrypted bonded link with the HID input report CCCD `0x2902` enabled. `hal_hid_type_text()` maps ASCII (US layout first) to HID
   usage codes/modifier reports, sends key-down/key-up notification pairs with
   short inter-key delays through the app/transport queue, and handles
   caps-lock/num-lock or LED output if desired. Long values (≤127 chars) take a
@@ -151,21 +154,22 @@ unchanged.
 Feasible in hardware but conflicts with the current developer workflow:
 
 - The ESP32-S3 has one USB PHY on GPIO19/GPIO20 shared by the native
-  USB-Serial/JTAG controller and the USB-OTG peripheral. The current board and
-  firmware use USB-Serial/JTAG for flashing, serial monitor, OpenOCD/JTAG and
-  the dev debug console; it cannot run USB-OTG HID at the same time.
-- A USB HID build would need a separate firmware profile (default off) with
-  the USB-Serial/JTAG console disabled, TinyUSB/`esp_tinyusb` added as a
-  managed component (not currently in `firmware/main/CMakeLists.txt`), HID
-  keyboard descriptors, and a USB-OTG task feeding reports. Losing the serial/
-  JTAG path complicates flashing, recovery and bring-up; production already
-  removes console/logging but still relies on the same USB controller for ROM
-  download.
-- Plan: keep USB HID as an explicit opt-in profile (not default), document
-  flashing/recovery via ROM boot/BOOT button + `esptool`/BLE OTA, reuse the
-  same ASCII->HID keycode module and `hal_hid.h` result semantics, and gate
-  production builds with a compile-time marker. No USB component or pin
-  changes were made here.
+  USB-Serial/JTAG controller and the USB-OTG peripheral, so they time-share
+  rather than run simultaneously.
+- Implemented: TinyUSB (`esp_tinyusb` 2.4.0 / tinyusb 0.21.0) composite with
+  CDC-ACM OSM protocol, HID keyboard and FIDO HID (`303a:8053`), custom
+  descriptors and callbacks in `firmware/main/usb_composite.c`, and one-shot
+  NVS mode control in `firmware/main/usb_mode.c`. Dev builds keep
+  USB-Serial/JTAG by default and enter composite mode via a one-shot flag with
+  inactivity-timeout/reset recovery; production defaults to composite. The
+  keyboard HAL selects USB HID when ready and falls back to BLE HOGP.
+- Implemented as a TinyUSB composite (`esp_tinyusb`): CDC-ACM OSM protocol,
+  HID keyboard and FIDO HID share `303a:8053`. Dev firmware keeps
+  USB-Serial/JTAG as default and enters the composite via a one-shot NVS flag
+  with timeout/reset recovery; production boots composite by default. Keyboard
+  output uses the same ASCII→HID mapping and `hal_hid.h` result semantics.
+  See [`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md) for activation and
+  recovery.
 
 ## 5. Security limitations
 
@@ -199,16 +203,18 @@ Feasible in hardware but conflicts with the current developer workflow:
 
 - `./dev test standard --no-build`: tooling 12, Node 29, bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 43, firmware_update 10, fuzz 4, fido2 13, E2E 59, webui passed.
 - Touch suites include password-manager UI/data coverage (6 tests: `ui_password_manager_test.py` 4, `password_manager_data_test.py` 2): entry create/rename/delete, all six field types, add/edit/delete fields, modal validation/cancel, view/edit mode transitions, persistence across process reload, long-press row + send affordance HID typing with exact decoded text, `No keyboard connected` feedback with no record, reconnect, `OSM_SIM_HID=0` disconnected start, lock RAM/HID wipe plus lock-with-modal/input label wipe and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed + recovery erase, and factory erase removing the store.
-- `./dev test asan` passed in 238.9 s (built-in 99, touch/Home 30, 4 critical E2E, firmware_update 10, fuzz 4, fido2 13); GCC analyzer reports 0 findings over 62 simulator and 21 firmware sources.
-- Firmware builds: dev `1,520,800 B` (`0x1734a0`, 27.5% free in the 2 MB ES3C35P slot), QEMU `997,696 B` (`0xf3940`), signed production `1,445,888 B` (`0x161000`, unchanged aligned size); QEMU tests 122/122 passed.
+- `./dev test asan` passed in 238.9 s (built-in 99, touch/Home 30, 4 critical E2E, firmware_update 10, fuzz 4, fido2 13); GCC analyzer reports 0 findings over 63 simulator and 25 firmware sources.
+- Current firmware builds: dev 1,588,704 B (`0x183de0`, 24% free in the 2 MB ES3C35P slot), QEMU 1,014,176 B (`0xf79d0`), signed production 1,314,816 B (`0x141000`, `-Os`); QEMU tests 122/122 passed with protocol v2 pairing/auth.
 - Physical dev board final 0.3.0 dev image (no fuses burned): UI erase/fresh-setup 2/2 (74.68 s), feature UI 1/1 (43.71 s: Password Manager create/edit/delete with username/password fields, encrypted persistence across lock/unlock, and `No keyboard connected` HID feedback, plus Home/TOTP/Security Key smoke), storage 1/1 (48.15 s), Companion web-app E2E 1/1 (39.06 s), recovery 1/1 (78.48 s, destructive erase skipped).
 - Screenshots inspected for list, empty view/edit, field editor with keyboard, security-question editor with both inputs above the keyboard, view with all fields, delete confirmation, no-keyboard feedback and fail-closed lock.
-- Not run: real BLE HOGP/USB-OTG HID transports, production firmware provisioning, or firmware sanitizer/fault injection (desktop/simulator only).
+- Current post-v2 validation: `./dev test standard` passed tooling 12, Node 36, bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 49, firmware_update 10, fuzz 4, FIDO2 13, E2E 59, Playwright webui (16 USB/BLE/simulator flows + Authenticator/QR scenarios); `./dev test qemu` passed 122/122; dev/QEMU/prod firmware builds passed (see firmware README sizes). Physical board (pre-v2 BLE phase, dev build, no fuses burned) validated BLE HOGP raw reports over BlueZ UHID and BLE FIDO GATT CTAP2/U2F; USB composite HID keyboard/FIDO/CDC hardware activation is tracked in `USB_OTG_COMPOSITE.md`. Not run: production provisioning, or physical OS-level HID layout/Web Serial/WebAuthn acceptance tests.
 ## 7. Known gaps / next steps
 
-- Implement real BLE HOGP and USB-OTG HID backends behind disabled-by-default
-  flags; add US-keyboard ASCII mapping tests and OS-pairing UI; no firmware
-  HID transport exists yet (stub returns unavailable).
+- BLE HOGP and USB-OTG HID backends are implemented; real OS keyboard layout
+  testing beyond US layout, Windows/macOS driver behavior and the physical
+  composite activation remain bench validation items. A plugged-in USB host
+  can receive keyboard output while the device is unlocked (same physical
+  access caveat as BLE HOGP).
 - Fixed capacities and single-line/limited visual wrapping for long values;
   no entry search, categories, field reordering, password generator, import/
   export, backup, clipboard, or biometric/PIN re-auth per entry.

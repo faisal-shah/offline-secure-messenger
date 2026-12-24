@@ -26,6 +26,7 @@
 #include "hal/hal_coop.h"
 #include "hal/hal_storage.h"
 #include "version.h"
+#include "usb_mode.h"
 #include "app.h"
 #if CONFIG_OSM_DEBUG_UI
 #include "debug_ui.h"
@@ -195,6 +196,8 @@ void app_main(void)
      * storage/crypto helpers reset it at progress points. */
     hal_wdt_subscribe_current();
     nvs_init_or_recover();
+    /* Consume the one-shot USB-OTG NVS flag before any USB/USJ init. */
+    (void)usb_mode_boot_check();
     hal_wdt_feed();
 
     power_management_init();
@@ -233,14 +236,14 @@ void app_main(void)
     debug_ui_lvgl_init();
 #endif
     lvgl_port_unlock();
-#if CONFIG_OSM_DEBUG_UI
-    debug_ui_start();
-#endif
-
     ESP_LOGI(TAG, "OSM firmware ready: %s (%s, build %s)",
              g_app.device_id, g_app.device_name, osm_get_build_id());
+    bool usb_ready = usb_mode_start_after_app();
 #if CONFIG_OSM_DEBUG_UI
-    ESP_LOGI(TAG, "Debug UI serial console enabled (USB-Serial/JTAG; send CMD:PING)");
+    if (!usb_ready) {
+        debug_ui_start();
+        ESP_LOGI(TAG, "Debug UI serial console enabled (USB-Serial/JTAG; send CMD:PING)");
+    }
 #endif
 
     /* The main task now sleeps for 5 minutes at a time; runtime liveness is

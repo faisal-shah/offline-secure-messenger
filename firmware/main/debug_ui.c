@@ -30,6 +30,7 @@
 #include "fido/fido_hid.h"
 #include "fido/fido_ble.h"
 #include "ble_services.h"
+#include "usb_mode.h"
 
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
@@ -880,6 +881,32 @@ fido_up_done: ;
         }
         vTaskDelay(pdMS_TO_TICKS(ms));
         reply("CMD:OK:hang_survived");
+    } else if (strcmp(cmd, "USB_STATE") == 0) {
+        reply("CMD:USB_STATE:active=%d,one_shot=%d,timeout_s=%u,armed=%d",
+              usb_mode_is_active() ? 1 : 0,
+              usb_mode_is_one_shot() ? 1 : 0,
+              (unsigned)(usb_mode_timeout_ms() / 1000u),
+              usb_mode_is_armed() ? 1 : 0);
+    } else if (strncmp(cmd, "USB_OTG:", 8) == 0) {
+        const char *arg = cmd + 8;
+        if (strcmp(arg, "CANCEL") == 0) {
+            reply(usb_mode_disarm() ? "CMD:OK:usb_otg_cancelled"
+                                    : "CMD:ERR:usb_otg_cancel");
+        } else {
+            char *end = NULL;
+            unsigned long sec = strtoul(arg, &end, 10);
+            if (!end || *end != '\0' || sec < 30 || sec > 3600) {
+                reply("CMD:ERR:usb_otg_seconds_range_30_3600");
+            } else if (usb_mode_arm_one_shot((uint32_t)sec)) {
+                /* Reply first, then reboot; the flag is consumed at early boot
+                 * and a watchdog returns the board to USB-Serial/JTAG if the
+                 * USB host does not keep the session alive. */
+                reply("CMD:OK:usb_otg_armed:%u", (unsigned)sec);
+                s_reboot_pending = true;
+            } else {
+                reply("CMD:ERR:usb_otg_arm_failed");
+            }
+        }
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;

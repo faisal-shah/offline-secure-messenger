@@ -103,7 +103,8 @@ def test_home_swipe_and_encrypted_feature_ui():
                     timeout=5.0, desc="FIDO")
         assert "ready" in ui.text("fido_status")
         assert "Stored credentials:" in ui.text("fido_counts")
-        assert "not enabled" in ui.text("fido_transport")
+        transport_text = ui.text("fido_transport")
+        assert "BLE" in transport_text and "USB" in transport_text
         ui.tap_obj("back_btn")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
                     timeout=5.0, desc="HOME from Security Key")
