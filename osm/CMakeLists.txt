@@ -12,6 +12,8 @@ add_subdirectory(lvgl)
 # SDL2
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED sdl2)
+# P-256/ECDSA for the FIDO2/U2F prototype (host libmbedcrypto; firmware uses IDF mbedtls)
+pkg_check_modules(MBEDCRYPTO REQUIRED mbedcrypto)
 pkg_get_variable(SDL2_INCLUDE_ROOT sdl2 includedir)
 target_include_directories(lvgl PUBLIC ${SDL2_INCLUDE_ROOT} ${SDL2_INCLUDE_DIRS})
 
@@ -120,15 +122,17 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/littlefs
     ${SDL2_INCLUDE_ROOT}
     ${SDL2_INCLUDE_DIRS}
+    ${MBEDCRYPTO_INCLUDE_DIRS}
 )
 
-target_link_directories(${PROJECT_NAME} PRIVATE ${SDL2_LIBRARY_DIRS})
+target_link_directories(${PROJECT_NAME} PRIVATE ${SDL2_LIBRARY_DIRS} ${MBEDCRYPTO_LIBRARY_DIRS})
 set_target_properties(${PROJECT_NAME} PROPERTIES
     BUILD_RPATH "${SDL2_LIBRARY_DIRS}"
     INSTALL_RPATH "${SDL2_LIBRARY_DIRS}")
 target_link_libraries(${PROJECT_NAME} PRIVATE
     lvgl
     ${SDL2_LIBRARIES}
+    ${MBEDCRYPTO_LIBRARIES}
     m
 )
 

@@ -463,6 +463,7 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Product/engineering decision log, threat-model summary, gap register and validation status matrix |
 | [`docs/SECURITY_ROADMAP.md`](docs/SECURITY_ROADMAP.md) | Hardware-wallet baseline comparison, ESP32-S3 security ceiling, minimal-MCU + secure-element + separate BLE radio plan and staged roadmap |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | `./dev` CLI, simulator walkthrough, builds, tests, BLE/JTAG hardware workflows, QEMU and debugging |
+| [`docs/FIDO2_TOKEN_EXPLORATION.md`](docs/FIDO2_TOKEN_EXPLORATION.md) | FIDO2/U2F security-key prototype: protocols, credential storage, UP prompt, validation, limits and USB HID/BLE enablement next steps |
 | [`firmware/README.md`](firmware/README.md) | Board pinout, firmware layout, BLE stack, encrypted storage, signed updates, QEMU and hardware checklist |
 | [`companion-app/README.md`](companion-app/README.md) | Browser requirements, app features, local bridge and wire protocol |
 
@@ -476,9 +477,10 @@ for the full developer workflow, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 for system and protocol diagrams, and [`firmware/README.md`](firmware/README.md)
 for firmware and hardware details.
 
-Build requirements are GCC or Clang (C11), CMake >= 3.16, SDL2, Python >= 3.10,
-uv for test environments and Node.js >= 18 for protocol unit tests, plus
-ESP-IDF v5.5.x for firmware builds; `libdbus-1-dev` is needed only for the
+Build requirements are GCC or Clang (C11), CMake >= 3.16, SDL2, Mbed TLS
+development files (`libmbedtls-dev`, for the FIDO2 P-256 prototype), Python
+>= 3.10, uv for test environments and Node.js >= 18 for protocol unit tests,
+plus ESP-IDF v5.5.x for firmware builds; `libdbus-1-dev` is needed only for the
 simulator BLE build. `./dev doctor` checks the environment and prints fixes;
 `./dev setup udev` installs the Linux USB-Serial/JTAG permission rule.
 
@@ -486,7 +488,7 @@ simulator BLE build. `./dev doctor` checks the environment and prints fixes;
 ./dev doctor                  # check tools and board readiness
 ./dev up                      # two simulators + web bridge + browser
 ./dev build                   # simulator build
-./dev test quick              # tooling + Node + bridge + built-in checks
+./dev test quick              # tooling + Node + bridge + built-in + FIDO2 checks
 ./dev test                    # standard suite (including touch, update, fuzz, E2E, web UI)
 ./dev test firmware_update    # signed firmware update protocol/policy/UI tests
 ./dev test fuzz               # fuzz/soak and lock cooldown persistence
