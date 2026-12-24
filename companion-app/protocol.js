@@ -399,6 +399,13 @@ export function formatBytes(n) {
   return `${n} B`;
 }
 
+/* Whole-kilobyte progress for slow firmware transfers: one decimal KB or MB
+ * hides 10 KB+ steps on BLE 4.0 links, so show integer KB throughout. */
+export function formatKilobytes(n) {
+  if (n == null || Number.isNaN(Number(n))) return "—";
+  return `${Math.round(Math.max(0, Number(n)) / 1024)} KB`;
+}
+
 export function formatUptime(seconds) {
   if (seconds == null) return "—";
   const d = Math.floor(seconds / 86400);

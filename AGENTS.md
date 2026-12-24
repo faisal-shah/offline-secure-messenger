@@ -106,7 +106,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`, `osm/tests/smoke_test.py`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `CMakeLists.txt`); `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults`; `partitions*.csv`; `firmware/README.md`. |
 | `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`, `firmware.js`; `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `bridge_api_test.py`, `ui_test.py`). Persistent state key `localStorage["osm.companion.v1"]`. |
-| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (26 touch UI suites), `fw_update_test.py` (8), `fuzz_soak_test.py` (4), `dev_tool_test.py` (10), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
+| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `ui_touch_test.py` (27 touch UI suites), `fw_update_test.py` (9), `fuzz_soak_test.py` (4), `dev_tool_test.py` (10), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
 | `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/update/outbox/web/CI diagrams), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md` (eFuse/Secure Boot/flash encryption/anti-rollback), `OWNERSHIP.md` (self-owned builds, custom update keys, key rotation), `HARDENING.md` (watchdog/reliability hardening), `DECISIONS.md` (decision log/gap register), `SECURITY_ROADMAP.md` (wallet-grade comparison/roadmap); `docs/media/`. |
 | Root metadata | `VERSION` (`0.2.0`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
@@ -161,8 +161,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   update state, and leaves the board unlocked with hosts removed. The bench
   board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench runs
   pass: the 1,399,776 B dev image completed the full two-way test in 1460.69 s
-  (24:21) with transfers of 628.0 s and 633.8 s; the final 1,399,760 B rebuild
-  (`0x155bd0`) passed hardware UI/storage/web-app suites. A pass still requires
+  (24:21) with transfers of 628.0 s and 633.8 s; the final 1,400,400 B rebuild
+  (`0x155e50`) passed hardware UI/storage/web-app suites. A pass still requires
   a completed fresh run log.
 - **Embedded reliability (implemented):** firmware sets
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s Task WDT, idle CPU0/CPU1 checks) alongside
@@ -346,7 +346,7 @@ The web app and bridge implement the same framing/ACK logic (`protocol.js`,
 | `OSM:UNPAIR:<host_id>:<token>` / `OSM:UNPAIRED:<host_id>:<reason>` | host ↔ OSM | Host unpair / removal notification or bad-token rejection (reasons `ok`, `removed`, `unknown`) |
 | `OSM:DEV_NAME:<name_b64url>` | OSM → all hosts | Device rename broadcast |
 | `OSM:FW_BEGIN:<header_b64url>` / `OSM:FW_CHUNK:<offset>:<b64url>` / `OSM:FW_ABORT` | host → OSM | Signed firmware update request (256-byte header), image chunk (<=3000 B), cancel |
-| `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:<chunk_max>:<size>` / `OSM:FW_ACK:<received>` | OSM → host | Prompt/verifying/installing progress, chunk flow control, bytes received |
+| `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:<chunk_max>:<size>` / `OSM:FW_ACK:<received>` | OSM → host | Prompt/verifying/installing progress, chunk flow control, bytes received; device detail shows whole-KB received/total (`1367 KB`) |
 | `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_chunk`,`ota_failed`,`low_battery`,`timeout`,`disconnected`,`aborted`,`not_receiving`,`unknown`; legacy `no_sd`/`no_space`/`sd_write` still mapped by companion for older firmware) |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → OSM | Clock sync (requires auth) |
 | `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics request / snapshot (requires auth) |
@@ -488,7 +488,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   leave ~95.9 KiB (~98,179 B) internal heap free after unlock (~62.6 KiB /
   ~64,064 B minimum) so runtime remount/format and SD writes work; PSRAM has
   ~6.88 MiB free of ~7.08 MiB. Stack protection plus the low-battery and
-  NimBLE-liveness code raise the dev app to 1,399,760 B (+13,504 B over the
+  NimBLE-liveness code raise the dev app to 1,400,400 B (+14,144 B over the
   prior image). `messages_save()` always writes the internal vault copy first
   and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
   valid and newer at boot, `messages_load()` adopts it and immediately copies
@@ -1021,12 +1021,14 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   corrupt/missing identity when vault data exists; lock/write/key buffers use
   volatile `crypto_wipe()`; duplicate `OSM:MSG` ciphertexts are ignored
   against stored messages (replay/outbox resend protection).
-- Tests: `tests/fw_update_test.py` (8; includes irregular chunk splits, commit preservation, transfer deadline and low-battery refusal),
+- Tests: `tests/fw_update_test.py` (9; includes irregular chunk splits, commit preservation, transfer deadline, low-battery refusal and whole-KB progress),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
-  `companion-app/tests/firmware.test.mjs` (4), `tests/ui_touch_test.py` (26;
+  `companion-app/tests/firmware.test.mjs` (4), `tests/ui_touch_test.py` (27;
   includes erase-all-data cancel/confirm, microSD untouched, fresh Setup with
-  new desktop random ID, and screen dim/off/wake behavior), web UI test flow.
+  new desktop random ID, screen dim/off/wake behavior, and tap requires
+  release on the same widget/slop while swipes starting on buttons do not
+  activate), web UI test flow.
 
 ## Building & Running
 
@@ -1171,7 +1173,7 @@ tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with pillow --no-project \
-    pytest tests/ui_touch_test.py -v     # 26 suites (~100 s)
+    pytest tests/ui_touch_test.py -v     # 27 suites (~75 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -1409,6 +1411,16 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 
 ## UI Conventions
 
+- Tap semantics: `ui_touch_guard_attach()` (`ui_common.c/.h`) hooks every
+  pointer indev (physical touch via `g_app.mouse`, desktop SDL mouse, debug and
+  desktop synthetic indevs) before widget events. It records the press point
+  and object, and on release blocks `CLICKED`/`SHORT_CLICKED` via
+  `lv_indev_stop_processing()` when movement exceeds 12 px/`press_moved` or
+  the release hit-test (sys/top/screen/bottom layers with
+  `lv_indev_search_obj`) is not the pressed widget. Swipes/drags that start on
+  a button therefore do not activate it; a small jitter still taps. Row
+  long-press/swipe handlers stay on `PRESSED`/`PRESSING`/`LONG_PRESSED` so
+  gestures are unaffected.
 - Metrics (`osm/src/screens/ui_common.h`): status bar 32, header 48, tab bar
   56, row 68, keyboard 208 (top y=272).
 - Status bar (dynamic layout in `ui_status_bar_refresh()`): device name is
@@ -1644,7 +1656,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   bulk data/UI allocations (~6.88 MiB free), not near OOM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with direct signed update
   engine and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`): app binary
-  1,399,760 B (`0x155bd0`, 33.3% free in each 2 MB OTA slot); QEMU profile app
+  1,400,400 B (`0x155e50`, 33.3% free in each 2 MB OTA slot); QEMU profile app
   876,944 B (`0xd6190`, fits its 1 MB factory slot with 16.4% free); 2 KiB
   static internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss`
   ~966,940 B in PSRAM (~944 KiB incl. lock inbox). On the ES3C35P (8 MB PSRAM)
@@ -1665,7 +1677,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,399,760 B, signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); dev binary 1,400,400 B, signed
   production image 1,314,816 B (`0x141000`) fits `0x170000` with 192,512 B raw
   headroom (~128 KiB usable aligned growth); production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static

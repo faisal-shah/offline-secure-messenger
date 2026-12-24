@@ -2,6 +2,7 @@
 import {
   DIAG_REQUEST, b64urlEncode, buildHelloEnvelope, buildPairEnvelope,
   buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex, formatBytes,
+  formatKilobytes,
   formatUptime, isValidHostName, normalizeOutboundPaste, parseEnvelope,
   sha512Short, utf8Encode,
 } from "./protocol.js";
@@ -1473,7 +1474,7 @@ async function uploadFirmwareImage(update) {
       const sent = off + chunk.length;
       const pct = Math.min(100, Math.round((sent * 100) / total));
       setUpdateProgress(update, pct, "Sending update…",
-        `${formatBytes(sent)} of ${formatBytes(total)} sent.`);
+        `${formatKilobytes(sent)} of ${formatKilobytes(total)} sent.`);
     }
     if (!update.failed && !update.completed) {
       setUpdateProgress(update, 100, "Verifying update on device…",
@@ -1523,7 +1524,7 @@ function createFirmwareUpdateSession(dev, pkg) {
       step.textContent = "Preparing update…";
       const detail = document.createElement("p");
       detail.className = "fw-detail";
-      detail.textContent = `v${pkg.version} · ${pkg.board} · ${formatBytes(pkg.imageSize)}`;
+      detail.textContent = `v${pkg.version} · ${pkg.board} · ${formatKilobytes(pkg.imageSize)}`;
       const progress = document.createElement("div");
       progress.className = "fw-progress";
       const fill = document.createElement("div");
@@ -1622,7 +1623,7 @@ function handleFirmwareEnvelope(deviceId, msg) {
     update.phase = "uploading";
     update.chunkMax = msg.chunkMax;
     setUpdateProgress(update, 0, "Sending update…",
-      `0 of ${formatBytes(update.pkg.imageSize)} sent.`);
+      `${formatKilobytes(0)} of ${formatKilobytes(update.pkg.imageSize)} sent.`);
     uploadFirmwareImage(update);
     return;
   }

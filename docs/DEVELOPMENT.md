@@ -203,8 +203,8 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 4 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 26 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase flows) |
-| `firmware_update` | 8 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including low-battery refusal) |
+| `touch` | 27 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard) |
+| `firmware_update` | 9 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators (pairing, messages, signed firmware update) |

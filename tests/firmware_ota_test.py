@@ -419,9 +419,11 @@ def _run_full_update(page, ui, port, work: Path, proxy_log: Path, *,
         seen_states.add(state)
         received = int(st["received"])
         if state == 2 and (not received_samples or received > received_samples[-1]):
-            if printed_received < 0 or received - printed_received >= 100000:
-                print(f"  device progress: {received}/{st['size']} bytes "
-                      f"({100.0 * received / max(1, int(st['size'])):.0f}%) "
+            if printed_received < 0 or received - printed_received >= 16 * 1024:
+                size_total = max(1, int(st["size"]))
+                print(f"  device progress: {round(received / 1024)} KB / "
+                      f"{round(size_total / 1024)} KB "
+                      f"({100.0 * received / size_total:.0f}%) "
                       f"after {time.time() - t0:.1f}s", flush=True)
                 printed_received = received
             received_samples.append(received)

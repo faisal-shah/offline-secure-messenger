@@ -2235,3 +2235,52 @@ def test_corrupt_vault_fails_closed_and_recovery_erase():
         if o2:
             o2.stop()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_tap_requires_release_on_same_widget_and_swipes_do_not_activate():
+    work = tempfile.mkdtemp(prefix="osm_ui_tap_guard_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        assert o.ui_state()["screen"] == "CONTACTS"
+        settings = o.find("settings_btn", name_only=True)
+        add_btn = o.find("add_contact_btn", name_only=True)
+        assert settings and add_btn
+
+        # A long swipe starting on a header button must not activate it.
+        o.swipe(settings["cx"], settings["cy"], 20, 460, steps=10)
+        assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
+        o.swipe(add_btn["cx"], add_btn["cy"], 20, 460, steps=10)
+        assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
+        assert o.ui_state()["modals"] == "0"
+
+        # Dragging from one button onto another releases on a different
+        # widget; neither press nor release may activate a button.
+        o.touch_down(settings["cx"], settings["cy"])
+        o.touch_move(add_btn["cx"], add_btn["cy"])
+        o.touch_up()
+        assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
+        assert o.ui_state()["modals"] == "0"
+
+        # Moving far away and back to the press point is still a drag.
+        o.touch_down(settings["cx"], settings["cy"])
+        o.touch_move(20, 460)
+        o.touch_move(settings["cx"], settings["cy"])
+        o.touch_up()
+        assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
+
+        # Small finger jitter within the tap slop still clicks the button.
+        o.touch_down(settings["cx"], settings["cy"])
+        o.touch_move(settings["cx"] + 4, settings["cy"] + 4)
+        o.touch_up()
+        o.wait_for(lambda: o.ui_state()["screen"] == "HOSTS", desc="jitter tap")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
+                   desc="back after tap guard")
+        o.tap_obj("add_contact_btn")
+        assert o.ui_state()["modals"] == "1"
+        o.tap_obj("modal_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)

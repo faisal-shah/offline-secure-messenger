@@ -261,7 +261,9 @@ The main screen has two bottom tabs: **Contacts** and **Inbox**.
 
 - **Contacts:** `+` adds a contact; tapping a contact opens its conversation
   and key-exchange state; long-press renames; swipe right reveals inline
-  delete. Deleting a contact also removes its messages and any queued
+  delete. Buttons and rows activate only when the finger lifts on the same
+  control within a small tap tolerance, so swipes that start on a button do
+  not press it. Deleting a contact also removes its messages and any queued
   envelopes addressed to it.
 - **Inbox:** lists conversations with unread badges and latest message time.
 - **Status bar:** left-side badges show unread messages, queued outbox
@@ -397,7 +399,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   (SHA-256 verified in the browser). Resolve any blockers shown (device
   locked, board mismatch, OTA unsupported, update in progress), tap **Install firmware
   update**, verify the host/version/build/board/size prompt on the OSM and tap
-  **Install**. The device streams chunks directly into the inactive A/B OTA
+  **Install**; both screens show progress in whole kilobytes during the slow
+  BLE transfer. The device streams chunks directly into the inactive A/B OTA
   slot while hashing. It verifies image SHA-512, the Ed25519 signature, board,
   version, security version and the ESP application descriptor, validates the
   written image with `esp_ota_end`, selects the slot only after validation and

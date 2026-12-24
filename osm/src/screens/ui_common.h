@@ -27,6 +27,12 @@
 #define UI_COL_MUTED      0x99A5B5
 #define UI_COL_INPUT_BG   0x0D1117
 
+/* Enforce tap semantics on a pointer input device: a click fires only when
+ * the finger stays within UI_TAP_SLOP_PX of the touch-down point and releases
+ * on the same widget. Swipes, drags and releases elsewhere do not activate
+ * buttons. Safe to call more than once per device. */
+void ui_touch_guard_attach(lv_indev_t *indev);
+
 /* Assign a stable object name (used by touch-driven test harness). */
 /* Set an object name. The pointer is stored without copying, so name must
  * point to static storage (string literals). Use ui_set_name_fmt for dynamic
