@@ -516,7 +516,7 @@ development files (`libmbedtls-dev`, for the FIDO2 P-256 prototype), Python
 >= 3.10, uv for test environments and Node.js >= 18 for protocol unit tests,
 plus ESP-IDF v5.5.x for firmware builds; `libdbus-1-dev` is needed only for the
 simulator BLE build. `./dev doctor` checks the environment and prints fixes;
-`./dev setup udev` installs the Linux USB-Serial/JTAG permission rule.
+`./dev setup udev` installs the Linux USB permission rule (USB-Serial/JTAG `303a:1001/1002` and USB-OTG composite `303a:8053` tty/hidraw/input).
 
 ```bash
 ./dev doctor                  # check tools and board readiness

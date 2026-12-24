@@ -43,6 +43,15 @@ static void usb_mode_wd_cb(void *arg)
     }
 }
 
+/* Route the internal FSLS PHY back to USB-Serial/JTAG. RTCCNTL USB PHY mux
+ * bits survive a software reset, so a dev boot after one-shot composite mode
+ * must restore this before the USJ console can enumerate again. */
+static void usb_mode_restore_usj_phy(void)
+{
+    usb_serial_jtag_ll_phy_enable_external(false);
+    usb_serial_jtag_ll_phy_enable_pad(true);
+}
+
 static void usb_mode_takeover_phy(void)
 {
     /* Route the internal FSLS PHY to the USB-OTG wrapper instead of USJ.
@@ -87,6 +96,8 @@ bool usb_mode_boot_check(void)
         s_timeout_s = 0;
     }
 #endif
+    if (!s_active)
+        usb_mode_restore_usj_phy();
     return s_active;
 }
 
@@ -160,6 +171,7 @@ bool usb_mode_start_after_app(void)
         if (esp_timer_create(&args, &s_wd_timer) != ESP_OK) {
             /* Fail safe: without a timeout watchdog do not take over the PHY. */
             s_active = false;
+            usb_mode_restore_usj_phy();
             return false;
         }
         s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);

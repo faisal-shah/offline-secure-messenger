@@ -95,9 +95,32 @@ provisioning and signed firmware update.
   (`OSM_USB_KEYBOARD_MANUAL=1`).
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a
   socket-like adapter over a serial port compatible with `TcpClient`).
+- Bench activation (dev board, no fuses burned): one-shot arming from
+  `/dev/ttyACM0` re-enumerated as `303a:8053` with interfaces CDC-ACM
+  (`cdc_acm`, `/dev/ttyACM0`, `/dev/serial/by-id/usb-OSM_OSM_Security_Key_<uid>-if00`),
+  boot HID keyboard (`usbhid`, input event26) and FIDO HID (`/dev/hidraw9`,
+  report descriptor usage page `0xF1D0`). FIDO CTAPHID INIT/PING/CTAP2
+  GetInfo/U2F_VERSION passed over hidraw while the device was locked
+  (`tests/usb_hardware_test.py::test_usb_fido_hid_ctaphid_ctap2_and_u2f`).
+  Legacy PAIR/PAIR2/AUTH CDC protocol tests and Web Serial hardware pairing
+  still need the host udev rule installed for `303a:8053` (updated in
+  `tools/udev/99-osm-esp32s3.rules`; run `./dev setup udev` once and replug).
+- **Recovery bug found and fixed (physical re-test pending):** after the
+  300 s inactivity timeout the device disconnected from the composite mode
+  but did not re-enumerate as USB-Serial/JTAG because the `RTCCNTL` USB PHY
+  mux bits survive a software reset and the dev console does not install the
+  USJ driver. `usb_mode_boot_check()` now restores the internal PHY to USJ
+  (`usb_serial_jtag_ll_phy_enable_external(false)`, pad enable) whenever the
+  one-shot flag is absent (and on watchdog timer failure), so the next boot
+  returns to the dev console. Dev/QEMU/prod builds were rebuilt after the fix;
+  the bench board was left untouched per safety policy and needs a physical
+  RESET/power-cycle before re-verification. Treat the original bench result as:
+  composite activation and FIDO/descriptor enumeration validated; auto-recovery
+  code fixed but pending physical confirmation (manually RESET/power-cycle the
+  bench board before treating it as recovered).
 - Hardware notes: real OS/browser WebAuthn clients, Windows/macOS USB HID and
-  Web Serial behavior, and the physical one-shot activation/recovery flow must
-  be verified on the bench board; the dev board must never burn fuses or hold
-  real data. BLE and USB HID keyboard outputs are both active when both links
-  are ready; a plugged-in USB host sees the device as a keyboard/FIDO token
-  while unlocked (same trust caveat as BLE HOGP).
+  Web Serial behavior, CDC pairing/TOTP/OTA, keyboard event capture and
+  physical recovery re-test remain pending; the dev board must never burn
+  fuses or hold real data. BLE and USB HID keyboard outputs are both active
+  when both links are ready; a plugged-in USB host sees the device as a
+  keyboard/FIDO token while unlocked (same trust caveat as BLE HOGP).

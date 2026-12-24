@@ -147,8 +147,9 @@ def _hidraw_fido_nodes():
             desc = desc_path.read_bytes() if desc_path.exists() else b""
         except OSError:
             continue
-        if (b"303A" in uevent.upper() and b"8053" in uevent.upper() or
-                b"OSM" in uevent) and b"\x06\xd0\xf1" in desc:
+        upper = uevent.upper()
+        if (("303A" in upper and "8053" in upper) or "OSM" in upper) and \
+                b"\x06\xd0\xf1" in desc:
             nodes.append("/dev/" + os.path.basename(path))
     return nodes
 
@@ -332,9 +333,11 @@ def _find_keyboard_event_nodes():
     for path in sorted(glob.glob("/sys/class/input/event*")):
         try:
             name = Path(path, "device/name").read_text(errors="replace").strip()
+            vendor = Path(path, "device/id/vendor").read_text().strip()
+            product = Path(path, "device/id/product").read_text().strip()
         except OSError:
             continue
-        if "OSM" in name and "Keyboard" in name:
+        if "OSM" in name or (vendor == "303a" and product == "8053"):
             nodes.append("/dev/" + os.path.basename(path))
     return nodes
 

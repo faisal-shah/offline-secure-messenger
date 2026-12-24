@@ -171,7 +171,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 - **Storage capacity/wear:** the 4 MB FH4R2 production layout has ~196 KiB
   raw OTA headroom for the `-Os` signed production image (1,314,816 B /
   `0x141000` in a `0x170000` slot) and 1 MiB LittleFS; current dev image is
-  1,588,704 B (`0x183de0`), over the optional dev 4 MB slot. LittleFS
+  1,588,848 B (`0x183e70`), over the optional dev 4 MB slot. LittleFS
   headroom/reserved-space refusal and SD `.tmp`/`.bak` orphan cleanup are not
   automated.
 - **Power-cut HIL matrix:** QEMU covers erase failure/recovery and A/B OTA/

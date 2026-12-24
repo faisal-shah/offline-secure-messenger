@@ -256,7 +256,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
   Setup and requires re-provisioning with the UI erase flow. Latest recorded
   runs on pre-v2 0.3.0 dev image (`0x1734a0`, 1,520,800 B); current dev
-  image (`0x183de0`, 1,588,704 B) standard suite tooling 12/Node 36/touch
+  image (`0x183e70`, 1,588,848 B) standard suite tooling 12/Node 36/touch
   49/E2E 59/webui passed and QEMU 122/122: `firmware_ui_test` 2 passed 74.68 s (`ERASE=1`), `firmware_features_test` 1 passed 43.71 s, `firmware_storage_test` 1 passed 48.15 s, `firmware_webapp_test` 1 passed 39.06 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.48 s (destructive erase skipped); QEMU 122/122; ASan suite 238.9 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
 
 ## Environment Variables
@@ -533,7 +533,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   ~64,064 B minimum) so runtime remount/format and SD writes work; PSRAM has
   ~6.88 MiB free of ~7.08 MiB. Stack protection plus the low-battery,
   NimBLE-liveness, crash-guard, safe-mode and feature code produce the
-  current dev 1,588,704 B (`0x183de0`) app / `-Os` production 1,314,816 B
+  current dev 1,588,848 B (`0x183e70`) app / `-Os` production 1,314,816 B
   (`0x141000`). `messages_save()` always writes the internal vault copy first
   and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
   valid and newer at boot, `messages_load()` adopts it and immediately copies
@@ -1771,7 +1771,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - Firmware build sizes (IDF 5.5.5, dev defaults with USB-OTG composite,
   protocol v2 crypto, crash guard/safe mode, password manager, FIDO2/U2F,
   TOTP authenticator, Home launcher and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  dev app binary **1,588,704 B (`0x183de0`, 24% free in each 2 MB OTA slot)**,
+  dev app binary **1,588,848 B (`0x183e70`, 24% free in each 2 MB OTA slot)**,
   larger than the optional FH4R2 4 MB layout's `0x170000` OTA slots (trim or
   adjust partitions before using that layout); QEMU profile app **1,014,176 B
   (`0xf79d0`, ~3% free in its 1 MB factory slot)** with software crypto
@@ -1794,8 +1794,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,588,704 B
-  (`0x183de0`) exceeds the optional dev `0x170000` slot; the `-Os` signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,588,848 B
+  (`0x183e70`) exceeds the optional dev `0x170000` slot; the `-Os` signed
   production image is 1,314,816 B (`0x141000`, 1,310,720 B unsigned plus 4 KiB
   signature) and fits `0x170000` with ~196 KiB raw headroom; production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static
