@@ -173,11 +173,13 @@ void ui_touch_guard_attach(lv_indev_t *indev)
     lv_indev_add_event_cb(indev, ui_touch_guard_cb, LV_EVENT_ALL, slot);
 }
 
+#if UI_OBJ_NAMES
 void ui_set_name(lv_obj_t *obj, const char *name)
 {
     if (!obj || !name) return;
     lv_obj_set_name_static(obj, name);
 }
+#endif
 
 void ui_wipe_text_tree(lv_obj_t *root)
 {
@@ -194,6 +196,7 @@ void ui_wipe_text_tree(lv_obj_t *root)
         ui_wipe_text_tree(lv_obj_get_child(root, i));
 }
 
+#if UI_OBJ_NAMES
 void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...)
 {
     if (!obj || !fmt) return;
@@ -204,6 +207,7 @@ void ui_set_name_fmt(lv_obj_t *obj, const char *fmt, ...)
     va_end(ap);
     lv_obj_set_name(obj, buf);
 }
+#endif
 
 /* ---- Widget factories ---- */
 
@@ -962,6 +966,29 @@ lv_obj_t *ui_back_button_create(lv_obj_t *header, lv_event_cb_t cb)
 
 /* ---- Modal overlay ---- */
 
+#define UI_MAX_MODALS 64
+static lv_obj_t *s_modal_list[UI_MAX_MODALS];
+static size_t s_modal_list_len;
+
+int ui_modal_visible_count(void)
+{
+    int count = 0;
+    for (size_t i = 0; i < s_modal_list_len; i++) {
+        if (s_modal_list[i] &&
+            !lv_obj_has_flag(s_modal_list[i], LV_OBJ_FLAG_HIDDEN))
+            count++;
+    }
+    return count;
+}
+
+void ui_modal_hide_all(void)
+{
+    for (size_t i = 0; i < s_modal_list_len; i++) {
+        if (s_modal_list[i])
+            lv_obj_add_flag(s_modal_list[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 lv_obj_t *ui_modal_create(lv_obj_t *parent)
 {
     lv_obj_t *overlay = lv_obj_create(parent);
@@ -977,6 +1004,8 @@ lv_obj_t *ui_modal_create(lv_obj_t *parent)
     lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
     ui_set_name(overlay, "modal");
+    if (s_modal_list_len < UI_MAX_MODALS)
+        s_modal_list[s_modal_list_len++] = overlay;
     return overlay;
 }
 

@@ -157,12 +157,30 @@ CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 # CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_CODED_PHY is not set
 # CONFIG_BT_NIMBLE_LOG_LEVEL_INFO is not set
 CONFIG_BT_NIMBLE_LOG_LEVEL_NONE=y
+# The app-layer protocol (host tokens + X25519/NaCl envelopes) is the security
+# boundary; the GATT characteristics do not request LE security/bonding.
+# Disabling the unused NimBLE SM removes the pairing/encryption/Ecc host code.
+# CONFIG_BT_NIMBLE_SECURITY_ENABLE is not set
+# CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_ENCRYPTION is not set
 
 # FIDO2/U2F prototype uses mbedTLS P-256/ECDSA in software (no secure element).
+# Only SECP256R1 is used; X25519 comes from TweetNaCl. Trim the unused default
+# curves and TLS-only modules to keep the crypto archive small.
 CONFIG_MBEDTLS_ECP_C=y
-CONFIG_MBEDTLS_ECDH_C=y
+# CONFIG_MBEDTLS_ECDH_C is not set
 CONFIG_MBEDTLS_ECDSA_C=y
 CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED=y
+# CONFIG_MBEDTLS_ECP_DP_SECP192R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_SECP224R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_SECP384R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_SECP521R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_SECP192K1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_SECP224K1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_SECP256K1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_BP256R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_BP384R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_BP512R1_ENABLED is not set
+# CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED is not set
 CONFIG_MBEDTLS_BIGNUM_C=y
 CONFIG_MBEDTLS_SHA256_C=y
 CONFIG_MBEDTLS_MD_C=y
@@ -171,6 +189,14 @@ CONFIG_MBEDTLS_SHA1_C=y
 CONFIG_MBEDTLS_SHA512_C=y
 CONFIG_MBEDTLS_GCM_C=y
 CONFIG_MBEDTLS_ASN1_WRITE_C=y
+# CONFIG_MBEDTLS_CCM_C is not set
+# CONFIG_MBEDTLS_CMAC_C is not set
+# CONFIG_MBEDTLS_PKCS7_C is not set
+# CONFIG_MBEDTLS_PEM_PARSE_C is not set
+# CONFIG_MBEDTLS_PEM_WRITE_C is not set
+# CONFIG_MBEDTLS_X509_CRL_PARSE_C is not set
+# CONFIG_MBEDTLS_X509_CSR_PARSE_C is not set
+# CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER is not set
 
 # Development default: no eFuse burning; device root key falls back to NVS.
 # Production builds use sdkconfig.production.defaults (CONFIG_OSM_REQUIRE_EFUSE_ROOT=y).

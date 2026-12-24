@@ -62,7 +62,7 @@ self-owned builds and key/eFuse ownership are covered in `docs/OWNERSHIP.md`.
 ./dev firmware flash-monitor | monitor | size | menuconfig
 ./dev firmware erase --yes             # erase whole flash (app+NVS+LittleFS), no eFuses
 ./dev firmware openocd [--check] | gdb [--tui] [--no-reset] [--no-break] [--elf PATH] [--no-build]
-./dev firmware qemu-test [--no-build] [--fresh-config] [--timeout 180]   # 122 checks across 3 boots
+./dev firmware qemu-test [--no-build] [--fresh-config] [--timeout 180]   # 125 checks across 3 boots
 ./dev firmware qemu [--no-build] [--fresh-config] [--qemu-extra-args ...]
 
 # Hardware tests (real ES3C35P; skip unless gated; dev firmware with CONFIG_OSM_DEBUG_UI=y)
@@ -245,7 +245,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   with hosts removed; `firmware_recovery_test.py` non-destructive run leaves
   it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
   Setup and requires re-provisioning with the UI erase flow. Latest recorded
-  runs on final 0.3.0 dev image (`0x1734a0`, 1,520,800 B): `firmware_ui_test` 2 passed 74.68 s (`ERASE=1`), `firmware_features_test` 1 passed 43.71 s, `firmware_storage_test` 1 passed 48.15 s, `firmware_webapp_test` 1 passed 39.06 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.48 s (destructive erase skipped); QEMU 122/122; ASan suite 238.9 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
+  runs on final 0.3.0 dev image (`0x1734a0`, 1,520,800 B): `firmware_ui_test` 2 passed 74.68 s (`ERASE=1`), `firmware_features_test` 1 passed 43.71 s, `firmware_storage_test` 1 passed 48.15 s, `firmware_webapp_test` 1 passed 39.06 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.48 s (destructive erase skipped); QEMU 125/125; ASan suite 238.9 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
 
 ## Environment Variables
 
@@ -934,7 +934,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   "-m 8M"` (matches 8 MB PSRAM; idf's default 32 MB exhausts flash MMU
   mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
   `PHASE1_PASS`, `PHASE2_PASS`, `PHASE3_PASS` and cumulative `RESULT:PASS`
-  (122 checks across three boots via RTC_NOINIT phase/count state). Phase 1
+  (125 checks across three boots via RTC_NOINIT phase/count state). Phase 1
   (46 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
   contacts/messages/revision/pending key, pairing approval, HELLO reauth, DIAG
   JSON, rename, `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox,

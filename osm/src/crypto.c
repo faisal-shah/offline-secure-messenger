@@ -274,12 +274,12 @@ static int b64url_val(char c)
     return -1;
 }
 
-bool crypto_b64url_decode(const char *src,
+bool crypto_b64url_decode_n(const char *src, size_t src_len,
                           uint8_t *dst, size_t dst_len, size_t *out_len)
 {
     if (out_len) *out_len = 0;
     if (!src || !dst) return false;
-    size_t slen = strlen(src);
+    size_t slen = src_len;
     if ((slen % 4) == 1) return false;
     size_t max_out = (slen / 4) * 3;
     if (slen % 4 == 2) max_out += 1;
@@ -305,6 +305,13 @@ bool crypto_b64url_decode(const char *src,
     }
     if (out_len) *out_len = j;
     return true;
+}
+
+bool crypto_b64url_decode(const char *src,
+                          uint8_t *dst, size_t dst_len, size_t *out_len)
+{
+    if (!src) return false;
+    return crypto_b64url_decode_n(src, strlen(src), dst, dst_len, out_len);
 }
 
 /* ---- Secretbox convenience ---- */
