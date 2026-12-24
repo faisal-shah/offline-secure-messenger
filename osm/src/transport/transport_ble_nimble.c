@@ -16,6 +16,7 @@
 #include "transport.h"
 #include "../hal/hal_log.h"
 #include "../hal/hal_coop.h"
+#include "ble_services.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -288,6 +289,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
 
+    ble_services_on_gap_event(event);
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT: {
         if (event->connect.status != 0) {
@@ -388,8 +390,22 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         if (s_running) advertise();
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
-        /* No bonding/pairing required by the OSM protocol. */
+        /* OSM transport remains usable without pairing; HID/FIDO GATT
+         * characteristics enforce encrypted bonded links in ble_services. */
         break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0)
+            ble_store_util_delete_peer(&desc.peer_id_addr);
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+    case BLE_GAP_EVENT_PASSKEY_ACTION: {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BLE passkey action %u",
+                 (unsigned)event->passkey.params.action);
+        hal_log(TAG, msg);
+        break;
+    }
     case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE: {
         char msg[64];
         snprintf(msg, sizeof(msg),
@@ -431,10 +447,15 @@ static void advertise(void)
 
     struct ble_hs_adv_fields fields;
     memset(&fields, 0, sizeof(fields));
+    static const ble_uuid16_t adv_uuids[] = {
+        BLE_UUID16_INIT(0xFE00),
+        BLE_UUID16_INIT(0x1812),
+        BLE_UUID16_INIT(0xFFFD),
+    };
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.uuids128 = &s_svc_uuid;
-    fields.num_uuids128 = 1;
-    fields.uuids128_is_complete = 1;
+    fields.uuids16 = adv_uuids;
+    fields.num_uuids16 = 3;
+    fields.uuids16_is_complete = 1;
     fields.name = (const uint8_t *)name;
     fields.name_len = (uint8_t)name_len;
     fields.name_is_complete = (name_len == strlen(name)) ? 1 : 0;
@@ -566,7 +587,9 @@ static int gatt_svr_init(void)
     ble_svc_gatt_init();
     int rc = ble_gatts_count_cfg(s_svcs);
     if (rc != 0) return rc;
-    return ble_gatts_add_svcs(s_svcs);
+    rc = ble_gatts_add_svcs(s_svcs);
+    if (rc != 0) return rc;
+    return ble_services_gatt_add();
 }
 
 /* ---- NimBLE host lifecycle ---- */
@@ -668,6 +691,16 @@ bool transport_start(transport_t *t)
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_sc_only = 0;
+    ble_hs_cfg.sm_our_key_dist =
+        BLE_HS_KEY_DIST_ENC_KEY | BLE_HS_KEY_DIST_ID_KEY;
+    ble_hs_cfg.sm_their_key_dist =
+        BLE_HS_KEY_DIST_ENC_KEY | BLE_HS_KEY_DIST_ID_KEY;
+    ble_services_reset();
 
     if (gatt_svr_init() != 0) {
         hal_log(TAG, "GATT service registration failed");
@@ -717,6 +750,7 @@ void transport_stop(transport_t *t)
     }
     if (s_evt_q) xQueueReset(s_evt_q);
     if (s_state_q) xQueueReset(s_state_q);
+    ble_services_reset();
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         s_client_handle[i] = BLE_HS_CONN_HANDLE_NONE;
         s_client_generation[i] = 0;
@@ -789,6 +823,7 @@ static void reconcile_state(transport_t *t)
 
 void transport_poll(transport_t *t)
 {
+    ble_services_poll();
     if (!s_evt_q) return;
 
     ble_state_evt_t se;

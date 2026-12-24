@@ -54,11 +54,13 @@ set(OSM_APP_SOURCES
 )
 
 set(OSM_QEMU_SRCS "")
+set(OSM_BLE_SRCS "")
 if(CONFIG_OSM_QEMU_TEST)
     list(APPEND OSM_APP_SOURCES "transport_qemu.c")
     list(APPEND OSM_QEMU_SRCS "qemu_test.c")
 else()
     list(APPEND OSM_APP_SOURCES "${OSM_SRC}/transport/transport_ble_nimble.c")
+    list(APPEND OSM_BLE_SRCS "ble_services.c")
 endif()
 if(CONFIG_OSM_DEBUG_UI)
     list(APPEND OSM_QEMU_SRCS "debug_ui.c" "low_power.c")
@@ -80,6 +82,8 @@ idf_component_register(
          "hal_boot_guard_esp.c"
          "hal_coop_esp.c"
          "hal_hid_esp.c"
+         "fido_transport_esp.c"
+         ${OSM_BLE_SRCS}
          ${OSM_QEMU_SRCS}
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"
