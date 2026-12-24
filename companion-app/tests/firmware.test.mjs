@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   FW_HEADER_SIZE, firmwareChunkB64Url, firmwareDeniedMessage,
-  firmwareErrorMessage, firmwareHeaderB64Url, parseFirmwareHeader,
+  firmwareErrorMessage, firmwareHeaderB64Url, firmwarePackagesForDevice,
+  isValidCatalogFile, normalizeFirmwareCatalog, parseFirmwareHeader,
   verifyFirmwarePackage,
 } from "../firmware.js";
 
@@ -77,4 +78,73 @@ test("firmware package rejects tiny images and zero security version", async () 
   assert.throws(() => parseFirmwareHeader(tiny), /too small/);
   const zeroSec = await makePackage({ secureVersion: 0 });
   assert.throws(() => parseFirmwareHeader(zeroSec), /security version/);
+});
+
+test("catalog helpers accept stable release paths and filter safely", () => {
+  for (const good of [
+    "osm_firmware-dev.osmfw",
+    "releases/v0.2.0/osm_firmware-dev.osmfw",
+    "a-b/c.d_e-1/x.osmfw",
+  ]) assert.equal(isValidCatalogFile(good), true, good);
+  for (const bad of [
+    "", "../secret", "releases/../x", "/abs", "a//b", "a/./b",
+    "releases/v0.2.0/", "bad space.osmfw", "a\\b", null, 12,
+  ]) assert.equal(isValidCatalogFile(bad), false, String(bad));
+
+  const packages = normalizeFirmwareCatalog({
+    schema: 2,
+    packages: [
+      {
+        profile: "dev", key: "dev", board: "es3c35p", version: "0.2.1",
+        build: "b1", release: "v0.2.1", released_at: "2026-12-24T00:00:00Z",
+        file: "releases/v0.2.1/osm_firmware-dev.osmfw", size: 1024,
+        sha256: "a".repeat(64),
+      },
+      {
+        profile: "prod", key: "prod", board: "es3c35p", version: "0.2.1",
+        build: "b1", release: "v0.2.1",
+        file: "releases/v0.2.1/osm_firmware-prod.osmfw", size: 2048,
+        sha256: "b".repeat(64),
+      },
+      { // unsafe traversal path is dropped
+        profile: "dev", board: "es3c35p", version: "0.2.2",
+        file: "../evil.osmfw", sha256: "c".repeat(64),
+      },
+      { // missing/invalid sha256 and board are dropped
+        profile: "dev", board: "es3c35p", version: "0.2.3",
+        file: "x.osmfw", sha256: "not-a-hash",
+      },
+      { profile: "dev", version: "0.2.4", file: "y.osmfw", sha256: "d".repeat(64) },
+      {
+        profile: "dev", board: "other", version: "0.2.5",
+        file: "z.osmfw", sha256: "e".repeat(64),
+      },
+    ],
+  });
+  assert.equal(packages.length, 3);
+  assert.equal(packages[0].release, "v0.2.1");
+  assert.equal(packages[0].key, "dev");
+  assert.deepEqual(
+    firmwarePackagesForDevice(packages, "es3c35p", "dev").map((p) => p.version),
+    ["0.2.1"]);
+  assert.deepEqual(
+    firmwarePackagesForDevice(packages, "es3c35p", "prod").map((p) => p.profile),
+    ["prod"]);
+  assert.deepEqual(
+    firmwarePackagesForDevice(packages, "other", "dev").map((p) => p.version),
+    ["0.2.5"]);
+  assert.deepEqual(firmwarePackagesForDevice(packages, "missing", "dev"), []);
+  // schema 1 local catalog still parses; release is empty and key defaults dev
+  const legacy = normalizeFirmwareCatalog({
+    schema: 1,
+    packages: [{
+      profile: "dev", board: "es3c35p", version: "0.2.0", build: "old",
+      file: "osm_firmware-dev.osmfw", size: 99, sha256: "f".repeat(64),
+    }],
+  });
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].key, "dev");
+  assert.equal(legacy[0].release, "");
+  assert.deepEqual(normalizeFirmwareCatalog({}), []);
+  assert.deepEqual(normalizeFirmwareCatalog(null), []);
 });

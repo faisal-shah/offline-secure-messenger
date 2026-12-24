@@ -109,6 +109,52 @@ export function firmwareChunkB64Url(chunk) {
   return bytesToBase64Url(chunk);
 }
 
+const CATALOG_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+
+/* Validate a catalog package path. Paths are relative to ./firmware/ and may
+ * include a release directory (releases/v0.2.0/osm_firmware-dev.osmfw). */
+export function isValidCatalogFile(file) {
+  if (typeof file !== "string" || !CATALOG_FILE_RE.test(file)) return false;
+  return !file.split("/").some((segment) => segment === "." || segment === "..");
+}
+
+/* Normalize schema 1 (single build catalog) and schema 2 (stable GitHub
+ * Release catalog) manifests into package entries safe for the UI to use. */
+export function normalizeFirmwareCatalog(data) {
+  if (!data || typeof data !== "object" || !Array.isArray(data.packages)) {
+    return [];
+  }
+  const out = [];
+  for (const raw of data.packages) {
+    if (!raw || typeof raw !== "object") continue;
+    if (typeof raw.file !== "string" || !isValidCatalogFile(raw.file)) continue;
+    if (typeof raw.version !== "string" || !raw.version.trim()) continue;
+    if (typeof raw.board !== "string" || !raw.board.trim()) continue;
+    if (typeof raw.sha256 !== "string" ||
+        !/^[0-9a-fA-F]{64}$/.test(raw.sha256)) continue;
+    if (raw.size != null && !Number.isFinite(Number(raw.size))) continue;
+    const profile = typeof raw.profile === "string" ? raw.profile :
+                    (typeof raw.key === "string" ? raw.key : "dev");
+    out.push({
+      ...raw,
+      profile,
+      key: typeof raw.key === "string" ? raw.key : profile,
+      release: typeof raw.release === "string" ? raw.release :
+               (typeof raw.tag === "string" ? raw.tag : ""),
+      channel: typeof raw.channel === "string" ? raw.channel : "",
+    });
+  }
+  return out;
+}
+
+export function firmwarePackagesForDevice(packages, board, key) {
+  if (!Array.isArray(packages)) return [];
+  const wantBoard = board || "es3c35p";
+  const wantKey = key || "dev";
+  return packages.filter((pkg) => pkg.board === wantBoard &&
+                                 (pkg.key || pkg.profile || "dev") === wantKey);
+}
+
 export function firmwareDeniedMessage(reason) {
   switch (reason) {
     case "locked": return "Unlock the OSM device before updating firmware.";

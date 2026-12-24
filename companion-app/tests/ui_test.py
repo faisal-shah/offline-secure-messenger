@@ -15,6 +15,8 @@ Run:
         --no-project python companion-app/tests/ui_test.py
 """
 import base64
+import hashlib
+import json
 import os
 import shutil
 import socket
@@ -375,6 +377,69 @@ def main():
             page.locator('.modal-card button:has-text("Done")').click()
             page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
             print("PASS: signed firmware update upload, approve, verify and install")
+
+            # Stable release catalog (built from GitHub Releases): list
+            # multiple versions, default to latest, allow selecting an older
+            # release and load its same-origin package.
+            catalog_pkgs = []
+            catalog_assets = {}
+            for tag, version, build in [
+                    ("v0.2.2", "0.2.2", "cat-new"),
+                    ("v0.2.1", "0.2.1", "cat-old")]:
+                img = bytearray(1024)
+                img[0] = 0xE9
+                struct.pack_into("<I", img, 32, 0xABCD5432)
+                img[48:53] = version.encode()
+                img[80:92] = b"osm_firmware"
+                blob = fw_pack.build_package(bytes(img), version=version,
+                                             build=build, board="es3c35p",
+                                             seed=seed)
+                rel_file = f"releases/{tag}/osm_firmware-dev.osmfw"
+                catalog_assets[rel_file] = blob
+                catalog_pkgs.append({
+                    "profile": "dev", "key": "dev", "channel": "stable",
+                    "release": tag, "released_at": "2026-12-24T00:00:00Z",
+                    "board": "es3c35p", "version": version, "build": build,
+                    "secure_version": 1, "image_size": 1024,
+                    "file": rel_file, "size": len(blob),
+                    "sha256": hashlib.sha256(blob).hexdigest(),
+                })
+            catalog_manifest = {
+                "schema": 2, "channel": "stable",
+                "releases": [{"tag": p["release"], "channel": "stable"}
+                             for p in catalog_pkgs],
+                "packages": catalog_pkgs,
+            }
+            def serve_manifest(route):
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps(catalog_manifest))
+            page.route("**/firmware/manifest.json", serve_manifest)
+            def make_asset_handler(body):
+                def handler(route):
+                    route.fulfill(status=200,
+                                  content_type="application/octet-stream",
+                                  body=body)
+                return handler
+            for rel_file, blob in catalog_assets.items():
+                page.route(f"**/firmware/{rel_file}",
+                           make_asset_handler(blob))
+            page.locator("#fw-check-btn").click()
+            page.wait_for_selector("#fw-release-select:not(.hidden)", timeout=3000)
+            assert "Latest stable release v0.2.2" in page.locator("#fw-latest-text").inner_text()
+            assert page.locator("#fw-release-select option").count() == 2
+            opts = page.locator("#fw-release-select option").all_inner_texts()
+            assert "v0.2.2" in opts[0] and "cat-new" in opts[0], opts
+            assert "v0.2.1" in opts[1] and "cat-old" in opts[1], opts
+            page.locator("#fw-release-select").select_option(
+                label=opts[1])
+            assert "Selected stable release v0.2.1" in page.locator("#fw-latest-text").inner_text()
+            assert_eq(page.locator("#fw-latest-btn").inner_text(), "Use selected")
+            page.locator("#fw-latest-btn").click()
+            page.wait_for_selector("#fw-info:not(.hidden)", timeout=3000)
+            info = page.locator("#fw-info").inner_text()
+            assert "0.2.1" in info and "cat-old" in info, info
+            page.unroute("**/firmware/manifest.json", serve_manifest)
+            print("PASS: stable release catalog lists and selects released versions")
 
             # Pair second simulator; queues are independent per device
             page.locator(f".sim-row:has-text(':{port_b}') button").click()

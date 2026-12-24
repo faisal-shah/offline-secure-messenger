@@ -199,8 +199,8 @@ introspection protocol and widget names).
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 17 protocol/transport + 4 firmware-package unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
+| `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers, release catalog builder |
+| `node` | 17 protocol/transport + 5 firmware-package/catalog unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
 | `touch` | 27 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard) |
@@ -236,11 +236,21 @@ pull requests and `workflow_dispatch`:
   stages production firmware, and when `OSM_FW_SIGNING_KEY` (Ed25519 seed hex)
   is set it packs `osm_firmware-prod.osmfw` after checking the app descriptor
   version/secure version.
-- `pages` (master/main): publishes the static app plus
-  `firmware/manifest.json` and signed `.osmfw` catalog for the Companion App's
-  **Check latest** flow.
 - `release` (`v*` tags): publishes firmware binaries/packages, `SHA256SUMS` and
-  notes.
+  notes as a GitHub Release, then dispatches `catalog.yml` on the default
+  branch.
+- `.github/workflows/catalog.yml` (master/main push + dispatch): stages the
+  static app, runs `tools/ci/build_release_catalog.py` to list stable GitHub
+  Releases (`vX.Y.Z`, non-draft/non-prerelease), download each
+  `osm_firmware-<profile>.osmfw`, verify it against the release
+  `SHA256SUMS`, copy it under `firmware/releases/<tag>/` and write
+  `firmware/manifest.json` (schema 2, newest release first), then deploys
+  GitHub Pages. The Companion App's **Check latest** flow lists all stable
+  releases for the device's board/update key and defaults to the newest; local
+  and owner-signed custom builds still use **Choose file**. GitHub release
+  asset downloads do not send CORS headers, so the Pages workflow makes
+  same-origin copies. Drafts/prereleases and unreleased master builds are not
+  shown; the newest 20 stable releases are kept.
 
 `.github/workflows/soak.yml` runs the fuzz/soak suite every 6 hours and on
 demand with `OSM_SOAK_ITERS=120` and a rotating deterministic seed. Production
@@ -252,6 +262,8 @@ python3 tools/ci/stage_web.py --out /tmp/osm-site
 uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
     --profile dev --image firmware/build/osm_firmware.bin --out /tmp/osm-dev.osmfw
 python3 tools/ci/make_release.py --tag v0.2.0 --staged /tmp/stage --out /tmp/release
+python3 tools/ci/build_release_catalog.py --releases-file /tmp/releases.json \
+    --out-dir /tmp/site/firmware   # usually invoked by catalog.yml with GITHUB_TOKEN
 ```
 
 ## ESP32-S3 hardware development
