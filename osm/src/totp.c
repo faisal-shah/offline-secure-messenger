@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mbedtls/version.h>
 #include <mbedtls/cipher.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
@@ -618,16 +619,17 @@ uint32_t totp_remaining_seconds(uint64_t timestamp, uint16_t period)
 bool totp_provision_key(const char *token, uint8_t key[32])
 {
     if (!token || !key || strlen(token) != 32) return false;
-    const char prefix[] = TOTP_KEY_PREFIX;
-    mbedtls_sha256_context ctx;
-    mbedtls_sha256_init(&ctx);
-    bool ok = mbedtls_sha256_starts(&ctx, 0) == 0 &&
-              mbedtls_sha256_update(&ctx, (const unsigned char *)prefix,
-                                    sizeof(prefix) - 1) == 0 &&
-              mbedtls_sha256_update(&ctx, (const unsigned char *)token,
-                                    strlen(token)) == 0 &&
-              mbedtls_sha256_finish(&ctx, key) == 0;
-    mbedtls_sha256_free(&ctx);
+    static const char prefix[] = TOTP_KEY_PREFIX;
+    unsigned char material[sizeof(prefix) - 1 + 32];
+    memcpy(material, prefix, sizeof(prefix) - 1);
+    memcpy(material + sizeof(prefix) - 1, token, 32);
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    bool ok = mbedtls_sha256(material, sizeof(material), key, 0) == 0;
+#else
+    mbedtls_sha256(material, sizeof(material), key, 0);
+    bool ok = true;
+#endif
+    crypto_wipe(material, sizeof(material));
     if (!ok) crypto_wipe(key, 32);
     return ok;
 }

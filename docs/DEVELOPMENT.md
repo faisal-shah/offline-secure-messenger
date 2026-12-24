@@ -623,9 +623,9 @@ The merged production app is signed (`0x161000`, 1,445,888 B; 1,441,792 B
 `0x160000` unsigned + 4 KiB signature) and fits the 16 MB 2 MB OTA slots and
 the 4 MB `0x170000` slots with 61,440 B raw headroom; `0x161000` is the
 largest 64 KiB-aligned signed image that fits (zero aligned growth left). The
-merged dev image is 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev
-4 MB slot, 27.5% free in the 2 MB ES3C35P slot); QEMU app 997,680 B
-(`0xf3930`, 4.9% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+merged dev image is 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev
+4 MB slot, 27.5% free in the 2 MB ES3C35P slot); QEMU app 997,696 B
+(`0xf3940`, 4.9% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,
@@ -634,7 +634,8 @@ anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 packages are built separately with `tools/ci/pack_firmware.py --profile prod`
 using `OSM_FW_SIGNING_KEY` or `--key-file`; the script checks the signing seed
 against the built-in production table (or `--update-keys-file` for custom
-keys) and enforces the shared `0x170000` OTA slot limit. Never use the
+keys) and enforces the 2 MB dev ES3C35P / `0x170000` production OTA
+slot limits. Never use the
 checked-in dev key for production. Provisioning, eFuse key burning, signed updates, threat model
 and first-boot acceptance are in
 [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md). Never commit

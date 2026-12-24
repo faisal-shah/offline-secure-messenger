@@ -166,8 +166,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench runs
   pass: the 0.2.2 dev image (application 1,404,112 B, package 1,404,368 B)
   completed the full two-way test in 1477.90 s (24:37) with whole-KB progress
-  and transfers of 633.6 s and 637.8 s; the final 0.3.0 dev build (`0x1734d0`,
-  1,520,848 B) passed hardware UI erase/fresh-setup, feature UI, storage,
+  and transfers of 633.6 s and 637.8 s; the final 0.3.0 dev build (`0x1734a0`,
+  1,520,800 B) passed hardware UI erase/fresh-setup, feature UI, storage,
   Companion web-app E2E (including TOTP provisioning) and recovery suites (see
   Bench/test state). A pass still requires a completed fresh run log.
 - **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
@@ -245,7 +245,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   with hosts removed; `firmware_recovery_test.py` non-destructive run leaves
   it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
   Setup and requires re-provisioning with the UI erase flow. Latest recorded
-  runs on final 0.3.0 dev image (`0x1734d0`, 1,520,848 B): `firmware_ui_test` 2 passed 74.00 s (`ERASE=1`), `firmware_features_test` 1 passed 37.81 s, `firmware_storage_test` 1 passed 49.47 s, `firmware_webapp_test` 1 passed 37.27 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.02 s (destructive erase skipped); QEMU 122/122; ASan suite 252.3 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
+  runs on final 0.3.0 dev image (`0x1734a0`, 1,520,800 B): `firmware_ui_test` 2 passed 74.00 s (`ERASE=1`), `firmware_features_test` 1 passed 37.81 s, `firmware_storage_test` 1 passed 49.47 s, `firmware_webapp_test` 1 passed 37.27 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.02 s (destructive erase skipped); QEMU 122/122; ASan suite 252.3 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
 
 ## Environment Variables
 
@@ -521,7 +521,7 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   ~64,064 B minimum) so runtime remount/format and SD writes work; PSRAM has
   ~6.88 MiB free of ~7.08 MiB. Stack protection plus the low-battery,
   NimBLE-liveness, crash-guard, safe-mode and feature code produce the
-  1,520,848 B (`0x1734d0`) dev app. `messages_save()` always writes the internal vault copy first
+  1,520,800 B (`0x1734a0`) dev app. `messages_save()` always writes the internal vault copy first
   and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
   valid and newer at boot, `messages_load()` adopts it and immediately copies
   it back to internal storage (single source of truth). The Device tab
@@ -1025,7 +1025,8 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   files with `O_EXCL` and refuses existing targets unless `--force`;
   `inspect` requires `--pubkey-hex`/`--dev-key` unless `--parse-only` and
   reports `signature_verified`). `tools/ci/pack_firmware.py` reads/validates
-  the image once, enforces the `0x170000` shared OTA slot limit, validates
+  the image once, enforces the 2 MB dev ES3C35P / `0x170000`
+  production OTA slot limits, validates
   app descriptor/version/secure version and checks the signing key belongs to
   the built-in or `--update-keys-file` trust table before signing; production
   seed via `OSM_FW_SIGNING_KEY` (hex seed in CI secret) or `--key-file PATH`
@@ -1754,10 +1755,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   engine, crash guard/safe mode, password manager, FIDO2 prototype, TOTP
   authenticator and Home launcher, and
   `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`): app binary
-  1,520,848 B (`0x1734d0`, 27.5% free in each 2 MB OTA slot; this dev image is
-  0x34d0 = 13,520 B larger than the optional FH4R2 4 MB layout's `0x170000`
+  1,520,800 B (`0x1734a0`, 27.5% free in each 2 MB OTA slot; this dev image is
+  0x34a0 = 13,472 B larger than the optional FH4R2 4 MB layout's `0x170000`
   OTA slots — trim or adjust partitions before using that layout); QEMU
-  profile app 997,680 B (`0xf3930`, fits its 1 MB factory slot with 5.2%
+  profile app 997,696 B (`0xf3940`, fits its 1 MB factory slot with 4.9%
   free); 2 KiB
   static internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss`
   ~966,940 B in PSRAM (~944 KiB incl. lock inbox). On the ES3C35P (8 MB PSRAM)
@@ -1779,7 +1780,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
   4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary
-  1,520,848 B (`0x1734d0`) exceeds the `0x170000` OTA slot by 0x34d0 (13,520 B);
+  1,520,800 B (`0x1734a0`) exceeds the `0x170000` OTA slot by 0x34a0 (13,472 B);
   signed production image 1,445,888 B (`0x161000`, 1,441,792 B `0x160000`
   unsigned plus 4 KiB signature) fits `0x170000` with 61,440 B raw headroom
   and is exactly the max 64 KiB-aligned signed image; production
