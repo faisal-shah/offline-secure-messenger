@@ -15,6 +15,7 @@
 #include "esp_mac.h"
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
+#include "esp_system.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -22,6 +23,7 @@
 #include "osm_board.h"
 #include "app.h"
 #include "hal/hal_log.h"
+#include "hal/hal_coop.h"
 #include "hal/hal_storage.h"
 #include "version.h"
 #include "app.h"
@@ -34,14 +36,36 @@ static const char *TAG = "osm_main";
 static void nvs_init_or_recover(void)
 {
     esp_err_t err = nvs_flash_init();
-    if (err != ESP_OK) {
-        (void)nvs_flash_erase();
-        err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        /* Only version/space errors justify erasing NVS. Other errors do not
+         * silently discard the device root or the erase-pending marker. */
+        ESP_LOGW(TAG, "NVS init returned %s; erasing NVS partition",
+                 esp_err_to_name(err));
+        esp_err_t erase_err = nvs_flash_erase();
+        if (erase_err == ESP_OK) err = nvs_flash_init();
+        else err = erase_err;
     }
-    ESP_ERROR_CHECK(err);
-    if (!hal_storage_boot_recover()) {
-        ESP_LOGE(TAG, "Pending factory erase recovery failed; refusing to boot");
-        while (true) vTaskDelay(pdMS_TO_TICKS(1000));
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS init failed (%s); delaying and retrying",
+                 esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        err = nvs_flash_init();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "NVS still failed (%s); restarting",
+                     esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            esp_restart();
+        }
+    }
+    for (int attempt = 0; ; attempt++) {
+        if (hal_storage_boot_recover()) return;
+        ESP_LOGE(TAG, "Pending factory erase recovery failed; retrying/restarting");
+        if (attempt >= 2) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            esp_restart();
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
@@ -126,7 +150,13 @@ static void update_status_led(void)
 /* Runs inside the esp_lvgl_port task: all app/LVGL access stays on one task. */
 static void app_tick_cb(lv_timer_t *timer)
 {
+    /* Subscribe the single UI/app task to the task watchdog. Cooperative
+     * hal_cooperate() calls reset it inside long crypto/storage/SD/OTA work;
+     * a hung callback or blocked semaphore stops resets and resets the MCU.
+     * Feeds happen only here (task context, real progress boundary). */
+    hal_wdt_subscribe_current();
     app_transport_poll();
+    hal_wdt_feed();
     uint32_t period = (app_screen_get_state() == HAL_SCREEN_OFF) ? 100 : 20;
     static uint32_t s_period;
     if (period != s_period) {
@@ -158,7 +188,12 @@ static void power_management_init(void) {}
 
 void app_main(void)
 {
+    /* Monitor the main task only during boot initialization. It is
+     * unsubscribed before the 300 s idle sleep loop below. Cooperative
+     * storage/crypto helpers reset it at progress points. */
+    hal_wdt_subscribe_current();
     nvs_init_or_recover();
+    hal_wdt_feed();
 
     power_management_init();
 
@@ -166,6 +201,7 @@ void app_main(void)
     lv_display_t *disp = osm_board_display_init();
     if (!disp) {
         ESP_LOGE(TAG, "Display init failed");
+        hal_wdt_unsubscribe_current();
         return;
     }
 
@@ -182,12 +218,14 @@ void app_main(void)
 
     if (!lvgl_port_lock(0)) {
         ESP_LOGE(TAG, "Could not lock LVGL");
+        hal_wdt_unsubscribe_current();
         return;
     }
     lv_group_t *group = lv_group_create();
     /* Empty override name -> device_load() restores the user-set name or
      * derives the default from the unique device ID (eFuse base MAC). */
     app_init(disp, touch, NULL, group, false, 0, "");
+    hal_wdt_feed();
     lv_timer_create(app_tick_cb, 20, NULL);
 #if CONFIG_OSM_DEBUG_UI
     debug_ui_lvgl_init();
@@ -203,6 +241,9 @@ void app_main(void)
     ESP_LOGI(TAG, "Debug UI serial console enabled (USB-Serial/JTAG; send CMD:PING)");
 #endif
 
+    /* The main task now sleeps for 5 minutes at a time; runtime liveness is
+     * covered by the subscribed LVGL task and both idle-task checks. */
+    hal_wdt_unsubscribe_current();
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(300000));
         ESP_LOGI(TAG, "heap: internal free=%u, psram free=%u",

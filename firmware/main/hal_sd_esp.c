@@ -44,6 +44,7 @@ bool hal_sd_format(hal_sd_progress_cb_t cb, void *ctx)
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 #include "hal/hal_time.h"
+#include "hal/hal_coop.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -118,11 +119,11 @@ static DRESULT fmt_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
             s_fmt_last_pct = pct;
             s_fmt_last_ms = now;
             s_fmt_cb(pct, "Formatting FAT32 filesystem...", s_fmt_ctx);
-            /* Let the idle/watchdog tasks and display flush run during the
-             * multi-second FAT table write. */
-            vTaskDelay(1);
         }
     }
+    /* Progress percentage stops at 95%, so yield independently of pct on the
+     * FAT/metadata tail as well as during the bulk writes. */
+    hal_cooperate();
     return RES_OK;
 }
 
@@ -233,6 +234,7 @@ bool hal_sd_format(hal_sd_progress_cb_t cb, void *ctx)
     }
 
     if (cb) cb(4, "Creating partition table...", ctx);
+    hal_cooperate_force();
     LBA_t plist[] = { 100, 0, 0, 0 };
     FRESULT res = f_fdisk(pdrv, plist, work);
     if (res != FR_OK) {

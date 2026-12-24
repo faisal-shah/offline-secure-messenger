@@ -190,9 +190,11 @@ typedef struct {
     locked_inbox_entry_t locked_inbox[MAX_LOCKED_INBOX];
     uint32_t      locked_inbox_count;
 
-    /* Storage health flags — set on write failure */
+    /* Storage health flags — set on write/load failure */
     bool          storage_error;
     bool          storage_full;   /* LFS_ERR_NOSPC detected */
+    bool          storage_corrupt; /* vault file failed integrity/parse; fail closed */
+    bool          locked_inbox_corrupt; /* device-tier inbox unreadable; refuse overwrite */
     bool          factory_erased; /* destructively erased; skip deinit saves */
 
     /* Battery telemetry (optional; refreshed periodically) */
@@ -222,22 +224,22 @@ void app_navigate_to(screen_id_t scr);
 void app_test_tick(void);
 
 /* Transport: enqueue data to send to CA, flush queued messages */
-void app_outbox_enqueue(uint16_t char_uuid, const char *data);
+bool app_outbox_enqueue(uint16_t char_uuid, const char *data);
 bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN]);
 void app_outbox_flush(void);
-void app_outbox_save(void);
-void app_outbox_load(void);
+bool app_outbox_save(void);
+bool app_outbox_load(void);
 void app_transport_poll(void);
 
 /* Device identity / paired hosts persistence */
 void device_load(const char *override_name);
-void device_save(void);
+bool device_save(void);
 bool device_valid_name(const char *name, size_t max_len);
 bool device_set_name(const char *name);
 bool device_set_active_host(const char *host_id);
 bool device_set_brightness(int percent);
 void hosts_load(void);
-void hosts_save(void);
+bool hosts_save(void);
 paired_host_t *hosts_find_by_id(const char *host_id);
 paired_host_t *hosts_add(const char *host_id, const char *host_name,
                          char out_token[HOST_TOKEN_LEN]);
@@ -260,6 +262,11 @@ bool app_load_vault(void);
 void app_clear_vault(void);
 void app_process_locked_inbox(void);
 bool app_is_locked(void);
+/* Persistent corrupt/failed vault or locked-inbox state. The lock screen
+ * offers an explicit confirmed recovery wipe only while this is true. */
+bool app_recovery_available(void);
+bool app_recovery_erase(void);
+bool app_storage_is_corrupt(void);
 void app_note_activity(void);
 
 /* Display power management: dim/off by inactivity, touch wake overlay. */
@@ -316,17 +323,18 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_FW_ERROR   "OSM:FW_ERROR:"
 #define MSG_PREFIX_FW_INSTALLED "OSM:FW_INSTALLED:"
 void app_delete_contact(uint32_t id);
-void app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
-void app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);
+bool app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
+bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);
 bool app_send_diag_to_client(int client_idx);
 void app_build_diag_json(char *out, size_t out_len);
+void app_battery_refresh(void);
 bool app_send_to_client(int client_idx, const char *envelope);
 
 /* Pending key queue management */
 bool app_pending_key_add(const char *pubkey_b64);
 void app_pending_key_remove(uint32_t index);
-void app_pending_keys_save(void);
-void app_pending_keys_load(void);
+bool app_pending_keys_save(void);
+bool app_pending_keys_load(void);
 
 /* Screenshot helper */
 void app_take_screenshot(const char *name);

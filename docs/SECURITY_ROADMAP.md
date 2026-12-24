@@ -1,0 +1,553 @@
+# OSM Security Roadmap and Hardware-Wallet Comparison
+
+This document compares OSM with the secure-element class of hardware crypto
+wallets and records the forward hardware/security plan. It answers one
+question directly: can an attacker who physically possesses a locked OSM device
+steal the protected assets?
+
+- **Current development board (default build):** no. It is a bench device with
+  no fuses burned, an NVS device root, JTAG and the debug console enabled.
+- **Production-provisioned ES3C35P:** it resists the documented non-invasive
+  theft model (flash read, reflash, PIN guessing, debug access) within stated
+  assumptions, but it does not meet the secure-element/tamper-resistant
+  hardware-wallet bar. The single-chip ESP32-S3 architecture has a hard
+  ceiling.
+- **Forward plan:** a minimal-MCU reference architecture with an independent
+  secure element and a separated BLE network coprocessor on a narrow,
+  constrained protocol. It is a proposal, not a commitment, and every stage has
+  explicit decision gates and unverified assumptions below.
+
+Status vocabulary:
+
+- **Current:** implemented in the shared app and/or firmware and documented.
+  "Production-provisioned current" means implemented in build configuration
+  and procedure; physical production-fuse validation is still outstanding
+  (G4 in [`DECISIONS.md`](DECISIONS.md)).
+- **Provisioning step:** procedure/configuration exists; never run on
+  development boards or in CI; irreversible.
+- **Proposal:** not implemented or validated; requires a product/engineering
+  decision and the stated gate.
+- **Gap / accepted risk:** known limitation of the current platform.
+
+Repository basis: `VERSION` 0.2.0, `SECURITY_VERSION` 1. Related documents:
+[`DECISIONS.md`](DECISIONS.md), [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md),
+[`OWNERSHIP.md`](OWNERSHIP.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
+[`USER_GUIDE.md`](USER_GUIDE.md), [`../firmware/README.md`](../firmware/README.md),
+[`../osm/DESIGN.md`](../osm/DESIGN.md), [`../README.md`](../README.md).
+
+## 1. Purpose, threat model and product-security bar
+
+### 1.1 Assets
+
+| Asset | Current location / protection |
+|---|---|
+| Identity X25519 private key | Vault tier (`data_identity.json`), `OSM2` under `K_vault`, RAM only while unlocked |
+| Vault plaintext and key | Contacts, messages, outbox, pending keys under `K_vault`; random `K_vault` wrapped in `data_lock.json`; vault plaintext/key wiped on lock |
+| Device root and device-tier data | Per-device eFuse `HMAC_UP` root in production; `K_device` protects host tokens, lock config, device settings and the encrypted locked inbox (`data_locked_inbox.json`) |
+| Firmware integrity and update trust | Secure Boot v2, release flash encryption, eFuse anti-rollback, embedded Ed25519 update key table |
+| Availability and privacy metadata | No cloud/backup/escrow; recipient-tagged envelopes, BLE presence/name, diagnostics, timing and envelope size |
+
+### 1.2 Threat model baseline
+
+The hardware-wallet baseline is: an attacker who physically possesses the
+locked device cannot extract keys or plaintext, clone the device, or make it
+sign/decrypt/approve, even with power cycling, unlimited PIN attempts, flash
+read/reflash, debug/USB access and RF sniffing, at a cost below the value of
+the protected assets. Higher assurance tiers add tamper detection/response and
+independent lab testing.
+
+| Adversary | In scope | Current position |
+|---|---|---|
+| Non-invasive physical thief (locked device, power cycles, PIN guesses, USB/JTAG/UART, flash dump/reflash, BLE sniff, microSD removal) | Yes | Production-provisioned ES3C35P is designed for this class; default dev boards are not; physical validation pending |
+| Digital/remote attacker (malicious ciphertext envelopes, BLE stack/parser bugs, malicious browser/companion, malicious update package, signing-key compromise) | Yes | Payloads E2E encrypted; companion sees ciphertext/metadata; device verifies signed packages; runtime memory-corruption and BLE-link gaps remain |
+| Invasive/lab physical attacker (decapsulation, micro-probing, EM side channel, fault/glitch injection, board bus probing) | Explicit out of scope for ESP32-S3 | No secure element, tamper mesh, tamper wipe or fault hardening |
+| Coercion / unlocked powered device | Out of scope for lock guarantees; no duress PIN or plausible deniability | Unlocked device trusts firmware, display, touch and RAM |
+| Supply-chain attacker / malicious vendor firmware | Trust model depends on provisioning | Factory-provisioned units trust vendor boot/update keys; owner-provisioned hardware trusts owner keys |
+
+Assumptions and distinctions:
+
+- The user has configured a PIN and has not opened or tampered with the device
+  in the baseline non-invasive model.
+- "Digital" compromise is separated from physical possession. A memory-safety
+  bug reachable over BLE or from a malicious card/envelope is a digital
+  compromise with physical consequences if it reaches device keys or the HMAC
+  oracle.
+- Malicious signed firmware (vendor or owner key holder) is unbounded: it can
+  observe PIN entry and use the HMAC peripheral. Only owner-provisioned
+  hardware with owner-controlled keys avoids vendor trust
+  ([`OWNERSHIP.md`](OWNERSHIP.md)).
+- Production-provisioned means per-device HMAC_UP root, Secure Boot v2,
+  release flash encryption, anti-rollback, ROM download lockdown, JTAG policy
+  and production firmware with the debug console removed. The exception is a
+  device that is still a development board or has unburned/missing fuses.
+
+### 1.3 Offline-messaging specifics relative to a wallet
+
+- **Plaintext only on device:** identity, contacts, messages, outbox and
+  pending keys exist only on the OSM device. The Companion App stores host
+  identity, paired records/tokens, ciphertext queues and diagnostics in
+  browser storage; it never holds plaintext or device keys.
+- **No cloud, no escrow, no recovery:** no account, key escrow, remote wipe,
+  PIN recovery or seed recovery. Losing the device, damaging it, corrupting
+  storage or forgetting the PIN means permanent data loss. A wallet's seed
+  backup avoids that availability loss but creates a portable theft/coercion
+  target; OSM's choice trades recoverability for no exportable seed.
+- **E2E channel and metadata:** message payloads use TweetNaCl X25519
+  authenticated encryption (`crypto_box` with long-term identity keys; no
+  ratchet/forward secrecy currently). Envelopes carry recipient metadata
+  (`OSM:MSG:<recipient>:<cipher>`, `OSM:KEY:<recipient>:<pubkey>`) visible to
+  the companion and channel. Hiding envelope existence, timing, size or
+  recipient metadata is an explicit non-goal.
+- **State and pending messages:** locking must protect not only historical
+  messages but contacts, identity, outbox and pending keys; the locked device
+  deliberately keeps a device-tier host record and encrypted locked inbox (up
+  to 32 envelopes) so paired hosts can deliver ciphertext for later processing.
+  Device-tier host tokens and metadata are therefore part of the locked-device
+  attack surface.
+- **Firmware authenticity and anti-downgrade:** physical approval on-device,
+  Ed25519-signed `.osmfw`, image hash/descriptor checks, inactive-slot
+  streaming, boot-confirmation rollback and eFuse anti-rollback. If runtime
+  firmware is compromised, all on-device confirmations become untrustworthy.
+- **Transaction/confirmation analog:** OSM composes messages on the device and
+  shows pairing and firmware-update confirmation prompts on the touch screen.
+  There is no out-of-band key-fingerprint/safety-number verification workflow
+  and no secure-element-bound trusted display.
+
+Non-goals for this document: implementing any change now, claiming
+certification, removing any current restriction, or promising invasive-attack
+resistance on ESP32-S3. Existing non-goals in [`DECISIONS.md`](DECISIONS.md)
+(no cloud/escrow/recovery, no duress PIN, no recipient-metadata hiding, no
+remote wipe) remain unless an open decision below changes them.
+
+## 2. Hardware-wallet comparison
+
+### 2.1 What ESP32-S3 provides and what it lacks
+
+**Provides (accurate capability summary):** six 256-bit eFuse key blocks with
+read/write protection and purposes; per-device `HMAC_UP` key usable through the
+HMAC peripheral without reading key bytes; Secure Boot v2 (RSA-3072 or ECDSA
+P-256) with public-key digest in eFuse; AES-128-XTS release-mode flash
+encryption with key in eFuse; 16-bit eFuse anti-rollback counter (currently
+`SECURITY_VERSION` 1); one-way eFuse ROM-download disable; hardware RNG via
+`esp_fill_random`; ESP-IDF memory-protection (IRAM/DRAM split) and lock;
+brownout detector and watchdogs.
+
+**Lacks:** a dedicated secure element or isolated key store independent of the
+application MCU; hardware-enforced PIN verification and attempt counter;
+tamper mesh, battery-backed RTC/monotonic counter or tamper wipe;
+fault-injection/EM/side-channel hardening or certification; a hardware
+key-use policy restricting what firmware can do with the root (the eFuse key
+is an HMAC oracle to any running code); privilege/secure-world separation
+between BLE stack, app and keys (FreeRTOS tasks share RAM/buses/peripherals);
+certified TRNG/DRBG or device attestation. External flash and the in-package
+PSRAM are physically probeable; flash encryption covers flash only, not PSRAM
+or RAM. Development boards burn no fuses and expose JTAG/serial/debug console.
+
+### 2.2 Comparison table
+
+The wallet column describes the secure-element class as the reference bar;
+consumer hardware wallets vary, and MCU-only wallets share some ESP32-S3
+limitations. The OSM column reflects the current implemented design and
+production provisioning configuration; production fuses are not yet validated
+on physical samples.
+
+| Property | Secure-element-class hardware wallet | OSM on current ES3C35P | Gap / roadmap |
+|---|---|---|---|
+| Secure element / key isolation | Keys/seeds held in an isolated SE; key-use happens inside; secrets never export | eFuse `HMAC_UP` root is read-protected at rest and used via HMAC peripheral, but identity private key and `K_vault` sit in RAM while unlocked; any running firmware can invoke the HMAC oracle and derive root/device keys | No isolated keystore; G1; hard ceiling §4; stage c |
+| PIN and attempt throttling | SE verifies PIN with hardware attempt counter and hard lockout/wipe policy; key derivation in SE | App-layer PBKDF2-HMAC-SHA512, 12,000 iterations (~7 s), 16-byte salt, 6–12 digit numeric PIN; software failure counter/cooldown persisted in device tier and re-armed at boot; no hardware attempt counter | G5; software cooldown is DoS-able and not an offline bound; PIN entropy critical; stage a/c |
+| Display, confirmation, anti-phishing | Some SE-bound trusted display/buttons; transaction details verified independently of main MCU | Touch UI (ST77922/ST7123) driven by same MCU; on-device confirmation of pairing and firmware metadata/version/size; PIN entered over I2C touch bus to MCU; malicious signed firmware or MCU compromise can observe/forge prompts | No SE-bound trusted display/PIN path; stage c/e |
+| Secure boot, signed update, rollback | SE-assisted secure boot; signed firmware; rollback/anti-rollback | Secure Boot v2 bootloader+app; Ed25519-signed `.osmfw` with SHA-512, board/version/descriptor/`secure_version`; physical approval; A/B slots; `esp_ota_end`; boot-confirm rollback; 16-bit eFuse anti-rollback | Implemented in production config; physical validation pending (G4/G7); finite anti-rollback bumps; update verifier is same MCU; stage b |
+| Flash / at-rest encryption | SE-wrapped keys and/or encrypted storage | Release flash encryption (AES-XTS eFuse key) over flash partitions plus app-layer `OSM2` chunked XSalsa20-Poly1305 AEAD (per-file salt, authenticated length, atomic temp+rename); locked vault/RAM/UI wiped | PSRAM/RAM plaintext while unlocked not encrypted; invasive extraction unaddressed; stage a/c |
+| RNG | Dedicated TRNG/DRBG in SE with health tests/certification | ESP32-S3 hardware RNG (`esp_fill_random`); production HMAC root generated on provisioning host via `/dev/urandom` and burned; no external certification | On-die, shares MCU fault surface; certified SE RNG in stage c |
+| Tamper / fault / side channel | Shields, sensors, fault detectors, glitch hardening; lab side-channel testing on higher tiers | No tamper mesh, battery RTC, tamper wipe or dedicated fault/EM countermeasure; brownout is reset only; reset reason/time informational (clock restored from NVS/host) | G1/G13; explicitly out of scope for ESP32-S3; optional tier stage e |
+| Key backup / recovery | Seed phrase backup/restore; user choosable; backup is a portable theft target | No backup, seed, escrow or PIN recovery; microSD is only a device-bound encrypted history mirror; lost PIN/device/storage is unrecoverable; on-device erase requires unlock | Deliberate availability trade-off; open decision §7 |
+| Connectivity / RF stack attack surface | Often no radio or isolated radio/USB/NFC with small stack | BLE controller + NimBLE host + app + keys on same MCU; BLE link unencrypted (no required LE SC bonding), replayable host bearer token; locked device accepts ciphertext into encrypted inbox from paired hosts; WiFi unused, BLE central/observer disabled | G2/D19; radio boundary absent; stage a/d |
+| Provisioning / supply chain / attestation | Factory SE personalization, key injection under HSM, device attestation, audited records | Manual offline per-device eFuse provisioning (HMAC_UP, Secure Boot digest, flash XTS, anti-rollback, ROM DL, JTAG policy); no HSM/fixture/attestation; signing keys in files/CI secrets; reproducible unsigned builds and owner update-key override exist; 3 of 6 key blocks used | G4/G11/G12/G19; physical validation, HSM signing, attestation, owner-provisioned edition; stage b/c |
+| Certifications / assurance | CC/PSA/FIPS-type certification, independent pen test/fault evaluation (varies by product) | None; simulator/QEMU suites plus gated hardware tests; full two-way BLE OTA on dev firmware/dev-signed packages passed; production-sample acceptance, production-key/DLE/2M timing and power-cut HIL pending; no hardware-in-the-loop CI | G4/G7/G19; stage b/e |
+
+**Verdict:** a production-provisioned ES3C35P is a reasonable low-cost
+embedded secure device for the documented non-invasive theft model: flash
+confidentiality, verified boot/update, downgrade refusal and a software PIN
+gate are real protections. It is not equivalent to a secure-element wallet
+against runtime compromise, board/lab probing, fault/side-channel attack,
+malicious signed firmware, or offline PIN guessing after root compromise. The
+default development board provides none of the fuse-backed protections and
+must never hold real data.
+
+## 3. Maximal security on the current ESP32-S3 ES3C35P
+
+### 3.1 Two baselines and current implemented posture
+
+- **Development board as shipped/default (current):** no fuses burned, random
+  root in NVS `osmdev/root`, no Secure Boot/flash encryption/anti-rollback,
+  JTAG and ROM download open, `CONFIG_OSM_DEBUG_UI=y` debug console can inject
+  touches and report UI/PIN state. Any real vault or key is extractable by a
+  physical attacker. There is no software-only hardening that makes the
+  default dev profile theft-resistant; keep it bench-only.
+- **Same ES3C35P hardware, production-provisioned (maximal realistic current
+  hardware):** burn a per-device HMAC_UP root, Secure Boot v2 digest, release
+  flash-encryption key, anti-rollback secure version and ROM-download disable,
+  lock JTAG per policy, compile out the debug console and use production
+  firmware. This is irreversible, converts the board into a production unit,
+  and is the only meaningful "max security" on this board. The procedure
+  exists in [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md); its
+  physical acceptance checks are not yet recorded in this repository (G4).
+- **Current implemented posture (production profile and shared app):**
+  - Per-device eFuse `HMAC_UP` root consumed through `esp_hmac_calculate()`
+    with label `osm-device-root-v1`; `K_device` and PIN-wrap base derived from
+    it; absent/failing root fails closed; development NVS fallback is rejected
+    by `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`.
+  - `K_vault` random 256-bit, wrapped by PBKDF2-HMAC-SHA512(PIN, per-vault
+    16-byte salt, 12,000 iterations) combined with the device root; `OSM2`
+    chunked AEAD storage under `K_device`/`K_vault`; vault plaintext, keys and
+    UI text wiped on lock; corrupt/missing storage/root/lock fails closed.
+  - Persistent failed-attempt counter and cooldown: five failures start 30 s,
+    doubling per further failure to 5 min, re-armed at boot from state; 6–12
+    numeric digits; auto-lock default 5 min.
+  - Production build defaults: Secure Boot v2, release flash encryption,
+    eFuse anti-rollback tied to `SECURITY_VERSION`, ROM download disable,
+    production partition layout, reproducible unsigned builds, debug console
+    compiled out, PM profiling off; generated production config has ESP-IDF
+    IRAM/DRAM memory protection and brownout detection enabled; stack
+    protection is off (`CONFIG_COMPILER_STACK_CHECK_MODE_NONE`); the
+    USB-Serial/JTAG console remains selected in defaults.
+  - Embedded reliability: 5 s Task WDT with `CONFIG_ESP_TASK_WDT_PANIC=y`,
+    800 ms Interrupt WDT and bootloader RTC WDT; LVGL/app and boot main task
+    subscribed at progress boundaries; cooperative `hal_cooperate()` slicing
+    for PBKDF2, OSM2/LittleFS, flash erase/verify, OTA, SD format, JSON and
+    bounded BLE drain; durable-save-before-ACK, corrupt-load fail-closed and
+    lock-screen recovery erase; NVS format/erase markers. See
+    [`HARDENING.md`](HARDENING.md).
+  - Signed BLE OTA: `.osmfw` Ed25519 + SHA-512 + app descriptor + board/
+    version/secure-version policy; physical approval; A/B inactive-slot
+    streaming; `esp_ota_end` validation; commit only after checks; boot
+    confirmation rollback; anti-rollback; production key table separate from
+    dev; owner key table override and bridge rotation implemented.
+  - Locked receive surface: paired hosts can use `HELLO`, `TIME`,
+    `DIAG_REQ` and `UNPAIR`; new pairings are denied; `MSG`/`KEY` ciphertext
+    is buffered (max 32) in the encrypted device-tier locked inbox and
+    processed after unlock; firmware updates are denied; logs redact
+    plaintext; microSD only holds an encrypted history mirror.
+  - Validation: simulator/touch/OTA/fuzz/ASan suites, 122 QEMU checks across
+    three boots under the panic-enabled Task WDT; physical dev-board UI,
+    storage, web-app and full two-way dev-signed BLE OTA passed. Production
+    fuse/Secure Boot/flash-encryption/rollback physical acceptance, production
+    key/DLE/2M OTA timings and power-cut/forced-rollback HIL remain pending
+    (G4/G7).
+  - Known current gaps that cannot be fixed in software on this board: no
+    secure element, no hardware attempt counter, no tamper/RTC/wipe, no
+    isolated radio, unencrypted BLE link/bearer token, software PBKDF2 bounded
+    by unlock latency, PIN/touch and display buses on the same MCU, PSRAM
+    plaintext while unlocked, HMAC oracle available to running firmware,
+    malicious signed firmware/root compromise.
+
+### 3.2 Additional hardening available on the current board without new hardware
+
+Priority: **P0** before any real data or production shipment; **P1** before
+real-data use beyond a trusted-radio bench / next release; **P2**
+opportunistic or next revision; **P3** future hardware.
+
+| Hardening step (status) | What it buys | Residual risk / limit | Feasibility / priority |
+|---|---|---|---|
+| **Provision production fuses and verify lockdown** (provisioning step; config exists, physical validation pending): per-device HMAC_UP, Secure Boot v2, release flash encryption all partitions, anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`, and explicitly burn/verify JTAG eFuse bits (`DIS_USB_JTAG`/`DIS_PAD_JTAG` per policy; not asserted by production defaults) | Flash reads yield ciphertext; unsigned/tampered boot rejected; downgrade rejected; ROM download/JTAG/debug disabled; root not readable as data; OSM2 adds defense in depth | Single-chip ceiling: HMAC oracle, RAM/PSRAM probing, invasive/fault attacks, malicious signed firmware; one-way eFuses, no recovery, 16 secure-version increments | Procedure exists; irreversible; **P0** only on dedicated production units, never dev board/CI |
+| **Close production observability/debug surface** (proposal; debug console already off in prod defaults): CI/config guard asserting hardened flags, debug UI off, production update table; disable or minimize serial console/log output (`CONFIG_ESP_CONSOLE_NONE` candidate; base defaults select USB-Serial/JTAG console); tag/remove test points | Removes touch-injection/PIN-state console and unauthenticated log/telemetry leak; prevents accidental dev build shipment | Does not stop firmware compromise; physical USB peripheral still present; log redaction must remain as backstop | Low effort; **P0** guard, **P1** console policy |
+| **PIN policy, KDF budget and cooldown** (current + proposal): keep persisted cooldown but raise minimum to 8 digits (recommend 10–12 for high value), consider alphanumeric passphrase, benchmark higher PBKDF2 iterations to tolerable unlock latency (~10 s target) with stored `iter` migration; persist documented policy | Raises online and offline guessing cost; reduces 6-digit (~20-bit) risk; better UX guidance | No hardware attempt counter/monotonic state; software cooldown can be triggered as DoS and bypassed by code exec/root extraction; offline PBKDF2 remains fast on attacker hardware; no wipe-on-attempt | Low/medium effort; **P0** minimum-length/UX decision, **P1** KDF benchmark |
+| **Flash-encrypted partitions and memory hygiene** (current + proposal): flash encryption + OSM2 already cover storage; audit for plaintext leaks, logs, NVS, erased-block remanence; keep lock/erase zeroization; consider SCRUB/cold-boot mitigations and minimizing PSRAM plaintext residency | Defense in depth at rest and after lock; avoids plaintext recovery from deleted blocks/logs | Flash encryption key is in eFuse; PSRAM/internal RAM plaintext while unlocked is not encrypted; physical probing/cold boot not addressed | Low/medium effort; **P1** audit |
+| **Optional microSD risk control** (current + proposal): current card holds only `OSM2` encrypted history mirror under `K_vault`, no keys/identity/tokens, no auto-format, newest authenticated revision; proposal disable card in high-assurance profile/default, treat card as hostile filesystem input (fuzz FatFs paths, size/depth limits), document erase/format and metadata/size leakage | Keeps removable media from becoming a key vault; limits parser/memory-corruption exposure and offline ciphertext exposure | FatFs runs in same MCU address space as keys; card ciphertext enables offline PIN guessing if root also extracted; card metadata/size visible; card loss/retention is user responsibility | Low effort policy, medium fuzzing; **P1** high-assurance default off |
+| **BLE LE Secure Connections bonding and link encryption** (proposal, G2/D19; current link unencrypted with app bearer token): require LE SC encrypted link with device-confirmed pairing, or add app-layer challenge-response host auth (avoid replayable static token in `HELLO`), bind session to encrypted link; validate Chrome/Android/desktop Web Bluetooth compatibility and throughput | Prevents passive sniffer from capturing the host token and impersonating a paired host or reading metadata/ciphertext; prevents locked-inbox flooding with a sniffed token | BLE controller/host still on same MCU; bonded keys in flash; radio DoS/jamming; compromised host; Web Bluetooth bonding support is unverified and may require native companion or trusted-radio fallback | Medium effort; **P1** before real data outside trusted radio |
+| **Reduce exposed protocol and metadata surface** (current + proposal): current advertising carries service UUID + up to 8-char name/full name in scan response, locked device answers `DIAG_REQ`/`TIME`, inbox 32 entries; proposal minimize advertising name/payload, gate or trim diagnostics/time while locked, tighten frame/rate/replay limits, shorten locked session/inbox retention, add host-token rotation/revocation UX, optional advertise-off | Less fingerprinting/presence leakage, smaller attack surface and DoS impact; clearer locked-state policy | Paired-host locked ciphertext delivery is a feature with residual metadata/presence; recipient metadata remains non-goal; RF activity still observable | Low/medium effort; **P1/P2** |
+| **Limit unused radios/peripherals** (current + proposal): current firmware leaves WiFi uninitialized, disables BLE central/observer roles, holds speaker amp off, ignores unused audio; proposal compile out unused WiFi/BT profiles and drivers where possible, power/reset unused blocks, keep peripheral set minimal | Less dead code/driver surface and fewer paths to accidentally enable | Silicon and board peripherals still present; touch/display/SD/USB remain; physical attacks unchanged | Low effort; **P2** |
+| **Memory safety, stack protection and runtime hardening** (current + proposal): production config has IRAM/DRAM memory protection + lock and brownout detector on; Task WDT panic + boot/LVGL subscription + cooperative slicing implemented (Section 3.1/HARDENING); stack protection off; enable stack protector/stack-check, static analysis, fuzz BLE/fragment/OSM2/update/FatFs/JSON parsers, allocator-failure/stack-depth tests, firmware ASan where feasible, task isolation where supported | Raises bar against RCE from hostile envelopes/cards/BLE; reduces corruption impact | Shared address space: any app RCE still reaches HMAC oracle/plaintext while unlocked; no secure world/key isolation on ESP32-S3; stack protection has performance/RAM cost | Medium effort; **P1** (WDT slice/liveness current; stack/heap hardening pending) |
+| **Watchdog, brownout and power-loss recovery** (current + proposal): Task WDT panic (5 s) + Interrupt WDT (800 ms) + cooperative HAL slicing, reset-reason diagnostics, atomic OSM2 temp+rename, durable-save-before-ACK, corrupt-load fail-closed + lock-screen recovery erase, NVS erase/format markers + boot recovery retries/restarts, OTA inactive slot/rollback, dev-board hardware suites/OTA pass under panic; proposal add HIL power-cut matrix during save/format/erase/update and forced-rollback tests, persistent crash counter/safe mode, NimBLE host liveness, low-battery policy | Keeps corrupted/interrupted states fail-closed and recoverable; protects integrity/availability; catches hangs without rebuild loops | No battery RTC/tamper wipe or charger status; lockout DoS does not erase data; a bricked storage/root or failing NVS can still require authorized rework; clock is untrusted (NVS/host); deliberate hang-reset and power-cut HIL not injected | Medium effort; **P1** HIL/power tests, P2 crash counter |
+| **Supply chain, HSM signing and reproducible builds** (current + proposal): reproducible unsigned production images implemented; dev/prod keys separated; owner custom key tables/bridge rotation; CI never burns fuses; proposal move Secure Boot/update signing to HSM or offline dual-control air-gapped signer, publish unsigned SHA-256 + signed packages/`SHA256SUMS`/manifest, record per-batch eFuse summary/provisioning manifest, add production-config CI assertions | Reduces signing-key theft/operator error; lets owners verify builds; auditable batches | Factory units still trust vendor boot/update keys; vendor-signed malicious firmware gets HMAC oracle/PIN observation; one-way eFuse root cannot be rotated; manual procedure depends on operator discipline | Medium effort; **P0** HSM/custody + publication before production batch |
+| **Test, acceptance and assurance** (current + proposal): simulator/QEMU suites and dev-board UI/storage/web-app/two-way dev-signed BLE OTA pass under panic WDT; production fuse/flash ciphertext/downgrade checks, production-key/DLE-2M OTA and HIL power-cut/forced-rollback tests pending; proposal provision pilot batches per procedure and record every acceptance check, build a locked-unit HIL fixture (BLE-only, controllable power/reset), test forced rollback/power cuts/PIN cooldown/BLE sniffing/impersonation, flash ciphertext readback before lockdown, independent review and pen test, label dev boards visibly | Converts security claims into recorded evidence; catches implementation and provisioning errors before shipment | No certification or invasive/fault assurance; hardware fixture cost/effort; production-locked units cannot use dev debug console for automation | Medium effort; **P0** pilot acceptance before any real data/batch |
+| **Tamper, logging and physical limits** (gap; no software fix): no tamper mesh/switch, battery-backed RTC, tamper wipe or physical event log; touch I2C and display QSPI buses are probeable; clock/time is not a trusted security boundary | Documenting the boundary prevents overclaiming; optional tamper-evident enclosure for pilot units gives evidence only | Remains a gap until independent SE/tamper hardware; do not claim hardware-wallet resistance on ESP32-S3 | **P3** now / stage e hardware |
+
+## 4. Why the current single-chip architecture has a hard ceiling
+
+1. **One address space, shared buses.** BLE controller, NimBLE host, LVGL UI,
+   JSON/fragment/OTA/FatFs parsers, crypto and keys all run on the same
+   ESP32-S3 with shared RAM, flash cache and peripherals. Any memory-safety
+   bug reachable from radio, envelope, microSD or update input can become code
+   execution with the application's full authority; Secure Boot and flash
+   encryption protect the boot chain at rest, not a running process.
+2. **The HMAC root is an oracle, not a policy-enforced key store.** The
+   `HMAC_UP` key bytes are read-protected, but `esp_hmac_calculate()` is
+   available to any running firmware with an application-chosen label. Code
+   execution can derive the device root/`K_device`, read device-tier files
+   through normal APIs (including `data_lock.json` with salt/iterations/
+   wrapped `K_vault`), read plaintext while unlocked, or bypass the screen
+   PIN gate and call update/erase paths. With the wrapped vault key and root,
+   the 12,000-iteration PBKDF2 is offline-guessable on commodity hardware; a
+   6-digit PIN is ~20 bits. The software cooldown never applies to an offline
+   attacker.
+3. **No hardware attempt counter or monotonic state.** Failed-attempt count
+   and cooldown live in device-tier flash and can be influenced by code
+   execution, glitching or rollback of data; there is no SE-enforced attempt
+   limit, no key-use counter, and no hardware lockout/wipe policy. The eFuse
+   anti-rollback counter covers firmware `secure_version` only, with a finite
+   16-bit budget.
+4. **No tamper, fault or side-channel assurance.** No mesh, sensors,
+   battery-backed RTC, tamper wipe or dedicated fault/EM countermeasure exists.
+   The device shares power, clocks and board-level I2C/QSPI/SD/flash/PSRAM
+   buses; PIN entry arrives over the touch I2C bus and is processed by the
+   same MCU that renders prompts. Brownout reset is not tamper response.
+   Invasive/lab attacks are explicitly out of scope.
+5. **Physical confirmation has no independent trust anchor.** Pairing,
+   firmware-update and erase prompts are rendered and evaluated by the same
+   firmware that holds keys and talks to BLE. A runtime compromise or
+   malicious signed firmware can fake/auto-approve prompts or observe PIN
+   entry. Secure Boot only guarantees that the compromised code is signed.
+   Factory-provisioned units also trust vendor-signed firmware, which can
+   observe the PIN or extract wrapped data by design.
+6. **No radio boundary.** The BLE stack and RF parser have direct memory
+   reach into app state and the HMAC oracle; a compromised BLE stack or
+   over-the-air parser bug is a compromise of the whole device. The BLE link is
+   unencrypted and the host token is a replayable bearer token in `HELLO`, so
+   a nearby sniffer can impersonate a paired host while in range, query
+   diagnostics/clock, and fill the 32-entry locked inbox (availability and
+   metadata exposure) without decrypting payloads or installing firmware.
+7. **Development board cannot be fixed in software.** Default builds burn no
+   fuses, keep the root in NVS, expose JTAG and compile in the debug console.
+   Production provisioning turns the board into a one-way production unit but
+   does not remove the ceiling above.
+
+**Ceiling statement:** on current ESP32-S3 hardware the maximum realistic
+posture is "resists non-invasive physical access that does not break the
+eFuse/flash security boundary or achieve runtime code execution, and requires
+a strong PIN to protect against offline guessing if the root is compromised."
+It is not "physically possessed locked device cannot yield protected assets"
+against a capable lab or a runtime exploit. Reaching that expectation requires
+key isolation outside the application MCU and a reduced trusted computing
+base, as proposed next.
+
+## 5. Future reference architecture (minimal MCU class)
+
+### 5.1 Principle
+
+Use only as much sophistication as needed: constrained MCUs (no Linux/
+application processor), a small trusted computing base, explicit trust
+boundaries, point-to-point narrow interfaces and default-off peripherals. The
+goal is containment: compromising the radio/stack must not expose the main
+MCU's keys or plaintext, and a locked-device attacker must not be able to use
+the MCU as an oracle for long-term secrets. Capabilities below are described
+vendor-neutrally; no specific silicon is selected and all details are
+proposals.
+
+### 5.2 Components and trust boundaries
+
+```mermaid
+flowchart TB
+    subgraph PHYS["Enclosure and optional tamper tier"]
+        subgraph RADIOZONE["Untrusted radio zone"]
+            BLE["BLE network coprocessor<br/>BLE controller + host + framing only<br/>no keys, tokens, plaintext or signing keys"]
+            ANT["BLE antenna"]
+            ANT --- BLE
+        end
+        subgraph APPZONE["Application MCU - trusted compute while locked"]
+            APP["App and UI<br/>envelope and protocol validation<br/>OSM2 storage crypto<br/>plaintext in RAM only while unlocked"]
+            BOOT["Secure boot + encrypted flash<br/>signed updates + rollback"]
+            FLASH["Encrypted internal flash or<br/>protected external storage"]
+        end
+        subgraph SEZONE["Secure element - isolated key store"]
+            SE["Secure element<br/>root + identity private key<br/>vault key/wrap + PIN verifier<br/>hardware attempt counter<br/>key agreement / signing"]
+            TRNG["Hardware TRNG/DRBG<br/>optional attestation"]
+            SE --- TRNG
+        end
+        UI["Display and touch<br/>PIN entry + pairing/firmware confirmation"]
+        TAMPER["Optional tamper switch/mesh<br/>battery-backed RTC + tamper wipe"]
+    end
+    HOST["Untrusted Companion App and channel"]
+    HOST -->|"BLE radio link"| ANT
+    BLE <-->|"narrow framed protocol over SPI/UART<br/>bounded length, sequence, MAC/CRC, rate limits<br/>ciphertext envelopes and opaque requests only"| APP
+    APP <-->|"OSM2 ciphertext files"| FLASH
+    BOOT --- APP
+    APP <-->|"key-use and PIN-gated commands<br/>no raw memory access"| SE
+    UI <-->|"UI rendering and touch input"| APP
+    SE <-->|"protected PIN/confirmation path<br/>tier-dependent"| UI
+    APP -->|"reset and power control"| BLE
+    TAMPER -.->|"tamper event in higher tiers"| SE
+```
+
+Component responsibilities (proposal):
+
+| Component | Trust level | Holds / does | Must never |
+|---|---|---|---|
+| Application MCU | Trusted while locked; minimal general-purpose MCU | Secure boot, encrypted flash, MPU/stack protection, display/UI, envelope validation, protocol state, bulk `OSM2` storage crypto; processes plaintext only in RAM while unlocked and wipes on lock | Hold long-term root/identity/vault secrets in plaintext flash; expose SE/radio memory or DMA; trust BLE frames |
+| Secure element (SE), or MCU with genuinely isolated key store as intermediate | Root of trust; independent die/package preferred | Device root, identity private key, vault key/wrap key, PIN verifier, hardware attempt counter/lockout, key derivation, key agreement/signing, optional attestation and operation confirmation digest; secrets never export (key-use API only) | Export root/identity/vault secrets or accept untrusted radio commands directly |
+| BLE network coprocessor/module | Untrusted radio bridge; assumed compromisable | BLE controller/host, RF link, LE SC if supported, opaque bounded framing; separately signed, anti-rollback firmware; holds no long-term keys, host tokens, plaintext or update foreign keys | Access SE or app MCU memory/buses; write flash; self-authorize updates; see plaintext/decrypted envelopes |
+| Display and touch | Shared in baseline; stronger tier SE-isolated | Renders app UI; displays SE confirmation digest/code; PIN entry path routed/encrypted to SE; stronger tier uses SE-owned trusted confirmation path/keypad/display | Expose PIN to radio or log it; let app MCU forge SE confirmation |
+| Storage | Encrypted state, untrusted removable media optional | Encrypted internal flash, ciphertext files; microSD disabled by default or only device-bound `OSM2` mirror | Store identity/keys/tokens on removable card |
+| Provisioning/update | Manufacturer/owner trust anchor | Signed reproducible images, HSM/offline root, per-device key generation inside SE with attestation (factory or owner), anti-rollback counters for each component, physical approval, debug locked on every device | Print/store device secrets; allow unauthenticated debug or radio-driven update of MCU/SE |
+
+Identity/crypto note (unverified assumption): current OSM identity uses
+X25519 via TweetNaCl `crypto_box`. The SE must support the required key
+agreement/signing operations (or OSM must migrate to a curve the chosen SE
+supports), and PIN-derived key operations must run inside the SE without
+exporting the long-term secret. Whether the app MCU receives a lock-session
+key after SE PIN approval (practical for bulk storage performance) or all
+crypto runs inside the SE is a throughput/architecture decision; long-term
+root/identity/vault material never exports either way.
+
+### 5.3 Data and control flows
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor USER as User
+    participant UI as Display and touch
+    participant APP as Application MCU
+    participant SE as Secure element
+    participant BLE as BLE coprocessor
+    participant HOST as Companion and channel
+
+    Note over APP,SE: Boot phase - app MCU verifies signed firmware, SE boots independently, radio held in reset until enabled
+    HOST->>BLE: ciphertext envelope or pairing request over BLE
+    BLE->>APP: bounded framed message - treated as untrusted RF input
+    APP->>APP: validate framing, length, sequence, replay and rate limits
+    alt Device locked
+        APP->>SE: verify host/session challenge using SE-held secret
+        SE-->>APP: accept or deny per locked policy
+        APP->>APP: store OSM2-encrypted locked-inbox ciphertext only
+    else Device unlocked
+        USER->>UI: enter PIN on device
+        UI->>SE: integrity-protected PIN entry - tier-dependent path
+        SE->>SE: verify PIN, update hardware attempt counter, enforce lockout
+        SE-->>APP: permit unlock session key or key-use result
+        APP->>SE: request decrypt/key operation for allowed content
+        SE-->>APP: session result only, secrets stay in SE
+        APP->>UI: render plaintext, wipe on lock
+    end
+    HOST->>BLE: signed firmware package
+    BLE->>APP: bounded chunks - radio cannot write flash or SE
+    APP->>APP: stage inactive slot and verify hash, signature and policy
+    APP->>SE: verify update metadata and generate confirmation digest
+    SE-->>UI: confirmation code/digest via protected path
+    USER->>UI: physical approve
+    APP->>APP: commit inactive slot and reboot, update radio separately
+```
+
+Control/data constraints:
+
+- **Ciphertext in/out:** only ciphertext envelopes and opaque protocol frames
+  cross the BLE boundary; the BLE coprocessor never sees plaintext or keys.
+  Host authentication and payload encryption remain application/SE-layer
+  operations; even if the radio terminates LE Secure Connections, a
+  compromised coprocessor is treated as a network attacker that can drop,
+  delay, replay or inject frames, not as a trusted proxy. Host auth should use
+  challenge-response or SE-bound secrets so a captured frame does not yield a
+  reusable bearer token; locked receive remains a bounded, rate-limited
+  policy choice.
+- **PIN entry:** PIN is verified inside the SE with an SE-owned hardware
+  attempt counter and lockout/wipe policy. Baseline: app MCU transports PIN
+  over a dedicated point-to-point link without logging/buffering. Stronger
+  tier: touch controller/keypad or PIN entry path is isolated/routed to the
+  SE (or the SE drives a small trusted keypad/display) so a compromised app
+  MCU cannot observe the PIN. The SE releases only a session key or key-use
+  authorization after successful verification; lock wipes session state.
+- **Display confirmation:** pairing, firmware update, reset and backup export
+  require an SE-generated confirmation digest/code derived from the operation
+  metadata (host identity, image hash/version, action). Baseline shows it on
+  the app MCU display and returns a user confirmation; a stronger tier has the
+  SE own the confirmation display/button/indicator so a compromised app MCU or
+  radio cannot fake approval.
+- **Key storage:** long-term root, identity private key and vault key/wrap
+  key stay in the SE; app MCU holds only short-lived session material and
+  plaintext while unlocked; flash is encrypted on MCU and `OSM2` protects
+  vault files. Backup/export is an explicit product decision (below): either
+  no export or a user-passphrase-wrapped backup produced by the SE after
+  physical confirmation, never a silent cloud/card copy.
+- **Updates and provisioning:** the app MCU verifies its own signed image,
+  stages an inactive slot and reboots; the SE verifies its own signed update
+  and anti-rollback; the radio has separately signed, constrained firmware
+  updated only through the app MCU after physical approval, with rollback and
+  power-loss-safe staging. No component can update another outside the
+  defined protocol. Provisioning uses an offline/HSM root and per-device key
+  generation inside the SE with attestation (factory or owner mode), audited
+  manifest and debug locked on every device.
+
+### 5.4 Attack-surface reduction and threat mapping
+
+| Threat / boundary | Design constraint | Residual risk and verification |
+|---|---|---|
+| Compromised BLE radio or stack | Radio module holds no keys/plaintext/signing keys; bounded framed protocol with fixed buffers, length/sequence/replay/rate checks, MAC/CRC; app MCU can reset/power-gate radio; radio firmware signed separately; app MCU treats all radio input as hostile | Radio DoS/metadata/timing; live MITM/relay of a host session; app MCU parser bug. Verify by fuzzing framing/parsers, radio-compromise containment test, radio update/rollback tests |
+| Runtime compromise on app MCU | SE gates long-term key use and PIN attempts; confirmation digest via SE; secure boot, encrypted flash, MPU/stack protection, minimal code/parsers | App MCU sees plaintext/session while unlocked by design; baseline shared touch/display path; no full isolation without stronger UI tier. Verify by interface/authorization tests and code audit |
+| Locked-device physical attacker | SE never exports secrets; PIN verified in SE with hardware attempt counter/lockout; encrypted flash; debug/ROM/JTAG locked; SE↔MCU link point-to-point and physically protected; optional tamper tier | Board-link probing, fault/EM/lab attacks depend on SE assurance tier; baseline has no tamper mesh. Verify with flash-readback, debug-lock, fault-injection/pen-test stages |
+| Supply chain / firmware trust | Offline/HSM signing, reproducible builds, per-component anti-rollback, owner-provisioned option, optional attestation, audited key injection | Factory-provisioned units still trust vendor roots; compromised signing key/operator; attestation privacy/centralization. Verify key ceremony, build verification, batch manifest |
+| Availability and UX | Explicit backup/PIN/lockout/radio-power decisions; multi-component power-loss-safe updates; rollback | No backup by default means loss is permanent; SE lockout could brick data; multi-component update complexity; BLE throughput/battery. Resolve in open decisions and HIL tests |
+
+## 6. Staged roadmap
+
+Stages are gated; do not advance on a proposal without exit evidence. Costs are
+relative engineering/BOM estimates. Items marked **unverified** are assumptions
+to test, not commitments.
+
+| Stage | Scope (current vs proposal) | Decision gate / exit criteria | Trade-offs and unverified assumptions |
+|---|---|---|---|
+| **(a) Current-board maximal hardening now** (no new hardware) | Harden production build/config: production overlay guards, debug console off + console/log policy, PIN minimum/KDF benchmark, BLE LE SC bonding or challenge-response prototype, reduced advertising/metadata and locked protocol surface, stack protector/memory-safety/static analysis/fuzzing, microSD high-assurance policy, WDT/brownout verification, CI production-config assertions; document remaining single-chip ceiling | All P0/P1 items either landed with tests/evidence or explicitly accepted as risks; production overlay builds reproducibly; dev board marked non-secure; no real data on dev boards | Low/medium cost; UX impact from longer PIN/unlock latency and possible BLE pairing changes. **Unverified:** Web Bluetooth LE SC support, achievable KDF latency, stack-protection RAM cost, exact locked-protocol UX |
+| **(b) Production provisioning, validation and test assurance** | Provision pilot production units per [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) (never dev boards/CI); record every acceptance check and eFuse summary per unit/batch; move signing to HSM/offline dual control; publish unsigned hashes + signed packages/`SHA256SUMS`/manifest; build locked-unit HIL fixture (BLE-only, power/reset control) for flash ciphertext, downgrade refusal, forced rollback, power-cut update/erase, PIN cooldown, BLE sniff/impersonation; independent non-invasive review/pen test; offer owner-provisioned edition | Pilot batch acceptance evidence complete; key ceremony/HSM documented; reproducible builds published and owner-verifiable; HIL tests pass; P0 review findings closed; claims match evidence; production-config CI guard active | Medium cost, operational/provisioning complexity, no major UX change. **Unverified:** production fuse/Secure Boot/flash-encryption behavior, production-key/DLE-2M package installation and power-cut/forced-rollback on ES3C35P (dev-board dev-signed two-way OTA passes; G4/G7); HIL automation without debug console; HSM availability/cost |
+| **(c) PCB/architecture revision with independent secure element** | Custom minimal-MCU board: app MCU with secure boot + encrypted flash + minimal peripherals, independent SE over narrow point-to-point link holding root/identity/vault key/PIN verifier/hardware attempt counter and performing key agreement/signing; SE confirmation digest for pairing/update/reset; PIN/touch isolation tier decision; provisioning fixture + per-device key injection/attestation + SE update/rollback; choose curve support (X25519 or protocol migration); fresh-device migration plan | Prototype passes locked-device tests (flash ciphertext, debug locked, SE-enforced PIN attempts/lockout, host auth/update cannot bypass SE, link protocol fuzz/fault tests); interface/protocol reviewed independently; BOM/PCB/UX approval; backup and PIN policies decided | Medium/high cost and PCB complexity; PIN latency; possible identity/protocol migration or fresh-device boundary; no vendor lock (capability-based SE selection); stronger UI tier may add cost. **Unverified:** SE support/performance for required curve/KDF, link fault tolerance, SE fault/assurance claims, provisioning fixtures |
+| **(d) Separate BLE network coprocessor** | Dedicated BLE module/MCU with narrow framed protocol over SPI/UART, no memory access to SE/app MCU, no keys/plaintext/signing keys; app MCU controls reset/power (option to power radio off while locked, losing locked receive); radio firmware signed separately with anti-rollback and MCU-mediated updates; app MCU treats radio as untrusted network; verify throughput/DLE/2M and LE SC compatibility | Containment test proves a compromised radio cannot read/modify app/SE memory, extract keys/plaintext, bypass host auth/update signature, or persist unauthorized firmware; framing/parser fuzzing; radio update/rollback/power-loss safe; BLE compatibility and update-time UX target met | Adds BOM/PCB area and split firmware/update complexity; may require native companion if Web Bluetooth bonding is incompatible; loss of locked receive if radio is off while locked. **Unverified:** narrow protocol can stay small/robust, radio compromise cannot exploit app parser, throughput/battery targets; may share PCB revision with stage c |
+| **(e) Tamper, assurance and certification tier** | Optional tamper switch/mesh, battery-backed RTC/monotonic counter, tamper wipe, certified/tamper-hardened SE, independent lab fault-injection/side-channel/pen testing, targeted certification (CC/PSA/FIPS class as required); ongoing HIL/fuzz/security review | Market/regulatory requirement justifies BOM/battery/enclosure/cert cost; independent results match declared tier; tamper response tested for reliability/false triggers; certification scope/cost approved; otherwise explicitly ship best-effort tier with no certification claim | High cost, battery/industrial design, false-trigger/maintenance risk, longer schedule. **Unverified:** tamper reliability, certification scope/cost, fault/side-channel results; only pursue if product requires it |
+
+Sequencing notes: stage (b) is a prerequisite for putting real data on any
+current-board production unit. Stages (c) and (d) are architecture changes and
+may share one PCB revision if cost/complexity is acceptable; both require new
+provisioning/update evidence. Stage (e) is optional and should not be implied
+by earlier stages. No stage claims success until its gate evidence exists.
+
+## 7. Open product decisions and success criteria
+
+### 7.1 Open product decisions
+
+| Decision | Options | Security and UX/availability impact | Suggested default / trigger |
+|---|---|---|---|
+| Backup / seed recovery | (1) No export (current); (2) SE-mediated passphrase-encrypted backup with explicit physical confirmation; (3) seed-phrase-style identity backup | No export preserves theft resistance but makes device loss/PIN loss permanent; backup enables recovery but adds a portable theft/coercion target and requires strong passphrase KDF, replay/attempt limits, and never silent cloud/card copies | Default (1) until availability requirement is explicit; if (2), bind to SE, require physical approval and passphrase, document threat model; microSD remains not a backup |
+| PIN policy and lockout | Numeric 6–12 digits vs minimum 8/10–12 vs alphanumeric passphrase; PBKDF2 iteration budget/unlock latency; timed lockout vs wipe-on-attempt; duress PIN | Longer PIN/passphrase raises offline cost but slows touch entry/unlock; wipe-on-attempt resists guessing but enables irreversible DoS; duress currently non-goal and needs separate design | Raise minimum to 8 digits now (recommend 10–12 for high value), benchmark iterations to a documented latency budget, use SE hardware attempt counter in stage c; keep no-wipe/no-duress unless product explicitly accepts consequences |
+| BLE bonding and companion compatibility | Require LE SC bonding; app-layer challenge-response over current BLE; native companion app; trusted-radio-only deployment | Bonding/challenge-response protects tokens/metadata and prevents passive impersonation; Web Bluetooth bonding support is unverified and may break browsers/throughput | Prototype LE SC/challenge-response in stage a and test Chrome/Edge/Android; until validated, keep trusted-radio guidance for real data; choose native companion if compatibility fails |
+| Radio module update model | App-MCU-mediated signed radio updates with separate key/anti-rollback and physical approval; recovery path for bricked radio | Required so a compromised radio cannot install firmware from RF; adds a signing domain, staging/rollback logic and update-time UX; recovery may require service fixture | Adopt MCU-mediated, separately signed, anti-rollback radio updates in stage d; no radio self-update, no update while locked, physical approval required |
+| Secure element provisioning, attestation and ownership | Factory-provisioned with vendor root + attestation; owner-provisioned/open edition with owner keys; both; attestation to companion or offline verification only | Factory mode is convenient but trusts vendor supply chain/firmware; owner mode gives full control with setup complexity; attestation enables firmware/device verification but adds CA/privacy/centralization choices | Capability-based SE selection; offer owner-provisioned/open edition; keep factory mode explicit about vendor trust; attestation optional and verifiable offline if possible |
+| Assurance target | Baseline production-provisioned MCU+SE (no tamper) vs tamper-responsive/certified tier | Determines BOM, battery, enclosure, certification cost and what security claims are legal | Choose based on market/regulatory requirement; never claim certified/tamper-resistant until stage e evidence exists |
+| Trusted display/PIN path tier | App-MCU-forwarded PIN + SE confirmation code vs SE-isolated touch/keypad or trusted confirmation display/button | Baseline suffices for locked physical theft if app firmware is trusted via secure boot; stronger tier resists compromised app MCU/evil-maid but adds hardware/UX cost | Start baseline for the physical-theft bar; revisit stronger tier with the high-assurance product decision |
+| Crypto/identity migration and forward secrecy | Keep X25519 static identity; migrate curves for SE support; add ratchet/forward secrecy in a future protocol version | SE may not support X25519; migration can require fresh identity/device boundary; current scheme has no forward secrecy so long-term key compromise exposes retained ciphertext | Decide during stage c architecture review; do not silently weaken to software-only key handling; treat forward secrecy as a separate protocol change with compatibility plan |
+
+### 7.2 Success criteria
+
+Current-board production unit (stage b):
+
+- Boots locked whenever a PIN exists; lock wipes vault plaintext, keys, UI and
+  sensitive state; raw flash read returns ciphertext; OSM2 covers storage and
+  optional microSD mirror; debug console is absent; unsigned, tampered and
+  downgraded firmware is rejected; JTAG/ROM download is inaccessible; locked
+  pairings/updates are denied; updates require physical approval.
+- PIN policy is documented with measured unlock latency, persistent cooldown
+  re-armed after power cycle, and an explicit offline-guessing risk statement;
+  no dev board holds real data.
+- Post-hardening BLE test shows passive sniffing cannot recover a reusable
+  host token and cannot inject accepted host/update traffic without link or
+  session authorization; locked metadata/diagnostic policy and inbox limits
+  are documented and tested.
+- Every production acceptance check in
+  [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) §5 is recorded per
+  batch; signing is HSM/offline dual-control; reproducible unsigned builds and
+  signed packages/checksums are published; no unvalidated production claim is
+  published as verified.
+
+Future architecture (stages c–e):
+
+- Long-term root/identity/vault secrets never leave the SE (verified through
+  interface tests and firmware/SE audit); PIN verification and attempt
+  counting are enforced inside the SE; a locked-device attacker with flash/
+  debug/PIN access cannot extract keys or decrypt vault data.
+- Compromised-radio test demonstrates the BLE coprocessor cannot read or
+  modify app MCU/SE memory, extract keys/plaintext, bypass host
+  authentication/update signatures, or persist unauthorized radio firmware;
+  the app MCU can reset/power off the radio; radio updates are separately
+  signed, anti-rollback and power-loss safe.
+- Multi-component updates (app MCU, SE, radio) are power-loss safe with
+  rollback and anti-rollback verified; provisioning is audited with
+  per-device keys generated inside the SE and optional verifiable attestation.
+- If stage (e) is pursued, independent fault/side-channel/pen-test results and
+  tamper-response tests support the declared assurance tier and claims; if not
+  pursued, documentation states plainly that invasive/tamper attacks remain
+  outside the product's security claims.

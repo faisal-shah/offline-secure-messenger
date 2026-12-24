@@ -32,6 +32,12 @@ CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
 # OTA A/B slots with pending-verify rollback: a new image is only kept after
 # it boots and confirms itself; otherwise the bootloader returns to the old slot.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Task watchdog: panic/reboot on timeout instead of log-only. Idle tasks on
+# both cores stay monitored; the LVGL/app task is subscribed at runtime and
+# fed only at real progress points (see hal_coop_esp.c). Long operations yield
+# cooperatively so legitimate PBKDF2/save/erase/format/OTA work never trips it.
+CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
 CONFIG_ESP_PHY_MAC_BB_PD=y
@@ -81,6 +87,10 @@ CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+# Each 200-byte notification fragment holds two 256-byte MSYS mbufs. A
+# diagnostics response or firmware update bursts several fragments while the
+# BLE 4.0 link drains slowly; 12 blocks (6 notifications) starved FW_READY.
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48
 CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="OSM"
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 

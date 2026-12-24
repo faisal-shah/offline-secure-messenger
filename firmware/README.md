@@ -26,7 +26,7 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | Status LED | WS2812 RGB on GPIO 40 (GRB) |
 | USB | Native USB-Serial/JTAG (USB-C), GPIO 19/20 |
 | BOOT button | GPIO 0 |
-| Battery sense | GPIO 8 (ADC1_CH7), 100K/100K divider from BAT+ (2:1); firmware shows icon + percent |
+| Battery sense | GPIO 8 (ADC1_CH7), 100K/100K divider from BAT+ (2:1); firmware shows status-bar icon + percent and Diagnostics percent/voltage or not detected; no charger-status signal is connected on the documented pin map |
 | microSD | 4-bit SDMMC slot 1: CLK GPIO5, CMD GPIO4, D0 GPIO6, D1 GPIO7, D2 GPIO2, D3 GPIO3; FAT volume at `/sdcard` (encrypted message mirror; user-triggered FAT32 format, LFN heap, no auto-format) |
 | Unique ID | ESP32-S3 eFuse base MAC → `OSM-<12 hex>` via `hal_id_esp.c` |
 | Clock | Internal RTC + NVS `osmclock` (no battery-backed RTC) |
@@ -131,6 +131,14 @@ callout near edges).
 - BLE cadence: 150-250 ms advertising when no connection exists, 500-750 ms
   when a host is connected, and an 80-120 ms connection interval requested on
   each connection (`ble_gap_update_params`) to reduce radio/CPU wakeups.
+  During an active signed firmware transfer `transport_set_fast_link()` asks
+  for a 7.5-15 ms interval and requests LE 2M PHY; both are best-effort
+  (BLE 4.0 centrals stay on 1M PHY and accept the faster interval), and
+  failure/cancel restores the 80-120 ms interval. NimBLE requests Data Length
+  Extension on connection establishment; newer centrals negotiate it
+  automatically while BLE 4.0 centrals ignore it.
+  `CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247` lets capable centrals negotiate a
+  247-byte ATT MTU (the shared protocol fragments at 200 bytes).
 - **Low-power bench diagnostics (dev builds only):** `low_power.c` registers
   PM light-sleep callbacks when `CONFIG_PM_LIGHT_SLEEP_CALLBACKS` is set and
   exposes `CMD:PM:STATS`, `CMD:PM:RAW`, `CMD:LP:STATS`, `CMD:LP:RESET`,
@@ -166,7 +174,12 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   up to 8 paired host records persisted in LittleFS. Advertising interval is
   150-250 ms with no connection and 500-750 ms while a host is connected;
   each new connection requests an 80-120 ms connection interval
-  (`ble_gap_update_params`) to reduce radio/CPU wakeups.
+  (`ble_gap_update_params`) to reduce radio/CPU wakeups; active firmware
+  transfers switch that connection to 7.5-15 ms and prefer LE 2M PHY when the
+  central supports it. Older BLE 4.0 centrals (tested with a CSR 4.0 USB
+  adapter) reject 2M PHY and continue on 1M at the faster interval, giving
+  ~2 KB/s for a full signed image; newer centrals can combine fast interval,
+  2M PHY and Data Length Extension for much higher throughput.
 - Advertising includes 128-bit service UUID + up to 8-char name; full device
   name in scan response. Advertising continues while free connection slots
   exist (slower when a companion is already connected). INFO returns current
@@ -176,6 +189,12 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   USB host is connected.
 - NimBLE host callbacks enqueue events/fragments; `transport_poll()` drains
   them on LVGL task so all app/UI/storage access stays single-threaded.
+  `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` (48 x 256-byte mbufs) provides
+  headroom for burst notification sets: each 200-byte ATT notification needs
+  a data mbuf plus an ATT header mbuf, and a 6-fragment diagnostics response
+  can otherwise exhaust the default 12-block pool on a slow BLE 4.0 link.
+  `transport_send_raw` logs the remaining free count and NimBLE rc if a
+  notification allocation/TX still fails.
 - Connection acceptance tolerates NimBLE reporting a nonzero `connect.status`
   (observed `0x1a`, unsupported remote feature during the optional peer
   feature read) when `ble_gap_conn_find()` confirms the ACL link is active;
@@ -263,11 +282,15 @@ physical confirmation on its touchscreen.
   requests get `busy`. Pairing is denied with `PAIR_DENIED:busy` while an
   update is active; firmware messages while locked are denied with
   `FW_DENIED:locked`. Prompt timeout 120 s, receive timeout 30 s, absolute
-  transfer deadline 5 min; any
-  failure, timeout, disconnect or lock aborts the open OTA handle without
-  touching boot selection (locking during the installed reboot timer keeps
-  the scheduled restart). Startup removes any legacy `/sdcard/osm_fw.part`
-  left by older firmware/firmware-update builds.
+  transfer deadline 15 min; the 30 s receive timeout still aborts a stalled
+  link, while the longer absolute budget lets a 1.39 MB signed image finish
+  on low-throughput BLE 4.0 links (~10-12 min at the fast 7.5-15 ms interval;
+  modern DLE/2M centrals finish much sooner). During an active transfer the
+  device requests the faster interval and 2M PHY; on failure, cancellation,
+  lock or timeout it restores the low-power interval before aborting the open
+  OTA handle without touching boot selection (locking during the installed
+  reboot timer keeps the scheduled restart). Startup removes any legacy
+  `/sdcard/osm_fw.part` left by older firmware/firmware-update builds.
 - **Verification & install (no microSD required):** after the full image is
   received, the device checks SHA-512 against the header, verifies the Ed25519
   signature against every trusted key in `OSM_FW_UPDATE_KEYS`, checks the ESP
@@ -314,8 +337,11 @@ physical confirmation on its touchscreen.
 
 LittleFS on the 2 MB `storage` partition (`0x420000`, 4 KB blocks) via
 `esp_partition_read/write/erase_range`; auto-formatted only when the partition
-is blank/erased, while a corrupt non-blank partition fails closed without
-formatting. Every file
+is blank/erased or an NVS `osmfmt/format_pending` marker proves an interrupted
+first-boot format, while a corrupt non-blank partition without that marker
+fails closed without formatting. The marker is written before `lfs_format()`
+and cleared only after the post-format mount succeeds; block callbacks and
+erase/verify loops cooperatively yield to avoid starving watchdogs. Every file
 is an authenticated chunked XSalsa20-Poly1305 `OSM2` blob (32-byte header,
 4096-byte plaintext chunks sealed with `salt || chunk index` nonces, total
 length authenticated in every chunk, temp+rename writes, zeroed buffers):
@@ -335,23 +361,46 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   and `lock_init()` re-arms the computed cooldown from the persisted failed
   count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
   to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts → Settings).
-  Firmware
-  boots locked once a PIN exists. The 12,000-iteration KDF takes several
-  seconds on the ESP32-S3 (with busy progress UI); see the threat-model notes
-  in `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
+  Firmware boots locked once a PIN exists. The 12,000-iteration KDF takes
+  several seconds on the ESP32-S3 (with busy progress UI and cooperative
+  yields every 128-iteration block); see the threat-model notes in
+  `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
   considerations.
+- **Durable ACK/storage ordering:** `messages_save`, `contacts_save`,
+  `locked_inbox_save`, `app_pending_keys_save`, `app_outbox_save`,
+  `hosts_save`, `device_save` and `identity_save` return persistence success.
+  `on_ca_message()` ACKs an inbound `OSM:MSG`/`OSM:KEY`/locked-inbox envelope
+  only after its save succeeds; on failure the RAM state is kept or rolled
+  back and the envelope returns no ACK so the host retries. Duplicate
+  ciphertext/pending-key retries re-save before ACKing. Pairing persists the
+  host token before sending `PAIR_OK`; unpair removes/persists before
+  notifying and restores the exact host array on failure; outbox ACK/drop
+  removals reload from disk on save failure; send history persists before
+  outbox/send with rollback to the draft on failure; contact delete persists
+  message/outbox removals before the contact record.
+- **Corrupt-load fail-closed/recovery:** vault loaders treat unreadable,
+  malformed or tampered files as corruption instead of empty state. A valid
+  microSD message mirror can repair corrupt internal history; with no valid
+  mirror `app_load_vault()` fails closed and preserves the files. Corrupt lock
+  config or vault/storage load failure locks the device and hides PIN entry;
+  the lock screen shows **Erase and recover** (`app_recovery_erase()`) behind
+  an explicit confirmation modal. Confirming runs `hal_storage_erase_all()`
+  (mounted or unmounted storage), wipes RAM/UI/keys and restarts to Setup.
+  A corrupt device-tier locked inbox refuses overwrite while locked, then is
+  discarded with a log after a valid PIN unlock so the vault stays usable.
 - **Erase all data (release):** Device & Hosts → Settings → RESET shows a red
   `Erase all data` button (hidden unless a PIN exists and the vault is ready).
   Confirming the warning modal runs `app_factory_erase()` only when unlocked
   with a ready vault and no firmware update active; it calls
   `hal_storage_erase_all()` (stage NVS `osmstore/erase_pending` marker,
-  unmount LittleFS, erase and verify the entire 2 MB `storage` partition is
-  all `0xFF`, then retry `nvs_flash_erase()` last so dev NVS root/clock and
-  the marker are removed). A marker left by a failed/interrupted erase makes
+  unmount LittleFS when mounted, erase in 64 KB cooperative slices, verify the
+  entire 2 MB `storage` partition is all `0xFF`, then retry
+  `nvs_flash_erase()` last so dev NVS root/clock and the marker are removed).
+  A marker left by a failed/interrupted erase makes
   `hal_storage_boot_recover()` finish and verify the erase on the next boot
-  before LittleFS mounts; if recovery fails, `main.c` refuses to boot until a
-  later reset succeeds. Partial failures fail closed and restart rather than
-  leaving the app unlocked with dead storage. On success it sets
+  before LittleFS mounts; if recovery fails, `main.c` retries and restarts
+  rather than continuing into a broken state. Partial failures fail closed and
+  restart rather than leaving the app unlocked with dead storage. On success it sets
   `g_app.factory_erased` so `app_deinit()` skips saves, stops transport and
   clears sessions, wipes RAM/UI text and outbox/hosts/locked inbox/device ID/
   name/vault, zeroizes static storage/lock keys, unmounts microSD and calls
@@ -401,6 +450,26 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   release mode, debug/download lockdown and acceptance tests. Never burn
   fuses on development boards.
 
+### Reliability, watchdog and crash recovery
+
+- `CONFIG_ESP_TASK_WDT_EN=y`, `INIT=y`, 5 s timeout, `CONFIG_ESP_TASK_WDT_PANIC=y`
+  and idle checks on CPU0/CPU1 reset on hangs; Interrupt WDT is 800 ms and the
+  bootloader RTC WDT is 9 s. The LVGL/app task subscribes at runtime and the
+  normal boot main task subscribes during initialization (unsubscribed before
+  its 300 s sleep loop); `hal_wdt_feed()` runs at tick/slice progress points.
+- `osm/src/hal/hal_coop.h` + `firmware/main/hal_coop_esp.c` provide
+  cooperative slicing: `hal_cooperate()` yields one tick at most every ~50 ms
+  and resets only the calling subscribed task. Slices cover PBKDF2 per
+  128-iteration block, OSM2 read/write per 4 KB chunk, LittleFS block
+  callbacks, 64 KB flash erase/verify slices, per-chunk OTA write/begin/end,
+  SD format writes independent of progress percent, JSON parse/serialize loops
+  and a 24-fragment BLE RX drain cap per 20 ms poll. Desktop builds use
+  no-op stubs (`hal_coop_posix.c`).
+- NVS initialization erases only for `ESP_ERR_NVS_NO_FREE_PAGES` /
+  `ESP_ERR_NVS_NEW_VERSION_FOUND`; other failures retry/restart without
+  blindly discarding the device root or erase/format markers. Full design and
+  residual gaps are in [`../docs/HARDENING.md`](../docs/HARDENING.md).
+
 ### Clock
 
 No battery-backed RTC. `hal_time_esp.c` uses ESP32-S3 internal RTC
@@ -436,11 +505,17 @@ offset, no `TZ` dependency.
   `screen_level` (effective output %), `board`, `ota_supported`, `fw_slot`
   (`ota_0`/`ota_1`), `update_key` (`dev`/`prod`/`custom`), and `sd_mounted`. Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
   while the display is lit (30 s while off, and freshly forced for each
-  `OSM:DIAG_REQ`) in `app_transport_poll()`, shown in
-  the device status bar as a compact vertical fill gauge (`status_battery_icon`,
-  `status_battery_fill`) + `status_battery` percent label, Diagnostics screen,
-  web top bar chip and Device tab. No charger-status GPIO is available, so
-  charging state is not reported.
+  `OSM:DIAG_REQ`, debug `CMD:BATTERY` and `CMD:DIAG`) in
+  `app_transport_poll()`, shown in the device status bar as a compact vertical
+  fill gauge (`status_battery_icon`, `status_battery_fill`) +
+  `status_battery` percent label, the Diagnostics battery card
+  (`diag_battery`, `diag_battery_note`; percent/voltage or `not detected`),
+  web top bar chip and Device tab. The Li-ion percent curve is shared by
+  `hal_battery.h`, firmware and the desktop simulator. No charger-status GPIO
+  is connected on the documented board pin map, so charging state is not
+  reported; voltage-only sensing cannot distinguish a full cell, charging
+  voltage or a charger-driven BAT+ rail on USB, and values outside 2.5-4.6 V
+  hide the indicator.
 - `hal_diag_esp.c`: reset reason (`esp_reset_reason()` mapped to Power-on,
   Software, Panic, Task/Interrupt WDT, Brownout, etc.), uptime, internal heap
   free/min/total, PSRAM free/total, LittleFS storage used/total, running app
@@ -471,10 +546,12 @@ offset, no `TZ` dependency.
   awaiting reply** once the key reached the Companion App queue.
 - Battery: single-cell Li-ion voltage on GPIO8/ADC1_CH7 through a 100K/100K
   divider (2:1), sampled with `esp_adc` oneshot + curve/line calibration when
-  available, mapped with a Li-ion curve (3.3-4.2 V) every 10 s while lit (30 s
-  while the display is off). Values outside
-  2.5-4.6 V are treated as no battery and the indicator hides. There is no
-  charger-status GPIO, so charging state is not shown.
+  available, mapped with a shared Li-ion curve (3.3-4.2 V) every 10 s while
+  lit (30 s while the display is off). Values outside 2.5-4.6 V are treated as
+  no battery and the indicator hides. The Diagnostics screen shows percent and
+  voltage (or `not detected`) plus `GPIO8 ADC; charging state unavailable`.
+  There is no charger-status signal on the documented pin map, so charging
+  state is not reported.
 - All user-facing timestamps (status bar clock, conversation bubbles, Inbox
   metadata) use 12-hour `H:MM AM/PM`; Date & Time input fields stay 24-hour
   `HH:MM` for unambiguous manual entry.
@@ -483,29 +560,32 @@ offset, no `TZ` dependency.
 
 - `g_app` (~944 KB including the 32-entry locked inbox) in PSRAM with
   `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures ~966,940 B, leaving ~1,130,212 B (~1.08 MiB)
-  PSRAM heap; worst-case `messages_save` 557,312 B peaks at ~1.53 MB of 2 MB.
+  Static `.ext_ram.bss` measures ~966,940 B. On the ES3C35P (8 MB PSRAM) the
+  allocator has ~7.08 MiB available and measured ~6.88 MiB free after unlock;
+  on the 4 MB FH4R2 layout (2 MB PSRAM) the same static segment leaves
+  ~1,130,212 B (~1.08 MiB) PSRAM heap, and the worst-case `messages_save`
+  557,312 B peaks at ~1.53 MB of 2 MB (~0.54 MB headroom).
   `messages_load()` parses internal and SD histories one at a time, so it stays
   at the same one-buffer peak rather than holding both decrypted copies.
 - LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
-  stacks and per-SD-card FatFs/VFS state. On the dev board this leaves ~122 KB
-  internal heap free after unlocking (~90 KB minimum; down from ~143 KB before
-  PM/CPU power-down/BLE modem-sleep support), and runtime
-  `hal_sd_format()`/remount and SD archive writes were verified on real
-  hardware. FatFs uses `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names,
-  and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce buffer for
-  PSRAM-backed SD transfers.
+  stacks and per-SD-card FatFs/VFS state. Measured on the ES3C35P dev board
+  after unlock this leaves ~97 KB (~96.5 KiB) internal heap free and ~65 KB
+  minimum free; runtime `hal_sd_format()`/remount and SD archive writes were
+  verified on real hardware. FatFs uses `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap)
+  for long names, and `hal_sd_esp.c` keeps one 2 KiB internal DMA bounce
+  buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults, with direct signed BLE
-  update engine): 1,377,936 B app binary (`0x150690`, 34.3% free in each 2 MB
-  OTA slot; QEMU profile app 859,392 B / `0xd1d00` fits its 1 MB factory slot
-  with 18% free); static `.ext_ram.bss`/PSRAM
-  budget ~966,940 B, plus the 2 KiB DMA buffer; flash image total ~1.30 MiB.
-  The Secure Boot v2 + flash encryption + anti-rollback production app is
-  1,445,888 B (`0x161000`, 31% free in a 2 MB slot, fits the 4 MB layout's
-  `0x170000` slot with 61,440 B headroom); production signed bootloader is
-  `0xc000` (16 KiB free below the `0x10000` partition table).
+  update engine): 1,386,256 B app binary (`0x152710`, 33.9% free in each 2 MB
+  OTA slot; QEMU profile app 868,160 B / `0xd3f40` fits its 1 MB factory slot
+  with 17.2% free); static `.ext_ram.bss`/PSRAM budget ~966,940 B, plus the
+  2 KiB DMA buffer; flash image total ~1.32 MiB. The Secure Boot v2 + flash
+  encryption + anti-rollback signed production app is 1,445,888 B (`0x161000`,
+  1,441,792 B unsigned plus 4 KiB signature sector; 31% free in a 2 MB slot,
+  fits the 4 MB layout's `0x170000` slot with 61,440 B headroom); production
+  signed bootloader is `0xc000` (16 KiB free below the `0x10000` partition
+  table).
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -583,7 +663,8 @@ state) on the USB-Serial/JTAG console. Use
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
 For real-hardware browser E2E, `tools/osm_dev/ble_tcp_proxy.py` maps the BLE
 GATT peripheral to a virtual simulator port for `companion-app/run_local.py`
-(see `tests/firmware_webapp_test.py`). Real Chrome Web Bluetooth can be tested
+(see `tests/firmware_webapp_test.py` and the signed-update cycle in
+`tests/firmware_ota_test.py`). Real Chrome Web Bluetooth can be tested
 directly against the board with
 `--enable-experimental-web-platform-features` (fresh profile and re-pairing
 after a device unpair).
@@ -654,7 +735,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,377,936 B (`0x150690`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,386,256 B (`0x152710`); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -735,8 +816,16 @@ remaining:
    name, paired hosts and active host persist from LittleFS. On a provisioned
    dev board, `OSM_HARDWARE_STORAGE_TEST=1 ... pytest tests/firmware_storage_test.py`
    exercises contact/message writes across software resets via `CMD:RESET`.
-   Verify `CMD:BATTERY`/compact `status_battery_icon` + `status_battery`
-   reports the battery and hides when no plausible battery voltage is present.
+   Verify `CMD:BATTERY` (which forces a fresh ADC read), Diagnostics
+   `diag_battery`/`diag_battery_note` (percent/voltage or `not detected`,
+   `GPIO8 ADC`), and the compact `status_battery_icon` + `status_battery`
+   agree and hide when no plausible battery voltage is present. With USB
+   attached and no cell, note that voltage-only sense may show a plausible
+   charger rail; charging state is unavailable. On the bench dev board
+   (USB-powered; no independent cell characterization yet) `CMD:BATTERY`
+   reported 4124-4164 mV (92-96%), Diagnostics showed matching percent/voltage
+   plus `GPIO8 ADC; charging state unavailable`, and the web top bar/Device
+   tab matched; repeat on battery-only and charging once a cell is attached.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
    confirm NVS-restored epoch/offset. Confirm the compact battery gauge/percent
@@ -795,7 +884,15 @@ remaining:
     works, malformed/wrong-key/tampered packages fail with the expected UI error
     without committing the inactive slot, approved updates show `preparing`,
     chunks progress and `FW_INSTALLED`, reboot into the opposite slot
-    (`CMD:DIAG` `fw_slot`), and keep working (boot rollback confirmation). On a
+    (`CMD:DIAG` `fw_slot`), and keep working (boot rollback confirmation).
+    `tests/firmware_ota_test.py` automates the physical-board browser → BLE
+    path: browser hash/board guards, device denial/cancel, bad-signature,
+    descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
+    signed updates in both A/B directions, boot-confirmation resets and
+    token-authenticated reconnection. On a BLE 4.0 adapter expect roughly
+    10-12 min per full image; the device logs `BLE fast conn params`, requests
+    LE 2M PHY (`BLE fast PHY request ...`; old centrals report unsupported and
+    stay on 1M), and logs `BLE low-power conn params` after failures. On a
     production sample verify a device-signed production `.osmfw` installs, a
     dev-key package is rejected, and a lower `SECURITY_VERSION` package is
     rejected by the device/anti-rollback eFuse. Verify power loss during

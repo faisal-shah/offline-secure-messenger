@@ -676,9 +676,11 @@ static void handle_command(char *cmd)
         }
     } else if (strcmp(cmd, "DIAG") == 0) {
         static char json[2200];
+        app_battery_refresh();
         app_build_diag_json(json, sizeof(json));
         reply("CMD:DIAG:%s", json);
     } else if (strcmp(cmd, "BATTERY") == 0) {
+        app_battery_refresh();
         reply("CMD:BATTERY:valid=%d,pct=%u,mv=%u",
               g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
               (unsigned)g_app.battery_mv);

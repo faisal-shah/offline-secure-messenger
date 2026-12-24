@@ -3,8 +3,8 @@
 
 #include "../app.h"
 
-void       contacts_load(void);
-void       contacts_save(void);
+bool       contacts_load(void);
+bool       contacts_save(void);
 bool       contact_valid_name(const char *name);
 contact_t *contacts_add(const char *name);
 bool       contacts_rename(uint32_t id, const char *name);

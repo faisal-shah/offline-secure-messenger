@@ -17,6 +17,9 @@ static lv_obj_t *waiting_lbl;
 static lv_obj_t *pin_ta;
 static lv_obj_t *error_lbl;
 static lv_obj_t *unlock_btn;
+static lv_obj_t *recovery_btn;
+static lv_obj_t *recovery_modal;
+static lv_obj_t *recovery_error_lbl;
 static bool     s_cooldown_msg;
 
 static const char *const WEEKDAYS[] =
@@ -108,6 +111,27 @@ static void unlock_attempt_cb(lv_event_t *e)
     scr_lock_refresh();
 }
 
+static void recovery_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    if (recovery_error_lbl) lv_label_set_text(recovery_error_lbl, "");
+    ui_modal_close(recovery_modal);
+}
+
+static void recovery_ask_cb(lv_event_t *e)
+{
+    (void)e;
+    if (recovery_error_lbl) lv_label_set_text(recovery_error_lbl, "");
+    ui_modal_open(recovery_modal);
+}
+
+static void recovery_confirm_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!app_recovery_erase() && recovery_error_lbl)
+        lv_label_set_text(recovery_error_lbl, "Could not erase device data.");
+}
+
 void scr_lock_create(void)
 {
     scr = lv_obj_create(NULL);
@@ -176,11 +200,75 @@ void scr_lock_create(void)
     ui_button_set_font(unlock_btn, &lv_font_montserrat_16);
     lv_obj_align(unlock_btn, LV_ALIGN_TOP_MID, 0, 210);
     ui_set_name(unlock_btn, "unlock_btn");
+
+    /* Shown only when persistent lock/storage/vault integrity failed; offers
+     * an explicit confirmed recovery wipe without requiring the lost vault. */
+    recovery_btn = ui_button_create(scr, LV_SYMBOL_TRASH " Erase and recover",
+                                    260, 44, UI_COL_RED,
+                                    recovery_ask_cb, NULL);
+    ui_button_set_font(recovery_btn, &lv_font_montserrat_14);
+    lv_obj_align(recovery_btn, LV_ALIGN_TOP_MID, 0, 210);
+    ui_set_name(recovery_btn, "recovery_erase_btn");
+    lv_obj_add_flag(recovery_btn, LV_OBJ_FLAG_HIDDEN);
+
+    recovery_modal = ui_modal_create(scr);
+    lv_obj_t *rcard = ui_modal_card(recovery_modal, 300, 232, 124);
+    lv_obj_t *rtitle = lv_label_create(rcard);
+    lv_label_set_text(rtitle, "Erase corrupted data?");
+    lv_obj_set_style_text_color(rtitle, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(rtitle, &lv_font_montserrat_16, 0);
+    lv_obj_set_pos(rtitle, 14, 12);
+
+    lv_obj_t *rwarn = lv_label_create(rcard);
+    lv_label_set_text(rwarn,
+        "Storage or lock data failed integrity checks. Erasing wipes all "
+        "device data, PIN, identity, messages and settings, then restarts "
+        "to Setup. The microSD card is not erased. This cannot be undone.");
+    lv_obj_set_style_text_color(rwarn, lv_color_white(), 0);
+    lv_obj_set_style_text_font(rwarn, &lv_font_montserrat_14, 0);
+    lv_obj_set_width(rwarn, 272);
+    lv_obj_set_height(rwarn, 90);
+    lv_label_set_long_mode(rwarn, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(rwarn, 3, 0);
+    lv_obj_set_pos(rwarn, 14, 40);
+    ui_set_name(rwarn, "recovery_warning");
+
+    recovery_error_lbl = lv_label_create(rcard);
+    lv_label_set_text(recovery_error_lbl, "");
+    lv_obj_set_style_text_color(recovery_error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(recovery_error_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(recovery_error_lbl, 272);
+    lv_obj_set_height(recovery_error_lbl, 16);
+    lv_label_set_long_mode(recovery_error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(recovery_error_lbl, 14, 136);
+    ui_set_name(recovery_error_lbl, "recovery_error");
+
+    lv_obj_t *rcancel = ui_icon_button_create(rcard, LV_SYMBOL_CLOSE, 64, 44,
+                                              0x424242, recovery_cancel_cb, NULL,
+                                              "recovery_cancel_btn");
+    lv_obj_set_pos(rcancel, 14, 174);
+    lv_obj_t *rconfirm = ui_icon_button_create(rcard, LV_SYMBOL_TRASH, 64, 44,
+                                               UI_COL_RED, recovery_confirm_cb, NULL,
+                                               "recovery_confirm_btn");
+    lv_obj_set_pos(rconfirm, 222, 174);
 }
 
 void scr_lock_refresh(void)
 {
     if (!clock_lbl) return;
+    bool recovery = app_recovery_available();
+    if (recovery) {
+        if (pin_ta) lv_obj_add_flag(pin_ta, LV_OBJ_FLAG_HIDDEN);
+        if (unlock_btn) lv_obj_add_flag(unlock_btn, LV_OBJ_FLAG_HIDDEN);
+        if (recovery_btn) lv_obj_clear_flag(recovery_btn, LV_OBJ_FLAG_HIDDEN);
+        ui_keyboard_hide();
+    } else {
+        if (pin_ta) lv_obj_clear_flag(pin_ta, LV_OBJ_FLAG_HIDDEN);
+        if (unlock_btn) lv_obj_clear_flag(unlock_btn, LV_OBJ_FLAG_HIDDEN);
+        if (recovery_btn) lv_obj_add_flag(recovery_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (recovery && error_lbl)
+        set_error("Storage data damaged - recovery required");
     if (hal_time_is_set()) {
         struct tm lt;
         hal_time_localtime(hal_time_now(), &lt);

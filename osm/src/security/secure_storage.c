@@ -13,6 +13,7 @@
 #include "../hal/hal_sd.h"
 #include "../hal/hal_rng.h"
 #include "../hal/hal_log.h"
+#include "../hal/hal_coop.h"
 #include "../tweetnacl.h"
 #include "../crypto.h"
 #include "lfs.h"
@@ -254,6 +255,7 @@ static bool write_impl(bool on_sd, sec_tier_t tier, const char *name,
             fclose(f); remove(full_tmp); goto done;
         }
         for (uint32_t idx = 0; idx < chunks; idx++) {
+            hal_cooperate();
             size_t off = (size_t)idx * SEC_CHUNK_DATA;
             size_t avail = off < len ? len - off : 0;
             size_t take = avail > SEC_CHUNK_DATA ? SEC_CHUNK_DATA : avail;
@@ -285,6 +287,7 @@ static bool write_impl(bool on_sd, sec_tier_t tier, const char *name,
             lfs_remove(fs, tmp_name); goto done;
         }
         for (uint32_t idx = 0; idx < chunks; idx++) {
+            hal_cooperate();
             size_t off = (size_t)idx * SEC_CHUNK_DATA;
             size_t avail = off < len ? len - off : 0;
             size_t take = avail > SEC_CHUNK_DATA ? SEC_CHUNK_DATA : avail;
@@ -396,6 +399,7 @@ static char *read_impl(bool on_sd, sec_tier_t tier, const char *name,
         copied = take;
     }
     for (uint32_t idx = 1; idx < chunks; idx++) {
+        hal_cooperate();
         size_t r = on_sd ? fread(cipher, 1, SEC_SEALED_SIZE, fp)
                          : (size_t)lfs_file_read(lfs(), &lf, cipher, SEC_SEALED_SIZE);
         if (r != SEC_SEALED_SIZE) goto done;

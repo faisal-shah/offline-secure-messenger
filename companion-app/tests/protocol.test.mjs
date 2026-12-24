@@ -7,7 +7,7 @@ import {
   MAX_ENVELOPE_SIZE, normalizeOutboundPaste, parseEnvelope, sha512Short,
   utf8Encode,
 } from "../protocol.js";
-import { OsmConnection, WebBluetoothLink } from "../transports.js";
+import { LocalBridgeLink, OsmConnection, WebBluetoothLink } from "../transports.js";
 
 test("base64url round-trip for unicode names", () => {
   for (const s of ["Laptop", "Work Chrome", "Büro", "Phone 2"]) {
@@ -451,4 +451,30 @@ test("WebBluetoothLink failed first startNotifications does not poison reconnect
   tx.emit([9]);
   assert.deepEqual(seen, [[9]]);
   good.disconnect();
+});
+
+test("LocalBridgeLink drains bridge write response bodies", async () => {
+  const link = new LocalBridgeLink(19200);
+  link.session = "sess";
+  const oldFetch = globalThis.fetch;
+  let url = null;
+  let drained = false;
+  globalThis.fetch = async (target, opts) => {
+    url = String(target);
+    assert.equal(opts.method, "POST");
+    return {
+      ok: true,
+      async arrayBuffer() {
+        drained = true;
+        return new ArrayBuffer(0);
+      },
+    };
+  };
+  try {
+    await link.writeFragment(new Uint8Array([1, 2, 3]));
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  assert.equal(drained, true, "write response body must be consumed");
+  assert.match(url, /\/api\/session\/sess\/send$/);
 });

@@ -86,14 +86,23 @@ lfs_t *hal_storage_get(void)
 
 hal_storage_erase_result_t hal_storage_erase_all(void)
 {
-    if (!mounted) return HAL_STORAGE_ERASE_UNCHANGED;
-    /* Unlink while the fd is open so failure leaves the mounted filesystem
-     * intact and usable; Linux allows unlinking an open backing file. */
+    if (mounted) {
+        /* Unlink while the fd is open so failure leaves the mounted filesystem
+         * intact and usable; Linux allows unlinking an open backing file. */
+        if (remove(backing_path) != 0 && errno != ENOENT)
+            return HAL_STORAGE_ERASE_UNCHANGED;
+        lfs_unmount(&lfs);
+        lfs_filebd_destroy(&cfg);
+        mounted = false;
+        return HAL_STORAGE_ERASE_OK;
+    }
+    /* Recovery path: a corrupt/unmountable image can still be removed. */
+    if (!backing_path[0]) return HAL_STORAGE_ERASE_UNCHANGED;
+    struct stat st;
+    if (stat(backing_path, &st) != 0)
+        return HAL_STORAGE_ERASE_UNCHANGED;
     if (remove(backing_path) != 0 && errno != ENOENT)
         return HAL_STORAGE_ERASE_UNCHANGED;
-    lfs_unmount(&lfs);
-    lfs_filebd_destroy(&cfg);
-    mounted = false;
     return HAL_STORAGE_ERASE_OK;
 }
 

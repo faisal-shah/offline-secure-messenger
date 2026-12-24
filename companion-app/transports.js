@@ -330,6 +330,9 @@ export class LocalBridgeLink {
         body: JSON.stringify({ data: bytesToBase64(bytes) }),
       });
     if (!res.ok) throw new Error("Simulator bridge write failed");
+    /* Drain the tiny {"ok":true} body. Leaving fetch response streams
+     * unread in a long upload accumulates native memory in Chromium. */
+    await res.arrayBuffer();
   }
 
   disconnect({ beacon = false } = {}) {
@@ -351,7 +354,7 @@ export class LocalBridgeLink {
           keepalive: true,
           headers: { "Content-Type": "application/json" },
           body: "{}",
-        }).catch(() => {});
+        }).then((res) => res.body?.cancel?.()).catch(() => {});
       }
     }
   }

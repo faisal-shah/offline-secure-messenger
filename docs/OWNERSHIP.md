@@ -371,9 +371,11 @@ Already implemented:
   host, outbox and locked-inbox state, zeroizes static storage/lock/vault key
   material, and restarts to Setup (desktop simulator exits cleanly); a
   pending-erase marker in NVS lets boot recovery finish and verify an
-  interrupted erase (boot recovery failure refuses to boot until a later reset
-  succeeds). Leaves eFuse roots and microSD card untouched; the hardware-derived
-  device ID persists across erase on firmware.
+  interrupted erase (boot recovery failure retries/restarts fail-closed).
+  Corrupt lock/vault files expose a confirmed lock-screen **Erase and recover**
+  path performing the same internal storage/NVS wipe. Leaves eFuse roots and
+  microSD card untouched; the hardware-derived device ID persists across erase
+  on firmware.
 - Reproducible production builds (`CONFIG_APP_REPRODUCIBLE_BUILD=y` plus
   deterministic `OSM_BUILD_DATE` from `SOURCE_DATE_EPOCH`/git commit time)
   producing byte-identical unsigned app/bootloader images for vendor-commit

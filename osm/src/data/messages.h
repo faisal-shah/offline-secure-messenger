@@ -3,8 +3,8 @@
 
 #include "../app.h"
 
-void       messages_load(void);
-void       messages_save(void);
+bool       messages_load(void);
+bool       messages_save(void);
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext);
 bool       messages_delete_by_id(uint32_t id);
 void       messages_delete_for_contact(uint32_t contact_id);

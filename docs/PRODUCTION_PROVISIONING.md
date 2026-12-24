@@ -376,8 +376,10 @@ features. Keep separate build directories for dev (`build/`) and production
   a new identity/PIN (the eFuse-MAC device ID persists). If flash erase is
   interrupted or fails part-way, the device fails closed and a pending NVS
   marker makes the next boot finish and verify erasing the storage partition
-  and NVS; if recovery itself fails, `main.c` refuses to boot until a later
-  reset succeeds.
+  and NVS; if recovery itself fails, `main.c` retries and restarts rather than
+  booting with a broken state. Corrupt lock/vault storage instead exposes a
+  confirmed lock-screen **Erase and recover** path that performs the same
+  internal storage/NVS wipe (microSD and one-way eFuse keys untouched).
   The microSD card is not erased (use the separate **microSD Card**
   format/menu or discard it), and burned eFuse keys (HMAC_UP root, Secure
   Boot, flash encryption) remain one-way. This is the supported way to wipe
@@ -447,10 +449,12 @@ Run these checks on a sample from each production batch (and record results):
    (`bad_signature`), a tampered image fails `hash_mismatch`, a package with
    `secure_version` lower than the device is rejected (`security`), and a power
    cut/disconnect during receive or before commit leaves the previous firmware
-   bootable. Try downgrading via physical/flash tooling on a test unit: the
-   bootloader/eFuse anti-rollback must refuse. Verify a bridge release accepts
-   both old- and new-key packages, then a cleanup release rejects old-key
-   packages.
+   bootable. During the transfer the device requests a 7.5-15 ms BLE interval
+   and LE 2M PHY when supported, falling back to 1M/2 KB/s on BLE 4.0 adapters
+   within the 15-minute transfer budget. Try downgrading via physical/flash
+   tooling on a test unit: the bootloader/eFuse anti-rollback must refuse.
+   Verify a bridge release accepts both old- and new-key packages, then a
+   cleanup release rejects old-key packages.
 
 ---
 
@@ -483,7 +487,7 @@ Run these checks on a sample from each production batch (and record results):
 
 ## 7. Key Custody and Recovery Policy
 
-- **Lost PIN**: no recovery. The vault key is wrapped by PIN + device root;
+- **Lost PIN**: no PIN recovery. The vault key is wrapped by PIN + device root;
   losing the PIN makes vault data inaccessible. **Settings → RESET → Erase
   all data** requires unlock, so a forgotten PIN cannot be cleared from the
   lock screen; an unlocked unit can erase its internal data (storage + NVS)

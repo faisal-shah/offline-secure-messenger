@@ -97,14 +97,29 @@ static void send_reply_cb(lv_event_t *e)
                       : "Could not encrypt message");
         return;  /* keep draft so the user does not lose it */
     }
+    uint32_t msg_id = msg->id;
     ui_busy_show("Saving message...");
-    app_send_encrypted_msg(c->name, msg->ciphertext);
+    /* Save local history durably before queuing/transmitting. */
+    if (!messages_save()) {
+        messages_delete_by_id(msg_id);
+        ui_busy_hide();
+        show_feedback("Storage error — message not sent");
+        return;  /* keep draft */
+    }
+    if (!app_send_encrypted_msg(c->name, msg->ciphertext)) {
+        /* Outbox save failed; undo the history entry so the bubble does not
+         * claim an unsent message was sent. */
+        messages_delete_by_id(msg_id);
+        (void)messages_save();
+        ui_busy_hide();
+        show_feedback("Storage error — message not queued");
+        return;  /* keep draft */
+    }
     {
         char ctx[128];
         snprintf(ctx, sizeof(ctx), "Encrypted Msg -> %s", c->name);
         app_log(ctx, msg->ciphertext);
     }
-    messages_save();
     ui_busy_hide();
     lv_textarea_set_text(reply_ta, "");
     ui_keyboard_hide();
