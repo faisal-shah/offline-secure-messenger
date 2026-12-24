@@ -319,7 +319,7 @@ at `0x17000`, app at `0x20000`). The signed production app is 1,445,888 B
 (`0x161000`; 1,441,792 B / `0x160000` unsigned plus 4 KiB signature), fits
 the 4 MB layout's `0x170000` OTA slot with 61,440 B raw headroom, and is the
 maximum 64 KiB-aligned signed image (zero aligned growth); the merged dev
-image is 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev 4 MB slot;
+image is 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev 4 MB slot;
 27.5% free in the 2 MB ES3C35P slot); re-check size before new features. Keep separate build directories for dev (`build/`) and production
 (`build_prod/`).
 
@@ -404,7 +404,8 @@ image is 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev 4 MB slot;
   `osm_firmware-dev.osmfw`; when `OSM_PRODUCTION_SIGNING_KEY` is set it also
   builds production firmware, and when `OSM_FW_SIGNING_KEY` is also set it
   signs `osm_firmware-prod.osmfw` via `tools/ci/pack_firmware.py`, validating
-  the app descriptor, version, `SECURITY_VERSION`, shared `0x170000` slot limit
+  the app descriptor, version, `SECURITY_VERSION`, 2 MB dev ES3C35P /
+  `0x170000` production slot limits
   and that the signing seed matches the built-in production public key (use
   `--update-keys-file` for custom owner trust tables). CI attaches signed
   `.osmfw` files, firmware images and `SHA256SUMS` to the GitHub Release for

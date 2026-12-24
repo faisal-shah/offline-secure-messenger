@@ -259,9 +259,9 @@ physical confirmation on its touchscreen.
   `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
   Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
   `tools/ci/pack_firmware.py` for release builds (`pack_firmware.py` reads
-  and validates the image once, enforces the shared `0x170000` OTA slot
-  limit, and verifies the signing seed matches the built-in or
-  `--update-keys-file` trust table). Self-owned builds replace the key table
+  and validates the image once, enforces the 2 MB dev ES3C35P / `0x170000`
+  production OTA slot limits, and verifies the signing seed matches the
+  built-in or `--update-keys-file` trust table). Self-owned builds replace the key table
   at configure time with `OSM_FW_UPDATE_KEYS_FILE` or `./dev firmware build
   --update-keys-file PATH` (up to 8 `label=64-hex` lines via
   `tools/ci/gen_update_keys.py`; diagnostics report `update_key: "custom"`);
@@ -340,7 +340,7 @@ physical confirmation on its touchscreen.
   1,441,792 B `0x160000` unsigned plus 4 KiB signature) and fits the
   `0x170000` slot with 61,440 B raw headroom; `0x161000` is the maximum
   64 KiB-aligned signed image that fits (zero aligned growth left). The merged
-  dev image is 1,520,848 B (`0x1734d0`), 13,520 B over the optional dev 4 MB
+  dev image is 1,520,800 B (`0x1734a0`), 13,472 B over the optional dev 4 MB
   slot but 27.5% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
@@ -629,10 +629,10 @@ offset, no `TZ` dependency.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   direct signed BLE update engine, crash guard/safe mode, password manager,
   FIDO2 prototype, TOTP authenticator and Home launcher):
-  **1,520,848 B app binary (`0x1734d0`, 27.5% free in each 2 MB OTA slot)**;
-  this dev image is 0x34d0 (13,520 B) larger than the optional 4 MB FH4R2
+  **1,520,800 B app binary (`0x1734a0`, 27.5% free in each 2 MB OTA slot)**;
+  this dev image is 0x34a0 (13,472 B) larger than the optional 4 MB FH4R2
   `0x170000` OTA slots (adjust partitions or trim size before using that
-  layout); QEMU profile app 997,680 B (`0xf3930`, fits its 1 MB factory slot
+  layout); QEMU profile app 997,696 B (`0xf3940`, fits its 1 MB factory slot
   with 4.9% free); static `.ext_ram.bss`/PSRAM budget ~966,940 B plus
   lock/FIDO/TOTP state, plus the 2 KiB DMA buffer; flash image total
   ~1.45 MiB. The production profile disables application logging and the
@@ -793,7 +793,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev slot); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B raw headroom and zero aligned growth |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev slot); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B raw headroom and zero aligned growth |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -817,8 +817,8 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   update/rollback flow works as on 16 MB boards. Production Secure Boot v2 +
   flash encryption + anti-rollback adds bootloader/partition metadata and
   signature overhead. The signed production app is `0x161000` (1,445,888 B),
-  leaving 61,440 B raw slot headroom (the merged dev app is 1,520,848 B /
-  `0x1734d0`, 13,520 B over the optional dev slot); because Secure Boot v2 pads to 64 KiB
+  leaving 61,440 B raw slot headroom (the merged dev app is 1,520,800 B /
+  `0x1734a0`, 13,472 B over the optional dev slot); because Secure Boot v2 pads to 64 KiB
   before appending the 4 KiB signature sector, the maximum aligned image that
   fits `0x170000` is `0x161000` (128 KiB usable growth). Re-check build size
   before adding features or committing a custom PCB batch; update both 4 MB

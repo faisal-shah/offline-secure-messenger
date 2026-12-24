@@ -366,13 +366,24 @@ def test_pack_firmware_checks_image_and_trust_table(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert ok.is_file()
 
-    # Enforce the shared OTA slot limit.
+    # Enforce profile OTA slot limits: ES3C35P 2 MB dev slot, 4 MB-safe
+    # 0x170000 production slot.
     huge = tmp_path / "huge.bin"
-    huge.write_bytes(raw + b"\x00" * 0x170000)
+    huge.write_bytes(raw + b"\x00" * 0x200000)
     res = subprocess.run(
         ["uv", "run", "--with", "pynacl", "--no-project", "python3",
          str(script), "--profile", "dev", "--image", str(huge),
          "--out", str(tmp_path / "huge.osmfw")],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode != 0 and "OTA slot limit" in res.stderr
+    huge_prod = tmp_path / "huge-prod.bin"
+    huge_prod.write_bytes(raw + b"\x00" * 0x170000)
+    res = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(script), "--profile", "prod", "--image", str(huge_prod),
+         "--out", str(tmp_path / "huge-prod.osmfw"), "--key-file",
+         str(REPO / "tools" / "osm_dev" / "dev_fw_signing_key.hex"),
+         "--update-keys-file", str(keys)],
         cwd=REPO, text=True, capture_output=True, timeout=60)
     assert res.returncode != 0 and "OTA slot limit" in res.stderr
 
