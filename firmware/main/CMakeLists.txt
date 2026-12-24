@@ -29,6 +29,14 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_update.c"
     "${OSM_SRC}/screens/ui_common.c"
     "${OSM_SRC}/fw_update.c"
+    "${OSM_SRC}/fido/fido.c"
+    "${OSM_SRC}/fido/fido_cbor.c"
+    "${OSM_SRC}/fido/fido_crypto.c"
+    "${OSM_SRC}/fido/fido_x509.c"
+    "${OSM_SRC}/fido/fido_store.c"
+    "${OSM_SRC}/fido/fido_hid.c"
+    "${OSM_SRC}/fido/fido_ble.c"
+    "${OSM_SRC}/screens/scr_fido_prompt.c"
     "${OSM_SRC}/transport/transport_common.c"
     "${OSM_SRC}/hal/hal_time_util.c"
     "${OSM_SRC}/version.c"
@@ -64,7 +72,7 @@ idf_component_register(
          "${OSM_LFS}/lfs.c"
          "${OSM_LFS}/lfs_util.c"
     INCLUDE_DIRS "."
-    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc esp_adc esp_pm esp_driver_usb_serial_jtag
+    REQUIRES osm_board lvgl bt nvs_flash esp_partition esp_timer esp_system heap esp_app_format bootloader_support sdmmc fatfs esp_driver_sdmmc esp_adc esp_pm esp_driver_usb_serial_jtag mbedtls
     PRIV_REQUIRES esp_hw_support esp_common app_update efuse spi_flash
 )
 

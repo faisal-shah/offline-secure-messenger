@@ -34,6 +34,7 @@ SUITE_DESCRIPTIONS = {
     "touch": "Touch-driven device UI E2E suites (27)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
+    "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
     "webui": "Playwright browser UI flows against live simulators",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
@@ -42,10 +43,10 @@ SUITE_DESCRIPTIONS = {
 }
 
 SUITE_GROUPS = {
-    "quick": ["tooling", "node", "bridge", "builtin"],
+    "quick": ["tooling", "node", "bridge", "builtin", "fido2"],
     "ui": ["builtin", "touch", "webui"],
     "standard": ["tooling", "node", "bridge", "builtin", "touch",
-                 "firmware_update", "fuzz", "e2e", "webui"],
+                 "firmware_update", "fuzz", "fido2", "e2e", "webui"],
     "all": ["standard", "asan", "qemu", "ble"],
 }
 
@@ -275,6 +276,17 @@ class Runner:
             env=self.base_env(),
         )
 
+    def suite_fido2(self) -> None:
+        self.ensure_sim()
+        self.run_checked(
+            "fido2",
+            ["uv", "run", "--with", "pytest", "--with", "cryptography",
+             "--with", "pillow", "--no-project",
+             "pytest", "tests/fido2_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(),
+        )
+
     def suite_e2e(self) -> None:
         self.ensure_sim()
         self.run_checked(
@@ -342,6 +354,14 @@ class Runner:
             "asan-fuzz",
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
              "--no-project", "pytest", "tests/fuzz_soak_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(sanitize_env),
+        )
+        self.run_checked(
+            "asan-fido2",
+            ["uv", "run", "--with", "pytest", "--with", "cryptography",
+             "--with", "pillow", "--no-project",
+             "pytest", "tests/fido2_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(sanitize_env),
         )
