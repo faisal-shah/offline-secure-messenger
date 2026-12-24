@@ -33,6 +33,15 @@
  * buttons. Safe to call more than once per device. */
 void ui_touch_guard_attach(lv_indev_t *indev);
 
+/* Global bottom-edge swipe-up gesture: a pointer press starting within
+ * UI_HOME_SWIPE_EDGE_PX of the bottom edge and moving up at least
+ * UI_HOME_SWIPE_MIN_DY px (mostly vertical) calls the registered callback on
+ * release. Wired to every pointer device by ui_touch_guard_attach(). */
+#define UI_HOME_SWIPE_EDGE_PX 28
+#define UI_HOME_SWIPE_MIN_DY  80
+typedef void (*ui_home_swipe_cb_t)(void);
+void ui_home_swipe_set_callback(ui_home_swipe_cb_t cb);
+
 /* Assign a stable object name (used by touch-driven test harness). */
 /* Set an object name. The pointer is stored without copying, so name must
  * point to static storage (string literals). Use ui_set_name_fmt for dynamic

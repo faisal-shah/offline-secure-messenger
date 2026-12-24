@@ -42,10 +42,12 @@ designed below but not implemented.
 
 ## 2. UI flow and widget names
 
-Navigation: **Contacts → Device & Hosts → Device tab → Password Manager**
+Navigation: **Home → Passwords** tile, or
+**Contacts → Device & Hosts → Device tab → Password Manager**
 (`password_manager_btn`), matching the existing Device/Settings/Outbox/SD rows.
 New screens `SCR_PASSWORDS` (list) and `SCR_PM_ENTRY` (detail) share the
 existing status bar, header/back button, modals and 320x480 touch keyboard.
+Back from the list returns to Home (or Device & Hosts when opened there).
 
 - List (`scr_passwords.c`): header `Password Manager` + back + `+`
   (`pm_add_entry_btn`); scrollable `pm_list`; empty state `pm_empty`; entry rows

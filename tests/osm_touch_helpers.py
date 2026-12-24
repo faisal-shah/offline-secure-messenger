@@ -741,22 +741,36 @@ def complete_pin_setup(o, pin=PIN_SETUP):
     o.open_textarea("setup_pin_confirm")
     o.type_text(pin)
     o.tap_obj("setup_pin_save_btn")
-    o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
-               desc="contacts after PIN setup")
+    o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+               desc="home after PIN setup")
 
 
-def unlock_via_ui(o, pin=PIN_SETUP):
+def swipe_home(o):
+    """Swipe up from the bottom edge to return to the Home launcher."""
+    if o.ui_state().get("screen") == "HOME":
+        return
+    o.swipe(160, 470, 160, 300, steps=10)
+    o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+               desc="home after bottom-edge swipe")
+
+
+def unlock_via_ui(o, pin=PIN_SETUP, open_contacts=True):
     """Unlock the lock screen through the touch keyboard."""
     assert o.ui_state().get("screen") == "LOCK", o.ui_state()
     o.open_textarea("lock_pin_input")
     o.type_text(pin)
     o.tap_obj("unlock_btn")
-    o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
-               desc="contacts after PIN unlock")
+    o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+               desc="home after PIN unlock")
     assert o.ui_state().get("keyboard") == "0"
+    if open_contacts:
+        o.tap_obj("home_app_contacts")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+                   desc="contacts after home tile")
 
 
-def start_ready(name="Alice", work_dir=None, port=None, auto_pair=True):
+def start_ready(name="Alice", work_dir=None, port=None, auto_pair=True,
+                open_contacts=True):
     """Launch a fresh OSM and go through the touch Setup wizard + PIN setup."""
     o = OsmProc(name=name, work_dir=work_dir, port=port, auto_pair=auto_pair)
     o.start()
@@ -764,7 +778,11 @@ def start_ready(name="Alice", work_dir=None, port=None, auto_pair=True):
         o.tap_obj("generate_keypair_btn")
         o.tap_obj("setup_continue_btn")
         complete_pin_setup(o)
-    assert o.ui_state().get("screen") == "CONTACTS", o.ui_state()
+    assert o.ui_state().get("screen") == "HOME", o.ui_state()
+    if open_contacts:
+        o.tap_obj("home_app_contacts")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+                   desc="contacts after home tile")
     return o
 
 

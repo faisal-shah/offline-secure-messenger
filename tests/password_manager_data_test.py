@@ -153,10 +153,12 @@ def test_password_manager_erased_by_factory_erase():
         leave_edit_mode(o)
         assert pm_state(o)["entries"] == 1
 
-        # Leave entry -> list -> Hosts, open Settings -> RESET -> Erase all.
+        # Leave entry -> list -> Home -> Settings -> RESET -> Erase all.
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "PASSWORDS"
         o.tap_obj("back_btn")
+        assert o.ui_state()["screen"] == "HOME"
+        o.tap_obj("home_app_settings")
         assert o.ui_state()["screen"] == "HOSTS"
         o.tap_obj("hosts_tab_settings")
         o.tap_obj("erase_device_btn")

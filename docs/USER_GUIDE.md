@@ -36,11 +36,12 @@ On first boot the device shows the **Setup** wizard:
 3. Enter a **6–12 digit numeric PIN** and confirm it. Mismatches show the
    entered digit counts and clear as soon as you edit a field.
 4. Tap the green save button. Creating the encrypted vault runs
-   PBKDF2-HMAC-SHA512 and shows a progress overlay.
+   PBKDF2-HMAC-SHA512 and shows a progress overlay. On success the **Home**
+   app launcher opens.
 
 The PIN wraps the device's random vault key together with the device root.
 After a PIN exists the device always boots **locked** and requires the PIN to
-unlock.
+unlock; a successful unlock opens the **Home** app launcher.
 
 - **Wrong PIN:** an error appears immediately. Five wrong attempts start a
   30 s cooldown; each further wrong attempt doubles the cooldown up to 5
@@ -70,12 +71,26 @@ unlock.
 
 ## 3. Device navigation and status bar
 
-The main screen has two bottom tabs: **Contacts** and **Inbox**.
+After setup or unlock the device opens the **Home** app launcher (`Apps`): a
+2x4 grid of tiles — **Chats**, **Contacts**, **Settings**, **Date & Time**
+(with live clock), **Passwords**, **Authenticator**, **Security Key** and
+**Lock** — plus the device name and a small unread badge on Chats. Tapping a
+tile opens that app. Settings opens **Device & Hosts** on its Settings tab;
+Chats opens **Inbox**; Lock immediately locks the device.
 
-- **Contacts**: `+` adds a contact, the gear opens **Device & Hosts**, tap a
-  contact to open its conversation/key exchange, long-press renames, and
-  swipe right shows an inline delete confirmation.
-- **Inbox**: lists conversations with unread badges and latest message time.
+**Return to Home from any app:** swipe **up starting at the bottom edge**
+(bottom 28 px of the 320x480 screen, at least 80 px of mostly vertical travel).
+Swipes that start higher on the screen, move too little, or start on the
+on-screen keyboard, a modal, the wake overlay or a busy/update/FIDO prompt do
+not navigate. Date & Time, Passwords, Authenticator and Security Key also have
+a header Back button that returns directly to Home. Contacts and Inbox keep
+their bottom **Contacts | Inbox** tabs.
+
+- **Contacts**: `+` adds a contact, the gear opens **Device & Hosts** (Device
+  tab), tap a contact to open its conversation/key exchange, long-press
+  renames, and swipe right shows an inline delete confirmation.
+- **Inbox**: lists conversations with unread badges and latest message time;
+  opening a conversation clears its unread count (and the Home Chats badge).
 - **Status bar** (top, 32 px):
   - Left: unread message count, queued **Outbox** envelopes (tap to open
     **Outbox**), pending key assignments (tap to open **Assign Key**), a
@@ -200,9 +215,10 @@ Important behavior:
 
 ## 6. Device & Hosts screen
 
-Open it from the Contacts gear icon (lands on **Device**) or by tapping the
-status bar host indicator (lands on **Hosts**). The header has Back and three
-tabs.
+Open it from the Home **Settings** tile (lands on **Settings**), the Contacts
+gear icon (lands on **Device**) or by tapping the status bar host indicator
+(lands on **Hosts**). The header has Back (returning to where you came from,
+including Home) and three tabs: **Device**, **Settings**, **Hosts**.
 
 ### Device tab
 
@@ -221,8 +237,9 @@ tabs.
   Outbox screen.
 - **microSD Card**: mount state and free-space summary; opens the microSD
   menu (Section 7).
-- **Password Manager**: encrypted vault-tier entries (`data_passwords.json`
-  under `K_vault`). The list screen shows saved entries; `+` creates an empty
+- **Password Manager**: also opens directly from the Home **Passwords**
+  tile. Encrypted vault-tier entries (`data_passwords.json` under `K_vault`).
+  The list screen shows saved entries; `+` creates an empty
   entry after naming it. Opening an entry starts in view mode, which shows its
   fields; the header check/edit icon enters edit mode to add typed fields
   (Email address, Username, Password, PIN code, Security question with
@@ -238,8 +255,9 @@ tabs.
   storage. See `docs/PASSWORD_MANAGER_EXPLORATION.md` for the BLE HOGP/USB-HID
   plan and security limits (no secure element; typed plaintext leaves the
   encrypted boundary once sent to an operating-system keyboard target).
-- **Authenticator**: encrypted vault-tier TOTP entries (`data_totp.json` under
-  `K_vault`). The list shows each entry's name, issuer/account (when set), live
+- **Authenticator**: also opens directly from the Home **Authenticator**
+  tile. Encrypted vault-tier TOTP entries (`data_totp.json` under `K_vault`).
+  The list shows each entry's name, issuer/account (when set), live
   TOTP code, remaining seconds and progress bar; codes update once per second
   from the device clock (if the clock is not set, entries show `------` and a
   warning instead of codes). Tap `+` to add an entry by pasting an
@@ -254,6 +272,18 @@ tabs.
   See `docs/TOTP_AUTHENTICATOR_EXPLORATION.md` for formats, protocol/security
   design and gaps (no BLE link encryption; provisioning payloads are AES-GCM
   encrypted with the paired host token).
+
+### Security Key app
+
+Open from the Home **Security Key** tile. The screen shows FIDO2 / U2F
+credential-store status, stored/discoverable credential counts and the
+prototype transport notice (BLE/USB host transports are not enabled in this
+build). When a host sends CTAP2 MakeCredential/GetAssertion/GetNextAssertion/
+Reset or U2F register/authenticate requests, an Approve/Cancel prompt with
+RP ID, account and a 30 s countdown appears over the current screen; lock and
+erase hide it and wipe FIDO RAM state. See `docs/FIDO2_TOKEN_EXPLORATION.md`
+for protocol coverage, credential storage format, security limits (software
+ES256, no secure element/PIN/UV, placeholder AAGUID) and transport plans.
 
 ### Settings tab
 

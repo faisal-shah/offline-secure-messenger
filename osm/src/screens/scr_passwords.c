@@ -5,6 +5,8 @@
 #include "scr_passwords.h"
 #include "scr_pm_entry.h"
 #include "scr_hosts.h"
+#include "scr_home.h"
+#include "scr_contacts.h"
 #include "ui_common.h"
 #include "../app.h"
 #include "../data/passwords.h"
@@ -17,6 +19,7 @@ static lv_obj_t *list_cont;
 static lv_obj_t *new_modal;
 static lv_obj_t *new_ta;
 static lv_obj_t *new_error_lbl;
+static screen_id_t back_screen = SCR_HOSTS;
 
 static void wipe_and_set_ta(lv_obj_t *ta, const char *text)
 {
@@ -32,8 +35,11 @@ static void back_cb(lv_event_t *e)
 {
     (void)e;
     ui_keyboard_hide();
-    app_navigate_to(SCR_HOSTS);
-    scr_hosts_refresh();
+    screen_id_t target = back_screen;
+    app_navigate_to(target);
+    if (target == SCR_HOME) scr_home_refresh();
+    else if (target == SCR_HOSTS) scr_hosts_refresh();
+    else if (target == SCR_CONTACTS) scr_contacts_refresh();
 }
 
 static void add_cb(lv_event_t *e)
@@ -256,4 +262,12 @@ void scr_passwords_refresh(void)
         lv_obj_set_style_text_font(chev, &lv_font_montserrat_16, 0);
         lv_obj_align(chev, LV_ALIGN_RIGHT_MID, -10, 0);
     }
+}
+
+void scr_passwords_open(screen_id_t back)
+{
+    if (back != SCR_PASSWORDS) back_screen = back;
+    scr_passwords_refresh();
+    app_navigate_to(SCR_PASSWORDS);
+    scr_passwords_refresh();
 }

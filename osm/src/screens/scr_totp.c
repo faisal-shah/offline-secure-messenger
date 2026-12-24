@@ -7,6 +7,8 @@
 #include "scr_totp.h"
 #include "scr_totp_entry.h"
 #include "scr_hosts.h"
+#include "scr_home.h"
+#include "scr_contacts.h"
 #include "ui_common.h"
 #include "../app.h"
 #include "../totp.h"
@@ -28,6 +30,7 @@ static lv_obj_t *row_progress[MAX_TOTP_ENTRIES];
 static lv_obj_t *row_remaining[MAX_TOTP_ENTRIES];
 static lv_obj_t *row_name[MAX_TOTP_ENTRIES];
 static lv_obj_t *row_meta[MAX_TOTP_ENTRIES];
+static screen_id_t back_screen = SCR_HOSTS;
 
 static void wipe_and_set_ta(lv_obj_t *ta, const char *text)
 {
@@ -43,8 +46,11 @@ static void back_cb(lv_event_t *e)
 {
     (void)e;
     ui_keyboard_hide();
-    app_navigate_to(SCR_HOSTS);
-    scr_hosts_refresh();
+    screen_id_t target = back_screen;
+    app_navigate_to(target);
+    if (target == SCR_HOME) scr_home_refresh();
+    else if (target == SCR_HOSTS) scr_hosts_refresh();
+    else if (target == SCR_CONTACTS) scr_contacts_refresh();
 }
 
 static void input_changed_cb(lv_event_t *e)
@@ -439,4 +445,12 @@ void scr_totp_tick(void)
     if (g_app.current_screen != SCR_TOTP) return;
     if (g_app.locked || !secure_storage_vault_ready()) return;
     update_rows();
+}
+
+void scr_totp_open(screen_id_t back)
+{
+    if (back != SCR_TOTP) back_screen = back;
+    scr_totp_refresh();
+    app_navigate_to(SCR_TOTP);
+    scr_totp_refresh();
 }

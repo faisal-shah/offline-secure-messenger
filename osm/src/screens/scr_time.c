@@ -10,6 +10,7 @@
 #include "scr_key_exchange.h"
 #include "scr_assign_key.h"
 #include "scr_setup.h"
+#include "scr_home.h"
 #include "ui_common.h"
 #include "../hal/hal_time.h"
 #include <stdio.h>
@@ -125,6 +126,7 @@ static void back_cb(lv_event_t *e)
     case SCR_KEY_EXCHANGE: scr_key_exchange_refresh(); break;
     case SCR_ASSIGN_KEY: scr_assign_key_refresh(); break;
     case SCR_SETUP: scr_setup_refresh(); break;
+    case SCR_HOME: scr_home_refresh(); break;
     default: break;
     }
 }

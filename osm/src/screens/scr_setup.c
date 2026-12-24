@@ -6,6 +6,7 @@
 #include "../app.h"
 #include "../data/identity.h"
 #include "scr_contacts.h"
+#include "scr_home.h"
 #include "ui_common.h"
 #include "../security/lock.h"
 #include "../security/secure_storage.h"
@@ -91,8 +92,8 @@ static void pin_save_cb(lv_event_t *e)
     clear_pin_fields();
     lv_label_set_text(pin_error_lbl, "");
     pin_modal_close();
-    app_navigate_to(SCR_CONTACTS);
-    scr_contacts_refresh();
+    app_navigate_to(SCR_HOME);
+    scr_home_refresh();
 }
 
 static void continue_cb(lv_event_t *e)
@@ -104,8 +105,8 @@ static void continue_cb(lv_event_t *e)
         ui_modal_open(pin_modal);
         return;
     }
-    app_navigate_to(SCR_CONTACTS);
-    scr_contacts_refresh();
+    app_navigate_to(SCR_HOME);
+    scr_home_refresh();
 }
 
 void scr_setup_create(void)

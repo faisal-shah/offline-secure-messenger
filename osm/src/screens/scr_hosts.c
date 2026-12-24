@@ -17,6 +17,7 @@
 #include "scr_assign_key.h"
 #include "scr_setup.h"
 #include "scr_time.h"
+#include "scr_home.h"
 #include "ui_common.h"
 #include "../app.h"
 #include "../version.h"
@@ -87,6 +88,7 @@ static void refresh_other_screen(screen_id_t scr)
     case SCR_SETUP: scr_setup_refresh(); break;
     case SCR_TIME: scr_time_refresh(); break;
     case SCR_HOSTS: scr_hosts_refresh(); break;
+    case SCR_HOME: scr_home_refresh(); break;
     default: break;
     }
 }
@@ -299,16 +301,14 @@ static void password_manager_open_cb(lv_event_t *e)
 {
     (void)e;
     ui_keyboard_hide();
-    app_navigate_to(SCR_PASSWORDS);
-    scr_passwords_refresh();
+    scr_passwords_open(SCR_HOSTS);
 }
 
 static void totp_open_cb(lv_event_t *e)
 {
     (void)e;
     ui_keyboard_hide();
-    app_navigate_to(SCR_TOTP);
-    scr_totp_refresh();
+    scr_totp_open(SCR_HOSTS);
 }
 
 static void lock_now_cb(lv_event_t *e)
@@ -1092,6 +1092,11 @@ static void hosts_open_tab(screen_id_t back, int tab)
 void scr_hosts_open(screen_id_t back)
 {
     hosts_open_tab(back, HOSTS_TAB_DEVICE);
+}
+
+void scr_hosts_open_settings(screen_id_t back)
+{
+    hosts_open_tab(back, HOSTS_TAB_SETTINGS);
 }
 
 void scr_hosts_open_hosts(screen_id_t back)
