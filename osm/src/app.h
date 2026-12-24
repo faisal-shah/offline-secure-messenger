@@ -142,6 +142,7 @@ typedef struct {
     lv_indev_t   *keyboard;
     lv_group_t   *dev_group;   /* Input group for device keyboard */
     bool          test_mode;
+    bool          safe_mode;       /* minimal crash-loop safe mode active */
     bool          quit;
     bool          locked;          /* UI + vault locked (ciphertext still accepted) */
     uint32_t      last_activity_ms;

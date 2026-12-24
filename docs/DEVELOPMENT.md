@@ -203,8 +203,8 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 5 firmware-package/catalog unit tests (`node --test protocol.test.mjs firmware.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 27 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard) |
-| `firmware_update` | 9 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including low-battery refusal and whole-KB progress) |
+| `touch` | 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) |
+| `firmware_update` | 10 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against two live simulators (pairing, messages, signed firmware update) |
@@ -356,6 +356,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:DELETE:<name>` | delete a contact, its messages, and its queued outbound envelopes |
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
+| `CMD:SIM_BATTERY:<0-100|off>` | Desktop simulator-only battery override (overrides env, refreshes telemetry; `off` clears the override); used by mid-transfer low-battery OTA test |
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
 | `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` (forces a fresh ADC read) |
 | `CMD:SD` | `CMD:SD:mounted=0/1,total=<bytes>,free=<bytes>` |
@@ -369,6 +370,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key; forces a fresh battery read) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
+| `CMD:TEST_HANG[:ms]` | Dev-only deliberate hang: block the subscribed LVGL task (default 10 s, range 6-60 s) without replies so the 5 s Task WDT panics/resets; used by `tests/firmware_recovery_test.py` to exercise crash counter/safe mode |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
 `CMD:TAP` and `CMD:TOUCH_*` behave like real touches: while the display is
@@ -500,6 +502,30 @@ with PIN `123456` (`OSM_HW_PIN` override).
 For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
 through `companion-app/run_local.py` and `tests/osm_touch_helpers.py`.
+
+### Hardware watchdog, crash counter and safe-mode test
+
+`tests/firmware_recovery_test.py` is gated by
+`OSM_HARDWARE_RECOVERY_TEST=1` and uses the dev-only `CMD:TEST_HANG:10000`
+command. It waits for the 5 s Task WDT panic/reset, verifies the reset reason
+reported by `CMD:DIAG` (`Task WDT`) and `crash_count`, lets a healthy boot run
+30 s to confirm the counter clears, then triggers three quick hangs to enter
+safe mode, checks the safe screen text, taps **Retry boot**, and confirms the
+counter clears without erasing storage/lock state. It also checks hardware
+`heap_min >= 32 KiB` and task stack high-water marks `>= 256 B`:
+
+```bash
+OSM_HARDWARE_RECOVERY_TEST=1 OSM_PORT=/dev/ttyACM0 \
+    uv run --with pytest --no-project pytest tests/firmware_recovery_test.py -v -s
+```
+
+The destructive safe-mode erase path is also covered by the simulator
+safe-mode test and shared `hal_storage_erase_all()` QEMU tests. To validate it
+on the bench board, set `OSM_HARDWARE_RECOVERY_ERASE=1` (with the test file) to
+enter safe mode via three hangs and tap **Erase all data** -> confirm,
+verifying the fresh Setup screen; then re-provision the board with
+`OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1`. This wipes internal data and
+NVS (microSD/eFuse untouched).
 
 ### Real Chrome Web Bluetooth pairing
 

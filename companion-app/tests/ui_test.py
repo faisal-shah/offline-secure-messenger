@@ -41,6 +41,7 @@ import osm_dev.fw_pack as fw_pack  # noqa: E402
 
 SHOTS = Path(os.environ.get("OSM_SCREENSHOT_DIR", str(ROOT / "tests" / "screenshots")))
 BRIDGE = ROOT / "companion-app" / "run_local.py"
+APP_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
 def pick_sim_ports(count=2):
@@ -320,7 +321,7 @@ def main():
             page.wait_for_selector("#diag-content:not(.hidden)", timeout=3000)
             diag_text = page.locator("#panel-device").inner_text()
             diag_upper = diag_text.upper()
-            assert "V0.2.0" in diag_upper
+            assert f"V{APP_VERSION}" in diag_upper
             assert "SIMULATOR" in diag_upper
             assert "INTERNAL HEAP" in diag_upper
             assert "FLASH — STORAGE" in diag_upper

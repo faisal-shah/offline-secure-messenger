@@ -59,11 +59,15 @@ and web-app captures with annotated architecture slides and voice-over.
   PIN unlock); an explicit **Erase and recover** action on the lock screen
   handles corrupt lock/storage; interrupted format/factory erase recover
   through NVS markers.
-- **Low-battery safety:** a reported battery at/below 15% shows a red gauge
-  and Diagnostics warning and blocks signed firmware-update approval
-  (`low_battery`) and normal factory erase; recovery erase stays available.
-  Production builds additionally compile out the debug UI, serial console and
-  application logging.
+- **Low-battery safety and crash recovery:** a reported battery at/below 15%
+  shows a red gauge and Diagnostics warning, blocks signed firmware-update
+  approval (`low_battery`), aborts an active transfer before further chunks if
+  voltage drops, and blocks normal factory erase; recovery erase stays
+  available. Three consecutive abnormal resets (panic/WDT) enter a minimal
+  **Safe mode** screen with Retry or confirmed internal erase (microSD/eFuse
+  untouched); a healthy 30 s boot clears the reset streak. Production builds
+  additionally compile out the debug UI, serial console and application
+  logging.
 - **On-device diagnostics and clock:** firmware/build ID, reset reason,
   uptime, heap/PSRAM, flash usage, battery percent/voltage (or not detected),
   microSD status and clock synchronization.
@@ -511,8 +515,10 @@ OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
 
 Other gated hardware suites are `tests/firmware_ui_test.py`
 (`OSM_HARDWARE_UI_TEST=1`), `tests/firmware_storage_test.py`
-(`OSM_HARDWARE_STORAGE_TEST=1`) and `tests/firmware_webapp_test.py`
-(`OSM_HARDWARE_WEBAPP_TEST=1`); see `docs/DEVELOPMENT.md` for their setup and
+(`OSM_HARDWARE_STORAGE_TEST=1`), `tests/firmware_webapp_test.py`
+(`OSM_HARDWARE_WEBAPP_TEST=1`) and `tests/firmware_recovery_test.py`
+(`OSM_HARDWARE_RECOVERY_TEST=1` and destructive
+`OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for their setup and
 side effects.
 
 Firmware notes relevant to the update path: BLE link adaptation requests

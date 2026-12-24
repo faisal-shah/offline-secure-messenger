@@ -380,6 +380,44 @@ def test_fw_update_header_and_policy_rejections():
             bad.disconnect()
 
 
+def test_fw_update_aborts_mid_transfer_on_low_battery(monkeypatch):
+    work = tempfile.mkdtemp(prefix="osm_fw_batt_mid_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1", build="rel-midbatt",
+                                      image=make_image(version="0.2.1",
+                                                       size=12000))
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="FW_READY for mid-transfer battery test")
+        chunk = image[:3000]
+        b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:0:{b64}".encode())
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:3000",
+                   desc="first chunk ACK")
+        assert os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        assert "CMD:OK:sim_battery:10" in o.cmd("CMD:SIM_BATTERY:10")
+        time.sleep(2.1)
+        chunk2 = image[3000:6000]
+        b64_2 = base64.urlsafe_b64encode(chunk2).rstrip(b"=").decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:3000:{b64_2}".encode())
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         timeout=6.0, desc="mid-transfer low-battery error")
+        assert err == b"OSM:FW_ERROR:low_battery", err
+        wait_text(o, "update_title", "Update Failed")
+        assert "Battery too low" in (o.text("update_detail") or "")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+    finally:
+        cleanup(o, ca, work)
+
+
 def test_fw_update_progress_uses_whole_kilobytes():
     work = tempfile.mkdtemp(prefix="osm_fw_kb_")
     o = ca = None
