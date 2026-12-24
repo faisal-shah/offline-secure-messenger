@@ -196,8 +196,9 @@ introspection protocol and widget names).
 ./dev test all                # standard + ASan/UBSan + QEMU firmware + BLE
 ./dev test e2e --keep-going   # run remaining suites even if one fails
 
-# CI static analysis over first-party simulator C sources (needs osm/build)
-python3 tools/ci/static_analysis.py --build-dir osm/build
+# CI static analysis over first-party simulator and firmware C sources
+./dev build sim && python3 tools/ci/static_analysis.py --scope simulator
+./dev firmware build && python3 tools/ci/static_analysis.py --scope firmware
 ```
 
 | Suite | Coverage |
@@ -233,9 +234,11 @@ pull requests and `workflow_dispatch`:
 - `web`: stages the six static app files + runs Node protocol/firmware-package
   tests and bridge API tests.
 - `simulator`: runs `./dev test quick firmware_update fuzz`, then
-  `python3 tools/ci/static_analysis.py --build-dir osm/build` (GCC `-fanalyzer`
-  over the first-party simulator C sources).
-- `firmware`: builds ESP-IDF v5.5.5 dev firmware, stages images and packs
+  `python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build`
+  (GCC `-fanalyzer` over the first-party simulator C sources).
+- `firmware`: builds ESP-IDF v5.5.5 dev firmware, runs
+  `python3 tools/ci/static_analysis.py --scope firmware --build-dir firmware/build`
+  over the first-party firmware C sources, stages images and packs
   `osm_firmware-dev.osmfw` with the checked-in dev key; when
   `OSM_PRODUCTION_SIGNING_KEY` (Secure Boot v2 PEM) is set it also builds and
   stages production firmware, and when `OSM_FW_SIGNING_KEY` (Ed25519 seed hex)

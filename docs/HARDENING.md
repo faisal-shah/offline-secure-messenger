@@ -164,9 +164,10 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   and stack-depth stress tests are not enabled (sanitizers run on the
   simulator only); several 1–2 KB staging buffers remain on task stacks. GCC
   `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 43
-  first-party simulator C sources (vendored TweetNaCl excluded; 0 findings);
-  allocator-failure injection, stack-depth stress and firmware-target analyzer
-  coverage are not enabled.
+  first-party simulator C sources and 20 firmware C sources (`firmware/main`
+  plus the `osm_board` component; vendored TweetNaCl excluded), with 0
+  findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
+  injection and stack-depth stress remain unenabled.
 - **Storage capacity/wear:** the 4 MB FH4R2 production layout has 192,512 B raw
   OTA headroom for the signed production image (1,314,816 B / `0x141000` in a
   `0x170000` slot; maximum 64 KiB-aligned signed image `0x161000`, i.e. ~128
@@ -192,7 +193,8 @@ Validation is layered; commands write isolated logs/screenshots under
   79.8 s, 4 critical E2E in 52.4 s, firmware update 10 in 31.9 s, fuzz 4 in
   22.3 s). CI also runs `tools/ci/static_analysis.py` with GCC `-fanalyzer`
   over the 43 first-party simulator C sources (vendored TweetNaCl excluded);
-  local GCC 13 and GCC 15.2 runs reported 0 analyzer findings.
+  local GCC 13 and GCC 15.2 runs and the firmware scope (20 `firmware/main` and
+  `osm_board` C sources under Xtensa GCC 14.2) reported 0 analyzer findings.
 - **ESP32-S3 QEMU:** 122/122 checks across three boots (`RESULT:PASS pass=122
   fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox,
   raw-flash plaintext scans, full storage/NVS erase, injected erase failures

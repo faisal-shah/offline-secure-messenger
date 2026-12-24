@@ -166,11 +166,14 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   1,404,112 B binary) also passed hardware UI/storage/web-app and recovery
   suites. A pass still requires a completed fresh run log.
 - **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
-  `-fanalyzer` with the simulator's compile flags over all 43 first-party
-  simulator C sources (vendored TweetNaCl excluded) and is a CI step in the
-  `simulator` job after `quick firmware_update fuzz`; only analyzer diagnostics
-  and compile errors fail. Local GCC 13 and 15.2 runs: 0 findings. Allocator-failure
-  and stack-depth tests remain future work.
+  `-fanalyzer` with each build's compile flags over the 43 first-party
+  simulator C sources (`--scope simulator`, vendored TweetNaCl excluded) and
+  20 firmware C sources (`--scope firmware`: `firmware/main` and the
+  `osm_board` component), wired into the `simulator` job after
+  `quick firmware_update fuzz` and the `firmware` job after the dev build.
+  Only analyzer diagnostics and compile errors fail. Local GCC 13/15.2 and
+  Xtensa GCC 14.2 runs: 0 findings. Allocator-failure and stack-depth tests
+  remain future work.
 - **Embedded reliability (implemented):** firmware sets
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s Task WDT, idle CPU0/CPU1 checks) alongside
   the 800 ms Interrupt WDT and bootloader RTC WDT. The LVGL/app task
