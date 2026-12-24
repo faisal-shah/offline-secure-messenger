@@ -46,16 +46,23 @@ typedef struct {
     lv_indev_t *indev;
     lv_point_t press_pt;
     lv_obj_t *press_obj;
+    bool press_valid;
     bool block_click;
     bool press_suppress_home;
 } ui_touch_guard_t;
 
 static ui_touch_guard_t s_touch_guards[UI_TOUCH_GUARD_MAX];
 static ui_home_swipe_cb_t s_home_swipe_cb;
+static ui_home_swipe_blocked_t s_home_swipe_blocked_cb;
 
 void ui_home_swipe_set_callback(ui_home_swipe_cb_t cb)
 {
     s_home_swipe_cb = cb;
+}
+
+void ui_home_swipe_set_blocked_cb(ui_home_swipe_blocked_t cb)
+{
+    s_home_swipe_blocked_cb = cb;
 }
 
 static lv_obj_t *ui_touch_guard_hit_test(lv_display_t *disp,
@@ -91,6 +98,7 @@ static void ui_touch_guard_cb(lv_event_t *e)
         if (g->indev == indev) {
             g->indev = NULL;
             g->press_obj = NULL;
+            g->press_valid = false;
             g->block_click = false;
             g->press_suppress_home = false;
         }
@@ -101,12 +109,26 @@ static void ui_touch_guard_cb(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) {
         lv_indev_get_point(indev, &g->press_pt);
         g->press_obj = (lv_obj_t *)lv_event_get_param(e);
+        g->press_valid = true;
         g->block_click = false;
-        /* A touch that begins on the wake overlay or keyboard must never be
-         * interpreted as a Home swipe when it ends. */
+        /* Snapshot overlay/blocking state at touch-down so a modal/prompt
+         * dismissed mid-gesture cannot turn the same drag into Home. */
         g->press_suppress_home = ui_wake_overlay_is_visible() ||
-                                 ui_keyboard_is_visible();
+                                 ui_keyboard_is_visible() ||
+                                 (s_home_swipe_blocked_cb &&
+                                  s_home_swipe_blocked_cb());
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        g->press_valid = false;
+        g->press_obj = NULL;
+        g->block_click = true;
+        g->press_suppress_home = false;
     } else if (code == LV_EVENT_RELEASED) {
+        if (!g->press_valid) {
+            g->block_click = true;
+            g->press_obj = NULL;
+            g->press_suppress_home = false;
+            return;
+        }
         lv_point_t p;
         lv_indev_get_point(indev, &p);
         int64_t dx = (int64_t)p.x - g->press_pt.x;
@@ -117,7 +139,11 @@ static void ui_touch_guard_cb(lv_event_t *e)
         lv_display_t *disp = lv_indev_get_display(indev);
         lv_obj_t *hit = ui_touch_guard_hit_test(disp, &p);
         g->block_click = moved || !g->press_obj || hit != g->press_obj;
-        if (s_home_swipe_cb && !g->press_suppress_home &&
+        bool suppressed = g->press_suppress_home;
+        g->press_valid = false;
+        g->press_obj = NULL;
+        g->press_suppress_home = false;
+        if (s_home_swipe_cb && !suppressed &&
             g->press_pt.y >= DEVICE_VER_RES - UI_HOME_SWIPE_EDGE_PX &&
             g->press_pt.y < DEVICE_VER_RES &&
             dy <= -(int64_t)UI_HOME_SWIPE_MIN_DY &&
@@ -141,6 +167,7 @@ void ui_touch_guard_attach(lv_indev_t *indev)
     if (!slot) return;
     slot->indev = indev;
     slot->press_obj = NULL;
+    slot->press_valid = false;
     slot->block_click = false;
     slot->press_suppress_home = false;
     lv_indev_add_event_cb(indev, ui_touch_guard_cb, LV_EVENT_ALL, slot);

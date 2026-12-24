@@ -208,7 +208,7 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 5 firmware-package/catalog + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 41 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge) + 5 password-manager + 6 TOTP authenticator/protocol/data/RFC suites |
+| `touch` | 43 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe suites |
 | `firmware_update` | 10 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
@@ -446,6 +446,16 @@ OSM_HARDWARE_STORAGE_TEST=1 uv run --with pytest --no-project \
     pytest tests/firmware_storage_test.py -v
 ```
 
+Feature UI hardware test (provisioned board; creates/deletes a password entry
+and TOTP entry across Home, Security Key, lock/unlock and swipe, leaving the
+board locked and clean):
+
+```bash
+OSM_HARDWARE_FEATURES_TEST=1 OSM_PORT=/dev/ttyACM0 \
+    uv run --with pytest --with pyserial --no-project \
+    pytest tests/firmware_features_test.py -v
+```
+
 The console reports textarea contents (including PIN entry) and widget state
 over USB and is intended only for development boards; dev builds also leave
 JTAG and the NVS device root available. Production config disables it and
@@ -472,10 +482,12 @@ OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright \
 ```
 
 It verifies pairing approval, hardware diagnostics in the Device tab
-(firmware/build/PSRAM/flash/LittleFS/battery), device→web queue metadata + clipboard
-copy, web→device encrypted message delivery/decrypt/ACK, unpair from the web
-app removing the hardware host, and locked-device pairing denial with unlock
-guidance. It leaves the board locked and cleans up its test contact. The board
+(firmware/build/PSRAM/flash/LittleFS/battery), encrypted Authenticator TOTP
+provisioning from the Companion app with live on-device code verification and
+touch-screen deletion, device→web queue metadata + clipboard copy, web→device
+encrypted message delivery/decrypt/ACK, unpair from the web app removing the
+hardware host, and locked-device pairing denial with unlock guidance. It
+leaves the board locked and cleans up its test contact and TOTP entry. The board
 must already be provisioned with PIN + identity (`OSM_HW_PIN` defaults to
 `123456`); `OSM_BLE_NAME` defaults to `OSM-F3BC`. The test does not modify
 NVS/LittleFS flash layout.
@@ -503,8 +515,8 @@ the stored host token. It leaves hosts removed and the board unlocked. The
 firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, measured full transfers of the 1,404,112 B dev
-image took 633.6 s and 637.8 s (1477.90 s / 24:37 for the whole
+4.0 CSR adapter used for bench tests, measured full transfers of the 1,404,112 B
+0.2.2 dev image took 633.6 s and 637.8 s (1477.90 s / 24:37 for the whole
 two-way test, ~2 KB/s); a modern DLE/2M adapter should be substantially faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
@@ -607,10 +619,13 @@ partition table at `0x10000`, production Ed25519 update pubkey via
 `OSM_FW_USE_PROD_KEY`, debug UI/serial console/application logging compiled
 out, stack protection per `sdkconfig.defaults`) into `firmware/build-prod/`
 with `firmware/sdkconfig.prod`. The command only builds; it never burns fuses.
-The production app is signed (`0x141000`, 1,314,816 B) and fits both the 16 MB
-2 MB OTA slots and the 4 MB `0x170000` slots with 192,512 B raw headroom (the
-largest 64 KiB-aligned signed image that fits is `0x161000`, ~128 KiB usable
-aligned growth). CMake rejects a `--prod` configure/build unless
+The merged production app is signed (`0x161000`, 1,445,888 B; 1,441,792 B
+`0x160000` unsigned + 4 KiB signature) and fits the 16 MB 2 MB OTA slots and
+the 4 MB `0x170000` slots with 61,440 B raw headroom; `0x161000` is the
+largest 64 KiB-aligned signed image that fits (zero aligned growth left). The
+merged dev image is 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev
+4 MB slot, 27.5% free in the 2 MB ES3C35P slot); QEMU app 997,680 B
+(`0xf3930`, 4.9% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,

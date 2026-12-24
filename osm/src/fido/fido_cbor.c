@@ -1,4 +1,5 @@
 #include "fido_cbor.h"
+#include "../text_util.h"
 
 #include <string.h>
 
@@ -232,18 +233,19 @@ bool cbor_read_item(cbor_reader_t *r, cbor_item_t *item)
     }
 }
 
-static bool skip_depth(cbor_reader_t *r, int depth)
+static bool skip_depth(cbor_reader_t *r, int depth);
+
+static bool skip_item_depth(cbor_reader_t *r, const cbor_item_t *item,
+                            int depth)
 {
-    if (depth > 8) return false;
-    cbor_item_t item;
-    if (!cbor_read_item(r, &item)) return false;
-    if (item.type == CBOR_TYPE_ARRAY) {
-        if (item.u > 1024) return false;
-        for (uint64_t i = 0; i < item.u; i++)
+    if (!r || !item || depth > 8) return false;
+    if (item->type == CBOR_TYPE_ARRAY) {
+        if (item->u > 1024) return false;
+        for (uint64_t i = 0; i < item->u; i++)
             if (!skip_depth(r, depth + 1)) return false;
-    } else if (item.type == CBOR_TYPE_MAP) {
-        if (item.u > 1024) return false;
-        for (uint64_t i = 0; i < item.u; i++) {
+    } else if (item->type == CBOR_TYPE_MAP) {
+        if (item->u > 1024) return false;
+        for (uint64_t i = 0; i < item->u; i++) {
             if (!skip_depth(r, depth + 1)) return false;
             if (!skip_depth(r, depth + 1)) return false;
         }
@@ -251,9 +253,66 @@ static bool skip_depth(cbor_reader_t *r, int depth)
     return true;
 }
 
+static bool skip_depth(cbor_reader_t *r, int depth)
+{
+    if (depth > 8) return false;
+    cbor_item_t item;
+    if (!cbor_read_item(r, &item)) return false;
+    return skip_item_depth(r, &item, depth);
+}
+
 bool cbor_skip(cbor_reader_t *r)
 {
     return skip_depth(r, 0);
+}
+
+bool cbor_skip_item(cbor_reader_t *r, const cbor_item_t *item)
+{
+    return skip_item_depth(r, item, 0);
+}
+
+static bool validate_item(cbor_reader_t *r, int depth)
+{
+    if (!r || depth > 6) return false;
+    cbor_item_t item;
+    if (!cbor_read_item(r, &item)) return false;
+    if (item.type == CBOR_TYPE_TEXT) {
+        if (!osm_utf8_valid((const char *)item.data, item.size)) return false;
+    } else if (item.type == CBOR_TYPE_ARRAY) {
+        if (item.u > 1024) return false;
+        for (uint64_t i = 0; i < item.u; i++)
+            if (!validate_item(r, depth + 1)) return false;
+    } else if (item.type == CBOR_TYPE_MAP) {
+        if (item.u > 64) return false;
+        struct key_span { uint32_t off; uint32_t len; } keys[64];
+        size_t nkeys = 0;
+        for (uint64_t i = 0; i < item.u; i++) {
+            size_t ks = r->pos;
+            if (!validate_item(r, depth + 1)) return false;
+            size_t ke = r->pos;
+            size_t klen = ke - ks;
+            if (ks > UINT32_MAX || klen > UINT32_MAX) return false;
+            for (size_t j = 0; j < nkeys; j++) {
+                if (keys[j].len == klen &&
+                    memcmp(r->buf + keys[j].off, r->buf + ks, klen) == 0)
+                    return false;
+            }
+            keys[nkeys].off = (uint32_t)ks;
+            keys[nkeys].len = (uint32_t)klen;
+            nkeys++;
+            if (!validate_item(r, depth + 1)) return false;
+        }
+    }
+    return true;
+}
+
+bool cbor_validate(const uint8_t *buf, size_t len)
+{
+    if (!buf && len > 0) return false;
+    cbor_reader_t r;
+    cbor_reader_init(&r, buf, len);
+    if (!validate_item(&r, 0)) return false;
+    return r.pos == r.len;
 }
 
 bool cbor_read_uint(cbor_reader_t *r, uint64_t *out)

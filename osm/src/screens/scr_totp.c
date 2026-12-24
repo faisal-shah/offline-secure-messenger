@@ -219,6 +219,24 @@ static void update_rows(void)
     }
 }
 
+void scr_totp_leave(void)
+{
+    ui_keyboard_hide();
+    wipe_and_set_ta(new_title_ta, "");
+    wipe_and_set_ta(new_uri_ta, "");
+    if (new_error_lbl) lv_label_set_text(new_error_lbl, "");
+    ui_modal_close(new_modal);
+    memset(row_code, 0, sizeof(row_code));
+    memset(row_progress, 0, sizeof(row_progress));
+    memset(row_remaining, 0, sizeof(row_remaining));
+    memset(row_name, 0, sizeof(row_name));
+    memset(row_meta, 0, sizeof(row_meta));
+    if (list_cont) {
+        ui_wipe_text_tree(list_cont);
+        lv_obj_clean(list_cont);
+    }
+}
+
 void scr_totp_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -300,7 +318,7 @@ void scr_totp_create(void)
                                     "totp_new_uri_input");
     lv_obj_set_style_text_font(new_uri_ta, &lv_font_montserrat_12, 0);
     lv_obj_set_pos(new_uri_ta, 14, 102);
-    lv_textarea_set_max_length(new_uri_ta, 511);
+    lv_textarea_set_max_length(new_uri_ta, TOTP_MAX_URI_LEN - 1);
     ui_textarea_attach(new_uri_ta);
     lv_obj_add_event_cb(new_uri_ta, input_changed_cb,
                         LV_EVENT_VALUE_CHANGED, NULL);
@@ -358,6 +376,18 @@ void scr_totp_refresh(void)
         lv_obj_set_style_pad_top(lbl, 40, 0);
         ui_set_name(lbl, "totp_empty");
         return;
+    }
+
+    if (!hal_time_is_set()) {
+        lv_obj_t *warn = lv_label_create(list_cont);
+        lv_label_set_text(warn,
+            "Device clock not set - open Date & Time to set it.");
+        lv_obj_set_style_text_color(warn, lv_color_hex(UI_COL_AMBER), 0);
+        lv_obj_set_style_text_font(warn, &lv_font_montserrat_12, 0);
+        lv_obj_set_width(warn, 300);
+        lv_obj_set_height(warn, 32);
+        lv_label_set_long_mode(warn, LV_LABEL_LONG_WRAP);
+        ui_set_name(warn, "totp_clock_warning");
     }
 
     for (uint32_t i = 0; i < g_app.totp_count && i < MAX_TOTP_ENTRIES; i++) {

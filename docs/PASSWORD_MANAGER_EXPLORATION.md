@@ -2,7 +2,7 @@
 
 Status: greenfield, simulator-first implementation on `feature/password-manager-fido`;
 shared C application code builds for both the desktop simulator and ESP32-S3
-firmware (dev image built: 1,418,400 B / `0x15a4a0`, 32% free in a 2 MiB OTA
+firmware (dev image built: 1,520,848 B / `0x1734d0`, 27.5% free in a 2 MiB OTA
 slot). Firmware HID output is a stub; real BLE/USB keyboard backends are
 designed below but not implemented.
 
@@ -197,29 +197,13 @@ Feasible in hardware but conflicts with the current developer workflow:
 
 ## 6. Validation performed
 
-- `./dev build sim` — passed.
-- `./dev firmware build` — passed (dev image 1,418,400 B / `0x15a4a0`, 32% free).
-- `./dev test quick` — passed: tooling (5), node (21), bridge, builtin (99
-  built-in checks + smoke test).
-- `node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs`
-  — 28 passed.
-- `./dev test touch` — 32 passed in 92.3 s: existing 27 touch suites plus 5 new
-  tests in `tests/ui_password_manager_test.py` and
-  `tests/password_manager_data_test.py` (wired into `suite_touch`).
-  New coverage: entry create/rename/delete, all six field types, add/edit/
-  delete fields, modal validation/cancel, view/edit mode transitions,
-  persistence across process reload, long-press row + send-affordance HID
-  typing with exact decoded text, `No keyboard connected` feedback with no
-  record, reconnect, `OSM_SIM_HID=0` disconnected start, lock RAM/HID wipe,
-  ciphertext-at-rest scan of `osm_data.img` and logs, corrupted
-  `data_passwords.json` fail-closed + recovery erase, and factory erase
-  removing the store.
-- Screenshots inspected for list, empty view/edit, field editor with keyboard,
-  security-question editor with both inputs above the keyboard, view with all
-  fields, delete confirmation, no-keyboard feedback and fail-closed lock.
-- Not run: hardware tests, real BLE/USB HID transports, ASan/UBSan/QEMU
-  suites, production firmware provisioning.
-
+- `./dev test standard --no-build`: tooling 12, Node 29, bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 43, firmware_update 10, fuzz 4, fido2 13, E2E 59, webui passed.
+- Touch suites include password-manager UI/data coverage (6 tests: `ui_password_manager_test.py` 4, `password_manager_data_test.py` 2): entry create/rename/delete, all six field types, add/edit/delete fields, modal validation/cancel, view/edit mode transitions, persistence across process reload, long-press row + send affordance HID typing with exact decoded text, `No keyboard connected` feedback with no record, reconnect, `OSM_SIM_HID=0` disconnected start, lock RAM/HID wipe plus lock-with-modal/input label wipe and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed + recovery erase, and factory erase removing the store.
+- `./dev test asan` passed in 252.3 s (built-in 99, touch/Home 30, 4 critical E2E, firmware_update 10, fuzz 4, fido2 13); GCC analyzer reports 0 findings over 62 simulator and 21 firmware sources.
+- Firmware builds: dev `1,520,848 B` (`0x1734d0`, 27.5% free in the 2 MB ES3C35P slot), QEMU `997,680 B` (`0xf3930`), signed production `1,445,888 B` (`0x161000`, unchanged aligned size); QEMU tests 122/122 passed.
+- Physical dev board final 0.3.0 dev image (no fuses burned): UI erase/fresh-setup 2/2 (74.00 s), feature UI 1/1 (37.81 s: Password Manager create/edit/delete with username/password fields, encrypted persistence across lock/unlock, and `No keyboard connected` HID feedback, plus Home/TOTP/Security Key smoke), storage 1/1 (49.47 s), Companion web-app E2E 1/1 (37.27 s), recovery 1/1 (78.02 s, destructive erase skipped).
+- Screenshots inspected for list, empty view/edit, field editor with keyboard, security-question editor with both inputs above the keyboard, view with all fields, delete confirmation, no-keyboard feedback and fail-closed lock.
+- Not run: real BLE HOGP/USB-OTG HID transports, production firmware provisioning, or firmware sanitizer/fault injection (desktop/simulator only).
 ## 7. Known gaps / next steps
 
 - Implement real BLE HOGP and USB-OTG HID backends behind disabled-by-default

@@ -45,9 +45,7 @@ static void back_cb(lv_event_t *e)
     screen_id_t target = back_screen;
     if (target == SCR_DIAG) target = SCR_HOSTS;
     app_navigate_to(target);
-    if (target == SCR_HOSTS) scr_hosts_refresh();
-    else if (target == SCR_CONTACTS) scr_contacts_refresh();
-    else if (target == SCR_TIME) scr_time_refresh();
+    app_refresh_screen(target);
 }
 
 static lv_obj_t *section_card(lv_obj_t *parent, int32_t h)

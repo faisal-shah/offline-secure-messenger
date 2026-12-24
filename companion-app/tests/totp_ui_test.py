@@ -246,6 +246,37 @@ def main():
                 "Cloud Ops: bob@example.com"
             print("PASS: QR image drop and paste decode")
 
+            # 5b) A failed QR decode after a valid preview leaves the old
+            # input/preview active but says so explicitly (no silent swap).
+            page.locator("#totp-input").fill("JBSWY3DPEHPK3PXP")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            old_input = page.locator("#totp-input").input_value()
+            old_name = page.locator("#totp-preview-name").inner_text()
+            page.locator("#totp-qr-input").set_input_files(
+                str(FIXTURES / "totp_not_qr.png"))
+            wait_text(page, "#totp-qr-status", "Existing input was left unchanged")
+            assert page.locator("#totp-input").input_value() == old_input
+            assert page.locator("#totp-preview-name").inner_text() == old_name
+            assert page.locator("#totp-preview").is_visible()
+
+            # 5c) Rapid back-to-back QR selections: the last started decode
+            # wins; an earlier slow decode cannot overwrite the newer preview.
+            page.locator("#totp-input").fill("")
+            page.wait_for_selector("#totp-preview.hidden", state="attached",
+                                   timeout=3000)
+            page.locator("#totp-qr-input").set_input_files(
+                str(FIXTURES / "totp_qr_sha1.png"))
+            page.locator("#totp-qr-input").set_input_files(
+                str(FIXTURES / "totp_qr_sha256.png"))
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            page.wait_for_function(
+                "document.getElementById('totp-preview-name').textContent"
+                " === 'Cloud Ops: bob@example.com'", timeout=4000)
+            wait_text(page, "#totp-qr-status", "QR decoded")
+            assert page.locator("#totp-preview-name").inner_text() == \
+                "Cloud Ops: bob@example.com"
+            print("PASS: QR failure semantics and decode race ordering")
+
             # Invalid QR content and non-QR images show clear errors.
             page.locator("#totp-input").fill("")
             page.locator("#totp-qr-input").set_input_files(

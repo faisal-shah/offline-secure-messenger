@@ -236,3 +236,62 @@ def test_authenticator_shows_companion_provisioned_metadata_and_algorithms():
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_totp_entry_lock_wipe_and_swipe_home_cleanup():
+    work = tempfile.mkdtemp(prefix="osm_ui_totp_wipe_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        open_authenticator(o)
+        totp_add_raw(o, "Private Work", TOTP_OK_SECRET)
+        o.tap_obj("totp_entry_row:1")
+        assert o.ui_state()["screen"] == "TOTP_ENTRY"
+        assert o.text("totp_entry_title") == "Private Work"
+        # Open edit + rename modal containing the title, then lock.
+        o.tap_obj("totp_edit_btn")
+        o.tap_obj("totp_rename_entry_btn")
+        assert o.ui_state()["modals"] == "1"
+        assert o.text("totp_rename_input") == "Private Work"
+        labels = ("totp_code", "totp_entry_title", "totp_entry_subtitle",
+                  "totp_meta", "totp_issuer", "totp_account",
+                  "totp_secret_masked", "totp_entry_hint", "totp_remaining",
+                  "totp_clock_warning", "totp_rename_input",
+                  "totp_delete_prompt")
+        assert o.cmd("CMD:LOCK") == ["CMD:OK:lock"]
+        assert o.ui_state()["screen"] == "LOCK"
+        assert o.ui_state()["modals"] == "0"
+        for name in labels:
+            assert not (o.text(name) or "").strip(), (name, o.text(name))
+
+        unlock_via_ui(o)
+        assert totp_state(o) == {"entries": 1, "locked": False, "vault": True}
+        open_authenticator(o)
+        o.tap_obj("totp_entry_row:1")
+        assert o.text("totp_entry_title") == "Private Work"
+        assert "Secret masked (10 bytes)" == o.text("totp_secret_masked")
+        assert o.find("totp_code", name_only=True)
+        # Swipe Home from a plain entry view cleans inactive widget text.
+        o.swipe(160, 470, 160, 320, steps=8)
+        o.wait_for(lambda: o.ui_state()["screen"] == "HOME",
+                   desc="swipe Home from TOTP entry")
+        for name in ("totp_code", "totp_entry_title", "totp_meta",
+                     "totp_secret_masked", "totp_issuer", "totp_account"):
+            assert not (o.text(name) or "").strip(), (name, o.text(name))
+        open_authenticator(o)
+        o.tap_obj("totp_entry_row:1")
+        assert o.text("totp_entry_title") == "Private Work"
+        assert_totp_text_matches(o, "totp_code", TOTP_OK_SECRET, digits=6,
+                                 period=30)
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        assert o2.ui_state()["screen"] == "LOCK"
+        unlock_via_ui(o2)
+        open_authenticator(o2)
+        assert o2.text("totp_entry_name:1") == "Private Work"
+    finally:
+        for p in (o, o2):
+            if p:
+                p.cleanup()
+        shutil.rmtree(work, ignore_errors=True)

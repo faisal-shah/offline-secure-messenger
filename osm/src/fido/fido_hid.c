@@ -179,6 +179,8 @@ static void handle_completed(uint32_t cid, uint8_t cmd,
         .ctx = &s_sink_ctx,
         .send = hid_sink_send,
         .keepalive = hid_sink_keepalive,
+        .origin = &s_sink_ctx,
+        .channel = cid,
     };
     bool accepted;
     if (cmd == HID_CMD_CBOR)
@@ -309,6 +311,7 @@ void fido_hid_init(fido_hid_send_report_fn send_report, void *ctx)
 
 void fido_hid_reset(void)
 {
+    fido_on_transport_reset(&s_sink_ctx);
     memset(s_channels, 0, sizeof(s_channels));
     memset(s_channel_used, 0, sizeof(s_channel_used));
     rx_clear();
@@ -324,8 +327,17 @@ void fido_hid_on_report(const uint8_t report[FIDO_HID_PACKET_SIZE])
     if (first & 0x80) {
         uint8_t cmd = first;
         if (cmd == HID_CMD_CANCEL) {
+            if (s_rx_active && cid == s_rx_cid) rx_clear();
             if (fido_request_pending() && cid == s_sink_ctx.cid)
                 (void)fido_cancel_request();
+            return;
+        }
+        uint16_t len = get_be16(report + 5);
+        /* CTAPHID_INIT is channel management; allow it even while a
+         * transaction is waiting for user presence on another channel. */
+        if (cmd == HID_CMD_INIT) {
+            if (s_rx_active && cid == s_rx_cid) rx_clear();
+            handle_init(report, cid, len);
             return;
         }
         /* While core is waiting for user presence, reject other requests. */
@@ -340,11 +352,6 @@ void fido_hid_on_report(const uint8_t report[FIDO_HID_PACKET_SIZE])
                 return;
             }
             rx_clear();
-        }
-        uint16_t len = get_be16(report + 5);
-        if (cmd == HID_CMD_INIT) {
-            handle_init(report, cid, len);
-            return;
         }
         start_transaction(report, cid, cmd, len);
         return;

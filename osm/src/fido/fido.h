@@ -75,6 +75,10 @@ typedef struct {
     void *ctx;
     void (*send)(void *ctx, const uint8_t *data, size_t len);
     void (*keepalive)(void *ctx, uint8_t status);
+    /* Opaque transport/session identity (HID transport + channel, BLE link).
+     * Used to bind GetNextAssertion and clean up state on disconnect/lock. */
+    const void *origin;
+    uint32_t channel;
 } fido_sink_t;
 
 void fido_init(void);
@@ -86,6 +90,7 @@ typedef void (*fido_ui_show_fn)(const char *action, const char *rp,
                                 const char *account);
 typedef void (*fido_ui_hide_fn)(void);
 void fido_set_ui_hooks(fido_ui_show_fn show, fido_ui_hide_fn hide);
+void fido_on_transport_reset(const void *origin);
 
 /* Load/wipe the credential store after vault unlock/lock. */
 fido_store_load_result_t fido_load(void);

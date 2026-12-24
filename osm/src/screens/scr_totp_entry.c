@@ -110,6 +110,9 @@ static void update_live(const totp_entry_t *entry)
         lv_obj_add_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_label_set_text(remaining_lbl, "Clock not set");
+        lv_label_set_text(clock_warn_lbl,
+                          "Device clock is not set. Set date/time in Date & "
+                          "Time before relying on codes.");
         lv_obj_clear_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -186,6 +189,12 @@ static void delete_confirm_cb(lv_event_t *e)
     ui_modal_close(delete_modal);
     if (!totp_delete(id)) {
         scr_totp_entry_refresh();
+        if (hint_lbl) {
+            lv_obj_set_style_text_color(hint_lbl,
+                                        lv_color_hex(UI_COL_RED), 0);
+            lv_label_set_text(hint_lbl,
+                              "Could not delete entry - storage error");
+        }
         return;
     }
     s_entry_id = 0;
@@ -445,10 +454,27 @@ void scr_totp_entry_create(void)
 
 void scr_totp_entry_open(uint32_t entry_id)
 {
+    if (g_app.locked || !secure_storage_vault_ready()) return;
+    if (!totp_find(entry_id)) return;
     s_entry_id = entry_id;
     s_editing = false;
     app_navigate_to(SCR_TOTP_ENTRY);
     scr_totp_entry_refresh();
+}
+
+void scr_totp_entry_leave(void)
+{
+    ui_keyboard_hide();
+    wipe_modals();
+    ui_modal_close(rename_modal);
+    ui_modal_close(delete_modal);
+    s_entry_id = 0;
+    s_editing = false;
+    if (edit_btn) lv_obj_add_flag(edit_btn, LV_OBJ_FLAG_HIDDEN);
+    if (done_btn) lv_obj_add_flag(done_btn, LV_OBJ_FLAG_HIDDEN);
+    if (rename_btn) lv_obj_add_flag(rename_btn, LV_OBJ_FLAG_HIDDEN);
+    if (delete_btn) lv_obj_add_flag(delete_btn, LV_OBJ_FLAG_HIDDEN);
+    if (content) ui_wipe_text_tree(content);
 }
 
 void scr_totp_entry_refresh(void)
@@ -456,11 +482,25 @@ void scr_totp_entry_refresh(void)
     if (!content) return;
     if (status_bar) ui_status_bar_refresh(status_bar);
     if (g_app.locked || !secure_storage_vault_ready()) {
+        s_entry_id = 0;
+        s_editing = false;
         wipe_modals();
         ui_modal_close(rename_modal);
         ui_modal_close(delete_modal);
-        if (code_lbl) lv_label_set_text(code_lbl, "------");
-        if (title_lbl) lv_label_set_text(title_lbl, "");
+        if (edit_btn) lv_obj_add_flag(edit_btn, LV_OBJ_FLAG_HIDDEN);
+        if (done_btn) lv_obj_add_flag(done_btn, LV_OBJ_FLAG_HIDDEN);
+        if (rename_btn) lv_obj_add_flag(rename_btn, LV_OBJ_FLAG_HIDDEN);
+        if (delete_btn) lv_obj_add_flag(delete_btn, LV_OBJ_FLAG_HIDDEN);
+        ui_wipe_text_tree(content);
+        lv_obj_t *labels[] = {
+            code_lbl, title_lbl, subtitle_lbl, meta_lbl, issuer_lbl,
+            account_lbl, secret_lbl, hint_lbl, remaining_lbl,
+            clock_warn_lbl,
+        };
+        for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+            if (labels[i]) lv_label_set_text(labels[i], "");
+        }
+        lv_obj_add_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     totp_entry_t *entry = s_entry_id ? totp_find(s_entry_id) : NULL;
@@ -510,6 +550,9 @@ void scr_totp_entry_refresh(void)
              (unsigned)entry->secret_len);
     lv_label_set_text(secret_lbl, secbuf);
 
+    if (hint_lbl)
+        lv_obj_set_style_text_color(hint_lbl,
+                                    lv_color_hex(UI_COL_MUTED), 0);
     if (s_editing) {
         lv_obj_add_flag(edit_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(done_btn, LV_OBJ_FLAG_HIDDEN);

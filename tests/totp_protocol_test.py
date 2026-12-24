@@ -195,6 +195,17 @@ def test_totp_provisioning_auth_locked_errors_and_full():
             "not json at all",
             '{"v":1,"title":"Missing"}',
         ]
+        base_pt = totp_plaintext(first)
+        invalid_payloads += [
+            base_pt.replace('"title":"ACME"', r'"title":"Ok\u0000junk"'),
+            base_pt.replace('"issuer":"ACME"', r'"issuer":"Bank\u0000junk"'),
+            base_pt.replace('"account":"alice@example.com"',
+                            r'"account":"alice\u0000junk"'),
+            base_pt.replace('"algorithm":"SHA1"',
+                            r'"algorithm":"SHA1\u0000junk"'),
+            base_pt.encode().replace(b'"title":"ACME"', b'"title":"Ok\xff"'),
+            base_pt.replace('"title":"ACME"', r'"title":"\ud800"'),
+        ]
         for payload in invalid_payloads:
             if isinstance(payload, dict):
                 pt = totp_plaintext(payload)

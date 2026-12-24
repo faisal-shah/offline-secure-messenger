@@ -338,3 +338,56 @@ def test_password_manager_hid_env_starts_disconnected(monkeypatch):
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_password_manager_lock_modal_wipe_and_swipe_home_cleanup():
+    work = tempfile.mkdtemp(prefix="osm_ui_pm_wipe_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        open_password_manager(o)
+        create_entry(o, "Vault Entry")
+        enter_edit_mode(o)
+        add_field(o, "pm_type_password_btn", "SuperSecret99",
+                  save=False)
+        assert o.text("pm_field_value_input") == "SuperSecret99"
+        # Lock with the field editor modal open and keyboard visible.
+        o.open_textarea("pm_field_value_input")
+        assert o.cmd("CMD:LOCK") == ["CMD:OK:lock"]
+        assert o.ui_state()["screen"] == "LOCK"
+        assert o.ui_state()["modals"] == "0"
+        assert o.ui_state()["keyboard"] == "0"
+        for name in ("pm_entry_title", "pm_entry_meta",
+                     "pm_field_value_input", "pm_field_question_input",
+                     "pm_new_title_input", "pm_rename_input",
+                     "pm_delete_prompt", "pm_send_status"):
+            assert not (o.text(name) or "").strip(), (name, o.text(name))
+
+        unlock_via_ui(o)
+        assert pm_state(o) == {"entries": 1, "fields": 0,
+                               "locked": False, "vault": True}
+        open_password_manager(o)
+        assert o.text("pm_entry_title:1") == "Vault Entry"
+        o.tap_obj("pm_entry_row:1")
+        assert o.ui_state()["screen"] == "PM_ENTRY"
+        assert o.text("pm_entry_title") == "Vault Entry"
+        # Swipe Home from view mode wipes inactive entry text.
+        o.swipe(160, 470, 160, 320, steps=8)
+        o.wait_for(lambda: o.ui_state()["screen"] == "HOME",
+                   desc="swipe Home from PM entry")
+        for name in ("pm_entry_title", "pm_entry_meta", "pm_send_status"):
+            assert not (o.text(name) or "").strip(), (name, o.text(name))
+        open_password_manager(o)
+        o.tap_obj("pm_entry_row:1")
+        assert o.text("pm_entry_title") == "Vault Entry"
+        o.stop()
+        o = None
+        o = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        assert o.ui_state()["screen"] == "LOCK"
+        unlock_via_ui(o)
+        open_password_manager(o)
+        assert o.text("pm_entry_title:1") == "Vault Entry"
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)

@@ -59,6 +59,12 @@ typedef struct {
 void cbor_reader_init(cbor_reader_t *r, const uint8_t *buf, size_t len);
 bool cbor_read_item(cbor_reader_t *r, cbor_item_t *item);
 bool cbor_skip(cbor_reader_t *r);
+/* Consume the nested contents of an item whose head was already read with
+ * cbor_read_item(). Scalar items need no additional bytes. */
+bool cbor_skip_item(cbor_reader_t *r, const cbor_item_t *item);
+/* Recursively validate one CBOR document: definite lengths, depth/count
+ * limits, UTF-8 text, and no duplicate map keys. */
+bool cbor_validate(const uint8_t *buf, size_t len);
 bool cbor_read_uint(cbor_reader_t *r, uint64_t *out);
 bool cbor_read_int(cbor_reader_t *r, int64_t *out);
 bool cbor_read_bytes(cbor_reader_t *r, const uint8_t **data, size_t *len);

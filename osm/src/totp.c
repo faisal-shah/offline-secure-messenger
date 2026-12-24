@@ -3,6 +3,7 @@
  * simulator and ESP32-S3 firmware. */
 #include "totp.h"
 #include "crypto.h"
+#include "text_util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +101,7 @@ static bool text_valid(const char *s, size_t max_len, bool allow_empty,
     size_t len = strlen(s);
     if (len >= max_len) return false;
     if (len == 0) return allow_empty;
+    if (!osm_utf8_valid(s, len)) return false;
     bool visible = false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
@@ -130,60 +132,32 @@ bool totp_valid_account(const char *account)
     return text_valid(account, TOTP_MAX_ACCOUNT_LEN, false, NULL);
 }
 
-static void truncate_utf8(char *out, size_t out_cap)
-{
-    if (!out || out_cap == 0) return;
-    size_t len = strlen(out);
-    if (len >= out_cap) len = out_cap - 1;
-    while (len > 0 && ((unsigned char)out[len] & 0xC0) == 0x80) len--;
-    out[len] = '\0';
-}
-
 void totp_default_title(const char *issuer, const char *account, char *out,
                         size_t out_cap)
 {
     if (!out || out_cap == 0) return;
     const char *iss = issuer ? issuer : "";
     const char *acc = account ? account : "";
+    char full[TOTP_MAX_ISSUER_LEN + TOTP_MAX_ACCOUNT_LEN + 4];
     if (iss[0] && acc[0])
-        snprintf(out, out_cap, "%s: %s", iss, acc);
+        snprintf(full, sizeof(full), "%s: %s", iss, acc);
     else if (acc[0])
-        snprintf(out, out_cap, "%s", acc);
+        snprintf(full, sizeof(full), "%s", acc);
     else if (iss[0])
-        snprintf(out, out_cap, "%s", iss);
+        snprintf(full, sizeof(full), "%s", iss);
     else
-        snprintf(out, out_cap, "TOTP entry");
-    truncate_utf8(out, out_cap);
-    if (out[0] == '\0') snprintf(out, out_cap, "TOTP entry");
+        snprintf(full, sizeof(full), "TOTP entry");
+    osm_utf8_copy(out, out_cap, full);
+    if (out[0] == '\0')
+        osm_utf8_copy(out, out_cap, "TOTP entry");
+    crypto_wipe(full, sizeof(full));
 }
 
 /* ---- UTF-8 / percent decoding ---- */
 
 static bool utf8_valid(const char *s, size_t n)
 {
-    const unsigned char *p = (const unsigned char *)s;
-    size_t i = 0;
-    while (i < n) {
-        unsigned char c = p[i];
-        if (c < 0x80) { i++; continue; }
-        size_t need;
-        uint32_t cp;
-        if ((c & 0xE0) == 0xC0) { need = 1; cp = c & 0x1F; }
-        else if ((c & 0xF0) == 0xE0) { need = 2; cp = c & 0x0F; }
-        else if ((c & 0xF8) == 0xF0) { need = 3; cp = c & 0x07; }
-        else return false;
-        if (i + need >= n) return false;
-        for (size_t k = 1; k <= need; k++) {
-            if ((p[i + k] & 0xC0) != 0x80) return false;
-            cp = (cp << 6) | (p[i + k] & 0x3F);
-        }
-        if (need == 1 && cp < 0x80) return false;
-        if (need == 2 && cp < 0x800) return false;
-        if (need == 3 && cp < 0x10000) return false;
-        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-        i += need + 1;
-    }
-    return true;
+    return osm_utf8_valid(s, n);
 }
 
 static int hex_val(char c)
@@ -778,7 +752,7 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
         if (c == '"') {
             if (n >= cap) return false;
             out[n] = '\0';
-            return true;
+            return osm_utf8_valid(out, n);
         }
         if (c < 0x20) return false;
         if (c == '\\') {
@@ -797,6 +771,7 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
                 uint32_t cp = 0;
                 if (!jp_hex4(j, &cp)) return false;
                 if (cp >= 0xD800 && cp <= 0xDFFF) return false;
+                if (cp == 0 || cp < 0x20 || cp == 0x7F) return false;
                 if (cp < 0x80) {
                     c = (unsigned char)cp;
                 } else {

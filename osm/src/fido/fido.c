@@ -6,6 +6,7 @@
 #include "../crypto.h"
 #include "../hal/hal_rng.h"
 #include "../hal/hal_time.h"
+#include "../text_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,8 @@ typedef struct {
     uint8_t order[FIDO_MAX_CREDENTIALS];
     uint8_t count;
     uint8_t next;
+    const void *origin;
+    uint32_t channel;
 } fido_ga_next_t;
 
 static FIDO_EXT_RAM_BSS fido_pending_t s_pending;
@@ -108,15 +111,40 @@ static void storage_flag(bool ok)
     s_storage_error = !ok;
 }
 
+static bool display_cp_forbidden(uint32_t cp)
+{
+    if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) return true;
+    if (cp == 0x061C) return true;
+    if (cp >= 0x200B && cp <= 0x200F) return true;
+    if (cp >= 0x202A && cp <= 0x202E) return true;
+    if (cp >= 0x2060 && cp <= 0x206F) return true;
+    if (cp == 0xFEFF) return true;
+    return false;
+}
+
 static bool text_copy(const uint8_t *data, size_t len, char *out, size_t cap,
                       bool allow_empty)
 {
-    if (!out || cap == 0) return false;
+    if (!data || !out || cap == 0) return false;
     if (len >= cap) return false;
     if (!allow_empty && len == 0) return false;
-    for (size_t i = 0; i < len; i++) {
+    if (len && data[0] == 0) return false;
+    for (size_t i = 0; i < len; i++)
         if (data[i] == 0) return false;
-        if (data[i] < 0x20 || data[i] == 0x7F) return false;
+    if (!osm_utf8_valid((const char *)data, len)) return false;
+    size_t i = 0;
+    while (i < len) {
+        uint32_t cp;
+        size_t n;
+        unsigned char c = data[i];
+        if (c < 0x80) { cp = c; n = 1; }
+        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 2; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 3; }
+        else { cp = c & 0x07; n = 4; }
+        for (size_t k = 1; k < n; k++)
+            cp = (cp << 6) | (uint32_t)(data[i + k] & 0x3F);
+        if (display_cp_forbidden(cp)) return false;
+        i += n;
     }
     if (len) memcpy(out, data, len);
     out[len] = '\0';
@@ -149,6 +177,11 @@ static void u2f_send(const fido_sink_t *sink, uint16_t sw, size_t data_len)
 
 /* ---- CBOR request parsing helpers ---- */
 
+static bool skip_map_entry(cbor_reader_t *r, const cbor_item_t *key)
+{
+    return cbor_skip_item(r, key) && cbor_skip(r);
+}
+
 static uint8_t parse_rp(cbor_reader_t *r, char *rp_id, size_t rp_id_cap,
                         char *rp_name, size_t rp_name_cap, bool *have_id)
 {
@@ -176,7 +209,7 @@ static uint8_t parse_rp(cbor_reader_t *r, char *rp_id, size_t rp_id_cap,
             if (!text_copy(txt, tlen, rp_name, rp_name_cap, true))
                 return FIDO_CTAP1_ERR_INVALID_PARAMETER;
         } else {
-            if (!cbor_skip(r)) return FIDO_CTAP2_ERR_INVALID_CBOR;
+            if (!skip_map_entry(r, &k)) return FIDO_CTAP2_ERR_INVALID_CBOR;
         }
     }
     if (!*have_id) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
@@ -224,7 +257,7 @@ static uint8_t parse_user(cbor_reader_t *r, uint8_t *user_id,
             if (!text_copy(txt, tlen, user_display, user_display_cap, true))
                 return FIDO_CTAP1_ERR_INVALID_PARAMETER;
         } else {
-            if (!cbor_skip(r)) return FIDO_CTAP2_ERR_INVALID_CBOR;
+            if (!skip_map_entry(r, &k)) return FIDO_CTAP2_ERR_INVALID_CBOR;
         }
     }
     if (!*have_id) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
@@ -262,7 +295,8 @@ static uint8_t parse_pubkey_params(cbor_reader_t *r, bool *es256)
                     return FIDO_CTAP2_ERR_CBOR_UNEXPECTED_TYPE;
                 have_alg = true;
             } else {
-                if (!cbor_skip(r)) return FIDO_CTAP2_ERR_INVALID_CBOR;
+                if (!skip_map_entry(r, &k))
+                    return FIDO_CTAP2_ERR_INVALID_CBOR;
             }
         }
         if (!have_type || !have_alg)
@@ -309,7 +343,8 @@ static uint8_t parse_descriptor_list(cbor_reader_t *r, fido_desc_t *list,
                 id_len = blen;
                 have_id = true;
             } else {
-                if (!cbor_skip(r)) return FIDO_CTAP2_ERR_INVALID_CBOR;
+                if (!skip_map_entry(r, &k))
+                    return FIDO_CTAP2_ERR_INVALID_CBOR;
             }
         }
         if (!have_type || !have_id) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
@@ -343,10 +378,10 @@ static uint8_t parse_options(cbor_reader_t *r, bool *rk, bool *up, bool *uv)
                 if (is_rk) *rk = v;
                 else if (is_up) *up = v;
                 else *uv = v;
-            } else if (!cbor_skip(r)) {
+            } else if (!skip_map_entry(r, &k)) {
                 return FIDO_CTAP2_ERR_INVALID_CBOR;
             }
-        } else if (!cbor_skip(r)) {
+        } else if (!skip_map_entry(r, &k)) {
             return FIDO_CTAP2_ERR_INVALID_CBOR;
         }
     }
@@ -680,9 +715,9 @@ static void pending_finish_with_denied(bool timed_out)
     bool is_ctap2 = s_pending.is_ctap2;
     prompt_hide();
     if (is_ctap2) {
-        uint8_t status = FIDO_CTAP2_ERR_OPERATION_DENIED;
-        if (timed_out && op == FIDO_OP_RESET)
-            status = FIDO_CTAP2_ERR_USER_ACTION_TIMEOUT;
+        uint8_t status = timed_out ? FIDO_CTAP2_ERR_USER_ACTION_TIMEOUT
+                                   : FIDO_CTAP2_ERR_OPERATION_DENIED;
+        (void)op;
         ctap2_error(&sink, status);
     } else {
         u2f_send(&sink, FIDO_SW_CONDITIONS_NOT_SATISFIED, 0);
@@ -725,6 +760,8 @@ static void pending_finish_approved(void)
                        s_pending.ga_count);
                 s_ga_next.count = s_pending.ga_count;
                 s_ga_next.next = 1;
+                s_ga_next.origin = s_pending.sink.origin;
+                s_ga_next.channel = s_pending.sink.channel;
             } else {
                 ga_next_clear();
             }
@@ -740,7 +777,12 @@ static void pending_finish_approved(void)
             ctap2_error(&sink, FIDO_CTAP2_OK);
         } else {
             storage_flag(false);
-            (void)fido_store_load();
+            fido_store_load_result_t res = fido_store_load();
+            if (res == FIDO_STORE_LOAD_CORRUPT) {
+                fido_store_clear_ram();
+                s_unlocked = false;
+                s_storage_error = true;
+            }
             ctap2_error(&sink, FIDO_CTAP2_ERR_PROCESSING);
         }
     } else if (op == FIDO_OP_U2F_REGISTER) {
@@ -803,6 +845,10 @@ static void handle_make_credential(const fido_sink_t *sink,
         ctap2_error(sink, FIDO_CTAP2_ERR_OPERATION_DENIED);
         return;
     }
+    if (!cbor_validate(body, body_len)) {
+        ctap2_error(sink, FIDO_CTAP2_ERR_INVALID_CBOR);
+        return;
+    }
     cbor_reader_t r;
     cbor_reader_init(&r, body, body_len);
     size_t map_n = 0;
@@ -836,7 +882,7 @@ static void handle_make_credential(const fido_sink_t *sink,
         cbor_item_t k;
         if (!cbor_read_item(&r, &k)) { err = FIDO_CTAP2_ERR_INVALID_CBOR; break; }
         if (k.type != CBOR_TYPE_UINT) {
-            if (!cbor_skip(&r)) err = FIDO_CTAP2_ERR_INVALID_CBOR;
+            if (!skip_map_entry(&r, &k)) err = FIDO_CTAP2_ERR_INVALID_CBOR;
             continue;
         }
         switch (k.u) {
@@ -991,6 +1037,10 @@ static void handle_get_assertion(const fido_sink_t *sink,
         ctap2_error(sink, FIDO_CTAP2_ERR_OPERATION_DENIED);
         return;
     }
+    if (!cbor_validate(body, body_len)) {
+        ctap2_error(sink, FIDO_CTAP2_ERR_INVALID_CBOR);
+        return;
+    }
     cbor_reader_t r;
     cbor_reader_init(&r, body, body_len);
     size_t map_n = 0;
@@ -1017,7 +1067,7 @@ static void handle_get_assertion(const fido_sink_t *sink,
         cbor_item_t k;
         if (!cbor_read_item(&r, &k)) { err = FIDO_CTAP2_ERR_INVALID_CBOR; break; }
         if (k.type != CBOR_TYPE_UINT) {
-            if (!cbor_skip(&r)) err = FIDO_CTAP2_ERR_INVALID_CBOR;
+            if (!skip_map_entry(&r, &k)) err = FIDO_CTAP2_ERR_INVALID_CBOR;
             continue;
         }
         switch (k.u) {
@@ -1175,6 +1225,11 @@ static void handle_get_next_assertion(const fido_sink_t *sink,
         ctap2_error(sink, FIDO_CTAP2_ERR_NOT_ALLOWED);
         return;
     }
+    if (s_ga_next.origin != sink->origin ||
+        s_ga_next.channel != sink->channel) {
+        ctap2_error(sink, FIDO_CTAP2_ERR_NOT_ALLOWED);
+        return;
+    }
     uint32_t now = now_ms();
     if ((uint32_t)(now - s_ga_next.last_ms) > 30000u) {
         ga_next_clear();
@@ -1249,11 +1304,36 @@ void fido_set_ui_hooks(fido_ui_show_fn show, fido_ui_hide_fn hide)
     s_hide_ui = hide;
 }
 
+void fido_on_transport_reset(const void *origin)
+{
+    if (!origin) return;
+    if (s_ga_next.valid && s_ga_next.origin == origin) ga_next_clear();
+    if (s_pending.active && s_pending.sink.origin == origin) {
+        prompt_hide();
+        pending_wipe();
+    }
+}
+
+static void cancel_pending_for_reset(void)
+{
+    if (!s_pending.active) return;
+    fido_sink_t sink = s_pending.sink;
+    prompt_hide();
+    if (s_pending.is_ctap2)
+        ctap2_error(&sink, FIDO_CTAP2_ERR_KEEPALIVE_CANCEL);
+    else
+        u2f_send(&sink, FIDO_SW_CONDITIONS_NOT_SATISFIED, 0);
+    pending_wipe();
+}
+
 fido_store_load_result_t fido_load(void)
 {
+    cancel_pending_for_reset();
     pending_wipe();
     ga_next_clear();
     prompt_hide();
+    crypto_wipe(s_tx, sizeof(s_tx));
+    crypto_wipe(s_msg, sizeof(s_msg));
     fido_store_load_result_t res = fido_store_load();
     if (res == FIDO_STORE_LOAD_CORRUPT) {
         s_unlocked = false;
@@ -1267,9 +1347,12 @@ fido_store_load_result_t fido_load(void)
 
 void fido_wipe(void)
 {
+    cancel_pending_for_reset();
     pending_wipe();
     ga_next_clear();
     prompt_hide();
+    crypto_wipe(s_tx, sizeof(s_tx));
+    crypto_wipe(s_msg, sizeof(s_msg));
     fido_store_clear_ram();
     s_unlocked = false;
     s_storage_error = false;
@@ -1286,6 +1369,7 @@ bool fido_handle_ctap2(const uint8_t *data, size_t len,
     if (!data || len == 0 || !sink || !sink->send) return false;
     if (s_pending.active) return false;
     uint8_t cmd = data[0];
+    if (cmd != 0x08) ga_next_clear();
     const uint8_t *body = data + 1;
     size_t body_len = len - 1;
     switch (cmd) {
@@ -1314,11 +1398,13 @@ static uint16_t parse_apdu(const uint8_t *apdu, size_t len,
     *ins = apdu[1];
     *p1 = apdu[2];
     *p2 = apdu[3];
-    size_t pos = 4;
-    if (pos == len) return 0;
-    if (apdu[pos] == 0x00 && (len - pos) >= 3) {
-        size_t lc = ((size_t)apdu[pos + 1] << 8) | apdu[pos + 2];
-        pos += 3;
+    if (len == 4) return 0;          /* Case 1S */
+    if (len == 5) return 0;          /* Case 2S: Le byte, no input data */
+    if (apdu[4] == 0x00 && len >= 7) {
+        /* Extended case 2E (7 bytes: 00 Le1 Le2) or case 3E/4E. */
+        if (len == 7) return 0;
+        size_t lc = ((size_t)apdu[5] << 8) | apdu[6];
+        size_t pos = 7;
         if (lc > len - pos) return FIDO_SW_WRONG_LENGTH;
         *data = apdu + pos;
         *data_len = lc;
@@ -1327,7 +1413,8 @@ static uint16_t parse_apdu(const uint8_t *apdu, size_t len,
         if (rem != 0 && rem != 2) return FIDO_SW_WRONG_LENGTH;
         return 0;
     }
-    size_t lc = apdu[pos++];
+    size_t lc = apdu[4];
+    size_t pos = 5;
     if (lc > len - pos) return FIDO_SW_WRONG_LENGTH;
     *data = apdu + pos;
     *data_len = lc;
@@ -1349,6 +1436,7 @@ bool fido_handle_u2f_apdu(const uint8_t *data, size_t len,
 {
     if (!data || len == 0 || !sink || !sink->send) return false;
     if (s_pending.active) return false;
+    ga_next_clear();
 
     uint8_t cla = 0, ins = 0, p1 = 0, p2 = 0;
     const uint8_t *body = NULL;

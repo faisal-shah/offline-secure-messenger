@@ -975,10 +975,10 @@ def test_user_presence_prompt_deny_busy_cancel_keepalive_and_reset():
 def test_user_presence_timeout_and_reset_timeout():
     with FidoSim(env_extra={"OSM_FIDO_UP_TIMEOUT_MS": "150"}) as sim:
         host = HidHost(sim)
-        # MakeCredential timeout -> OPERATION_DENIED, no credential.
+        # MakeCredential timeout -> USER_ACTION_TIMEOUT, no credential.
         status, _, _ = ctap2_call(
             host, sim, 0x01, make_credential_req(), action=None, timeout=2.0)
-        assert status == 0x27
+        assert status == 0x2F
         assert sim.state()["pending"] == 0 and sim.state()["creds"] == 0
         lines = sim.command("CMD:FIND_NAME:fido_approve_btn", ("CMD:RECT:", "CMD:ERR:"))
         assert any(l.startswith("CMD:ERR:") for l in lines)
@@ -1011,15 +1011,18 @@ def test_storage_encryption_lock_restart_and_counter_persistence():
         sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
         st = sim.state()
         assert st["unlocked"] == 0 and st["creds"] == 0
+        host = HidHost(sim)  # lock resets CTAPHID channels
         status, _, _ = ctap2_call(
             host, sim, 0x02, get_assertion_req("example.com", allow=allow),
             action=None)
         assert status == 0x27
-        # UNLOCK reloads encrypted store and credential counter.
+        # UNLOCK reloads encrypted store and credential counter. Locking
+        # invalidated CTAPHID channels, so the host allocates a fresh one.
         sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
         st = sim.state()
         assert st["unlocked"] == 1 and st["creds"] == 1
         assert sim.creds()[0]["sign_count"] == 1
+        host = HidHost(sim)
         status, ga, _ = ctap2_call(
             host, sim, 0x02, get_assertion_req("example.com", allow=allow),
             action="approve")
@@ -1089,8 +1092,10 @@ def test_u2f_version_register_authenticate_and_errors():
     with FidoSim() as sim:
         host = HidHost(sim)
 
-        # U2F_VERSION short and extended encodings.
+        # U2F_VERSION short Case-1/2 and extended encodings.
         for apdu in (bytes.fromhex("0003000000"),
+                     bytes.fromhex("0003000001"),
+                     bytes.fromhex("0003000080"),
                      bytes.fromhex("000300000000000000")):
             sw, data = u2f_call(host, sim, apdu)
             assert sw == 0x9000 and data == b"U2F_V2"
@@ -1263,6 +1268,153 @@ def test_ble_fido_framing_ping_msg_pending_cancel_busy():
         verify_es256(auth["x"], auth["y"], val[2] + bytes(range(32)),
                      val[3]["sig"])
         assert len(sim.creds()) == 1
+
+
+def test_user_presence_get_assertion_timeout():
+    with FidoSim(env_extra={"OSM_FIDO_UP_TIMEOUT_MS": "1000"}) as sim:
+        host = HidHost(sim)
+        auth, _ = make_credential(host, sim, rp_id="timeout.example",
+                                  user_id=b"t", user_name="timeout", rk=True)
+        allow = [{"type": "public-key", "id": auth["cred_id"]}]
+        status, _, _ = ctap2_call(
+            host, sim, 0x02,
+            get_assertion_req("timeout.example", allow=allow),
+            action=None, timeout=2.5)
+        assert status == 0x2F
+        assert sim.state()["pending"] == 0
+
+
+def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        # Three discoverable credentials for one RP; GetAssertion leaves a
+        # stateful GetNextAssertion list bound to the requesting channel.
+        creds = []
+        for i, name in enumerate(("one", "two", "three")):
+            auth, _ = make_credential(host, sim, rp_id="multi.example",
+                                      user_id=name.encode(),
+                                      user_name=name, rk=True)
+            creds.append(auth)
+        status, ga, _ = ctap2_call(host, sim, 0x02,
+                                   get_assertion_req("multi.example"),
+                                   action="approve")
+        assert status == 0 and ga[5] == 3
+        assert ga[1]["id"] == creds[-1]["cred_id"]
+
+        # Another CTAPHID channel cannot consume the remaining assertions.
+        other = HidHost(sim)
+        status, _, _ = ctap2_call(other, sim, 0x08, action=None)
+        assert status == 0x30
+        # A different transport (BLE) also cannot consume them.
+        ble = BleHost(sim)
+        ble.send(0x83, b"\x08")
+        msg = ble.wait(lambda m: m[0] == 0x83)
+        assert msg[1][0] == 0x30, msg[1].hex()
+        # The original channel can still enumerate both remaining credentials.
+        for expected in (creds[1], creds[0]):
+            status, ganext, _ = ctap2_call(host, sim, 0x08, action=None)
+            assert status == 0 and ganext[1]["id"] == expected["cred_id"]
+        status, _, _ = ctap2_call(host, sim, 0x08, action=None)
+        assert status == 0x30
+
+        # Duplicate CBOR map keys and invalid UTF-8 text are rejected before
+        # any parsing/prompt side effects.
+        dup = cbor_encode({1: bytes(32)})[0:1]
+        dup_key = b"\xa2\x01\x58\x20" + bytes(32) + b"\x01\x58\x20" + bytes(32)
+        status, _, _ = ctap2_call(host, sim, 0x01, dup_key, action=None)
+        assert status == 0x12
+        status, _, _ = ctap2_call(host, sim, 0x01, b"\xa1\x01\x61\xff",
+                                  action=None)
+        assert status == 0x12
+        assert sim.state()["pending"] == 0
+
+        # Display-hostile Unicode formatting/bidi controls are rejected.
+        status, _, _ = ctap2_call(
+            host, sim, 0x01,
+            make_credential_req(rp_id="evil\u202egnp.example"),
+            action=None)
+        assert status == 0x02
+        status, _, _ = ctap2_call(
+            host, sim, 0x01,
+            make_credential_req(user_name="bad\u200bname"),
+            action=None)
+        assert status == 0x02
+        assert sim.state()["pending"] == 0
+
+        # Long valid RP ID is shown in full on the prompt (font shrinks).
+        long_rp = "a" * 52 + ".example"
+        host.send(0x90, b"\x01" + make_credential_req(rp_id=long_rp))
+        assert sim.state()["pending"] == 1
+        lines = sim.command("CMD:TEXT:fido_rp", ("CMD:TEXT:",))
+        assert any(line == "CMD:TEXT:" + long_rp for line in lines), lines
+        lines = sim.command("CMD:FIDO_UP:deny", ("CMD:OK:fido_up:deny",))
+        host._ingest_lines(lines)
+        assert sim.state()["pending"] == 0
+        resp = host.wait(lambda m: m[0] == host.cid and m[1] == 0x90)
+        assert resp[2] == b"\x27"
+
+        # CTAPHID_INIT remains answerable while a request waits for UP.
+        host.send(0x90, b"\x01" + make_credential_req())
+        assert sim.state()["pending"] == 1
+        nonce = b"ABCDEFGH"
+        host._send_packets(hid_packets(0xFFFFFFFF, 0x86, nonce))
+        msg = host.wait(lambda m: m[1] == 0x86, cid=None)
+        assert msg[2][:8] == nonce
+        new_cid = struct.unpack(">I", msg[2][8:12])[0]
+        assert new_cid not in (0, 0xFFFFFFFF, host.cid, other.cid)
+        host.send(0x90, b"\x04")
+        assert host.wait_error() == 0x06
+        lines = sim.command("CMD:FIDO_UP:deny", ("CMD:OK:fido_up:deny",))
+        host._ingest_lines(lines)
+        assert sim.state()["pending"] == 0
+        resp = host.wait(lambda m: m[0] == host.cid and m[1] == 0x90)
+        assert resp[2] == b"\x27"
+
+        # HID CANCEL during multi-packet reassembly clears the partial request.
+        mc = make_credential_req(rp_id="cancel.example")
+        pkts = hid_packets(host.cid, 0x90, b"\x01" + mc)
+        assert len(pkts) >= 2
+        host._send_packets([pkts[0]])
+        host.inject_init_packet(host.cid, 0x91)
+        host._send_packets(pkts[1:])
+        assert sim.state()["pending"] == 0
+        assert len(sim.creds()) == 3
+        status, _, _ = ctap2_call(host, sim, 0x04, action=None)
+        assert status == 0
+
+        # BLE CANCEL during reassembly clears the partial request equally.
+        frames = ble_fragments(0x83, b"\x01" + mc)
+        assert len(frames) >= 2
+        ble.send_raw(frames[0])
+        ble.send_raw(bytes([0xBE, 0x00, 0x00]))
+        for frame in frames[1:]:
+            ble.send_raw(frame)
+        assert sim.state()["pending"] == 0
+        assert len(sim.creds()) == 3
+        ble.send(0x83, b"\x04")
+        msg = ble.wait(lambda m: m[0] == 0x83)
+        assert msg[1][0] == 0x00
+
+        # Lock mid-reassembly resets transport buffers/channels; unlock works
+        # with a fresh channel and old continuation fragments stay ignored.
+        stale_pkts = hid_packets(host.cid, 0x90, b"\x01" + mc)
+        host._send_packets([stale_pkts[0]])
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        host._ingest_lines(sim.command("CMD:FIDO_STATE", ("CMD:FIDO_STATE:",)))
+        host._send_packets(stale_pkts[1:])
+        assert sim.state()["pending"] == 0
+        assert len(sim.creds()) == 3
+        fresh = HidHost(sim)
+        status, _, _ = ctap2_call(fresh, sim, 0x04, action=None)
+        assert status == 0
+        # Pending UP request during lock gets a terminal response/hides prompt.
+        fresh.send(0x90, b"\x01" + make_credential_req())
+        assert sim.state()["pending"] == 1
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        assert sim.state()["pending"] == 0 and sim.state()["creds"] == 0
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        assert sim.state()["creds"] == 3
 
 
 # ---- tests: touch UI user-presence prompt ----

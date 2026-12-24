@@ -280,6 +280,7 @@ void app_unpair_host(const char *host_id);
 /* Lock / vault lifecycle (security/lock.h, security/secure_storage.h) */
 bool app_setup_device_pin(const char *pin);
 void app_lock_device(void);
+void app_refresh_screen(screen_id_t scr);
 lock_result_t app_unlock_device(const char *pin);
 bool app_load_vault(void);
 void app_clear_vault(void);
@@ -288,6 +289,8 @@ bool app_is_locked(void);
 /* Persistent corrupt/failed vault or locked-inbox state. The lock screen
  * offers an explicit confirmed recovery wipe only while this is true. */
 bool app_recovery_available(void);
+/* Vault mutation rollback failed: mark storage corrupt and lock fail-closed. */
+void app_vault_fail_closed(const char *reason);
 bool app_recovery_erase(void);
 bool app_storage_is_corrupt(void);
 void app_note_activity(void);

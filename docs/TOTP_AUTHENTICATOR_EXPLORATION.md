@@ -130,7 +130,8 @@ OSM:TOTP:1:<host_id>:<nonce_b64url>:<ciphertext_b64url>
 - Plaintext is a strict JSON object:
   `{"v":1,"title":"...","issuer":"...","account":"...","secret":"<canonical Base32>","algorithm":"SHA1|SHA256|SHA512","digits":6|7|8,"period":1..300}`
   (JSON escaping supported; unknown/duplicate/missing fields, invalid
-  title/issuer/account/secret/algorithm/digits/period are rejected).
+  title/issuer/account/secret/algorithm/digits/period, `\u0000`/control
+  escapes and invalid UTF-8 are rejected).
 
 Device responses (envelopes over the existing TX characteristic/queue):
 
@@ -172,11 +173,14 @@ Device responses (envelopes over the existing TX characteristic/queue):
   What protects this protocol is application-layer AES-256-GCM using the
   per-host pairing token as the key seed plus GCM authentication of
   host/device IDs and ciphertext. The token itself is created and returned in
-  `OSM:PAIR_OK` over that same unencrypted link during initial pairing; a
-  passive/active attacker present at first pairing could capture or MITM the
-  token and therefore decrypt/inject provisioning envelopes. Treat the
-  pairing ceremony as the trust boundary; hardware BLE bonding/LESC is out of
-  scope and not implemented.
+  `OSM:PAIR_OK` over that same unencrypted link during initial pairing, and
+  is also sent in `OSM:HELLO` on every reconnect under the existing transport
+  design (accepted G2 residual risk). A passive/active attacker present at
+  pairing or on any later reconnect can capture the token, impersonate the
+  host, and derive the TOTP key to decrypt/inject provisioning envelopes.
+  Treat the link/trusted radio as the trust boundary until G2 link security or
+  challenge-response authentication is implemented; hardware BLE bonding/LESC
+  is out of scope.
 - A paired host with the token is authorized to provision entries while the
   device is unlocked; no physical confirmation or per-entry PIN re-auth is
   requested. Replaying a captured submission re-adds an entry only if it was
@@ -248,58 +252,32 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   write failure (`storage_error`, `storage_full` on `LFS_ERR_NOSPC`).
 - Lock/erase: `app_clear_vault()` wipes all TOTP entries and secrets;
   `app_clear_ui_sensitive()` wipes TOTP modal inputs, hides modals and clears
-  labels; `app_lock_device()`, unlock reload, `app_deinit()` (saves when
-  unlocked) and factory/recovery erase all route through the same cleanup.
-  Factory erase removes LittleFS/NVS; microSD is not used for TOTP data.
-  Secrets never appear in titles/labels/logs/debug commands.
+  all entry labels; screen-leave cleanup also masks inactive entry/list text on
+  Home swipe or navigation. `app_lock_device()`, unlock reload, `app_deinit()`
+  (saves when unlocked) and factory/recovery erase all route through the same
+  cleanup. Factory erase removes LittleFS/NVS; microSD is not used for TOTP
+  data. Secrets never appear in titles/labels/logs/debug commands.
+- Validation hardening: titles/labels/accounts/issuers are UTF-8 validated
+  with byte limits (UI feedback names the byte budget; URI input accepts up to
+  `TOTP_MAX_URI_LEN`); field labels are validated before any copy; ID
+  `UINT32_MAX` is rejected and allocation skips/avoids collisions; if a save
+  fails and rollback load also fails, the vault is marked corrupt and locks
+  fail-closed (recovery erase) instead of remaining unlocked with empty RAM.
+- Clock UI: both list and entry show an explicit unset-clock warning; the
+  Date & Time screen refreshes TOTP list/entry on return so codes reappear
+  immediately after setting the clock.
 
 ## 5. Validation performed
 
-- `./dev build sim` — passed.
-- `./dev test quick` — passed: tooling (11), node (28 TOTP/RFC/QR/protocol/
-  firmware tests), bridge (5), builtin (99 checks + smoke + 33 screenshots),
-  fido2 (11).
-- `./dev test touch` — 38 passed: existing 27 UI touch + password-manager
-  UI/data tests (5) plus new `tests/ui_totp_test.py` (2),
-  `tests/totp_data_test.py` (2), `tests/totp_protocol_test.py` (2).
-  New coverage: RFC 6238 SHA1/SHA256/SHA512 vectors through the shared C
-  path; C URI parser percent-decoding/escaping/defaults/HOTP/unsupported/
-  invalid secrets/errors; base32 tolerance; authenticated provisioning success,
-  idempotent duplicate, unauth/no-host denial, wrong token/tamper/AAD/crypto,
-  malformed envelopes, invalid decrypted JSON, locked denial + unlock retry,
-  capacity full; device UI add via raw Base32 and URI, duplicate rejection,
-  live code/countdown tick, entry view metadata/masked secret, rename
-  validation/save, delete cancel/confirm, persistence across reload; encrypted
-  at-rest scan for title/issuer/account/secret, logs clean, RAM wipe on lock/
-  wrong PIN, restore after unlock, corrupt `data_totp.json` fail-closed +
-  recovery erase, factory erase removing store.
-- `./dev test webui` — passed: existing `companion-app/tests/ui_test.py`
-  (12 browser flows) plus new `companion-app/tests/totp_ui_test.py`:
-  URI preview with percent-decoding and masked secret, raw Base32 metadata
-  defaults, QR image pick/drop/paste decode via vendored jsQR, generated PNG
-  fixtures, invalid HOTP/non-QR feedback, send ACK `#N`, device state/entry
-  verification, locked-device error feedback and retry after unlock.
-- Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode
-  the generated PNG files through `vendor/jsQR.js` (including non-QR image).
-- Screenshots inspected for device empty list, add modal validation error, live
-  list, entry view/edit, provisioned multi-algorithm entries, fail-closed lock,
-  erase confirmation, and Companion URI/QR preview/locked error views (ASCII
-  separators used on-device after visual inspection caught missing middle-dot
-  glyph coverage in the LVGL font subset).
-- `./dev firmware build` — passed. Dev app image is **1,508,256 B
-  (`0x1703a0`)**, 28% free in a 2 MB OTA slot (+62,848 B over the pre-TOTP
-  FIDO prototype build). Shared firmware sources added: `totp.c`,
-  `data/totp_store.c`, `scr_totp.c`, `scr_totp_entry.c`; sdkconfig defaults
-  explicitly enable `CONFIG_MBEDTLS_SHA1_C`, `CONFIG_MBEDTLS_SHA512_C`,
-  `CONFIG_MBEDTLS_GCM_C`. Size note: this dev image is 928 B larger than the
-  `0x170000` OTA slot of the optional 4 MB FH4R2 layouts, and the production
-  signed image was not rebuilt here (its previous 192,512 B raw headroom in a
-  4 MB `0x170000` slot is largely consumed by this growth). Trim binary size
-  or adjust FH4R2/production partitions/alignment before shipping those
-  profiles.
-- Not run: hardware BLE/TCP radio tests, QEMU, production provisioning, real
-  OS/browser clipboard/QR camera capture beyond synthetic Playwright events.
-
+- `./dev test standard --no-build` — passed: tooling 12, Node 29 (protocol/transport/firmware/TOTP/RFC/QR), bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 43, firmware_update 10, fuzz 4, fido2 13, E2E 59, webui (12 browser flows + 6 Authenticator/QR scenarios).
+- Touch suites (43 tests in 144.77 s) include TOTP protocol/UI/data coverage: RFC 6238 SHA1/SHA256/SHA512 vectors through shared C code; URI percent-decoding/escaping/defaults/HOTP/unsupported/invalid secrets/errors; Base32 tolerance; authenticated provisioning success, idempotent duplicate, unauth/no-host denial, wrong token/tamper/AAD/crypto, malformed envelopes, invalid decrypted JSON, `\u0000`/control escapes, invalid UTF-8 and duplicate/missing/oversized fields, locked denial + unlock retry, capacity full; device UI add via raw Base32 and URI, duplicate rejection, live code/countdown tick, entry view metadata/masked secret, rename validation/save, delete cancel/confirm, persistence across reload, lock/modal wipe and swipe-leave cleanup; encrypted-at-rest scan for title/issuer/account/secret, log redaction, RAM wipe on lock/wrong PIN, restore after unlock, corrupt `data_totp.json` fail-closed + recovery erase, factory erase removing store.
+- Companion web UI (`companion-app/tests/totp_ui_test.py`): URI/Base32 preview, QR file/drop/paste decode with generated fixtures via vendored jsQR, invalid/non-QR feedback, failed-QR-after-valid-preview status (existing input explicitly left unchanged), rapid two-file decode race (newest started wins), send ACK `#N`, device entry verification, locked-device error and retry after unlock.
+- `./dev test asan` — passed in 252.3 s (built-in 99, touch/Home 30, 4 critical E2E, firmware_update 10, fuzz 4, fido2 13).
+- `tools/ci/static_analysis.py` — 62 simulator C sources and 21 firmware C sources, 0 analyzer findings.
+- Firmware builds: dev **1,520,848 B (`0x1734d0`)** — 27.5% free in each 2 MB ES3C35P OTA slot, 13,520 B over the optional dev 4 MB FH4R2 slot; QEMU **997,680 B (`0xf3930`)** — 4.9% free in its 1 MB factory slot; signed production **1,445,888 B (`0x161000`)** — unchanged aligned image, 61,440 B raw headroom in the 4 MB production slot (zero aligned growth). Shared firmware sources include `totp.c`, `data/totp_store.c`, `scr_totp.c`, `scr_totp_entry.c`, `text_util.c`; sdkconfig defaults enable `CONFIG_MBEDTLS_SHA1_C`, `CONFIG_MBEDTLS_SHA512_C`, `CONFIG_MBEDTLS_GCM_C`. QEMU firmware tests passed 122/122.
+- Physical dev board (final 0.3.0 dev image, no fuses burned, PIN `123456`): UI erase/fresh-setup 2/2 (74.00 s); feature UI 1/1 (37.81 s: Home tiles/swipe, Security Key screen, Password Manager CRUD/HID stub, local TOTP add/swipe Home/lock/unlock/delete); storage/persistence 1/1 (49.47 s); Companion web-app E2E over BLE 1/1 (37.27 s: encrypted TOTP provisioning from the browser, live on-device SHA256/8-digit code matching RFC output, deletion via touch UI, message decrypt/ACK, web unpair, locked pairing denial); recovery/watchdog 1/1 (78.02 s, destructive erase skipped).
+- Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode generated PNG files through `vendor/jsQR.js` (including non-QR image). Screenshots inspected for device empty/list/entry/edit/fail-closed/erase states and Companion URI/QR/locked views.
+- Not run: real USB HID output from the firmware (stub reports no keyboard), production-fuse provisioning, physical power-cut/fault injection, peripheral camera capture beyond synthetic file/drop/paste events.
 ## 6. Known gaps / next steps
 
 - No BLE bonding/LESC or link encryption; provisioning confidentiality depends
@@ -316,6 +294,8 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   images with the 1400 px cap and 8 MB input limit.
 - Replayed captured provisioning envelopes can re-add a deleted entry while
   the host token remains valid; a replay cache/nonce ledger is not persisted.
+- TOTP provisioning key derivation inherits the same unencrypted-link token
+  exposure as `OSM:HELLO` (see §3.4 / G2); no separate link-bound secret.
 - Clock accuracy depends on manual/Companion time sync and the device RTC (no
   battery-backed RTC); unset clock shows a warning instead of codes.
 - No anti-phishing verification of issuer/account (e.g. mismatch warnings),

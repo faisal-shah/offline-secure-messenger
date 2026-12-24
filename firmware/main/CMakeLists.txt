@@ -13,6 +13,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/data/messages.c"
     "${OSM_SRC}/data/locked_inbox.c"
     "${OSM_SRC}/data/passwords.c"
+    "${OSM_SRC}/text_util.c"
     "${OSM_SRC}/data/totp_store.c"
     "${OSM_SRC}/totp.c"
     "${OSM_SRC}/security/lock.c"

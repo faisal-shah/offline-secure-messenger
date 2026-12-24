@@ -9,6 +9,7 @@
 #include "../hal/hal_log.h"
 #include "../hal/hal_storage.h"
 #include "../hal/hal_coop.h"
+#include "../text_util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,7 @@ static bool text_valid(const char *s, size_t max_len, bool require_visible)
     if (!s) return false;
     size_t len = strlen(s);
     if (len == 0 || len >= max_len) return false;
+    if (!osm_utf8_valid(s, len)) return false;
     bool visible = false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
@@ -229,7 +231,7 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
         if (c == '"') {
             if (n >= cap) return false;
             out[n] = '\0';
-            return true;
+            return osm_utf8_valid(out, n);
         }
         if (c < 0x20) return false;
         if (c == '\\') {
@@ -280,7 +282,7 @@ static bool parse_entry(jp_t *j, pm_entry_t *e)
     if (!jp_consume(j, '{')) return false;
     if (!jp_key(j, "id")) return false;
     uint32_t id = 0;
-    if (!jp_u32(j, &id) || id == 0) return false;
+    if (!jp_u32(j, &id) || id == 0 || id == UINT32_MAX) return false;
     if (!jp_consume(j, ',')) return false;
     if (!jp_key(j, "title")) return false;
     if (!jp_string(j, e->title, sizeof(e->title))) return false;
@@ -373,17 +375,35 @@ bool passwords_load(void)
 
 static void rollback_after_save_failure(void)
 {
-    if (!passwords_load())
+    if (!passwords_load()) {
         passwords_clear();
+        app_vault_fail_closed(
+            "Password store rollback failed; locking fail-closed");
+    }
 }
 
 pm_entry_t *passwords_find(uint32_t id)
 {
-    if (id == 0) return NULL;
+    if (id == 0 || id == UINT32_MAX) return NULL;
     for (uint32_t i = 0; i < g_app.password_count; i++) {
         if (g_app.passwords[i].id == id) return &g_app.passwords[i];
     }
     return NULL;
+}
+
+static uint32_t alloc_entry_id(void)
+{
+    uint32_t id = g_app.next_password_id ? g_app.next_password_id : 1;
+    if (id == UINT32_MAX) id = 1;
+    for (uint32_t i = 0; i <= MAX_PM_ENTRIES; i++) {
+        if (!passwords_find(id)) {
+            g_app.next_password_id =
+                (id == UINT32_MAX - 1u) ? UINT32_MAX : id + 1u;
+            return id;
+        }
+        id = (id == UINT32_MAX - 1u) ? 1u : id + 1u;
+    }
+    return 0;
 }
 
 pm_entry_t *passwords_add(const char *title)
@@ -391,13 +411,14 @@ pm_entry_t *passwords_add(const char *title)
     if (!pm_valid_title(title)) return NULL;
     if (g_app.password_count >= MAX_PM_ENTRIES) return NULL;
     if (!secure_storage_vault_ready()) return NULL;
+    if (g_app.password_count >= MAX_PM_ENTRIES) return NULL;
+    uint32_t id = alloc_entry_id();
+    if (id == 0) return NULL;
     pm_entry_t *e = &g_app.passwords[g_app.password_count];
     memset(e, 0, sizeof(*e));
-    uint32_t id = g_app.next_password_id ? g_app.next_password_id : 1;
     e->id = id;
     snprintf(e->title, sizeof(e->title), "%s", title);
     g_app.password_count++;
-    g_app.next_password_id = id + 1;
     if (!passwords_save()) {
         rollback_after_save_failure();
         return NULL;
@@ -445,12 +466,11 @@ bool passwords_add_field(uint32_t id, pm_field_type_t type,
     if (!e) return false;
     if (e->field_count >= MAX_PM_FIELDS) return false;
     char resolved[MAX_PM_LABEL_LEN];
-    if (!label || !label[0])
-        snprintf(resolved, sizeof(resolved), "%s", pm_field_type_name(type));
-    else
-        snprintf(resolved, sizeof(resolved), "%s", label);
-    if (!field_label_valid(type, resolved) || !field_value_valid(value))
+    const char *src_label =
+        (label && label[0]) ? label : pm_field_type_name(type);
+    if (!field_label_valid(type, src_label) || !field_value_valid(value))
         return false;
+    snprintf(resolved, sizeof(resolved), "%s", src_label);
     pm_field_t *f = &e->fields[e->field_count];
     memset(f, 0, sizeof(*f));
     f->type = (uint8_t)type;
@@ -471,14 +491,13 @@ bool passwords_update_field(uint32_t id, uint32_t idx,
     if (!e || idx >= e->field_count) return false;
     pm_field_t *f = &e->fields[idx];
     char resolved[MAX_PM_LABEL_LEN];
-    if (!label || !label[0])
-        snprintf(resolved, sizeof(resolved), "%s",
-                 pm_field_type_name((pm_field_type_t)f->type));
-    else
-        snprintf(resolved, sizeof(resolved), "%s", label);
-    if (!field_label_valid((pm_field_type_t)f->type, resolved) ||
+    const char *src_label = (label && label[0])
+        ? label
+        : pm_field_type_name((pm_field_type_t)f->type);
+    if (!field_label_valid((pm_field_type_t)f->type, src_label) ||
         !field_value_valid(value))
         return false;
+    snprintf(resolved, sizeof(resolved), "%s", src_label);
     snprintf(f->label, sizeof(f->label), "%s", resolved);
     snprintf(f->value, sizeof(f->value), "%s", value);
     if (!passwords_save()) {

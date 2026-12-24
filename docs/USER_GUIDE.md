@@ -265,8 +265,9 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   tile. Encrypted vault-tier TOTP entries (`data_totp.json` under `K_vault`).
   The list shows each entry's name, issuer/account (when set), live
   TOTP code, remaining seconds and progress bar; codes update once per second
-  from the device clock (if the clock is not set, entries show `------` and a
-  warning instead of codes). Tap `+` to add an entry by pasting an
+  from the device clock (if the clock is not set, the list and entry view
+  show `------` and an explicit warning until the clock is set in Date & Time
+  or synced by the Companion App). Tap `+` to add an entry by pasting an
   `otpauth://totp/...` URI or a Base32 secret (with an optional name); RFC 6238
   SHA1/SHA256/SHA512, 6/7/8 digits and 1–300 s periods are supported; HOTP and
   invalid Base32/URIs are rejected with clear errors. Tap an entry to view its
@@ -286,8 +287,10 @@ credential-store status, stored/discoverable credential counts and the
 prototype transport notice (BLE/USB host transports are not enabled in this
 build). When a host sends CTAP2 MakeCredential/GetAssertion/GetNextAssertion/
 Reset or U2F register/authenticate requests, an Approve/Cancel prompt with
-RP ID, account and a 30 s countdown appears over the current screen; lock and
-erase hide it and wipe FIDO RAM state. See `docs/FIDO2_TOKEN_EXPLORATION.md`
+RP ID (full value, smaller font for long IDs; bidi/format control characters
+rejected), account and a 30 s countdown appears over the current screen; lock
+and erase cancel a pending request, hide the prompt, reset prototype
+transport channels/reassembly and wipe FIDO RAM state. See `docs/FIDO2_TOKEN_EXPLORATION.md`
 for protocol coverage, credential storage format, security limits (software
 ES256, no secure element/PIN/UV, placeholder AAGUID) and transport plans.
 

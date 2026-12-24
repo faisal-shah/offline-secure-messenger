@@ -5,6 +5,7 @@
  * appropriate CTAP error/status. */
 #include "scr_fido_prompt.h"
 #include "ui_common.h"
+#include "scr_fido.h"
 #include "../app.h"
 #include "../fido/fido.h"
 #include "../hal/hal_time.h"
@@ -35,16 +36,23 @@ static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, int h,
     return l;
 }
 
+static void refresh_if_fido_screen(void)
+{
+    if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
+}
+
 static void approve_cb(lv_event_t *e)
 {
     (void)e;
     (void)fido_user_presence_approve();
+    refresh_if_fido_screen();
 }
 
 static void cancel_cb(lv_event_t *e)
 {
     (void)e;
     (void)fido_user_presence_deny();
+    refresh_if_fido_screen();
 }
 
 void scr_fido_prompt_create(void)
@@ -115,7 +123,13 @@ void scr_fido_prompt_show(const char *action, const char *rp,
 {
     if (!overlay) return;
     lv_label_set_text(action_lbl, action ? action : "Security key request");
-    lv_label_set_text(rp_lbl, rp ? rp : "");
+    const char *rp_text = rp ? rp : "";
+    size_t rp_len = strlen(rp_text);
+    const lv_font_t *rp_font = &lv_font_montserrat_14;
+    if (rp_len > 80) rp_font = &lv_font_montserrat_10;
+    else if (rp_len > 44) rp_font = &lv_font_montserrat_12;
+    lv_obj_set_style_text_font(rp_lbl, rp_font, 0);
+    lv_label_set_text(rp_lbl, rp_text);
     if (account && account[0]) {
         lv_label_set_text(account_lbl, account);
         lv_obj_clear_flag(account_lbl, LV_OBJ_FLAG_HIDDEN);
