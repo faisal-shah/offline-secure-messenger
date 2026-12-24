@@ -57,7 +57,8 @@ for approval on the OSM hardware, regardless of transport.
   firmware version, build ID, build time, reset reason, uptime, internal heap,
   PSRAM, app/storage flash usage, device lock state, display state/brightness,
   board/OTA slot/update key, microSD mount state with total/used/free space,
-  and per-task minimum free stack (`OSM:DIAG`). The Refresh button re-queries
+  crash-guard count/limit and safe-mode state when reported, and per-task
+  minimum free stack (`OSM:DIAG`). The Refresh button re-queries
   the connected device.
 - **Signed firmware updates:** Device tab **Firmware update** card selects a
   local `.osmfw` package (validated in-browser: header fields and image

@@ -71,6 +71,9 @@ jobs:
       - name: Run quick + firmware update + fuzz suites
         run: python3 dev test quick firmware_update fuzz
 
+      - name: Static analysis (GCC analyzer)
+        run: python3 tools/ci/static_analysis.py --build-dir osm/build
+
   firmware:
     name: ESP-IDF firmware build and signing
     runs-on: ubuntu-24.04

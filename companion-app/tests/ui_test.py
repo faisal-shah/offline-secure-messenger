@@ -332,6 +332,7 @@ def main():
             assert "Desk Browser" in diag_text
             assert "BATTERY" in diag_upper and "67%" in diag_text
             assert "GPIO8" in diag_text
+            assert "CRASH GUARD" in diag_upper and "0 / 3 RESETS" in diag_upper
             screenshot(page, "web_06_diagnostics.png")
             print("PASS: diagnostics screen")
 

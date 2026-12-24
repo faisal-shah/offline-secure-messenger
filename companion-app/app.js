@@ -2113,6 +2113,15 @@ function renderDeviceTab() {
     d.locked === 1 ? "Locked" : d.locked === 0 ? "Unlocked" : "—",
     "PIN vault / at-rest encryption",
   );
+  if (d.crash_limit != null || d.safe_mode != null) {
+    const crashCount = Math.max(0, Number(d.crash_count) || 0);
+    const crashLimit = Math.max(1, Number(d.crash_limit) || 3);
+    addStat(
+      "Crash guard",
+      `${crashCount} / ${crashLimit} resets`,
+      d.safe_mode ? "Safe mode active" : "Clears after 30 s healthy boot",
+    );
+  }
   const sdKnown = d && (d.sd_mounted === 1 || d.sd_mounted === 0 ||
     d.sd_mounted === true || d.sd_mounted === false);
   const sdMounted = d && (d.sd_mounted === 1 || d.sd_mounted === true);

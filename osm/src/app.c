@@ -1444,8 +1444,8 @@ static bool handle_encrypted_msg(const char *ciphertext)
                            plaintext, sizeof(plaintext))) {
             message_t *msg = messages_add(c->id, MSG_RECEIVED, "");
             if (msg) {
-                strncpy(msg->plaintext, plaintext, MAX_TEXT_LEN - 1);
-                strncpy(msg->ciphertext, ciphertext, MAX_CIPHER_LEN - 1);
+                snprintf(msg->plaintext, sizeof(msg->plaintext), "%s", plaintext);
+                snprintf(msg->ciphertext, sizeof(msg->ciphertext), "%s", ciphertext);
                 c->unread_count++;
                 /* ACK only after the message and unread counter are durable.
                  * On failure keep them in RAM and return false so the host
@@ -2944,7 +2944,7 @@ static void process_stdin_command(char *cmd)
         }
         if (!c) { printf("CMD:ERR:contact_not_found:%s\n", name); fflush(stdout); return; }
         const char *pubkey = g_app.pending_keys[0].pubkey_b64;
-        strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
+        snprintf(c->public_key, sizeof(c->public_key), "%s", pubkey);
         c->status = CONTACT_ESTABLISHED;
         contacts_save();
         app_pending_key_remove(0);
@@ -2964,7 +2964,7 @@ static void process_stdin_command(char *cmd)
         const char *pubkey = g_app.pending_keys[0].pubkey_b64;
         contact_t *c = contacts_add(name);
         if (!c) { printf("CMD:ERR:create_failed\n"); fflush(stdout); return; }
-        strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
+        snprintf(c->public_key, sizeof(c->public_key), "%s", pubkey);
         c->status = CONTACT_PENDING_RECEIVED;
         contacts_save();
         app_pending_key_remove(0);
@@ -3249,8 +3249,7 @@ static void process_stdin_command(char *cmd)
         size_t plen = sep - rest;
         if (plen >= sizeof(pub_b64)) plen = sizeof(pub_b64) - 1;
         memcpy(pub_b64, rest, plen); pub_b64[plen] = '\0';
-        strncpy(priv_b64, sep + 1, sizeof(priv_b64) - 1);
-        priv_b64[sizeof(priv_b64) - 1] = '\0';
+        snprintf(priv_b64, sizeof(priv_b64), "%s", sep + 1);
         uint8_t pub_tmp[CRYPTO_PUBKEY_BYTES], priv_tmp[CRYPTO_PRIVKEY_BYTES];
         size_t pub_len = 0, priv_len = 0;
         if (!crypto_b64_decode(pub_b64, pub_tmp, sizeof(pub_tmp), &pub_len) ||

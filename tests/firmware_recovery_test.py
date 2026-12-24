@@ -6,9 +6,15 @@ CMD:TEST_HANG hook. The test deliberately stops the LVGL task from feeding
 the 5 s Task WDT three times in a row, confirms the persistent abnormal-reset
 counter and safe-mode screen, then clears it with Retry (no data erased).
 
-Run:
+Run (non-destructive recovery/Retry test):
     OSM_HARDWARE_RECOVERY_TEST=1 OSM_PORT=/dev/ttyACM0 \
-        uv run --with pytest --no-project pytest \
+        uv run --with pytest --with pyserial --no-project pytest \
+        tests/firmware_recovery_test.py -v -s
+
+Run (adds destructive confirmed safe-mode erase; leaves fresh Setup, so
+re-provision with firmware_ui_test.py OSM_HARDWARE_UI_ERASE=1 afterward):
+    OSM_HARDWARE_RECOVERY_ERASE=1 OSM_PORT=/dev/ttyACM0 \
+        uv run --with pytest --with pyserial --no-project pytest \
         tests/firmware_recovery_test.py -v -s
 """
 from __future__ import annotations
@@ -171,8 +177,13 @@ def test_hardware_safe_mode_confirmed_erase_resets_to_setup():
         assert diag.get("safe_mode") == 0 and diag.get("crash_count") == 0, diag
         assert "pin=0" in state and "corrupt=0" in state, state
         assert "screen=SETUP" in ui_state, ui_state
-        assert ui.cmd("CMD:FIND_NAME:setup_continue_btn", 5.0).startswith("CMD:RECT:")
+        # Fresh setup starts with key generation; Continue appears once the
+        # new real X25519 keypair exists.
         assert ui.cmd("CMD:FIND_NAME:generate_keypair_btn", 5.0).startswith("CMD:RECT:")
+        ui.tap_obj("generate_keypair_btn", timeout=15.0)
+        ui.wait_for(lambda: ui.find_rect("setup_continue_btn"),
+                    timeout=5.0, desc="setup continue button after fresh keygen")
+        assert "identity=1" in ui.cmd("CMD:LOCK_STATE", 5.0)
     finally:
         try:
             ui.close()

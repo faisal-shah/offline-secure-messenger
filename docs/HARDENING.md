@@ -137,9 +137,9 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   still restart repeatedly without entering safe mode. Brownout/power-on/
   software resets clear the streak, and a corrupt display/touch init can still
   prevent the minimal safe screen from appearing. Hardware recovery coverage
-  exercises Task WDT panic/reset, counter increment/clear, safe-screen render
-  and Retry; the destructive safe-mode erase path is covered by shared
-  HAL/QEMU/simulator tests, not a destructive hardware run on the bench board.
+  exercises Task WDT panic/reset, counter increment/clear, safe-screen render,
+  Retry and confirmed safe-mode Erase all data back to fresh Setup; shared
+  HAL/QEMU/simulator tests cover injected erase failures during recovery.
 - **Aggressive failures remain fail-closed:** RNG self-test failure logs but
   continues; display/touch initialization errors can leave `app_main()`
   returning or abort. No runtime display recovery loop exists.
@@ -162,8 +162,11 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   hardware recovery test asserts internal `heap_min >= 32 KiB` and every task
   high-water mark `>= 256 B`. Firmware ASan/UBSan, allocator-failure injection
   and stack-depth stress tests are not enabled (sanitizers run on the
-  simulator only); several 1–2 KB staging buffers remain on task stacks, and
-  static analysis remains future work.
+  simulator only); several 1–2 KB staging buffers remain on task stacks. GCC
+  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 43
+  first-party simulator C sources (vendored TweetNaCl excluded; 0 findings);
+  allocator-failure injection, stack-depth stress and firmware-target analyzer
+  coverage are not enabled.
 - **Storage capacity/wear:** the 4 MB FH4R2 production layout has 192,512 B raw
   OTA headroom for the signed production image (1,314,816 B / `0x141000` in a
   `0x170000` slot; maximum 64 KiB-aligned signed image `0x161000`, i.e. ~128
@@ -178,31 +181,36 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`.
 
-- **Simulator suites:** tooling 11 (4.7 s), Node protocol/transport/firmware
-  22, bridge 5 (2.3 s), built-in 99 checks + 33 screenshots (9.6 s), touch UI
+- **Simulator suites:** tooling 11 (4.9 s), Node protocol/transport/firmware
+  22, bridge 5 (2.3 s), built-in 99 checks + 33 screenshots (8.9 s), touch UI
   28/28 (including corrupt vault fail-closed/recovery-erase modal,
   low-battery warning/erase refusal and safe-mode Retry/confirmed erase;
-  71.8 s standard), firmware update 10/10 (29.4 s standard; approval and
-  mid-transfer low-battery refusal plus whole-KB progress), fuzz/soak 4
-  (21.9 s), E2E 59 (346.0 s), and Playwright web UI passed (8.1 s). ASan/UBSan
-  suite passed in 198.2 s (built-in 99, 28 touch in 83.8 s, 4 critical E2E in
-  52.7 s, firmware update 10 in 32.5 s, fuzz 4 in 23.1 s).
+  67.3 s standard, 79.8 s ASan), firmware update 10/10 (29.1 s standard;
+  approval and mid-transfer low-battery refusal plus whole-KB progress),
+  fuzz/soak 4 (21.8 s), E2E 59 (342.2 s), and Playwright web UI passed
+  (8.5 s). ASan/UBSan suite passed in 197.8 s (built-in 99, 28 touch in
+  79.8 s, 4 critical E2E in 52.4 s, firmware update 10 in 31.9 s, fuzz 4 in
+  22.3 s). CI also runs `tools/ci/static_analysis.py` with GCC `-fanalyzer`
+  over the 43 first-party simulator C sources (vendored TweetNaCl excluded);
+  local GCC 13 and GCC 15.2 runs reported 0 analyzer findings.
 - **ESP32-S3 QEMU:** 122/122 checks across three boots (`RESULT:PASS pass=122
   fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox,
   raw-flash plaintext scans, full storage/NVS erase, injected erase failures
   and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation
   under the panic-enabled Task WDT and cooperative slicing (no false resets).
-- **Physical dev board (final dev build `0x156ce0`, 1,404,128 B, version
-  0.2.1, stack protection enabled):** UI/touch/lock fresh-setup and PBKDF2
-  under Task WDT panic (2 passed in 72.59 s), storage/persistence (1 passed in
-  46.41 s), browser web-app E2E (1 passed in 39.07 s), Task-WDT hang/reset,
+- **Physical dev board (final dev build `0x156cd0`, 1,404,112 B, version
+  0.2.2, stack protection enabled):** UI/touch/lock fresh-setup and PBKDF2
+  under Task WDT panic (2 passed in 92.47 s), storage/persistence (1 passed in
+  46.44 s), browser web-app E2E (1 passed in 33.47 s), Task-WDT hang/reset,
   crash counter (30 s healthy clear), safe mode after 3 hangs and Retry
-  preserving data (1 passed, destructive erase skipped, in 76.34 s), and full
-  two-way signed BLE OTA over the Companion App (`ota_0`→`ota_1`→`ota_0`,
-  boot-confirmation resets, HELLO reconnect, unpair; 1 passed in 1460.69 s =
-  24:21, transfers 628.0 s / 633.8 s on the 1,399,776 B `0x155be0` pre-guard
-  build on the BLE 4.0 bench adapter within the 15 min per-transfer budget);
-  see [Firmware README](../firmware/README.md) and
+  preserving data (1 passed, destructive erase skipped, in 77.54 s), confirmed
+  safe-mode Erase all data returning to fresh Setup
+  (`OSM_HARDWARE_RECOVERY_ERASE=1`; 1 passed in 37.18 s), and full
+  two-way signed BLE OTA over the Companion App (`ota_0`→`ota_1`→
+  `ota_0`, whole-KB progress, boot-confirmation resets, HELLO reconnect,
+  unpair; 1 passed in 1477.90 s = 24:37, transfers 633.6 s / 637.8 s on the
+  1,404,112 B image on the BLE 4.0 bench adapter within the 15 min
+  per-transfer budget); see [Firmware README](../firmware/README.md) and
   [Development](DEVELOPMENT.md) for commands and test-state side effects.
   Battery telemetry was read on hardware with a connected cell while USB was
   attached (GPIO8 ADC/curve/Diagnostics card; 4.124-4.204 V / 92-100% while
@@ -211,9 +219,8 @@ Validation is layered; commands write isolated logs/screenshots under
   unplugging USB. Voltage telemetry while battery-only still needs a bench
   measurement because the USB host cannot cut VBUS.
 - **Not executed:** hardware power-cut at every save/format/erase/OTA point,
-  forced-rollback hardware fixture, destructive safe-mode erase hardware run
-  (simulator + QEMU cover the shared HAL/UI; gated test exists), and
-  production eFuse/Secure Boot/flash-encryption provisioning.
+  forced-rollback hardware fixture, and production eFuse/Secure Boot/
+  flash-encryption provisioning.
 
 ## 6. Operating and tuning notes
 
