@@ -62,4 +62,9 @@ static inline uint16_t hal_battery_percent_to_mv(uint8_t pct)
  * OSM_BATTERY_PERCENT/OSM_BATTERY_MV, QEMU, or ADC read failure). */
 bool hal_battery_read(hal_battery_status_t *out);
 
+#ifndef OSM_MCU_BUILD
+/* Desktop test hook: override battery percent (0..100) or -1 to clear. */
+void hal_battery_sim_set(int percent);
+#endif
+
 #endif /* HAL_BATTERY_H */

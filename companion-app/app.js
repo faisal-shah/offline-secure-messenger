@@ -12,7 +12,8 @@ import {
 } from "./transports.js";
 import {
   firmwareChunkB64Url, firmwareDeniedMessage, firmwareErrorMessage,
-  firmwareHeaderB64Url, verifyFirmwarePackage,
+  firmwareHeaderB64Url, firmwarePackagesForDevice, isValidCatalogFile,
+  normalizeFirmwareCatalog, verifyFirmwarePackage,
 } from "./firmware.js";
 import {
   buildTotpProvisionEnvelope, maskTotpSecret, parseTotpInput,
@@ -77,6 +78,7 @@ const el = {
   fwCheckBtn: $("fw-check-btn"),
   fwLatest: $("fw-latest"),
   fwLatestText: $("fw-latest-text"),
+  fwReleaseSelect: $("fw-release-select"),
   fwLatestBtn: $("fw-latest-btn"),
   fwFile: $("fw-file"),
   fwChooseBtn: $("fw-choose-btn"),
@@ -273,6 +275,7 @@ const pendingTotp = new Map();
 let selectedFirmware = null;
 let fwFileError = "";
 let fwManifestPackages = null;
+let fwSelectedFile = "";
 let updateSession = null;
 
 function getRuntime(id) {
@@ -1231,41 +1234,68 @@ function fwSetNote(text, kind = "error") {
 
 function renderFirmwareLatest(dev) {
   if (!el.fwLatest) return;
-  if (!Array.isArray(fwManifestPackages) || fwManifestPackages.length === 0) {
+  const list = firmwarePackagesForDevice(
+    fwManifestPackages, dev?.diag?.board, dev?.diag?.update_key);
+  if (!list.length) {
     el.fwLatest.classList.add("hidden");
+    if (el.fwReleaseSelect) {
+      el.fwReleaseSelect.replaceChildren();
+      el.fwReleaseSelect.classList.add("hidden");
+    }
+    fwSelectedFile = "";
     return;
   }
-  const board = dev?.diag?.board || "es3c35p";
-  const key = dev?.diag?.update_key || "dev";
-  const pkg = fwManifestPackages.find((p) => p.board === board &&
-      (p.key || "dev") === key);
-  if (!pkg) {
-    el.fwLatest.classList.add("hidden");
-    return;
-  }
+  if (!list.some((p) => p.file === fwSelectedFile)) fwSelectedFile = list[0].file;
+  const selectedIdx = Math.max(0, list.findIndex((p) => p.file === fwSelectedFile));
+  const pkg = list[selectedIdx];
+  const releaseLabel = pkg.release || `v${pkg.version}`;
   const size = Number(pkg.size) || 0;
   el.fwLatestText.textContent =
-    `Latest package: v${pkg.version} (build ${pkg.build || "?"})` +
-    (size ? ` · ${formatBytes(size)}` : "");
+    `${selectedIdx === 0 ? "Latest stable release" : "Selected stable release"} ` +
+    `${releaseLabel} · v${pkg.version} (build ${pkg.build || "?"})` +
+    (size ? ` · ${formatKilobytes(size)}` : "");
+  if (el.fwReleaseSelect) {
+    const select = el.fwReleaseSelect;
+    select.replaceChildren();
+    if (list.length > 1) {
+      list.forEach((p, idx) => {
+        const option = document.createElement("option");
+        option.value = p.file;
+        const rel = p.release || `v${p.version}`;
+        const date = typeof p.released_at === "string" && p.released_at.length >= 10
+          ? ` · ${p.released_at.slice(0, 10)}` : "";
+        option.textContent =
+          `${idx === 0 ? "Latest · " : ""}${rel} · v${p.version} ` +
+          `(build ${p.build || "?"})${date}`;
+        select.appendChild(option);
+      });
+      select.value = pkg.file;
+      select.classList.remove("hidden");
+    } else {
+      select.classList.add("hidden");
+    }
+  }
   el.fwLatestBtn.dataset.file = pkg.file || "";
   el.fwLatestBtn.dataset.sha256 = typeof pkg.sha256 === "string" ? pkg.sha256 : "";
   el.fwLatestBtn.disabled = !!updateSession;
+  el.fwLatestBtn.textContent = selectedIdx === 0 ? "Use latest" : "Use selected";
   el.fwLatest.classList.remove("hidden");
 }
 
 async function loadFirmwareManifest(showErrors = false) {
   fwManifestPackages = null;
+  fwSelectedFile = "";
   try {
     const res = await fetch("./firmware/manifest.json", { cache: "no-store" });
     if (!res.ok) throw new Error("no catalog");
     const data = await res.json();
-    const pkgs = Array.isArray(data.packages) ? data.packages.filter((p) =>
-      p && typeof p.file === "string" && typeof p.version === "string" &&
-      typeof p.board === "string") : [];
+    const pkgs = normalizeFirmwareCatalog(data);
     fwManifestPackages = pkgs.length ? pkgs : null;
   } catch {
     fwManifestPackages = null;
-    if (showErrors) showToast("No firmware catalog is available at this site.", "error");
+    if (showErrors) {
+      showToast("No stable firmware release catalog is available at this site.", "error");
+    }
   }
   renderFirmwareCard();
 }
@@ -1275,7 +1305,7 @@ async function useLatestFirmware() {
   const file = el.fwLatestBtn.dataset.file || "";
   const expectedSha = (el.fwLatestBtn.dataset.sha256 || "").toLowerCase();
   if (!file) return;
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(file)) {
+  if (!isValidCatalogFile(file)) {
     showToast("Invalid firmware catalog file name.", "error");
     return;
   }
@@ -1285,7 +1315,7 @@ async function useLatestFirmware() {
   }
   el.fwLatestBtn.disabled = true;
   try {
-    const url = `./firmware/${encodeURIComponent(file)}`;
+    const url = `./firmware/${file.split("/").map(encodeURIComponent).join("/")}`;
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) throw new Error(`Could not download firmware (HTTP ${res.status}).`);
     const buf = await res.arrayBuffer();
@@ -2390,6 +2420,15 @@ function renderDeviceTab() {
     d.locked === 1 ? "Locked" : d.locked === 0 ? "Unlocked" : "—",
     "PIN vault / at-rest encryption",
   );
+  if (d.crash_limit != null || d.safe_mode != null) {
+    const crashCount = Math.max(0, Number(d.crash_count) || 0);
+    const crashLimit = Math.max(1, Number(d.crash_limit) || 3);
+    addStat(
+      "Crash guard",
+      `${crashCount} / ${crashLimit} resets`,
+      d.safe_mode ? "Safe mode active" : "Clears after 30 s healthy boot",
+    );
+  }
   const sdKnown = d && (d.sd_mounted === 1 || d.sd_mounted === 0 ||
     d.sd_mounted === true || d.sd_mounted === false);
   const sdMounted = d && (d.sd_mounted === 1 || d.sd_mounted === true);
@@ -2595,6 +2634,12 @@ el.fwFile.addEventListener("change", async (e) => {
 });
 el.fwInstallBtn.addEventListener("click", installSelectedFirmware);
 el.fwLatestBtn.addEventListener("click", useLatestFirmware);
+if (el.fwReleaseSelect) {
+  el.fwReleaseSelect.addEventListener("change", () => {
+    fwSelectedFile = el.fwReleaseSelect.value;
+    renderFirmwareLatest(currentDevice());
+  });
+}
 
 /* ---- Authenticator provisioning wiring ---- */
 if (el.totpInput) {

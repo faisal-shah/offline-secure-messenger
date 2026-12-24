@@ -404,11 +404,17 @@ features. Keep separate build directories for dev (`build/`) and production
   signs `osm_firmware-prod.osmfw` via `tools/ci/pack_firmware.py`, validating
   the app descriptor, version, `SECURITY_VERSION`, shared `0x170000` slot limit
   and that the signing seed matches the built-in production public key (use
-  `--update-keys-file` for custom owner trust tables). CI publishes the
-  packages plus `manifest.json` (with SHA-256) to GitHub Pages for the
-  Companion App's **Check latest** flow and attaches signed `.osmfw` files and
-  `SHA256SUMS` to releases. Production devices only accept production-key
-  packages; development `.osmfw` files are for dev boards only.
+  `--update-keys-file` for custom owner trust tables). CI attaches signed
+  `.osmfw` files, firmware images and `SHA256SUMS` to the GitHub Release for
+  each `vX.Y.Z` tag; the `catalog.yml` workflow rebuilds the GitHub Pages
+  catalog from all stable GitHub Releases (verifying each package against its
+  release `SHA256SUMS`, keeping same-origin copies under
+  `firmware/releases/<tag>/` and listing versions newest-first in
+  `manifest.json`), and the tag release job dispatches it after publishing.
+  The Companion App's **Check latest** flow shows all stable releases for the
+  device's board/update key; production devices only accept production-key
+  packages, development `.osmfw` files are for dev boards only, and
+  drafts/prereleases/unreleased master builds are not listed.
 - Never ship a unit whose eFuse summary shows a development-only configuration
   or missing Secure Boot/flash encryption.
 
@@ -591,10 +597,15 @@ physical unit.
 
 - **Battery/charger telemetry:** the ES3C35P has voltage-only battery sense on
   GPIO8/ADC1_CH7 and no charger-status or charge-control signal. A reported
-  battery at/below 15% shows a warning and blocks OTA approval and normal
-  factory erase (recovery erase remains available); this is a conservative
-  voltage-derived gate, not a fuel gauge or graceful shutdown, and battery-only
-  discharge/charge behavior needs a physical USB-unplug bench check.
+  battery at/below 15% shows a warning, blocks OTA approval, re-checks during
+  receive and aborts before further chunks if low, and blocks normal factory
+  erase (recovery erase remains available); this is a conservative
+  voltage-derived gate, not a fuel gauge or graceful shutdown. The owner
+  observed the device running on battery after USB unplug; voltage-only
+  discharge/charge characterization still needs a bench measurement while
+  running from the cell alone. Three consecutive abnormal resets enter a
+  minimal safe screen (Retry or confirmed internal erase; microSD/eFuse
+  untouched); a healthy 30 s boot clears the counter.
 - **Offline PIN guessing if flash is extracted without flash encryption:** a
   development build (NVS root, no flash encryption) is not theft-resistant.
   Even with production flash encryption, an attacker who extracts the device

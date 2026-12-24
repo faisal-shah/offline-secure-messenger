@@ -24,6 +24,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
+sys.path.insert(0, str(REPO / "tools" / "ci"))
 
 from osm_dev.util import (  # noqa: E402
     pick_free_port, port_open, proc_alive, tcp_listening,
@@ -497,3 +498,113 @@ def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path):
         cwd=REPO, text=True, capture_output=True, timeout=30,
     )
     assert res_bad.returncode != 0
+
+
+def test_release_catalog_builds_only_stable_releases(tmp_path):
+    import hashlib
+    import build_release_catalog as brc
+
+    def make_pkg(version: str, build: str, size: int = 1024) -> bytes:
+        image = bytearray(size)
+        image[0] = 0xE9
+        header = bytearray(256)
+        struct.pack_into(
+            "<8sIIII32s32s32s64s8s", header, 0,
+            b"OSMFW1\x00\x00", 1, size, 1, 0,
+            b"es3c35p", version.encode("ascii"), build.encode("ascii"),
+            b"\x00" * 64, b"\x00" * 8,
+        )
+        return bytes(header) + bytes(image)
+
+    pkg_020_dev = make_pkg("0.2.0", "olddev")
+    pkg_021_dev = make_pkg("0.2.1", "newdev")
+    pkg_021_prod = make_pkg("0.2.1", "newprod")
+    pkg_rc = make_pkg("0.2.2", "rc")
+    pkg_draft = make_pkg("0.2.3", "draft")
+    assets: dict[str, bytes] = {}
+
+    def release(tag, published, names, *, draft=False, prerelease=False):
+        for name, blob in names.items():
+            assets[f"https://example.test/{tag}/{name}"] = blob
+        return {
+            "tag_name": tag,
+            "draft": draft,
+            "prerelease": prerelease,
+            "published_at": published,
+            "html_url": f"https://github.com/o/r/releases/tag/{tag}",
+            "assets": [
+                {"name": name, "browser_download_url": f"https://example.test/{tag}/{name}"}
+                for name in names
+            ],
+        }
+
+    def sums(items):
+        return "".join(
+            f"{hashlib.sha256(blob).hexdigest()}  {name}\n"
+            for name, blob in sorted(items.items())
+        ).encode()
+
+    releases = [
+        release("v0.2.0", "2026-12-20T00:00:00Z", {
+            "osm_firmware-dev.osmfw": pkg_020_dev,
+            "SHA256SUMS": sums({"osm_firmware-dev.osmfw": pkg_020_dev}),
+        }),
+        release("v0.2.1", "2026-12-24T00:00:00Z", {
+            "osm_firmware-dev.osmfw": pkg_021_dev,
+            "osm_firmware-prod.osmfw": pkg_021_prod,
+            "SHA256SUMS": sums({
+                "osm_firmware-dev.osmfw": pkg_021_dev,
+                "osm_firmware-prod.osmfw": pkg_021_prod,
+            }),
+        }),
+        release("v0.2.2-rc1", "2026-12-25T00:00:00Z", {
+            "osm_firmware-dev.osmfw": pkg_rc,
+        }, prerelease=True),
+        release("v0.2.3", "2026-12-26T00:00:00Z", {
+            "osm_firmware-dev.osmfw": pkg_draft,
+        }, draft=True),
+        release("v0.2.4", "2026-12-27T00:00:00Z", {
+            "flash_args-dev.txt": b"x",
+        }),
+        release("nightly", "2026-12-28T00:00:00Z", {
+            "osm_firmware-dev.osmfw": pkg_rc,
+        }),
+    ]
+    out = tmp_path / "firmware"
+    manifest = brc.build_catalog_from_releases(
+        releases, out, lambda url, token: assets[url])
+    assert manifest["schema"] == 2
+    assert manifest["channel"] == "stable"
+    assert [r["tag"] for r in manifest["releases"]] == ["v0.2.1", "v0.2.0"]
+    pkgs = manifest["packages"]
+    assert [p["release"] for p in pkgs] == ["v0.2.1", "v0.2.1", "v0.2.0"]
+    assert [p["profile"] for p in pkgs] == ["dev", "prod", "dev"]
+    assert pkgs[0]["file"] == "releases/v0.2.1/osm_firmware-dev.osmfw"
+    assert (out / pkgs[0]["file"]).read_bytes() == pkg_021_dev
+    assert pkgs[0]["sha256"] == hashlib.sha256(pkg_021_dev).hexdigest()
+    assert pkgs[0]["size"] == len(pkg_021_dev)
+    assert pkgs[0]["version"] == "0.2.1" and pkgs[0]["build"] == "newdev"
+    assert pkgs[0]["channel"] == "stable" and pkgs[0]["prerelease"] is False
+    saved = json.loads((out / "manifest.json").read_text())
+    assert saved == manifest
+
+    # Version/header mismatch and checksum mismatch fail closed.
+    bad_tag = release("v0.2.1", "2026-12-24T00:00:00Z", {
+        "osm_firmware-dev.osmfw": pkg_020_dev,
+    })
+    with pytest.raises(ValueError, match="does not match release tag"):
+        brc.build_catalog_from_releases(
+            [bad_tag], tmp_path / "bad1", lambda url, token: assets[url])
+
+    bad_sum = release("v0.2.1", "2026-12-24T00:00:00Z", {
+        "osm_firmware-dev.osmfw": pkg_021_dev,
+        "SHA256SUMS": f"{'0' * 64}  osm_firmware-dev.osmfw\n".encode(),
+    })
+    with pytest.raises(ValueError, match="SHA-256 does not match"):
+        brc.build_catalog_from_releases(
+            [bad_sum], tmp_path / "bad2", lambda url, token: assets[url])
+
+    # A refresh with no packages replaces stale output with an empty catalog.
+    empty = brc.build_catalog_from_releases([], out, lambda url, token: b"")
+    assert empty["releases"] == [] and empty["packages"] == []
+    assert not (out / "releases" / "v0.2.1").exists()

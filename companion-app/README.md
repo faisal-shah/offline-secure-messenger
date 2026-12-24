@@ -72,12 +72,17 @@ for approval on the OSM hardware, regardless of transport.
   firmware version, build ID, build time, reset reason, uptime, internal heap,
   PSRAM, app/storage flash usage, device lock state, display state/brightness,
   board/OTA slot/update key, microSD mount state with total/used/free space,
-  and per-task minimum free stack (`OSM:DIAG`). The Refresh button re-queries
+  crash-guard count/limit and safe-mode state when reported, and per-task
+  minimum free stack (`OSM:DIAG`). The Refresh button re-queries
   the connected device.
 - **Signed firmware updates:** Device tab **Firmware update** card selects a
   local `.osmfw` package (validated in-browser: header fields and image
-  SHA-512 match) or fetches the latest package from the same-origin catalog
-  (`./firmware/manifest.json` + `.osmfw`, SHA-256 verified before selection).
+  SHA-512 match) or taps **Check latest** to load the stable release catalog
+  built from GitHub Releases (`./firmware/manifest.json` + same-origin
+  `releases/<tag>/*.osmfw` copies, SHA-256 verified before selection). All
+  stable releases matching the device's board and update-key type are listed
+  newest-first in a dropdown (default latest; drafts, prereleases and
+  unreleased master builds are excluded; up to 20 newest stable releases).
   The card shows blockers (device locked, board mismatch, update in progress;
   no microSD card is required for current firmware) and only enables **Install
   firmware update** when connected and ready. The modal sends `OSM:FW_BEGIN`
@@ -106,8 +111,8 @@ for approval on the OSM hardware, regardless of transport.
     unpaired state.
   - Battery percent appears in the top bar (with voltage tooltip) and in the
     Device tab diagnostics; missing battery telemetry hides it. A low-battery
-    update refusal surfaces the device's `low_battery` message advising the
-    user to connect power. A green
+    update refusal (at approval or during transfer) surfaces the device's
+    `low_battery` message advising the user to connect power and retry. A green
     microSD chip appears in the top bar only while the selected device
     reports a mounted card (tooltip has free/total space); the Device tab
     microSD card shows mounted/not mounted, used, total and free.

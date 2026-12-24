@@ -219,9 +219,10 @@ Upload the `.osmfw` through the Companion App's **Firmware update** card and
 approve physically on the device. The browser checks the package structure and
 SHA-512; the device verifies the image hash, Ed25519 signature against your
 custom table, app descriptor and security/anti-rollback policy before
-selecting the inactive slot. The Companion App's public catalog **Check latest**
-button only matches `dev`/`prod` packages; custom `owner` builds use the local
-file selector.
+selecting the inactive slot. The Companion App's public catalog
+**Check latest** flow lists stable GitHub Releases and only matches `dev`/`prod`
+packages for the device's board/update-key type; custom `owner` builds use the
+local file selector.
 
 ### 3.7 Reproducible production builds
 

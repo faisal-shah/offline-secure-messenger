@@ -36,6 +36,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_fido.c"
     "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/scr_update.c"
+    "${OSM_SRC}/screens/scr_safe.c"
     "${OSM_SRC}/screens/ui_common.c"
     "${OSM_SRC}/fw_update.c"
     "${OSM_SRC}/fido/fido.c"
@@ -75,6 +76,7 @@ idf_component_register(
          "hal_battery_esp.c"
          "hal_power_esp.c"
          "hal_ota_esp.c"
+         "hal_boot_guard_esp.c"
          "hal_coop_esp.c"
          "hal_hid_esp.c"
          ${OSM_QEMU_SRCS}
@@ -86,6 +88,9 @@ idf_component_register(
     PRIV_REQUIRES esp_hw_support esp_common app_update efuse spi_flash
 )
 
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_LIST_DIR}/../../VERSION"
+    "${CMAKE_CURRENT_LIST_DIR}/../../SECURITY_VERSION")
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../VERSION" OSM_VERSION_STR LIMIT_COUNT 1)
 string(STRIP "${OSM_VERSION_STR}" OSM_VERSION_STR)
 if(NOT OSM_VERSION_STR)

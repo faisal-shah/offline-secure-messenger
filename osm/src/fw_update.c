@@ -45,6 +45,7 @@
 #define FW_REBOOT_DELAY_MS 1500u
 #define FW_MIN_IMAGE_SIZE 512u
 #define FW_IMAGE_HEAD_SIZE 288u /* ESP image header + app descriptor */
+#define FW_BATTERY_CHECK_MS 2000u
 #define FW_LEGACY_STAGING_BASENAME "osm_fw.part"
 
 typedef enum {
@@ -73,6 +74,7 @@ static struct {
     uint8_t image_head[FW_IMAGE_HEAD_SIZE];
     uint32_t image_head_len;
     uint32_t received;
+    uint32_t last_battery_ms;
     uint32_t last_activity_ms;
     uint32_t last_ui_ms;
     int last_ui_pct;
@@ -480,6 +482,19 @@ static void handle_chunk(int client_idx, const char *rest)
         fail_update("bad_chunk", "Firmware data chunk rejected.");
         return;
     }
+    /* Re-check battery during a long transfer so a voltage drop after
+     * approval aborts cleanly before more flash writes. */
+    uint32_t batt_now = hal_get_ms();
+    if (batt_now - s_fw.last_battery_ms >= FW_BATTERY_CHECK_MS) {
+        s_fw.last_battery_ms = batt_now;
+        app_battery_refresh();
+        if (app_battery_is_low()) {
+            fail_update("low_battery",
+                        "Battery too low (%u%%). Connect power and retry.",
+                        (unsigned)g_app.battery_pct);
+            return;
+        }
+    }
     char err[96] = "";
     if (!hal_ota_write(s_chunk_buf, dlen, err, sizeof(err))) {
         fail_update("ota_failed", "Could not write update to flash: %s",
@@ -587,6 +602,7 @@ void fw_update_user_approve(void)
     s_fw.received = 0;
     s_fw.state = FW_ST_RECEIVING;
     s_fw.last_activity_ms = hal_get_ms();
+    s_fw.last_battery_ms = s_fw.last_activity_ms;
     s_fw.transfer_deadline_ms =
         s_fw.last_activity_ms + s_fw.transfer_timeout_ms;
     s_fw.last_ui_ms = 0;

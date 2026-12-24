@@ -71,6 +71,9 @@ jobs:
       - name: Run quick + firmware update + fuzz suites
         run: python3 dev test quick firmware_update fuzz
 
+      - name: Static analysis (GCC analyzer)
+        run: python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build
+
   firmware:
     name: ESP-IDF firmware build and signing
     runs-on: ubuntu-24.04
@@ -132,6 +135,9 @@ jobs:
           IDF_CCACHE_ENABLE: "1"
           CCACHE_DIR: ${{ runner.temp }}/ccache
         run: python3 dev firmware build
+
+      - name: Static analysis (firmware GCC analyzer)
+        run: python3 tools/ci/static_analysis.py --scope firmware --build-dir firmware/build
 
       - name: Stage dev firmware
         run: python3 tools/ci/stage_firmware.py --profile dev --build-dir firmware/build --out dist/firmware/dev --elf
@@ -206,50 +212,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  pages:
-    name: Publish web app and firmware catalog to GitHub Pages
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
-    needs: [web, simulator, firmware]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download staged web app
-        uses: actions/download-artifact@v4
-        with:
-          name: web-app
-          path: site
-
-      - name: Download firmware artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: firmware-*
-          path: fw-artifacts
-          merge-multiple: true
-
-      - name: Build firmware catalog
-        run: |
-          python3 tools/ci/make_catalog.py --out-dir site/firmware \
-            --entry dev=fw-artifacts/osm_firmware-dev.osmfw \
-            --entry prod=fw-artifacts/osm_firmware-prod.osmfw
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-
-      - id: deployment
-        uses: actions/deploy-pages@v4
-
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -257,6 +219,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -288,3 +251,10 @@ jobs:
               --notes-file release/RELEASE_NOTES.md \
               --verify-tag
           fi
+
+      - name: Refresh GitHub Pages stable release catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run catalog.yml \
+            --ref "${{ github.event.repository.default_branch }}"
