@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSM Auth Test Site</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>OSM Auth Test Site</h1>
+    <p class="sub">Password + TOTP + WebAuthn (FIDO2/U2F) local test harness</p>
+  </div>
+  <div id="session-chip" class="chip hidden">Not signed in</div>
+</header>
+
+<main>
+  <section id="signed-out" class="grid">
+    <article class="card">
+      <h2>Create account</h2>
+      <p class="hint">Password login with an authenticator-app TOTP second factor. Accounts live in memory for this run only.</p>
+      <form id="register-form">
+        <label for="register-username">Username</label>
+        <input id="register-username" name="username" autocomplete="username" minlength="3" maxlength="32" required>
+        <label for="register-password">Password (8+ chars)</label>
+        <input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+        <button id="register-btn" type="submit" class="primary">Register</button>
+      </form>
+      <p id="register-status" class="status" role="status"></p>
+    </article>
+
+    <article class="card">
+      <h2>Sign in</h2>
+      <form id="login-form">
+        <label for="login-username">Username</label>
+        <input id="login-username" name="username" autocomplete="username" required>
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <label for="login-totp">TOTP code (6 digits; required once TOTP is set up)</label>
+        <input id="login-totp" name="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
+        <button id="login-btn" type="submit" class="primary">Sign in with password + TOTP</button>
+      </form>
+      <div class="divider"><span>or</span></div>
+      <button id="login-key-btn" type="button">Sign in with security key</button>
+      <p class="hint">Enter a username above to restrict credentials, or leave it blank to use a discoverable FIDO2 credential.</p>
+      <p class="hint">Non-discoverable (U2F-style) keys require the username so their credential ID is offered.</p>
+      <p id="login-status" class="status" role="status"></p>
+    </article>
+  </section>
+
+  <section id="signed-in" class="grid hidden">
+    <article class="card">
+      <div class="row">
+        <h2>Signed in: <span id="signed-user">-</span></h2>
+        <button id="logout-btn" type="button">Sign out</button>
+      </div>
+      <p id="account-summary" class="hint"></p>
+
+      <div id="totp-setup" class="box hidden">
+        <h3>Set up TOTP</h3>
+        <p>Add this secret to an authenticator (or the OSM Authenticator app):</p>
+        <dl>
+          <dt>Secret (Base32)</dt>
+          <dd><code id="totp-secret"></code></dd>
+          <dt>otpauth URI</dt>
+          <dd><code id="totp-uri" class="wrap"></code></dd>
+        </dl>
+        <form id="totp-confirm-form">
+          <label for="totp-confirm-input">Code from authenticator</label>
+          <input id="totp-confirm-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456" required>
+          <button id="totp-confirm-btn" type="submit" class="primary">Confirm and enable TOTP</button>
+        </form>
+        <p id="totp-status" class="status" role="status"></p>
+      </div>
+      <div id="totp-enabled" class="box ok hidden">
+        <strong>TOTP enabled.</strong> Password logins now require a current 6-digit authenticator code.
+      </div>
+    </article>
+
+    <article class="card">
+      <h2>Security keys / passkeys</h2>
+      <p class="hint">Registers an ES256 WebAuthn credential using a user-presence check.</p>
+      <label class="check" for="register-resident-key">
+        <input id="register-resident-key" type="checkbox" checked>
+        <span>Discoverable (resident) FIDO2 credential; uncheck for a non-discoverable U2F-style credential</span>
+      </label>
+      <button id="register-webauthn-btn" type="button" class="primary">Register security key</button>
+      <p id="webauthn-status" class="status" role="status"></p>
+      <h3>Registered credentials</h3>
+      <ul id="credential-list" class="cred-list"></ul>
+    </article>
+  </section>
+</main>
+
+<footer>
+  Local test-only site. All data is in memory. Use <code>uv run --with cryptography python3 tools/auth_test_site/server.py</code>.
+</footer>
+<script src="./app.js"></script>
+</body>
+</html>

@@ -31,12 +31,13 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol, transport, TOTP/QR + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites (49)",
+    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites (50)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
     "webui": "Playwright browser UI flows (BLE/simulator/Web Serial CDC pairing, messages, firmware, authenticator) against live simulators",
+    "authsite": "Local password/TOTP/WebAuthn test site browser flows (Playwright virtual authenticator)",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
     "qemu": "ESP32-S3 firmware under QEMU: boot, A/B OTA, storage, erase, lock, protocol",
     "ble": "BLE GATT integration test (skips without an OSM peripheral)",
@@ -46,7 +47,8 @@ SUITE_GROUPS = {
     "quick": ["tooling", "node", "bridge", "builtin", "fido2"],
     "ui": ["builtin", "touch", "webui"],
     "standard": ["tooling", "node", "bridge", "builtin", "touch",
-                 "firmware_update", "fuzz", "fido2", "e2e", "webui"],
+                 "firmware_update", "fuzz", "fido2", "e2e", "webui",
+                 "authsite"],
     "all": ["standard", "asan", "qemu", "ble"],
 }
 
@@ -306,6 +308,16 @@ class Runner:
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
              "--with", "cryptography", "--no-project", "pytest",
              "tests/e2e_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(),
+        )
+
+    def suite_authsite(self) -> None:
+        self.run_checked(
+            "authsite",
+            ["uv", "run", "--with", "pytest", "--with", "cryptography",
+             "--with", "playwright", "--no-project", "pytest",
+             "tests/auth_site_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )
