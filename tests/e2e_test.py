@@ -5120,10 +5120,10 @@ def test_screen_navigation():
 
         osm.send_cmd("CMD:KEYGEN")
 
-        # After setup, default screen should be CONTACTS
+        # After setup, default screen should be HOME
         state = osm.send_cmd("CMD:STATE")
-        assert "screen=CONTACTS" in state, f"Expected CONTACTS screen, got: {state}"
-        print("  PASS: Default screen is CONTACTS")
+        assert "screen=HOME" in state, f"Expected HOME screen, got: {state}"
+        print("  PASS: Default screen is HOME")
 
         # Setup an established contact
         resp = osm.send_cmd("CMD:IDENTITY")
@@ -5502,7 +5502,7 @@ def test_lock_vault_at_rest_locked_inbox_and_boot_lock():
         assert "locked=0" in osm.send_cmd("CMD:LOCK_STATE")
         state = osm.send_cmd("CMD:STATE")
         assert secret1 in state and out_secret in state and secret2 in state, state
-        assert "inbox=0" in state and "screen=CONTACTS" in state
+        assert "inbox=0" in state and "screen=HOME" in state
 
         osm.proc.terminate()
         osm.proc.wait(timeout=3)

@@ -106,6 +106,7 @@ Files:
 - `osm/src/fido/fido_hid.[ch]` — CTAPHID framing/channel/transaction layer.
 - `osm/src/fido/fido_ble.[ch]` — BLE FIDO fragment reassembly/response framing.
 - `osm/src/screens/scr_fido_prompt.[ch]` — touch UP confirmation modal (action, RP ID, account, warning, 30 s countdown bar, Cancel/Approve).
+- `osm/src/screens/scr_fido.[ch]` — **Security Key** app screen opened from the Home tile, showing credential-store status, stored/discoverable counts and the prototype transport notice; Back returns Home.
 - `osm/src/app.c` — vault lifecycle integration (`fido_load` on unlock, `fido_wipe` on lock/erase, fail-closed storage load), prompt hooks, app poll keepalive/timeout, and desktop-only `CMD:FIDO_*` test hooks.
 - `tests/fido2_test.py` — host protocol/crypto/storage/UI tests; `tools/osm_dev/test_runner.py` adds the `fido2` suite to `quick`, `standard` and `asan`.
 

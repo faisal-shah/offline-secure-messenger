@@ -197,10 +197,11 @@ Device responses (envelopes over the existing TX characteristic/queue):
 
 ### 4.1 UI flow
 
-Navigation: **Contacts → Device & Hosts → Device tab → Authenticator**
-(`totp_btn`, scroll the Device tab). New screens `SCR_TOTP` (list) and
-`SCR_TOTP_ENTRY` share the existing status bar/header/back/modal/touch
-keyboard conventions.
+Navigation: **Home → Authenticator** tile, or
+**Contacts → Device & Hosts → Device tab → Authenticator** (`totp_btn`,
+scroll the Device tab). New screens `SCR_TOTP` (list) and `SCR_TOTP_ENTRY`
+share the existing status bar/header/back/modal/touch keyboard conventions.
+Back from the list returns to Home (or Device & Hosts when opened there).
 
 - List (`osm/src/screens/scr_totp.c`): header `Authenticator`, `+`
   (`totp_add_btn`), scrollable `totp_list`, empty state `totp_empty`. Rows

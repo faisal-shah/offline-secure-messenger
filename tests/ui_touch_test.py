@@ -128,11 +128,14 @@ def test_setup_wizard_and_persistence():
         assert o.text("setup_pin_error") == ""
         o.type_text("56")
         o.tap_obj("setup_pin_save_btn")
-        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
-                   desc="contacts after PIN setup")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="home after PIN setup")
         assert o.find("busy_overlay", name_only=True) is None
-        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.ui_state()["screen"] == "HOME"
         assert o.state()["contacts"] == []
+        o.tap_obj("home_app_contacts")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+                   desc="contacts after home tile")
         o.screenshot("03_contacts_empty")
 
         o.stop()
@@ -1316,7 +1319,7 @@ def test_erase_all_device_data_release_flow():
         o2.tap_obj("generate_keypair_btn")
         o2.tap_obj("setup_continue_btn")
         complete_pin_setup(o2)
-        assert o2.ui_state()["screen"] == "CONTACTS"
+        assert o2.ui_state()["screen"] == "HOME"
         assert o2.state()["contacts"] == []
     finally:
         if o:
@@ -1925,8 +1928,8 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         o.open_textarea("lock_pin_input")
         o.type_text("123456")
         o.tap_obj("unlock_btn")
-        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
-                   desc="contacts after unlock")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="home after unlock")
         assert o.find("busy_overlay", name_only=True) is None
         assert o.ui_state()["keyboard"] == "0"
         o.wait_for(lambda: len(o.state()["messages"]) == 2,
@@ -1935,7 +1938,8 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         assert st["locked"] == 0 and st["inbox"] == 0
         assert {m["text"] for m in st["messages"]} >= {
             "LockedSecret42", "Queued while locked"}
-        o.screenshot("lock_06_unlocked_contacts")
+        assert o.text("home_chats_badge") == "2"
+        o.screenshot("lock_06_unlocked_home")
 
         # On the fifth consecutive wrong PIN, surface cooldown immediately.
         assert "CMD:OK:lock" in o.cmd("CMD:LOCK")

@@ -9,17 +9,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from osm_touch_helpers import (  # noqa: E402,F401
     PIN_SETUP, OsmProc, b64url_decode, b64url_encode, complete_pin_setup,
-    start_ready, unlock_via_ui,
+    start_ready, swipe_home, unlock_via_ui,
 )
 
 
 def open_password_manager(o):
-    """From Contacts -> Device & Hosts -> Password Manager."""
-    assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
-    o.tap_obj("settings_btn")
-    assert o.ui_state()["screen"] == "HOSTS", o.ui_state()
-    o.tap_obj("password_manager_btn")
-    assert o.ui_state()["screen"] == "PASSWORDS", o.ui_state()
+    """Return Home via the bottom-edge swipe and open the Passwords tile."""
+    swipe_home(o)
+    o.tap_obj("home_app_passwords")
+    o.wait_for(lambda: o.ui_state()["screen"] == "PASSWORDS",
+               desc="PASSWORDS screen from home tile")
 
 
 def create_entry(o, title):

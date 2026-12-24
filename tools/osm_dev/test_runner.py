@@ -31,7 +31,7 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol, transport, TOTP/QR + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch device UI + password-manager/TOTP data, protocol and RFC vector suites (38)",
+    "touch": "Touch device UI, Home launcher + password-manager/TOTP data, protocol and RFC vector suites (40)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
@@ -254,6 +254,7 @@ class Runner:
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
              "--with", "cryptography", "--with", "pillow",
              "--no-project", "pytest", "tests/ui_touch_test.py",
+             "tests/ui_home_test.py",
              "tests/ui_password_manager_test.py",
              "tests/password_manager_data_test.py",
              "tests/ui_totp_test.py",
@@ -346,7 +347,8 @@ class Runner:
         self.run_checked(
             "asan-touch",
             ["uv", "run", "--with", "pytest", "--with", "pynacl", "--with", "pillow",
-             "--no-project", "pytest", "tests/ui_touch_test.py", "-q"],
+             "--no-project", "pytest", "tests/ui_touch_test.py",
+             "tests/ui_home_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env({
                 **sanitize_env,

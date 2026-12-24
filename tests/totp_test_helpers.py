@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from osm_touch_helpers import (  # noqa: E402,F401
-    CHAR_UUID_RX, TcpClient, b64url_decode, b64url_encode,
+    CHAR_UUID_RX, TcpClient, b64url_decode, b64url_encode, swipe_home,
 )
 
 TOTP_OK_SECRET = "JBSWY3DPEHPK3PXP"  # base32("1234567890")
@@ -25,12 +25,11 @@ TOTP_RFC_SHA512 = (
 
 
 def open_authenticator(o):
-    """From Contacts -> Device & Hosts -> Device tab -> Authenticator."""
-    assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
-    o.tap_obj("settings_btn")
-    assert o.ui_state()["screen"] == "HOSTS", o.ui_state()
-    o.tap_obj_scroll("totp_btn")
-    assert o.ui_state()["screen"] == "TOTP", o.ui_state()
+    """Return Home via the bottom-edge swipe and open the Authenticator tile."""
+    swipe_home(o)
+    o.tap_obj("home_app_auth")
+    o.wait_for(lambda: o.ui_state()["screen"] == "TOTP",
+               desc="TOTP screen from home tile")
 
 
 def _parse_kv(lines, marker):

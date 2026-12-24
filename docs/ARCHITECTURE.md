@@ -14,7 +14,7 @@ threat modeling see
 flowchart TB
     subgraph DEVICE["OSM device or desktop simulator"]
         direction LR
-        UI["Touch UI (LVGL 9)<br/>Setup, Contacts, Inbox, Conversation,<br/>Key Exchange, Assign Key, Date & Time,<br/>Device & Hosts tabs (incl. Reset), Outbox,<br/>Diagnostics, microSD, Update, Lock"]
+        UI["Touch UI (LVGL 9)<br/>Home launcher, Setup, Contacts, Inbox,<br/>Conversation, Key Exchange, Assign Key,<br/>Date & Time, Device & Hosts tabs (incl. Reset),<br/>Outbox, Diagnostics, microSD, Update, Lock,<br/>Password Manager, Authenticator, Security Key"]
         APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, lock state, fw_update"]
         HAL["Platform HALs<br/>storage, transport, display/touch,<br/>power, RTC, battery, SD, OTA, RNG"]
         UI --> APP
@@ -115,7 +115,7 @@ flowchart TD
     KPIN --> MIX
     MIX -->|"XSalsa20-Poly1305 unwrap"| KVAULT["K_vault (RAM while unlocked)"]
     KDEV --> DEVDATA["Device-tier OSM2 files:<br/>data_device.json, data_hosts.json,<br/>data_lock.json, data_locked_inbox.json"]
-    KVAULT --> VAULTDATA["Vault-tier OSM2 files:<br/>data_identity.json, data_contacts.json,<br/>data_messages.json, data_outbox.json,<br/>data_pending_keys.json"]
+    KVAULT --> VAULTDATA["Vault-tier OSM2 files:<br/>data_identity.json, data_contacts.json,<br/>data_messages.json, data_outbox.json,<br/>data_pending_keys.json, data_passwords.json,<br/>data_totp.json, data_fido.dat"]
     KVAULT --> SDMIRROR["Optional microSD<br/>osm_messages.dat encrypted mirror"]
     PROD["Production provisioning also enables<br/>Secure Boot v2, flash encryption release mode,<br/>anti-rollback and download lockdown<br/>(JTAG lockdown per provisioning policy)"] -.-> EF
 ```
@@ -333,15 +333,28 @@ assigned. While locked, enqueue is disabled, RAM outbox is wiped, and
 
 ```mermaid
 flowchart LR
-    SETUP["Setup"] --> CONTACTS["Contacts"]
-    CONTACTS <--> INBOX["Inbox"]
+    SETUP["Setup"] --> HOME["Home / Apps launcher"]
+    HOME --> CHATS["Chats"]
+    CHATS --> INBOX["Inbox"]
+    HOME --> CONTACTS["Contacts"]
+    HOME --> HOSTS["Settings<br/>(Device & Hosts tabs)"]
+    HOME --> TIME["Date & Time"]
+    HOME --> PASSWORDS["Passwords"]
+    PASSWORDS --> PM_ENTRY["Entry view/edit"]
+    HOME --> TOTP["Authenticator"]
+    TOTP --> TOTP_ENTRY["Entry view/edit"]
+    HOME --> FIDO["Security Key"]
+    HOME -->|"Lock tile"| LOCK["Lock screen"]
+    CONTACTS <--> INBOX
     CONTACTS --> CONV["Conversation"]
     CONTACTS --> KEX["Key Exchange"]
     INBOX --> CONV
-    CONTACTS --> HOSTS["Device & Hosts<br/>Device / Settings / Hosts tabs"]
     HOSTS -->|"Device tab"| DIAG["Diagnostics"]
     HOSTS -->|"Device tab"| SD["microSD Card"]
     HOSTS -->|"Device tab"| OUTBOX["Outbox"]
+    HOSTS -->|"Device tab shortcuts"| PASSWORDS
+    HOSTS -->|"Device tab shortcuts"| TOTP
+    APP["Any app screen"] -->|"bottom-edge swipe up"| HOME
 ```
 
 ```mermaid
@@ -353,13 +366,20 @@ flowchart LR
     INCOMING["OSM:KEY received while locked,<br/>processed after unlock"] --> ASSIGN
     TRIGGER["Lock now (Settings)<br/>auto-lock timeout from any unlocked screen"] --> LOCK["Lock screen"]
     TRIGGER -->|"Erase all data (Settings RESET)<br/>confirmed: wipe storage/NVS"| RESET["Setup after reboot<br/>(desktop: simulator exits)"]
-    LOCK -->|"correct PIN: normally"| CONTACTS["Contacts"]
+    LOCK -->|"correct PIN: normally"| HOME["Home / Apps launcher"]
     LOCK -->|"correct PIN: queued key"| ASSIGN
     MODAL["Pair new host? and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
 ```
 
-`Device & Hosts` opens on **Device** from the Contacts gear icon and on
-**Hosts** from the status-bar host indicator. Its **Settings** tab includes the
+`Home` is the root after setup/unlock and lists app tiles for **Chats**,
+**Contacts**, **Settings**, **Date & Time**, **Passwords**, **Authenticator**,
+**Security Key** and **Lock**. A global bottom-edge swipe-up gesture returns to
+Home from any app screen; it is suppressed while the on-screen keyboard, a
+modal, the wake overlay or a busy/update/FIDO prompt is open. Date & Time,
+Passwords, Authenticator and Security Key also have Back buttons to Home.
+`Device & Hosts` opens on **Settings** from the Home tile, on **Device** from
+the Contacts gear icon and on **Hosts** from the status-bar host indicator.
+Its **Settings** tab includes the
 PIN/security controls, brightness, and the gated **RESET → Erase all data**
 confirmation flow described in Section 3 (confirmed erase wipes internal
 storage/NVS and restarts to Setup; microSD and eFuse keys remain). Pairing

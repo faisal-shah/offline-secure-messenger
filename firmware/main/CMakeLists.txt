@@ -32,6 +32,8 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_pm_entry.c"
     "${OSM_SRC}/screens/scr_totp.c"
     "${OSM_SRC}/screens/scr_totp_entry.c"
+    "${OSM_SRC}/screens/scr_home.c"
+    "${OSM_SRC}/screens/scr_fido.c"
     "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/scr_update.c"
     "${OSM_SRC}/screens/ui_common.c"

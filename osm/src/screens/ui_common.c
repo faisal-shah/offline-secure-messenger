@@ -47,9 +47,16 @@ typedef struct {
     lv_point_t press_pt;
     lv_obj_t *press_obj;
     bool block_click;
+    bool press_suppress_home;
 } ui_touch_guard_t;
 
 static ui_touch_guard_t s_touch_guards[UI_TOUCH_GUARD_MAX];
+static ui_home_swipe_cb_t s_home_swipe_cb;
+
+void ui_home_swipe_set_callback(ui_home_swipe_cb_t cb)
+{
+    s_home_swipe_cb = cb;
+}
 
 static lv_obj_t *ui_touch_guard_hit_test(lv_display_t *disp,
                                          const lv_point_t *pt)
@@ -85,6 +92,7 @@ static void ui_touch_guard_cb(lv_event_t *e)
             g->indev = NULL;
             g->press_obj = NULL;
             g->block_click = false;
+            g->press_suppress_home = false;
         }
         return;
     }
@@ -94,6 +102,10 @@ static void ui_touch_guard_cb(lv_event_t *e)
         lv_indev_get_point(indev, &g->press_pt);
         g->press_obj = (lv_obj_t *)lv_event_get_param(e);
         g->block_click = false;
+        /* A touch that begins on the wake overlay or keyboard must never be
+         * interpreted as a Home swipe when it ends. */
+        g->press_suppress_home = ui_wake_overlay_is_visible() ||
+                                 ui_keyboard_is_visible();
     } else if (code == LV_EVENT_RELEASED) {
         lv_point_t p;
         lv_indev_get_point(indev, &p);
@@ -105,6 +117,13 @@ static void ui_touch_guard_cb(lv_event_t *e)
         lv_display_t *disp = lv_indev_get_display(indev);
         lv_obj_t *hit = ui_touch_guard_hit_test(disp, &p);
         g->block_click = moved || !g->press_obj || hit != g->press_obj;
+        if (s_home_swipe_cb && !g->press_suppress_home &&
+            g->press_pt.y >= DEVICE_VER_RES - UI_HOME_SWIPE_EDGE_PX &&
+            g->press_pt.y < DEVICE_VER_RES &&
+            dy <= -(int64_t)UI_HOME_SWIPE_MIN_DY &&
+            (dx < 0 ? -dx : dx) <= -dy) {
+            s_home_swipe_cb();
+        }
     } else if (code == LV_EVENT_CLICKED ||
                code == LV_EVENT_SHORT_CLICKED) {
         if (g->block_click) lv_indev_stop_processing(indev);
@@ -123,6 +142,7 @@ void ui_touch_guard_attach(lv_indev_t *indev)
     slot->indev = indev;
     slot->press_obj = NULL;
     slot->block_click = false;
+    slot->press_suppress_home = false;
     lv_indev_add_event_cb(indev, ui_touch_guard_cb, LV_EVENT_ALL, slot);
 }
 

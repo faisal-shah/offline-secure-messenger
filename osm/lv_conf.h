@@ -29,7 +29,10 @@
 #define LV_STDARG_INCLUDE       <stdarg.h>
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
-    #define LV_MEM_SIZE (512 * 1024U)
+    /* Host simulator LVGL pool: extra app screens (Home/Passwords/TOTP)
+     * plus full contact lists and message windows need more than the old
+     * 512 KiB pool. Firmware uses LVGL's libc allocator (PSRAM). */
+    #define LV_MEM_SIZE (1024 * 1024U)
     #define LV_MEM_POOL_EXPAND_SIZE 0
     #define LV_MEM_ADR 0
 #endif

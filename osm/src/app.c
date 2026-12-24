@@ -18,6 +18,8 @@
 #include "screens/scr_pm_entry.h"
 #include "screens/scr_totp.h"
 #include "screens/scr_totp_entry.h"
+#include "screens/scr_home.h"
+#include "screens/scr_fido.h"
 #include "totp.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
@@ -82,6 +84,7 @@ static bool s_screen_inited;
 
 static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
+static void app_home_swipe_cb(void);
 
 /* ---- FIDO2/U2F test-harness transport sinks (desktop simulator) ---- */
 static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
@@ -1015,6 +1018,10 @@ static void app_refresh_after_wake(void)
         scr_totp_refresh();
     else if (g_app.current_screen == SCR_TOTP_ENTRY)
         scr_totp_entry_refresh();
+    else if (g_app.current_screen == SCR_HOME)
+        scr_home_refresh();
+    else if (g_app.current_screen == SCR_FIDO)
+        scr_fido_refresh();
     if (!g_app.dev_disp) return;
     lv_obj_t *scr = lv_screen_active();
     if (scr) lv_obj_invalidate(scr);
@@ -1242,6 +1249,8 @@ static void app_clear_ui_sensitive(void)
     scr_pm_entry_refresh();
     scr_totp_refresh();
     scr_totp_entry_refresh();
+    scr_home_refresh();
+    scr_fido_refresh();
 }
 
 void app_lock_device(void)
@@ -1363,8 +1372,8 @@ lock_result_t app_unlock_device(const char *pin)
     ensure_pending_kex_queued();
     app_outbox_flush();
     if (g_app.current_screen != SCR_ASSIGN_KEY) {
-        app_navigate_to(SCR_CONTACTS);
-        scr_contacts_refresh();
+        app_navigate_to(SCR_HOME);
+        scr_home_refresh();
     }
     ui_status_bar_refresh_all();
     app_log("Lock", "Device unlocked");
@@ -1577,6 +1586,8 @@ static bool handle_encrypted_msg(const char *ciphertext)
                     scr_inbox_refresh();
                 else if (g_app.current_screen == SCR_CONVERSATION)
                     scr_conversation_refresh();
+                else if (g_app.current_screen == SCR_HOME)
+                    scr_home_refresh();
             } else {
                 app_log("CA->OSM", "Message list full — incoming message deferred");
                 secure_zero(plaintext, sizeof(plaintext));
@@ -2120,6 +2131,9 @@ void app_init(lv_display_t *disp,
 #endif
     ui_keyboard_init();
     ui_wake_overlay_init();
+    ui_home_swipe_set_callback(app_home_swipe_cb);
+    scr_home_create();
+    scr_fido_create();
     scr_setup_create();
     scr_contacts_create();
     scr_key_exchange_create();
@@ -2178,14 +2192,14 @@ void app_init(lv_display_t *disp,
         app_navigate_to(SCR_LOCK);
         scr_lock_refresh();
     } else if (g_app.identity.valid) {
-        app_navigate_to(SCR_CONTACTS);
-        scr_contacts_refresh();
+        app_navigate_to(SCR_HOME);
+        scr_home_refresh();
     } else if (test_mode) {
         /* In test mode, auto-generate keypair so tests work */
         crypto_generate_keypair(&g_app.identity);
         identity_save(&g_app.identity);
-        app_navigate_to(SCR_CONTACTS);
-        scr_contacts_refresh();
+        app_navigate_to(SCR_HOME);
+        scr_home_refresh();
     } else {
         app_navigate_to(SCR_SETUP);
         scr_setup_refresh();
@@ -2445,6 +2459,7 @@ void app_transport_poll(void)
         hal_time_tick();
         scr_totp_tick();
         scr_totp_entry_tick();
+        scr_home_tick();
     }
 
     fido_tick(now);
@@ -2927,6 +2942,56 @@ bool app_pending_keys_load(void)
     return true;
 }
 
+static int count_visible_modals_rec(lv_obj_t *obj)
+{
+    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
+    int count = 0;
+    const char *name = lv_obj_get_name(obj);
+    if (name && strcmp(name, "modal") == 0) count++;
+    uint32_t cnt = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < cnt; i++)
+        count += count_visible_modals_rec(lv_obj_get_child(obj, i));
+    return count;
+}
+
+static bool app_home_gesture_blocked(void)
+{
+    if (ui_keyboard_is_visible() || ui_busy_is_visible() ||
+        ui_wake_overlay_is_visible())
+        return true;
+    lv_obj_t *scr = lv_screen_active();
+    if (scr && count_visible_modals_rec(scr) > 0)
+        return true;
+    lv_obj_t *top = lv_layer_top();
+    if (top) {
+        uint32_t n = lv_obj_get_child_count(top);
+        for (uint32_t i = 0; i < n; i++) {
+            lv_obj_t *c = lv_obj_get_child(top, i);
+            if (!c || lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN))
+                continue;
+            const char *nm = lv_obj_get_name(c);
+            if (nm && strcmp(nm, "modal") == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+static void app_home_swipe_cb(void)
+{
+    if (!s_screen_inited || s_screen_state != HAL_SCREEN_ON)
+        return;
+    if (g_app.locked)
+        return;
+    screen_id_t cur = g_app.current_screen;
+    if (cur == SCR_HOME || cur == SCR_LOCK || cur == SCR_SETUP)
+        return;
+    if (!g_app.screens[SCR_HOME] || app_home_gesture_blocked())
+        return;
+    app_navigate_to(SCR_HOME);
+    scr_home_refresh();
+}
+
 #ifndef OSM_MCU_BUILD
 /*---------- Non-blocking stdin command processing ----------*/
 static bool stdin_nonblock_set = false;
@@ -3082,18 +3147,6 @@ static lv_obj_t *find_widget(const char *query, bool substring, bool names_only)
         return find_widget_rec(scr, query, substring, names_only);
     }
     return NULL;
-}
-
-static int count_visible_modals_rec(lv_obj_t *obj)
-{
-    if (!obj || lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return 0;
-    int count = 0;
-    const char *name = lv_obj_get_name(obj);
-    if (name && strcmp(name, "modal") == 0) count++;
-    uint32_t cnt = lv_obj_get_child_count(obj);
-    for (uint32_t i = 0; i < cnt; i++)
-        count += count_visible_modals_rec(lv_obj_get_child(obj, i));
-    return count;
 }
 
 static bool key_label_matches(const char *key_text, const char *query)
@@ -3525,7 +3578,8 @@ static void process_stdin_command(char *cmd)
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
-            "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK"
+            "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK",
+            "HOME","FIDO"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
@@ -4089,7 +4143,8 @@ static void process_stdin_command(char *cmd)
         static const char *scr_names[] = {
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
-            "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK"
+            "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK",
+            "HOME","FIDO"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";

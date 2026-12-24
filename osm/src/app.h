@@ -93,6 +93,8 @@ typedef enum {
     SCR_TOTP,
     SCR_TOTP_ENTRY,
     SCR_LOCK,
+    SCR_HOME,
+    SCR_FIDO,
     SCR_COUNT
 } screen_id_t;
 

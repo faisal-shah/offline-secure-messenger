@@ -204,7 +204,7 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 4 firmware-package + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 38 tests: 27 touch device UI suites + 5 password-manager + 6 TOTP authenticator/protocol/data/RFC suites |
+| `touch` | 40 tests: 27 touch device UI suites + 2 Home launcher (tiles/swipe/clock/badge) + 5 password-manager + 6 TOTP authenticator/protocol/data/RFC suites |
 | `firmware_update` | 9 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
