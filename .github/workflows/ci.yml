@@ -72,7 +72,7 @@ jobs:
         run: python3 dev test quick firmware_update fuzz
 
       - name: Static analysis (GCC analyzer)
-        run: python3 tools/ci/static_analysis.py --build-dir osm/build
+        run: python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build
 
   firmware:
     name: ESP-IDF firmware build and signing
@@ -135,6 +135,9 @@ jobs:
           IDF_CCACHE_ENABLE: "1"
           CCACHE_DIR: ${{ runner.temp }}/ccache
         run: python3 dev firmware build
+
+      - name: Static analysis (firmware GCC analyzer)
+        run: python3 tools/ci/static_analysis.py --scope firmware --build-dir firmware/build
 
       - name: Stage dev firmware
         run: python3 tools/ci/stage_firmware.py --profile dev --build-dir firmware/build --out dist/firmware/dev --elf

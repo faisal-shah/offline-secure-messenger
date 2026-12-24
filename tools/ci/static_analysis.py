@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Run GCC's static analyzer over first-party simulator C sources.
+"""Run GCC's static analyzer over first-party C sources.
 
 Usage:
     ./dev build sim
-    python3 tools/ci/static_analysis.py
+    python3 tools/ci/static_analysis.py --scope simulator
 
-The simulator build exports `osm/build/compile_commands.json`, so each file is
-analyzed with the exact flags used by the normal build. Third-party sources
-(vendored TweetNaCl) are skipped. Only GCC analyzer diagnostics and compile
-errors fail the run; ordinary compiler warnings are reported by the build.
+    ./dev firmware build
+    python3 tools/ci/static_analysis.py --scope firmware
+
+The simulator scope reads `osm/build/compile_commands.json` and analyzes
+first-party sources under `osm/src/` (vendored TweetNaCl is skipped). The
+firmware scope reads `firmware/build/compile_commands.json` and analyzes
+first-party sources under `firmware/main/` and `firmware/components/` with the
+ESP-IDF Xtensa compiler's flags. Each file is analyzed with the exact flags
+used by the normal build. Only GCC analyzer diagnostics and compile errors fail
+the run; ordinary compiler warnings are reported by the build.
 """
 from __future__ import annotations
 
@@ -20,7 +26,14 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_BUILD = REPO / "osm" / "build"
+DEFAULT_BUILD_DIRS = {
+    "simulator": REPO / "osm" / "build",
+    "firmware": REPO / "firmware" / "build",
+}
+BUILD_HINTS = {
+    "simulator": "./dev build sim",
+    "firmware": "./dev firmware build",
+}
 EXCLUDED = {"tweetnacl.c"}
 
 
@@ -58,20 +71,45 @@ def analyzer_command(entry: dict) -> list[str]:
     return cmd
 
 
+def is_first_party(src: Path, scope: str) -> bool:
+    if src.suffix != ".c" or src.name in EXCLUDED:
+        return False
+    if scope == "simulator":
+        try:
+            src.relative_to(REPO / "osm" / "src")
+        except ValueError:
+            return False
+        return True
+    for sub in ("main", "components"):
+        try:
+            src.relative_to(REPO / "firmware" / sub)
+        except ValueError:
+            continue
+        return True
+    return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--scope",
+        choices=sorted(DEFAULT_BUILD_DIRS),
+        default="simulator",
+        help="source tree/profile to analyze (default: simulator)",
+    )
+    parser.add_argument(
         "--build-dir",
         type=Path,
-        default=DEFAULT_BUILD,
-        help=f"simulator build directory (default: {DEFAULT_BUILD})",
+        default=None,
+        help="build directory (default: osm/build or firmware/build for the scope)",
     )
     args = parser.parse_args()
 
-    commands_path = args.build_dir.resolve() / "compile_commands.json"
+    build_dir = (args.build_dir or DEFAULT_BUILD_DIRS[args.scope]).resolve()
+    commands_path = build_dir / "compile_commands.json"
     if not commands_path.is_file():
         print(
-            f"error: {commands_path} not found; run ./dev build sim first",
+            f"error: {commands_path} not found; run {BUILD_HINTS[args.scope]} first",
             file=sys.stderr,
         )
         return 2
@@ -82,18 +120,15 @@ def main() -> int:
         return 2
 
     selected: dict[Path, dict] = {}
-    src_root = (REPO / "osm" / "src").resolve()
     for entry in entries:
         src = Path(entry["file"]).resolve()
-        if src.suffix != ".c" or src.name in EXCLUDED:
-            continue
-        try:
-            src.relative_to(src_root)
-        except ValueError:
-            continue
-        selected.setdefault(src, entry)
+        if is_first_party(src, args.scope):
+            selected.setdefault(src, entry)
     if not selected:
-        print("error: no first-party simulator C sources found", file=sys.stderr)
+        print(
+            f"error: no first-party {args.scope} C sources found in {commands_path}",
+            file=sys.stderr,
+        )
         return 2
 
     failures: list[tuple[Path, str]] = []
@@ -127,11 +162,14 @@ def main() -> int:
             print(f"FAIL {rel}\n{detail}\n", file=sys.stderr)
         print(
             f"static analysis failed: {len(failures)} of {len(selected)} "
-            "files reported problems",
+            f"{args.scope} files reported problems",
             file=sys.stderr,
         )
         return 1
-    print(f"static analysis passed: {len(selected)} first-party C files, 0 findings")
+    print(
+        f"static analysis passed: {len(selected)} first-party {args.scope} "
+        "C files, 0 findings"
+    )
     return 0
 
 
