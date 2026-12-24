@@ -847,6 +847,30 @@ void scr_pm_entry_open(uint32_t entry_id, bool edit_mode)
     scr_pm_entry_refresh();
 }
 
+void scr_pm_entry_leave(void)
+{
+    ui_keyboard_hide();
+    wipe_all_modal_inputs();
+    ui_modal_close(field_modal);
+    ui_modal_close(type_modal);
+    ui_modal_close(rename_modal);
+    ui_modal_close(delete_modal);
+    s_entry_id = 0;
+    s_editing = false;
+    s_edit_field_idx = -1;
+    if (edit_btn) lv_obj_add_flag(edit_btn, LV_OBJ_FLAG_HIDDEN);
+    if (done_btn) lv_obj_add_flag(done_btn, LV_OBJ_FLAG_HIDDEN);
+    if (status_lbl) {
+        lv_label_set_text(status_lbl, "");
+        lv_obj_set_style_text_color(status_lbl,
+                                    lv_color_hex(UI_COL_MUTED), 0);
+    }
+    if (content) {
+        ui_wipe_text_tree(content);
+        lv_obj_clean(content);
+    }
+}
+
 void scr_pm_entry_refresh(void)
 {
     if (!content) return;
@@ -865,7 +889,16 @@ void scr_pm_entry_refresh(void)
         ui_wipe_text_tree(content);
         lv_obj_clean(content);
         wipe_all_modal_inputs();
+        ui_modal_close(field_modal);
+        ui_modal_close(type_modal);
+        ui_modal_close(rename_modal);
+        ui_modal_close(delete_modal);
         set_status_msg("", UI_COL_MUTED);
+        if (!g_app.locked && secure_storage_vault_ready() &&
+            g_app.current_screen == SCR_PM_ENTRY) {
+            app_navigate_to(SCR_PASSWORDS);
+            scr_passwords_refresh();
+        }
         return;
     }
 

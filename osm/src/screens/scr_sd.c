@@ -54,8 +54,7 @@ static void back_cb(lv_event_t *e)
     screen_id_t target = back_screen;
     if (target == SCR_SD) target = SCR_HOSTS;
     app_navigate_to(target);
-    if (target == SCR_HOSTS) scr_hosts_refresh();
-    else if (target == SCR_CONTACTS) scr_contacts_refresh();
+    app_refresh_screen(target);
 }
 
 static void update_mount_controls(void)

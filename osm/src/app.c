@@ -88,6 +88,7 @@ static bool s_boot_guard_cleared;
 static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
 static void app_home_swipe_cb(void);
+static bool app_home_gesture_blocked(void);
 
 /* ---- FIDO2/U2F test-harness transport sinks (desktop simulator) ---- */
 static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
@@ -151,6 +152,19 @@ static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 #else
     (void)frag; (void)len;
 #endif
+}
+
+static void app_fido_ui_show(const char *action, const char *rp,
+                             const char *account)
+{
+    scr_fido_prompt_show(action, rp, account);
+    if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
+}
+
+static void app_fido_ui_hide(void)
+{
+    scr_fido_prompt_hide();
+    if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
 }
 
 /* Build the outbound OSM:KEY:<recipient_b64url>:<pubkey_b64> envelope. */
@@ -1010,21 +1024,35 @@ static void screen_display_event_cb(lv_event_t *e)
         lv_timer_pause(rt);
 }
 
+void app_refresh_screen(screen_id_t scr)
+{
+    switch (scr) {
+    case SCR_SETUP: scr_setup_refresh(); break;
+    case SCR_CONTACTS: scr_contacts_refresh(); break;
+    case SCR_KEY_EXCHANGE: scr_key_exchange_refresh(); break;
+    case SCR_INBOX: scr_inbox_refresh(); break;
+    case SCR_CONVERSATION: scr_conversation_refresh(); break;
+    case SCR_ASSIGN_KEY: scr_assign_key_refresh(); break;
+    case SCR_TIME: scr_time_refresh(); break;
+    case SCR_HOSTS: scr_hosts_refresh(); break;
+    case SCR_DIAG: scr_diag_refresh(); break;
+    case SCR_SD: scr_sd_refresh(); break;
+    case SCR_OUTBOX: scr_outbox_refresh(); break;
+    case SCR_PASSWORDS: scr_passwords_refresh(); break;
+    case SCR_PM_ENTRY: scr_pm_entry_refresh(); break;
+    case SCR_TOTP: scr_totp_refresh(); break;
+    case SCR_TOTP_ENTRY: scr_totp_entry_refresh(); break;
+    case SCR_LOCK: scr_lock_refresh(); break;
+    case SCR_HOME: scr_home_refresh(); break;
+    case SCR_FIDO: scr_fido_refresh(); break;
+    default: break;
+    }
+}
+
 static void app_refresh_after_wake(void)
 {
     ui_status_bar_refresh_all();
-    if (g_app.current_screen == SCR_LOCK)
-        scr_lock_refresh();
-    else if (g_app.current_screen == SCR_DIAG)
-        scr_diag_refresh();
-    else if (g_app.current_screen == SCR_TOTP)
-        scr_totp_refresh();
-    else if (g_app.current_screen == SCR_TOTP_ENTRY)
-        scr_totp_entry_refresh();
-    else if (g_app.current_screen == SCR_HOME)
-        scr_home_refresh();
-    else if (g_app.current_screen == SCR_FIDO)
-        scr_fido_refresh();
+    app_refresh_screen(g_app.current_screen);
     if (!g_app.dev_disp) return;
     lv_obj_t *scr = lv_screen_active();
     if (scr) lv_obj_invalidate(scr);
@@ -1145,6 +1173,8 @@ void app_clear_vault(void)
     g_app.selected_contact_id = 0;
     g_app.nav_back_screen = SCR_CONTACTS;
     fido_wipe();
+    fido_hid_reset();
+    fido_ble_reset();
 }
 
 bool app_load_vault(void)
@@ -1278,6 +1308,26 @@ void app_lock_device(void)
     app_navigate_to(SCR_LOCK);
     scr_lock_refresh();
     app_log("Lock", "Device locked");
+}
+
+void app_vault_fail_closed(const char *reason)
+{
+    g_app.storage_corrupt = true;
+    g_app.storage_error = true;
+    app_log("Lock", reason ? reason : "Vault store failed closed");
+    if (g_app.locked) return;
+    if (lock_has_pin()) {
+        app_lock_device();
+        if (g_app.locked) return;
+    }
+    app_clear_vault();
+    secure_storage_lock();
+    g_app.locked = true;
+    app_clear_ui_sensitive();
+    scr_lock_clear_input();
+    scr_lock_refresh();
+    app_navigate_to(SCR_LOCK);
+    scr_lock_refresh();
 }
 
 bool app_setup_device_pin(const char *pin)
@@ -1750,7 +1800,7 @@ static void totp_send_error(int client_idx, const char *code)
     app_send_to_client(client_idx, env);
 }
 
-static void handle_totp_provision(int client_idx, const char *payload)
+static void __attribute__((noinline)) handle_totp_provision(int client_idx, const char *payload)
 {
     /* OSM:TOTP:1:<host_id>:<nonce_b64url>:<ciphertext_b64url>
      * Authenticated paired-host provisioning; payload is AES-256-GCM sealed
@@ -1794,8 +1844,7 @@ static void handle_totp_provision(int client_idx, const char *payload)
         totp_send_error(client_idx, "invalid");
         return;
     }
-    char ct_b64[1400];
-    snprintf(ct_b64, sizeof(ct_b64), "%s", rest);
+    const char *ct_b64 = rest;
 
     client_session_t *sess = &g_app.client_sessions[client_idx];
     if (!sess || !session_is_authed(client_idx) ||
@@ -2169,6 +2218,7 @@ void app_init(lv_display_t *disp,
     ui_keyboard_init();
     ui_wake_overlay_init();
     ui_home_swipe_set_callback(app_home_swipe_cb);
+    ui_home_swipe_set_blocked_cb(app_home_gesture_blocked);
     scr_home_create();
     scr_fido_create();
     scr_setup_create();
@@ -2189,7 +2239,7 @@ void app_init(lv_display_t *disp,
     scr_lock_create();
     scr_update_create();
     scr_fido_prompt_create();
-    fido_set_ui_hooks(scr_fido_prompt_show, scr_fido_prompt_hide);
+    fido_set_ui_hooks(app_fido_ui_show, app_fido_ui_hide);
     fw_update_init();
 
     s_screen_state = HAL_SCREEN_ON;
@@ -2396,9 +2446,24 @@ bool app_should_quit(void)
     return g_app.quit;
 }
 
+static void app_screen_leave(screen_id_t scr)
+{
+    switch (scr) {
+    case SCR_PM_ENTRY: scr_pm_entry_leave(); break;
+    case SCR_TOTP_ENTRY: scr_totp_entry_leave(); break;
+    case SCR_PASSWORDS: scr_passwords_leave(); break;
+    case SCR_TOTP: scr_totp_leave(); break;
+    case SCR_TIME: scr_time_leave(); break;
+    default: break;
+    }
+}
+
 void app_navigate_to(screen_id_t scr)
 {
     if (scr >= SCR_COUNT || !g_app.screens[scr]) return;
+    if (g_app.current_screen != scr &&
+        g_app.current_screen < SCR_COUNT)
+        app_screen_leave(g_app.current_screen);
     ui_keyboard_hide();
     g_app.current_screen = scr;
     lv_screen_load(g_app.screens[scr]);
@@ -2501,9 +2566,11 @@ void app_transport_poll(void)
     if ((uint32_t)(now - last_time_tick_ms) >= 1000u) {
         last_time_tick_ms = now;
         hal_time_tick();
-        scr_totp_tick();
-        scr_totp_entry_tick();
-        scr_home_tick();
+        if (s_screen_state != HAL_SCREEN_OFF) {
+            scr_totp_tick();
+            scr_totp_entry_tick();
+            scr_home_tick();
+        }
     }
 
     fido_tick(now);
@@ -2998,25 +3065,24 @@ static int count_visible_modals_rec(lv_obj_t *obj)
     return count;
 }
 
+static bool has_visible_modal_rec(lv_obj_t *obj)
+{
+    return count_visible_modals_rec(obj) > 0;
+}
+
 static bool app_home_gesture_blocked(void)
 {
     if (ui_keyboard_is_visible() || ui_busy_is_visible() ||
-        ui_wake_overlay_is_visible())
+        ui_wake_overlay_is_visible() || fw_update_is_active() ||
+        scr_update_is_active() || scr_fido_prompt_visible() ||
+        app_pairing_has_prompt())
         return true;
-    lv_obj_t *scr = lv_screen_active();
-    if (scr && count_visible_modals_rec(scr) > 0)
-        return true;
-    lv_obj_t *top = lv_layer_top();
-    if (top) {
-        uint32_t n = lv_obj_get_child_count(top);
-        for (uint32_t i = 0; i < n; i++) {
-            lv_obj_t *c = lv_obj_get_child(top, i);
-            if (!c || lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN))
-                continue;
-            const char *nm = lv_obj_get_name(c);
-            if (nm && strcmp(nm, "modal") == 0)
-                return true;
-        }
+    if (has_visible_modal_rec(lv_screen_active())) return true;
+    lv_obj_t *layers[] = {
+        lv_layer_top(), lv_layer_sys(), lv_layer_bottom(),
+    };
+    for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); i++) {
+        if (has_visible_modal_rec(layers[i])) return true;
     }
     return false;
 }
@@ -3710,8 +3776,8 @@ static void process_stdin_command(char *cmd)
         } else {
             crypto_generate_keypair(&g_app.identity);
             identity_save(&g_app.identity);
-            app_navigate_to(SCR_CONTACTS);
-            scr_contacts_refresh();
+            app_navigate_to(SCR_HOME);
+            scr_home_refresh();
             printf("CMD:OK:keygen:generated\n");
         }
         fflush(stdout);
@@ -4303,8 +4369,12 @@ static void process_stdin_command(char *cmd)
             fflush(stdout);
             return;
         }
-        if (ok) printf("CMD:OK:fido_up:%s\n", what);
-        else printf("CMD:ERR:no_fido_prompt\n");
+        if (ok) {
+            printf("CMD:OK:fido_up:%s\n", what);
+            if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
+        } else {
+            printf("CMD:ERR:no_fido_prompt\n");
+        }
         fflush(stdout);
     }
     else {

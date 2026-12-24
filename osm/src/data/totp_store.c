@@ -8,6 +8,7 @@
 #include "../hal/hal_log.h"
 #include "../hal/hal_coop.h"
 #include "../hal/hal_storage.h"
+#include "../text_util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,18 +90,19 @@ bool totp_save(void)
         g_app.storage_error = true;
         return false;
     }
+    char secret_b32[TOTP_MAX_SECRET_BYTES * 2 + 8];
+    bool ok = false;
     char *p = buf;
     p += sprintf(p, "{\n  \"version\": %u,\n  \"entries\": [",
                  TOTP_STORE_VERSION);
     for (uint32_t i = 0; i < g_app.totp_count; i++) {
         hal_cooperate();
         totp_entry_t *e = &g_app.totp_entries[i];
-        char secret_b32[TOTP_MAX_SECRET_BYTES * 2 + 8];
+        memset(secret_b32, 0, sizeof(secret_b32));
         if (!totp_base32_encode(e->secret, e->secret_len, secret_b32,
                                 sizeof(secret_b32))) {
-            secure_storage_free(buf, cap);
             g_app.storage_error = true;
-            return false;
+            goto done;
         }
         p += sprintf(p, "%s\n    {\n      \"id\": %u,\n      \"title\": \"",
                      i ? "," : "", (unsigned)e->id);
@@ -123,14 +125,16 @@ bool totp_save(void)
     }
     p += sprintf(p, "\n  ]\n}\n");
     size_t len = (size_t)(p - buf);
-    bool ok = secure_storage_write(SEC_TIER_VAULT, TOTP_STORE_FILE, buf,
-                                   len);
+    ok = secure_storage_write(SEC_TIER_VAULT, TOTP_STORE_FILE, buf, len);
     if (!ok) {
         g_app.storage_error = true;
         if (secure_storage_last_error() == LFS_ERR_NOSPC)
             g_app.storage_full = true;
         hal_log("Authenticator", "TOTP store write failed");
     }
+
+done:
+    crypto_wipe(secret_b32, sizeof(secret_b32));
     secure_storage_free(buf, cap);
     return ok;
 }
@@ -195,7 +199,7 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
         if (c == '"') {
             if (n >= cap) return false;
             out[n] = '\0';
-            return true;
+            return osm_utf8_valid(out, n);
         }
         if (c < 0x20) return false;
         if (c == '\\') {
@@ -222,58 +226,64 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
 static bool parse_entry(jp_t *j, totp_entry_t *e)
 {
     memset(e, 0, sizeof(*e));
-    if (!jp_consume(j, '{')) return false;
-    if (!jp_key(j, "id")) return false;
-    uint32_t id = 0;
-    if (!jp_u32(j, &id) || id == 0) return false;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "title")) return false;
-    if (!jp_string(j, e->title, sizeof(e->title))) return false;
-    if (!totp_valid_title(e->title)) return false;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "issuer")) return false;
-    if (!jp_string(j, e->issuer, sizeof(e->issuer))) return false;
-    if (!totp_valid_issuer(e->issuer)) return false;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "account")) return false;
-    if (!jp_string(j, e->account, sizeof(e->account))) return false;
-    if (!totp_valid_account(e->account)) return false;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "secret")) return false;
     char secret_text[256];
-    if (!jp_string(j, secret_text, sizeof(secret_text))) return false;
-    size_t slen = 0;
-    totp_err_t serr = totp_decode_secret(secret_text, e->secret,
-                                         sizeof(e->secret), &slen);
-    crypto_wipe(secret_text, sizeof(secret_text));
-    if (serr != TOTP_OK) return false;
-    e->secret_len = (uint8_t)slen;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "algorithm")) return false;
     char alg_text[16];
-    if (!jp_string(j, alg_text, sizeof(alg_text))) return false;
+    memset(secret_text, 0, sizeof(secret_text));
+    memset(alg_text, 0, sizeof(alg_text));
+    bool ok = false;
+    if (!jp_consume(j, '{')) goto done;
+    if (!jp_key(j, "id")) goto done;
+    uint32_t id = 0;
+    if (!jp_u32(j, &id) || id == 0 || id == UINT32_MAX) goto done;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "title")) goto done;
+    if (!jp_string(j, e->title, sizeof(e->title))) goto done;
+    if (!totp_valid_title(e->title)) goto done;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "issuer")) goto done;
+    if (!jp_string(j, e->issuer, sizeof(e->issuer))) goto done;
+    if (!totp_valid_issuer(e->issuer)) goto done;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "account")) goto done;
+    if (!jp_string(j, e->account, sizeof(e->account))) goto done;
+    if (!totp_valid_account(e->account)) goto done;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "secret")) goto done;
+    if (!jp_string(j, secret_text, sizeof(secret_text))) goto done;
+    size_t slen = 0;
+    if (totp_decode_secret(secret_text, e->secret, sizeof(e->secret),
+                           &slen) != TOTP_OK)
+        goto done;
+    e->secret_len = (uint8_t)slen;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "algorithm")) goto done;
+    if (!jp_string(j, alg_text, sizeof(alg_text))) goto done;
     uint8_t alg = 0;
-    bool alg_ok = totp_algorithm_parse(alg_text, &alg);
-    crypto_wipe(alg_text, sizeof(alg_text));
-    if (!alg_ok) return false;
+    if (!totp_algorithm_parse(alg_text, &alg)) goto done;
     e->algorithm = alg;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "digits")) return false;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "digits")) goto done;
     uint32_t digits = 0;
     if (!jp_u32(j, &digits) ||
         (digits != 6 && digits != 7 && digits != 8))
-        return false;
+        goto done;
     e->digits = (uint8_t)digits;
-    if (!jp_consume(j, ',')) return false;
-    if (!jp_key(j, "period")) return false;
+    if (!jp_consume(j, ',')) goto done;
+    if (!jp_key(j, "period")) goto done;
     uint32_t period = 0;
     if (!jp_u32(j, &period) || period < TOTP_PERIOD_MIN ||
         period > TOTP_PERIOD_MAX)
-        return false;
+        goto done;
     e->period = (uint16_t)period;
-    if (!jp_consume(j, '}')) return false;
+    if (!jp_consume(j, '}')) goto done;
     e->id = id;
-    return true;
+    ok = true;
+
+done:
+    crypto_wipe(secret_text, sizeof(secret_text));
+    crypto_wipe(alg_text, sizeof(alg_text));
+    if (!ok) crypto_wipe(e, sizeof(*e));
+    return ok;
 }
 
 static bool parse_doc(const char *buf, size_t len)
@@ -338,16 +348,35 @@ bool totp_load(void)
 
 static void rollback_after_save_failure(void)
 {
-    if (!totp_load()) totp_clear();
+    if (!totp_load()) {
+        totp_clear();
+        app_vault_fail_closed(
+            "Authenticator store rollback failed; locking fail-closed");
+    }
 }
 
 totp_entry_t *totp_find(uint32_t id)
 {
-    if (id == 0) return NULL;
+    if (id == 0 || id == UINT32_MAX) return NULL;
     for (uint32_t i = 0; i < g_app.totp_count; i++) {
         if (g_app.totp_entries[i].id == id) return &g_app.totp_entries[i];
     }
     return NULL;
+}
+
+static uint32_t alloc_entry_id(void)
+{
+    uint32_t id = g_app.next_totp_id ? g_app.next_totp_id : 1;
+    if (id == UINT32_MAX) id = 1;
+    for (uint32_t i = 0; i <= MAX_TOTP_ENTRIES; i++) {
+        if (!totp_find(id)) {
+            g_app.next_totp_id =
+                (id == UINT32_MAX - 1u) ? UINT32_MAX : id + 1u;
+            return id;
+        }
+        id = (id == UINT32_MAX - 1u) ? 1u : id + 1u;
+    }
+    return 0;
 }
 
 totp_entry_t *totp_find_duplicate(const char *issuer, const char *account,
@@ -384,9 +413,11 @@ totp_entry_t *totp_add(const char *title, const char *issuer,
     if (period < TOTP_PERIOD_MIN || period > TOTP_PERIOD_MAX) return NULL;
     if (g_app.totp_count >= MAX_TOTP_ENTRIES) return NULL;
     if (!secure_storage_vault_ready()) return NULL;
+    if (g_app.totp_count >= MAX_TOTP_ENTRIES) return NULL;
+    uint32_t id = alloc_entry_id();
+    if (id == 0) return NULL;
     totp_entry_t *e = &g_app.totp_entries[g_app.totp_count];
     memset(e, 0, sizeof(*e));
-    uint32_t id = g_app.next_totp_id ? g_app.next_totp_id : 1;
     e->id = id;
     snprintf(e->title, sizeof(e->title), "%s", title);
     snprintf(e->issuer, sizeof(e->issuer), "%s", issuer ? issuer : "");
@@ -397,7 +428,6 @@ totp_entry_t *totp_add(const char *title, const char *issuer,
     e->digits = digits;
     e->period = period;
     g_app.totp_count++;
-    g_app.next_totp_id = id + 1;
     if (!totp_save()) {
         rollback_after_save_failure();
         return NULL;
@@ -416,10 +446,11 @@ bool totp_rename(uint32_t id, const char *title)
     snprintf(e->title, sizeof(e->title), "%s", title);
     if (!totp_save()) {
         memcpy(e->title, backup, sizeof(backup));
+        crypto_wipe(backup, sizeof(backup));
         rollback_after_save_failure();
-        if (!totp_find(id)) return false;
         return false;
     }
+    crypto_wipe(backup, sizeof(backup));
     return true;
 }
 

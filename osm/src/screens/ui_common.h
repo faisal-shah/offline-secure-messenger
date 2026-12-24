@@ -41,6 +41,10 @@ void ui_touch_guard_attach(lv_indev_t *indev);
 #define UI_HOME_SWIPE_MIN_DY  80
 typedef void (*ui_home_swipe_cb_t)(void);
 void ui_home_swipe_set_callback(ui_home_swipe_cb_t cb);
+/* Snapshot whether an overlay/modal/busy/prompt blocks Home navigation at
+ * touch-down; evaluated again when the callback fires. */
+typedef bool (*ui_home_swipe_blocked_t)(void);
+void ui_home_swipe_set_blocked_cb(ui_home_swipe_blocked_t cb);
 
 /* Assign a stable object name (used by touch-driven test harness). */
 /* Set an object name. The pointer is stored without copying, so name must

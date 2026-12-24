@@ -336,9 +336,12 @@ physical confirmation on its touchscreen.
   `0x220000`) with LittleFS still at `0x420000` (existing data survives the
   layout migration). The 4 MB ESP32-S3FH4R2 uses two `0x170000` (1.4375 MiB)
   OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at `0x300000`;
-  measured signed Secure Boot production app `0x141000` (1,314,816 B) fits
-  the `0x170000` slot with 192,512 B raw headroom (the largest 64 KiB-aligned
-  signed image that fits is `0x161000`, leaving 128 KiB usable signed growth).
+  measured signed Secure Boot production app is 1,445,888 B (`0x161000`,
+  1,441,792 B `0x160000` unsigned plus 4 KiB signature) and fits the
+  `0x170000` slot with 61,440 B raw headroom; `0x161000` is the maximum
+  64 KiB-aligned signed image that fits (zero aligned growth left). The merged
+  dev image is 1,520,848 B (`0x1734d0`), 13,520 B over the optional dev 4 MB
+  slot but 27.5% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -363,7 +366,7 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 
 | File | Tier | Contents |
 |---|---|---|
-| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json` | Vault (`K_vault`) | Identity keypair, contacts, messages, outbound queue (host target), pending keys |
+| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages, outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F prototype credentials/counters |
 | `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
 
 - **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
@@ -527,7 +530,7 @@ offset, no `TZ` dependency.
   Device & Hosts and saved in `data_device.json`; invalid persisted values
   fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
   INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.2.2`), git short hash + `-dirty`
+- `version.c`: version from repo `VERSION` (`0.3.0`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
@@ -626,17 +629,18 @@ offset, no `TZ` dependency.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   direct signed BLE update engine, crash guard/safe mode, password manager,
   FIDO2 prototype, TOTP authenticator and Home launcher):
-  **1,513,040 B app binary (`0x171650`, 27.8% free in each 2 MB OTA slot)**;
-  this dev image is 0x1650 (5,712 B) larger than the optional 4 MB FH4R2
+  **1,520,848 B app binary (`0x1734d0`, 27.5% free in each 2 MB OTA slot)**;
+  this dev image is 0x34d0 (13,520 B) larger than the optional 4 MB FH4R2
   `0x170000` OTA slots (adjust partitions or trim size before using that
-  layout); QEMU profile app 876,944 B / `0xd6190` fits its 1 MB factory slot
-  with 16.4% free (measured before TOTP/home); static `.ext_ram.bss`/PSRAM
-  budget ~966,940 B plus lock/FIDO/TOTP state, plus the 2 KiB DMA buffer;
-  flash image total ~1.44 MiB. The production profile disables application
-  logging and the serial console and compiles out their strings/formatting;
-  the pre-merge signed production image was 1,314,816 B (`0x141000`, 1,310,720
-  B unsigned plus the 4 KiB signature sector; 37.3% free in a 2 MB slot, fits
-  the 4 MB layout's `0x170000` slot with 192,512 B raw headroom / 128 KiB
+  layout); QEMU profile app 997,680 B (`0xf3930`, fits its 1 MB factory slot
+  with 4.9% free); static `.ext_ram.bss`/PSRAM budget ~966,940 B plus
+  lock/FIDO/TOTP state, plus the 2 KiB DMA buffer; flash image total
+  ~1.45 MiB. The production profile disables application logging and the
+  serial console and compiles out their strings/formatting; the merged signed
+  production image is 1,445,888 B (`0x161000`, 1,441,792 B unsigned
+  `0x160000` plus the 4 KiB signature sector; 31.0% free in a 2 MB slot, fits
+  the 4 MB layout's `0x170000` slot with 61,440 B raw headroom and is the
+  maximum 64 KiB-aligned signed image)
   usable aligned growth). Production signed bootloader is `0xc000` (16 KiB free
   below the `0x10000` partition table).
 - Conversation history renders 20 messages per page, bounding LVGL objects.
@@ -789,7 +793,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,404,112 B (`0x156cd0`); signed production binary 1,314,816 B (`0x141000`) fits with 192,512 B raw slot headroom (128 KiB usable aligned growth) |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev slot); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B raw headroom and zero aligned growth |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -812,8 +816,9 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 - The 4 MB layout uses dual OTA slots (`0x170000` each) so the same signed BLE
   update/rollback flow works as on 16 MB boards. Production Secure Boot v2 +
   flash encryption + anti-rollback adds bootloader/partition metadata and
-  signature overhead. The signed production app is `0x141000` (1,314,816 B),
-  leaving 192,512 B raw slot headroom; because Secure Boot v2 pads to 64 KiB
+  signature overhead. The signed production app is `0x161000` (1,445,888 B),
+  leaving 61,440 B raw slot headroom (the merged dev app is 1,520,848 B /
+  `0x1734d0`, 13,520 B over the optional dev slot); because Secure Boot v2 pads to 64 KiB
   before appending the 4 KiB signature sector, the maximum aligned image that
   fits `0x170000` is `0x161000` (128 KiB usable growth). Re-check build size
   before adding features or committing a custom PCB batch; update both 4 MB
@@ -889,6 +894,13 @@ remaining:
    requires a depleted cell/bench supply. `tests/firmware_recovery_test.py`
    (`OSM_HARDWARE_RECOVERY_TEST=1`) validates deliberate Task WDT resets,
    `crash_count`, 30 s healthy clear, safe mode after 3 hangs and Retry.
+   `OSM_HARDWARE_FEATURES_TEST=1 ... pytest tests/firmware_features_test.py`
+   covers the Home launcher tiles and bottom-edge Home return swipe, Security
+   Key status screen, Password Manager CRUD with encrypted persistence and the
+   firmware HID stub's `No keyboard connected` feedback, and local
+   Authenticator TOTP add/delete across lock/unlock. The hardware web-app E2E
+   test also provisions a TOTP entry from the Companion App over BLE, verifies
+   the live on-device RFC code and deletes it through the touch UI.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
    confirm NVS-restored epoch/offset. Confirm the compact battery gauge/percent

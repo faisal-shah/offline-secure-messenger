@@ -57,6 +57,7 @@ def test_debug_console_reports_state(ui):
     assert st["screen"] in {
         "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
         "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "OUTBOX", "LOCK",
+        "HOME", "FIDO", "PASSWORDS", "PM_ENTRY", "TOTP", "TOTP_ENTRY",
     }, st
     lk = ui.lock_state()
     for key in ("locked", "pin", "corrupt", "inbox", "failed",
@@ -133,8 +134,17 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         st = client.ui_state()
         lk = client.lock_state()
         busy = client.busy()
-        assert st["screen"] == "CONTACTS" and st["modals"] == "0", st
+        assert st["screen"] == "HOME" and st["modals"] == "0", st
         assert lk["pin"] == 1 and lk["identity"] == 1 and lk["locked"] == 0, lk
+        assert client.find_rect("home_title")
+        for tile in ("home_app_contacts", "home_app_passwords",
+                     "home_app_auth", "home_app_security_key",
+                     "home_app_lock"):
+            assert client.find_rect(tile), tile
+        client.tap_obj("home_app_contacts")
+        client.wait_for(lambda: client.ui_state()["screen"] == "CONTACTS",
+                        desc="contacts after Home tile")
+        assert client.ui_state()["modals"] == "0"
         assert busy["visible"] == 0 and busy["shows"] == 1, busy
         assert busy["has_progress"] == 1 and busy["max_pct"] == 100, busy
         assert busy["label"] == "Creating encrypted vault...", busy
@@ -213,6 +223,11 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
 
         client.reset_busy()
         client.tap_obj("unlock_btn", timeout=60.0)
+        client.wait_for(lambda: client.ui_state()["screen"] == "HOME",
+                        timeout=10.0, desc="HOME after unlock")
+        client.tap_obj("home_app_contacts")
+        client.wait_for(lambda: client.ui_state()["screen"] == "CONTACTS",
+                        desc="contacts after Home tile")
         st = client.ui_state()
         lk = client.lock_state()
         busy = client.busy()

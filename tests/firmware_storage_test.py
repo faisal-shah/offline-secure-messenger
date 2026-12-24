@@ -69,6 +69,12 @@ def _unlock(ui: FirmwareUi, pin: str) -> None:
         ui.open_textarea("lock_pin_input")
         ui.type_text(pin)
         ui.tap_obj("unlock_btn", timeout=60.0)
+    ui.wait_for(lambda: ui.ui_state().get("screen") == "HOME",
+                timeout=10.0, desc="HOME after unlock")
+    if not ui.find_rect("contact_row:ResetPeer") and ui.ui_state()["screen"] == "HOME":
+        ui.tap_obj("home_app_contacts")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "CONTACTS",
+                    timeout=5.0, desc="CONTACTS after Home tile")
     lk = ui.lock_state()
     assert lk["locked"] == 0 and lk["identity"] == 1, lk
 

@@ -56,6 +56,9 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from osm_dev.hw_ui import FirmwareUi  # noqa: E402
 
+sys.path.insert(0, str(REPO / "tests"))
+from totp_test_helpers import expected_totp  # noqa: E402
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSM_HARDWARE_WEBAPP_TEST") != "1",
     reason="set OSM_HARDWARE_WEBAPP_TEST=1 to run against a connected board",
@@ -267,6 +270,63 @@ def test_hardware_companion_webapp_e2e():
             sd_title = page.locator("#sd-chip").get_attribute("title") or ""
             assert "microSD mounted" in sd_title and "free of" in sd_title, sd_title
             _screenshot(page, "hwweb_02_diagnostics.png")
+
+            # Authenticator: provision a TOTP entry over authenticated BLE
+            # from the Companion App, verify live code on the hardware UI,
+            # then delete it via the device UI.
+            page.locator("#tab-totp").click()
+            totp_uri = ("otpauth://totp/OSM%20QA:webuser%40example.com"
+                        "?secret=JBSWY3DPEHPK3PXP&issuer=OSM%20QA"
+                        "&algorithm=SHA256&digits=8&period=30")
+            page.locator("#totp-input").fill(totp_uri)
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=4000)
+            assert page.locator("#totp-preview-name").inner_text() == \
+                "OSM QA: webuser@example.com"
+            assert page.locator("#totp-preview-algorithm").inner_text() == "SHA256"
+            assert page.locator("#totp-preview-digits").inner_text() == "8"
+            page.locator("#totp-send-btn").click()
+            page.wait_for_function(
+                "document.getElementById('totp-status').textContent.includes('Saved on device (entry #')",
+                timeout=7000)
+            _screenshot(page, "hwweb_06_totp_saved.png")
+
+            if ui.ui_state()["screen"] != "HOME":
+                ui.swipe(160, 470, 160, 300, steps=10, step_ms=10)
+                ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
+                            timeout=5.0, desc="HOME before Authenticator")
+            ui.tap_obj("home_app_auth")
+            ui.wait_for(lambda: ui.ui_state()["screen"] == "TOTP",
+                        timeout=5.0, desc="hardware TOTP screen")
+            assert ui.text("totp_entry_name:1").startswith("OSM QA: webuser")
+            assert ui.text("totp_entry_meta:1").startswith("OSM QA - webuser")
+            def totp_code_matches():
+                code = ui.text("totp_entry_code:1")
+                if len(code) != 8 or not code.isdigit():
+                    return False
+                now = int(time.time())
+                allowed = {
+                    expected_totp("JBSWY3DPEHPK3PXP", now + delta,
+                                  digits=8, period=30, algorithm="SHA256")
+                    for delta in (-2, -1, 0, 1, 2)
+                }
+                return code in allowed
+            ui.wait_for(totp_code_matches, timeout=6.0,
+                        desc="live on-device TOTP code matching downloaded entry")
+            ui.tap_obj("totp_entry_row:1")
+            ui.wait_for(lambda: ui.ui_state()["screen"] == "TOTP_ENTRY",
+                        timeout=5.0, desc="hardware TOTP entry")
+            assert ui.text("totp_entry_title").startswith("OSM QA: webuser")
+            assert ui.text("totp_meta") == "SHA256 - 8 digits - 30 s"
+            ui.tap_obj("totp_edit_btn")
+            ui.tap_obj("totp_delete_entry_btn")
+            assert ui.ui_state()["modals"] == "1"
+            ui.tap_obj("totp_delete_confirm_btn")
+            ui.wait_for(lambda: ui.ui_state()["screen"] == "TOTP",
+                        timeout=5.0, desc="TOTP list after delete")
+            assert ui.find_rect("totp_empty")
+            ui.tap_obj("back_btn")
+            ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
+                        timeout=5.0, desc="HOME after TOTP delete")
 
             # Device -> webapp queue with recipient metadata + clipboard copy.
             page.locator("#tab-queue").click()

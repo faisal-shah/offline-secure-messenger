@@ -163,16 +163,18 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   high-water mark `>= 256 B`. Firmware ASan/UBSan, allocator-failure injection
   and stack-depth stress tests are not enabled (sanitizers run on the
   simulator only); several 1–2 KB staging buffers remain on task stacks. GCC
-  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 43
-  first-party simulator C sources and 20 firmware C sources (`firmware/main`
+  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 62
+  first-party simulator C sources and 21 firmware C sources (`firmware/main`
   plus the `osm_board` component; vendored TweetNaCl excluded), with 0
   findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
   injection and stack-depth stress remain unenabled.
-- **Storage capacity/wear:** the 4 MB FH4R2 production layout has 192,512 B raw
-  OTA headroom for the signed production image (1,314,816 B / `0x141000` in a
-  `0x170000` slot; maximum 64 KiB-aligned signed image `0x161000`, i.e. ~128
-  KiB usable aligned growth) and 1 MiB LittleFS; LittleFS headroom/reserved-
-  space refusal and SD `.tmp`/`.bak` orphan cleanup are not automated.
+- **Storage capacity/wear:** the 4 MB FH4R2 production layout has 61,440 B raw
+  OTA headroom for the signed production image (1,445,888 B / `0x161000` in a
+  `0x170000` slot; `0x161000` is the maximum 64 KiB-aligned signed image, so
+  zero aligned growth remains) and 1 MiB LittleFS; the merged dev image is
+  1,520,848 B (`0x1734d0`), 13,520 B over the optional dev 4 MB slot.
+  LittleFS headroom/reserved-space refusal and SD `.tmp`/`.bak` orphan cleanup
+  are not automated.
 - **Power-cut HIL matrix:** QEMU covers erase failure/recovery and A/B OTA/
   boot confirmation; physical power-cut at every finish/commit/format point
   and forced-rollback hardware tests require a controllable power fixture.
@@ -182,48 +184,10 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`.
 
-- **Simulator suites:** tooling 11 (4.9 s), Node protocol/transport/firmware
-  22, bridge 5 (2.3 s), built-in 99 checks + 33 screenshots (8.9 s), touch UI
-  28/28 (including corrupt vault fail-closed/recovery-erase modal,
-  low-battery warning/erase refusal and safe-mode Retry/confirmed erase;
-  67.3 s standard, 79.8 s ASan), firmware update 10/10 (29.1 s standard;
-  approval and mid-transfer low-battery refusal plus whole-KB progress),
-  fuzz/soak 4 (21.8 s), E2E 59 (342.2 s), and Playwright web UI passed
-  (8.5 s). ASan/UBSan suite passed in 197.8 s (built-in 99, 28 touch in
-  79.8 s, 4 critical E2E in 52.4 s, firmware update 10 in 31.9 s, fuzz 4 in
-  22.3 s). CI also runs `tools/ci/static_analysis.py` with GCC `-fanalyzer`
-  over the 43 first-party simulator C sources (vendored TweetNaCl excluded);
-  local GCC 13 and GCC 15.2 runs and the firmware scope (20 `firmware/main` and
-  `osm_board` C sources under Xtensa GCC 14.2) reported 0 analyzer findings.
-- **ESP32-S3 QEMU:** 122/122 checks across three boots (`RESULT:PASS pass=122
-  fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox,
-  raw-flash plaintext scans, full storage/NVS erase, injected erase failures
-  and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation
-  under the panic-enabled Task WDT and cooperative slicing (no false resets).
-- **Physical dev board (final dev build `0x156cd0`, 1,404,112 B, version
-  0.2.2, stack protection enabled):** UI/touch/lock fresh-setup and PBKDF2
-  under Task WDT panic (2 passed in 92.47 s), storage/persistence (1 passed in
-  46.44 s), browser web-app E2E (1 passed in 33.47 s), Task-WDT hang/reset,
-  crash counter (30 s healthy clear), safe mode after 3 hangs and Retry
-  preserving data (1 passed, destructive erase skipped, in 77.54 s), confirmed
-  safe-mode Erase all data returning to fresh Setup
-  (`OSM_HARDWARE_RECOVERY_ERASE=1`; 1 passed in 37.18 s), and full
-  two-way signed BLE OTA over the Companion App (`ota_0`→`ota_1`→
-  `ota_0`, whole-KB progress, boot-confirmation resets, HELLO reconnect,
-  unpair; 1 passed in 1477.90 s = 24:37, transfers 633.6 s / 637.8 s on the
-  1,404,112 B image on the BLE 4.0 bench adapter within the 15 min
-  per-transfer budget); see [Firmware README](../firmware/README.md) and
-  [Development](DEVELOPMENT.md) for commands and test-state side effects.
-  Battery telemetry was read on hardware with a connected cell while USB was
-  attached (GPIO8 ADC/curve/Diagnostics card; 4.124-4.204 V / 92-100% while
-  rising to full, Companion top-bar/Device tab matching), consistent with
-  charging; the owner observed the device running normally on battery after
-  unplugging USB. Voltage telemetry while battery-only still needs a bench
-  measurement because the USB host cannot cut VBUS.
-- **Not executed:** hardware power-cut at every save/format/erase/OTA point,
-  forced-rollback hardware fixture, and production eFuse/Secure Boot/
-  flash-encryption provisioning.
-
+- **Simulator suites (standard, final merged 0.3.0):** tooling 12 (4.62 s), Node 29 (protocol/transport/firmware/TOTP/QR), bridge 5 (2.07 s), built-in 99 checks + 33 screenshots (9.3 s), touch 43 (144.77 s, including Home/PM/TOTP UI and data tests, lock/modal/label wipe and swipe cleanup), firmware update 10 (29.82 s), fuzz/soak 4 (21.10 s), FIDO2 13 (21.06 s), E2E 59 (345.25 s), and Playwright web UI (12 browser flows + 6 Authenticator/QR scenarios, 13.0 s) — all passed. ASan/UBSan suite passed in 252.3 s (built-in 99, touch/Home 30 in 92.45 s, 4 critical E2E in 52.39 s, firmware update 10 in 33.28 s, fuzz 4 in 23.49 s, FIDO2 13 in 24.14 s). CI also runs `tools/ci/static_analysis.py` with GCC `-fanalyzer` over the 62 first-party simulator C sources (vendored TweetNaCl excluded); local GCC 13 and GCC 15.2 runs and the firmware scope (21 `firmware/main` and `osm_board` C sources under Xtensa GCC 14.2) reported 0 analyzer findings.
+- **ESP32-S3 QEMU:** 122/122 checks across three boots (`RESULT:PASS pass=122 fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox, raw-flash plaintext scans, full storage/NVS erase, injected erase failures and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation under the panic-enabled Task WDT and cooperative slicing (no false resets). QEMU app binary is 997,680 B (`0xf3930`, 4.9% free in its 1 MB factory slot).
+- **Physical dev board (final 0.3.0 dev build `0x1734d0`, 1,520,848 B, stack protection enabled, no eFuses burned):** UI/touch/lock fresh-setup and PBKDF2 under Task WDT panic (2 passed in 74.00 s), feature UI covering Home launcher/tiles/swipe, Security Key screen, Password Manager CRUD/HID stub feedback and local TOTP add/delete/persistence across lock (1 passed in 37.81 s), storage/persistence (1 passed in 49.47 s), browser web-app E2E over BLE including Companion TOTP encrypted provisioning + live on-device code verification (1 passed in 37.27 s), and Task-WDT hang/reset, crash counter (30 s healthy clear), safe mode after 3 hangs and Retry preserving data (1 passed, destructive erase skipped, in 78.02 s). Earlier destructive safe-mode Erase all data returning to fresh Setup (`OSM_HARDWARE_RECOVERY_ERASE=1`) and full two-way signed BLE OTA (`ota_0`→`ota_1`→`ota_0`, whole-KB progress, boot-confirmation resets, HELLO reconnect, unpair; 1 passed in 1477.90 s = 24:37, transfers 633.6 s / 637.8 s) were validated on the 1,404,112 B 0.2.2 dev build with the BLE 4.0 bench adapter; see [Firmware README](../firmware/README.md) and [Development](DEVELOPMENT.md) for commands and test-state side effects. Battery telemetry was read on hardware with a connected cell while USB was attached (GPIO8 ADC/curve/Diagnostics card; 4.124-4.204 V / 92-100% while rising to full, Companion top-bar/Device tab matching), consistent with charging; the owner observed the device running normally on battery after unplugging USB. Voltage telemetry while battery-only still needs a bench measurement because the USB host cannot cut VBUS.
+- **Not executed:** hardware power-cut at every save/format/erase/OTA point, forced-rollback hardware fixture, and production eFuse/Secure Boot/flash-encryption provisioning.
 ## 6. Operating and tuning notes
 
 - Keep `CONFIG_ESP_TASK_WDT_PANIC=y` and idle checks on both cores. Do not

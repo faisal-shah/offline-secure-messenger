@@ -269,6 +269,7 @@ let pendingUnpairResolve = null;
 /* ---- Authenticator provisioning state (memory only, never persisted) ---- */
 let totpPreview = null;
 let totpSendingDeviceId = null;
+let totpQrDecodeSeq = 0;
 const pendingTotp = new Map();
 
 /* ---- Firmware update state ---- */
@@ -1101,6 +1102,8 @@ async function unpairDevice(deviceId) {
   if (r?.conn) {
     try { r.conn.close(); } catch {}
   }
+  rejectPendingTotp(deviceId,
+    "This device was unpaired before it confirmed the authenticator entry.");
   runtime.delete(deviceId);
   state.devices = state.devices.filter((d) => d.id !== deviceId);
   if (selectedDeviceId === deviceId) {
@@ -1140,6 +1143,8 @@ function confirmRemoveLocal(dev) {
     confirmLabel: "Remove device",
     danger: true,
     onConfirm: async () => {
+      rejectPendingTotp(dev.id,
+        "This device was removed before it confirmed the authenticator entry.");
       state.devices = state.devices.filter((d) => d.id !== dev.id);
       if (selectedDeviceId === dev.id) selectedDeviceId = state.devices[0]?.id || null;
       runtime.delete(dev.id);
@@ -1879,10 +1884,12 @@ async function decodeQrImageFile(file) {
 
 async function handleTotpQrFile(file) {
   if (!file) return;
+  const seq = ++totpQrDecodeSeq;
   el.totpQrStatus.style.color = "";
   el.totpQrStatus.textContent = "Decoding QR image…";
   try {
     const text = await decodeQrImageFile(file);
+    if (seq !== totpQrDecodeSeq) return;
     el.totpInput.value = text;
     refreshTotpPreview();
     if (totpPreview) {
@@ -1895,7 +1902,10 @@ async function handleTotpQrFile(file) {
       showToast(msg, "error");
     }
   } catch (err) {
-    const msg = err?.message || "Could not decode QR image.";
+    if (seq !== totpQrDecodeSeq) return;
+    const base = err?.message || "Could not decode QR image.";
+    const existing = !!(el.totpInput?.value.trim() || totpPreview);
+    const msg = existing ? `${base} Existing input was left unchanged.` : base;
     el.totpQrStatus.textContent = msg;
     el.totpQrStatus.style.color = "var(--red)";
     showToast(msg, "error");
@@ -2649,10 +2659,16 @@ if (el.totpInput) {
   ]) {
     if (!node) continue;
     node.addEventListener("input", () => {
+      totpQrDecodeSeq++;
+      if (el.totpQrStatus) {
+        el.totpQrStatus.textContent = "";
+        el.totpQrStatus.style.color = "";
+      }
       setTotpStatus("");
       refreshTotpPreview();
     });
     node.addEventListener("change", () => {
+      totpQrDecodeSeq++;
       setTotpStatus("");
       refreshTotpPreview();
     });

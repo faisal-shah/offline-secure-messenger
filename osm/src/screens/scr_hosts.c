@@ -79,25 +79,14 @@ static screen_id_t back_screen = SCR_CONTACTS;
 
 static void refresh_other_screen(screen_id_t scr)
 {
-    switch (scr) {
-    case SCR_CONTACTS: scr_contacts_refresh(); break;
-    case SCR_INBOX: scr_inbox_refresh(); break;
-    case SCR_CONVERSATION: scr_conversation_refresh(); break;
-    case SCR_KEY_EXCHANGE: scr_key_exchange_refresh(); break;
-    case SCR_ASSIGN_KEY: scr_assign_key_refresh(); break;
-    case SCR_SETUP: scr_setup_refresh(); break;
-    case SCR_TIME: scr_time_refresh(); break;
-    case SCR_HOSTS: scr_hosts_refresh(); break;
-    case SCR_HOME: scr_home_refresh(); break;
-    default: break;
-    }
+    app_refresh_screen(scr);
 }
 
 static void back_cb(lv_event_t *e)
 {
     (void)e;
     screen_id_t target = back_screen;
-    if (target == SCR_HOSTS || target == SCR_DIAG) target = SCR_CONTACTS;
+    if (target == SCR_HOSTS || target >= SCR_COUNT) target = SCR_CONTACTS;
     app_navigate_to(target);
     refresh_other_screen(target);
 }

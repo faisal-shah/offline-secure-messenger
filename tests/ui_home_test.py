@@ -119,6 +119,12 @@ def test_home_launcher_tiles_swipe_and_lock():
         _wait_screen(o, "PASSWORDS")
         o.tap_obj("pm_add_entry_btn")
         assert o.ui_state()["modals"] == "1"
+        # Modal alone (no keyboard) blocks the bottom-edge swipe.
+        assert o.ui_state()["keyboard"] == "0"
+        o.swipe(160, 470, 160, 300, steps=10)
+        time.sleep(0.15)
+        assert o.ui_state()["screen"] == "PASSWORDS", o.ui_state()
+        assert o.ui_state()["modals"] == "1"
         o.open_textarea("pm_new_title_input")
         assert o.ui_state()["keyboard"] == "1"
         o.swipe(160, 470, 160, 300, steps=10)

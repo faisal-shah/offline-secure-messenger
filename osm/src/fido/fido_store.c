@@ -4,6 +4,8 @@
 #include "../crypto.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
+#include "../hal/hal_coop.h"
+#include "../text_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,14 +200,18 @@ static bool parse_credential_line(char *line, fido_credential_t *c)
         ok = false;
     else
         c->rp_id[len] = '\0';
-    if (ok && memchr(c->rp_id, '\0', len)) ok = false;
+    if (ok && (memchr(c->rp_id, '\0', len) ||
+               !osm_utf8_valid(c->rp_id, len)))
+        ok = false;
 
     if (ok) {
         if (!decode_field(name_b64, (uint8_t *)c->rp_name,
                           FIDO_RP_NAME_MAX - 1, &len) ||
             len >= FIDO_RP_NAME_MAX)
             ok = false;
-        else if (memchr(c->rp_name, '\0', len)) ok = false;
+        else if (memchr(c->rp_name, '\0', len) ||
+                 !osm_utf8_valid(c->rp_name, len))
+            ok = false;
         else c->rp_name[len] = '\0';
     }
     if (ok) {
@@ -219,7 +225,9 @@ static bool parse_credential_line(char *line, fido_credential_t *c)
                           FIDO_USER_NAME_MAX - 1, &len) ||
             len >= FIDO_USER_NAME_MAX)
             ok = false;
-        else if (memchr(c->user_name, '\0', len)) ok = false;
+        else if (memchr(c->user_name, '\0', len) ||
+                 !osm_utf8_valid(c->user_name, len))
+            ok = false;
         else c->user_name[len] = '\0';
     }
     if (ok) {
@@ -227,7 +235,9 @@ static bool parse_credential_line(char *line, fido_credential_t *c)
                           FIDO_USER_DISPLAY_MAX - 1, &len) ||
             len >= FIDO_USER_DISPLAY_MAX)
             ok = false;
-        else if (memchr(c->user_display, '\0', len)) ok = false;
+        else if (memchr(c->user_display, '\0', len) ||
+                 !osm_utf8_valid(c->user_display, len))
+            ok = false;
         else c->user_display[len] = '\0';
     }
     if (ok) {
@@ -252,10 +262,31 @@ static bool parse_credential_line(char *line, fido_credential_t *c)
             ok = false;
     }
     if (ok) {
+        /* Verify rp_id_hash matches rp_id (or the synthetic u2f: encoding). */
+        uint8_t expected_hash[32];
+        if (strncmp(c->rp_id, "u2f:", 4) == 0) {
+            uint8_t app[32];
+            size_t app_len = 0;
+            if (!crypto_b64url_decode(c->rp_id + 4, app, sizeof(app),
+                                      &app_len) ||
+                app_len != 32 ||
+                !fido_bytes_equal(app, c->rp_id_hash, 32))
+                ok = false;
+        } else {
+            if (!fido_sha256((const uint8_t *)c->rp_id, strlen(c->rp_id),
+                             expected_hash) ||
+                !fido_bytes_equal(expected_hash, c->rp_id_hash, 32))
+                ok = false;
+        }
+        crypto_wipe(expected_hash, sizeof(expected_hash));
+    }
+    if (ok) {
         /* Curve validity and private/public consistency check. */
+        hal_cooperate();
         if (!fido_es256_pubkey_valid(c->pub_x, c->pub_y)) ok = false;
         else {
             uint8_t x[32], y[32];
+            hal_cooperate();
             if (!fido_es256_pub_from_priv(c->priv, x, y) ||
                 !fido_bytes_equal(x, c->pub_x, 32) ||
                 !fido_bytes_equal(y, c->pub_y, 32))
@@ -281,19 +312,24 @@ fido_store_load_result_t fido_store_load(void)
     if (!buf) return FIDO_STORE_LOAD_CORRUPT;
 
     bool ok = true;
-    char *p = buf;
-    char *line = p;
+    size_t pos = 0;
     bool first = true;
     uint32_t parsed = 0;
-    while (ok) {
-        char *nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
-        size_t ll = strlen(line);
-        if (ll > 0 && line[ll - 1] == '\r') line[ll - 1] = '\0';
-        if (ll > STORE_LINE_MAX) {
+    char line[STORE_LINE_MAX + 1];
+    while (ok && pos < len) {
+        size_t line_start = pos;
+        size_t nl = pos;
+        while (nl < len && buf[nl] != '\n') nl++;
+        size_t ll = nl - line_start;
+        if (ll > STORE_LINE_MAX) { ok = false; break; }
+        if (ll > 0 && buf[line_start + ll - 1] == '\r') ll--;
+        if (memchr(buf + line_start, '\0', nl - line_start) != NULL) {
             ok = false;
             break;
         }
+        memcpy(line, buf + line_start, ll);
+        line[ll] = '\0';
+        pos = (nl < len) ? nl + 1 : len;
 
         if (first) {
             if (strcmp(line, STORE_MAGIC) != 0) {
@@ -301,46 +337,52 @@ fido_store_load_result_t fido_store_load(void)
                 break;
             }
             first = false;
-        } else if (line[0] != '\0') {
-            if (parsed >= FIDO_MAX_CREDENTIALS) {
-                ok = false;
-                break;
-            }
-            fido_credential_t tmp;
-            memset(&tmp, 0, sizeof(tmp));
-            if (!parse_credential_line(line, &tmp)) {
-                cred_wipe(&tmp);
-                ok = false;
-                break;
-            }
-            bool dup = false;
-            for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++) {
-                if (s_creds[i].used &&
-                    fido_bytes_equal(s_creds[i].cred_id, tmp.cred_id,
-                                     FIDO_CRED_ID_LEN)) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup) {
-                cred_wipe(&tmp);
-                ok = false;
-                break;
-            }
-            /* Store into next free slot (tmp used=true). */
-            for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++) {
-                if (!s_creds[i].used) {
-                    s_creds[i] = tmp;
-                    parsed++;
-                    break;
-                }
-            }
-            cred_wipe(&tmp);
+            continue;
         }
-        if (!nl) break;
-        line = nl + 1;
-        if (*line == '\0') break;
+        if (line[0] == '\0') continue;
+        if (parsed >= FIDO_MAX_CREDENTIALS) {
+            ok = false;
+            break;
+        }
+        hal_cooperate();
+        fido_credential_t tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        if (!parse_credential_line(line, &tmp)) {
+            cred_wipe(&tmp);
+            ok = false;
+            break;
+        }
+        bool dup = false;
+        for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++) {
+            if (s_creds[i].used &&
+                fido_bytes_equal(s_creds[i].cred_id, tmp.cred_id,
+                                 FIDO_CRED_ID_LEN)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            cred_wipe(&tmp);
+            ok = false;
+            break;
+        }
+        bool stored = false;
+        for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++) {
+            if (!s_creds[i].used) {
+                s_creds[i] = tmp;
+                parsed++;
+                stored = true;
+                break;
+            }
+        }
+        cred_wipe(&tmp);
+        if (!stored) {
+            ok = false;
+            break;
+        }
     }
+    crypto_wipe(line, sizeof(line));
+    if (first) ok = false; /* empty file/missing header */
     secure_storage_free(buf, len);
     if (!ok) {
         fido_store_clear_ram();

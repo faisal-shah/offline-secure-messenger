@@ -91,6 +91,8 @@ static void handle_completed(uint8_t cmd, const uint8_t *data, size_t len)
         .ctx = &s_sink_ctx,
         .send = ble_sink_send,
         .keepalive = ble_sink_keepalive,
+        .origin = &s_sink_ctx,
+        .channel = 0,
     };
     bool accepted = fido_handle_message(data, len, &sink);
     if (!accepted) send_error(FIDO_BLE_ERR_BUSY);
@@ -108,6 +110,7 @@ void fido_ble_init(uint16_t max_frag, fido_ble_send_fn send, void *ctx)
 
 void fido_ble_reset(void)
 {
+    fido_on_transport_reset(&s_sink_ctx);
     rx_clear();
     memset(&s_sink_ctx, 0, sizeof(s_sink_ctx));
 }
@@ -119,6 +122,7 @@ void fido_ble_on_fragment(const uint8_t *frag, size_t len)
     if (frag[0] & 0x80) {
         uint8_t cmd = frag[0];
         if (cmd == FIDO_BLE_CMD_CANCEL) {
+            rx_clear();
             if (fido_request_pending()) (void)fido_cancel_request();
             return;
         }

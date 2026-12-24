@@ -314,11 +314,13 @@ Check the generated `build_prod/config/sdkconfig.h` shows
 `CONFIG_COMPILER_STACK_CHECK 1` (and no `CONFIG_OSM_DEBUG_UI`), and that the
 build output is signed
 (`Generating signed binary image`; expected signed bootloader `0xc000`, signed
-app `0x141000`, `flash_args` writes the partition table at `0x10000`, OTA data
-at `0x17000`, app at `0x20000`). The signed production app fits the 4 MB
-layout's `0x170000` OTA slot with 192,512 B raw headroom (maximum aligned
-signed image `0x161000`, 128 KiB usable growth); re-check size before new
-features. Keep separate build directories for dev (`build/`) and production
+app `0x161000`, `flash_args` writes the partition table at `0x10000`, OTA data
+at `0x17000`, app at `0x20000`). The signed production app is 1,445,888 B
+(`0x161000`; 1,441,792 B / `0x160000` unsigned plus 4 KiB signature), fits
+the 4 MB layout's `0x170000` OTA slot with 61,440 B raw headroom, and is the
+maximum 64 KiB-aligned signed image (zero aligned growth); the merged dev
+image is 1,520,848 B (`0x1734d0`, 13,520 B over the optional dev 4 MB slot;
+27.5% free in the 2 MB ES3C35P slot); re-check size before new features. Keep separate build directories for dev (`build/`) and production
 (`build_prod/`).
 
 > **Field updates after download-mode lockdown.**
@@ -492,10 +494,10 @@ Run these checks on a sample from each production batch (and record results):
   `firmware/partitions_4mb_production.csv` (two `0x170000` OTA slots at
   `0x20000`/`0x190000`, 1 MiB `storage` at `0x300000`; partition table at
   `0x10000` for the secure bootloader). The measured signed production image
-  is **1,314,816 B (`0x141000`)**, leaving 192,512 B (~188 KiB) raw headroom
-  in each `0x170000` OTA slot (the secure-boot 64 KiB alignment caps usable
-  signed growth at `0x161000`, 128 KiB); verify the production build size
-  before committing a batch. Production bootloader is 49,152 B (`0xc000`),
+  is **1,445,888 B (`0x161000`; 1,441,792 B / `0x160000` unsigned plus 4 KiB
+  signature)**, leaving 61,440 B raw headroom in each `0x170000` OTA slot;
+  `0x161000` is the maximum 64 KiB-aligned signed image (zero aligned growth
+  left), so verify/trim the production build size before committing a batch. Production bootloader is 49,152 B (`0xc000`),
   leaving 16,384 B (`0x4000`) below the `0x10000` partition-table offset.
   GPIO26–32 are used by in-package flash/PSRAM; route microSD and other
   peripherals only to free GPIOs and adjust `OSM_SD_*` in `osm_board_pins.h`.

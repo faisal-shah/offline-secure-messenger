@@ -11,6 +11,12 @@
 #include "scr_assign_key.h"
 #include "scr_setup.h"
 #include "scr_home.h"
+#include "scr_totp.h"
+#include "scr_totp_entry.h"
+#include "scr_passwords.h"
+#include "scr_pm_entry.h"
+#include "scr_hosts.h"
+#include "scr_fido.h"
 #include "ui_common.h"
 #include "../hal/hal_time.h"
 #include <stdio.h>
@@ -119,16 +125,9 @@ static void back_cb(lv_event_t *e)
     (void)e;
     screen_id_t target = back_screen;
     app_navigate_to(target);
-    switch (target) {
-    case SCR_CONTACTS: scr_contacts_refresh(); break;
-    case SCR_INBOX: scr_inbox_refresh(); break;
-    case SCR_CONVERSATION: scr_conversation_refresh(); break;
-    case SCR_KEY_EXCHANGE: scr_key_exchange_refresh(); break;
-    case SCR_ASSIGN_KEY: scr_assign_key_refresh(); break;
-    case SCR_SETUP: scr_setup_refresh(); break;
-    case SCR_HOME: scr_home_refresh(); break;
-    default: break;
-    }
+    app_refresh_screen(target);
+    if (target >= SCR_COUNT)
+        app_refresh_screen(SCR_HOME);
 }
 
 static void ta_cursor_end_cb(lv_event_t *e)
@@ -168,6 +167,14 @@ static void save_cb(lv_event_t *e)
     fill_inputs();
     ui_status_bar_refresh_all();
     set_message("Clock updated", UI_COL_GREEN_TXT);
+}
+
+void scr_time_leave(void)
+{
+    ui_keyboard_hide();
+    if (time_ta) lv_textarea_set_text(time_ta, "");
+    if (date_ta) lv_textarea_set_text(date_ta, "");
+    if (message_lbl) lv_label_set_text(message_lbl, "");
 }
 
 void scr_time_create(void)

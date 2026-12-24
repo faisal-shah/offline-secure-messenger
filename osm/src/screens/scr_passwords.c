@@ -100,6 +100,18 @@ static void entry_row_cb(lv_event_t *e)
     scr_pm_entry_open(id, false);
 }
 
+void scr_passwords_leave(void)
+{
+    ui_keyboard_hide();
+    wipe_and_set_ta(new_ta, "");
+    if (new_error_lbl) lv_label_set_text(new_error_lbl, "");
+    ui_modal_close(new_modal);
+    if (list_cont) {
+        ui_wipe_text_tree(list_cont);
+        lv_obj_clean(list_cont);
+    }
+}
+
 void scr_passwords_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
