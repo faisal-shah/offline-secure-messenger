@@ -8,6 +8,7 @@
 #include "scr_hosts.h"
 #include "scr_contacts.h"
 #include "ui_common.h"
+#include "fmt_util.h"
 #include "../app.h"
 #include "../data/messages.h"
 #include "../hal/hal_sd.h"
@@ -33,13 +34,13 @@ static const char *last_step;
 static void fmt_size(uint64_t bytes, char *out, size_t out_len)
 {
     if (bytes >= 1000000000ull)
-        snprintf(out, out_len, "%.1f GB", (double)bytes / 1e9);
+        osm_format_size(bytes, 1000000000u, 1, " GB", out, out_len);
     else if (bytes >= 1000000ull)
-        snprintf(out, out_len, "%.1f MB", (double)bytes / 1e6);
+        osm_format_size(bytes, 1000000u, 1, " MB", out, out_len);
     else if (bytes >= 1000ull)
-        snprintf(out, out_len, "%.1f KB", (double)bytes / 1e3);
+        osm_format_size(bytes, 1000u, 1, " KB", out, out_len);
     else
-        snprintf(out, out_len, "%llu B", (unsigned long long)bytes);
+        snprintf(out, out_len, "%u B", (unsigned)bytes);
 }
 
 static void set_message(const char *text, uint32_t color)

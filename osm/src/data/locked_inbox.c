@@ -2,6 +2,7 @@
  * Entries contain only already-encrypted transport envelopes and their host
  * id; they are decrypted/processed after PIN unlock. */
 #include "locked_inbox.h"
+#include "../fmt_util.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_coop.h"
@@ -103,8 +104,8 @@ bool locked_inbox_load(void)
         memcpy(e->host_id, host_str, hlen);
         e->host_id[hlen] = '\0';
         if (ts_str) {
-            long long ts_ll = 0;
-            if (sscanf(ts_str, "\"ts\":%lld", &ts_ll) == 1)
+            int64_t ts_ll = 0;
+            if (osm_parse_i64(ts_str + 5, &ts_ll, NULL))
                 e->ts = (time_t)ts_ll;
         }
         g_app.locked_inbox_count++;
@@ -148,10 +149,12 @@ bool locked_inbox_save(void)
     for (uint32_t i = 0; i < g_app.locked_inbox_count; i++) {
         hal_cooperate();
         locked_inbox_entry_t *e = &g_app.locked_inbox[i];
+        char tsbuf[24];
+        osm_i64_to_dec((int64_t)(e->ts ? e->ts : hal_time_now()),
+                       tsbuf, sizeof(tsbuf));
         pos += snprintf(buf + pos, buf_size - (size_t)pos,
-            "  {\"env\":\"%s\",\"host\":\"%s\",\"ts\":%lld}%s\n",
-            e->envelope, e->host_id,
-            (long long)(e->ts ? e->ts : hal_time_now()),
+            "  {\"env\":\"%s\",\"host\":\"%s\",\"ts\":%s}%s\n",
+            e->envelope, e->host_id, tsbuf,
             (i + 1 < g_app.locked_inbox_count) ? "," : "");
         if (pos >= (int)buf_size - 4) break;
     }

@@ -439,7 +439,7 @@ void scr_totp_refresh(void)
         lv_obj_t *code = lv_label_create(row);
         lv_label_set_text(code, "------");
         lv_obj_set_style_text_color(code, lv_color_hex(UI_COL_PRIMARY), 0);
-        lv_obj_set_style_text_font(code, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(code, &lv_font_montserrat_20, 0);
         lv_obj_set_width(code, 118);
         lv_obj_set_height(code, 32);
         lv_obj_set_style_text_align(code, LV_TEXT_ALIGN_RIGHT, 0);

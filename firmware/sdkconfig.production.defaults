@@ -55,3 +55,7 @@ CONFIG_APP_REPRODUCIBLE_BUILD=y
 CONFIG_LOG_DEFAULT_LEVEL_NONE=y
 CONFIG_ESP_CONSOLE_NONE=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# No console in production: a silent panic reboot still runs the crash-loop
+# guard/safe-mode counting on the next boot but drops the register-dump path.
+CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y

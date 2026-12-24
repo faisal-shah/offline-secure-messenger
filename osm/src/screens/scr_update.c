@@ -117,7 +117,7 @@ void scr_update_create(void)
     stage_lbl = make_label(card, 14, 46, 272, 24, &lv_font_montserrat_16,
                            0xFFFFFF, "update_stage");
     lv_obj_set_style_text_align(stage_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    percent_lbl = make_label(card, 14, 74, 272, 34, &lv_font_montserrat_24,
+    percent_lbl = make_label(card, 14, 74, 272, 34, &lv_font_montserrat_20,
                              UI_COL_PRIMARY, "update_percent");
     lv_obj_set_style_text_align(percent_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(percent_lbl, "0%");
