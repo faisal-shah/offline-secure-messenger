@@ -1863,6 +1863,8 @@ void app_init(lv_display_t *disp,
     s_screen_state = HAL_SCREEN_ON;
     s_screen_activity_ms = hal_get_ms();
     s_screen_inited = true;
+    ui_touch_guard_attach(g_app.mouse);
+    ui_touch_guard_attach(g_app.keyboard);
     if (g_app.mouse)
         lv_indev_add_event_cb(g_app.mouse, activity_event_cb,
                               LV_EVENT_PRESSED, NULL);
@@ -2681,6 +2683,7 @@ void app_test_input_init(void)
     g_synth_indev = lv_indev_create();
     lv_indev_set_type(g_synth_indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(g_synth_indev, synth_read_cb);
+    ui_touch_guard_attach(g_synth_indev);
     lv_indev_add_event_cb(g_synth_indev, synth_activity_cb,
                           LV_EVENT_PRESSED, NULL);
     g_synth_point.x = 0;

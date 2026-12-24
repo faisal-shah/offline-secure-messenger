@@ -380,6 +380,45 @@ def test_fw_update_header_and_policy_rejections():
             bad.disconnect()
 
 
+def test_fw_update_progress_uses_whole_kilobytes():
+    work = tempfile.mkdtemp(prefix="osm_fw_kb_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1", build="rel-kb",
+                                      image=make_image(version="0.2.1",
+                                                       size=10000))
+        start_update_prompt(ca, pending, blob)
+        meta = o.text("update_meta") or ""
+        assert "10 KB" in meta, meta
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="FW_READY for KB progress")
+        wait_text(o, "update_detail", "0 KB of 10 KB")
+        chunk = image[:3000]
+        b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:0:{b64}".encode())
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:3000",
+                   desc="first chunk ACK")
+        wait_text(o, "update_detail", "3 KB of 10 KB", timeout=3.0)
+        assert "MB" not in (o.text("update_detail") or "")
+        for off in range(3000, len(image), 3000):
+            chunk = image[off:off + 3000]
+            b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
+            ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:{off}:{b64}".encode())
+            end = off + len(chunk)
+            poll_until(ca, pending,
+                       lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
+                       desc=f"chunk ACK at {end}")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+                   desc="KB progress install")
+    finally:
+        cleanup(o, ca, work)
+
+
 def test_fw_update_blocks_low_battery(monkeypatch):
     work = tempfile.mkdtemp(prefix="osm_fw_lowbatt_")
     o = ca = None

@@ -62,6 +62,11 @@ unlock.
   not as a PIN bypass.
 - **On-screen keyboard:** every text and numeric field uses the built-in
   keyboard; numbers and symbols have their own pages. Tap a field to open it.
+- **Tap activation:** a button or row activates only when the finger lifts on
+  that same control and has stayed within a small tap tolerance (~12 px).
+  Swiping/dragging that starts on a button and releases elsewhere does not
+  press it, so scrolling is safe even when the gesture begins over a control.
+  Contact-row long-press and swipe-right gestures remain distinct.
 
 ## 3. Device navigation and status bar
 
@@ -375,9 +380,10 @@ keys; use **Choose file** rather than the public catalog for those builds (see
    (`FW_ERROR:low_battery`) without opening a slot write. A missing battery
    does not block updates.
 5. The device shows progress stages: **Preparing** the inactive slot,
-   **Receiving update...** with byte count/progress and chunk ACKs,
-   **Verifying update...**, then **Installing update...** and **Update
-   installed**.
+   **Receiving update...** with whole-kilobyte received/total progress
+   (e.g. `1126 KB of 1367 KB`) and chunk ACKs, **Verifying update...**, then
+   **Installing update...** and **Update installed**. The Companion App shows
+   the same whole-KB progress while sending.
 6. The device verifies image SHA-512, Ed25519 signature (against its trusted
    key table), board, version, security version and ESP app descriptor while
    streaming bytes directly into the inactive A/B OTA slot. It validates the

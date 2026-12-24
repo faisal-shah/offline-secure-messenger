@@ -180,10 +180,10 @@ Validation is layered; commands write isolated logs/screenshots under
   raw-flash plaintext scans, full storage/NVS erase, injected erase failures
   and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation
   under the panic-enabled Task WDT and cooperative slicing (no false resets).
-- **Physical dev board (final dev build `0x155bd0`, 1,399,760 B, stack
+- **Physical dev board (final dev build `0x155e50`, 1,400,400 B, stack
   protection enabled):** UI/touch/lock fresh-setup and PBKDF2 under Task WDT
-  panic (2 passed in 76.95 s), storage/persistence (1 passed in 46.48 s),
-  browser web-app E2E (1 passed in 33.69 s), and full two-way signed BLE OTA
+  panic (2 passed in 75.03 s), storage/persistence (1 passed in 46.52 s),
+  browser web-app E2E (1 passed in 22.93 s), and full two-way signed BLE OTA
   over the Companion App (`ota_0`→`ota_1`→`ota_0`, boot-confirmation resets,
   HELLO reconnect, unpair; 1 passed in 1460.69 s = 24:21, transfers 628.0 s /
   633.8 s on the 1,399,776 B `0x155be0` pre-guard build on the BLE 4.0 bench

@@ -108,12 +108,12 @@ static uint32_t rd_u32(const uint8_t *p)
 
 static void fmt_size(size_t bytes, char *out, size_t out_len)
 {
-    if (bytes >= 1024u * 1024u)
-        snprintf(out, out_len, "%.2f MB", (double)bytes / (1024.0 * 1024.0));
-    else if (bytes >= 1024u)
-        snprintf(out, out_len, "%.1f KB", (double)bytes / 1024.0);
-    else
+    if (bytes >= 1024u) {
+        size_t kb = bytes / 1024u + ((bytes % 1024u) >= 512u ? 1u : 0u);
+        snprintf(out, out_len, "%u KB", (unsigned)kb);
+    } else {
         snprintf(out, out_len, "%u B", (unsigned)bytes);
+    }
 }
 
 static bool field_string(const uint8_t *field, size_t field_len,
@@ -593,7 +593,8 @@ void fw_update_user_approve(void)
     s_fw.last_ui_pct = -1;
     char total_s[24], detail[96];
     fmt_size(s_fw.image_size, total_s, sizeof(total_s));
-    snprintf(detail, sizeof(detail), "0 B of %s\nDo not power off.", total_s);
+    snprintf(detail, sizeof(detail), "0 %s of %s\nDo not power off.",
+             s_fw.image_size >= 1024u ? "KB" : "B", total_s);
     scr_update_show_progress("Receiving update...", detail, 0);
     char env[80];
     snprintf(env, sizeof(env), "OSM:FW_READY:%u:%u",

@@ -68,7 +68,8 @@ for approval on the OSM hardware, regardless of transport.
   firmware update** when connected and ready. The modal sends `OSM:FW_BEGIN`
   (header only), waits for the user to confirm on the OSM touchscreen, then
   streams 3000-byte chunks with `OSM:FW_CHUNK`/`OSM:FW_ACK` pacing, showing
-  preparing/receiving/verification/install progress and error/denial messages.
+  preparing/receiving/verification/install progress (whole-kilobyte
+  transferred/total text, no MB rounding) and error/denial messages.
   The browser does not share the device's Ed25519 key; the OSM device performs
   the authoritative hash/signature/image verification while streaming into the
   inactive OTA slot and reboots after commit. The device requests a faster BLE

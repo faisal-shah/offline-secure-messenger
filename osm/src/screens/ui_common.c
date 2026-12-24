@@ -29,6 +29,103 @@
 #include "../../lvgl/src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
 #endif
 
+/* ---- Tap gesture guard ----
+ *
+ * LVGL defaults child objects to LV_OBJ_FLAG_PRESS_LOCK: once the press starts
+ * on a widget, a release after sliding anywhere still sends LV_EVENT_CLICKED
+ * to that widget when no scroll container took over. On a touch panel that
+ * turns every swipe/drag that happens to start on a button into a button
+ * press. Intercept pointer indev events and suppress CLICKED unless the
+ * release lands on the same widget as the press and the finger stayed within
+ * a small tap slop.
+ */
+#define UI_TOUCH_TAP_SLOP_PX 12
+#define UI_TOUCH_GUARD_MAX 6
+
+typedef struct {
+    lv_indev_t *indev;
+    lv_point_t press_pt;
+    lv_obj_t *press_obj;
+    bool block_click;
+} ui_touch_guard_t;
+
+static ui_touch_guard_t s_touch_guards[UI_TOUCH_GUARD_MAX];
+
+static lv_obj_t *ui_touch_guard_hit_test(lv_display_t *disp,
+                                         const lv_point_t *pt)
+{
+    if (!disp) return NULL;
+    lv_point_t p = *pt;
+    lv_obj_t *hit = NULL;
+    lv_obj_t *layer = lv_display_get_layer_sys(disp);
+    if (layer) hit = lv_indev_search_obj(layer, &p);
+    if (!hit) {
+        layer = lv_display_get_layer_top(disp);
+        if (layer) hit = lv_indev_search_obj(layer, &p);
+    }
+    if (!hit) {
+        layer = lv_display_get_screen_active(disp);
+        if (layer) hit = lv_indev_search_obj(layer, &p);
+    }
+    if (!hit) {
+        layer = lv_display_get_layer_bottom(disp);
+        if (layer) hit = lv_indev_search_obj(layer, &p);
+    }
+    return hit;
+}
+
+static void ui_touch_guard_cb(lv_event_t *e)
+{
+    ui_touch_guard_t *g = (ui_touch_guard_t *)lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = (lv_indev_t *)lv_event_get_target(e);
+    if (!g || !indev) return;
+    if (code == LV_EVENT_DELETE) {
+        if (g->indev == indev) {
+            g->indev = NULL;
+            g->press_obj = NULL;
+            g->block_click = false;
+        }
+        return;
+    }
+    if (lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;
+
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(indev, &g->press_pt);
+        g->press_obj = (lv_obj_t *)lv_event_get_param(e);
+        g->block_click = false;
+    } else if (code == LV_EVENT_RELEASED) {
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        int64_t dx = (int64_t)p.x - g->press_pt.x;
+        int64_t dy = (int64_t)p.y - g->press_pt.y;
+        bool moved = lv_indev_get_press_moved(indev) ||
+                     (dx * dx + dy * dy >
+                      (int64_t)UI_TOUCH_TAP_SLOP_PX * UI_TOUCH_TAP_SLOP_PX);
+        lv_display_t *disp = lv_indev_get_display(indev);
+        lv_obj_t *hit = ui_touch_guard_hit_test(disp, &p);
+        g->block_click = moved || !g->press_obj || hit != g->press_obj;
+    } else if (code == LV_EVENT_CLICKED ||
+               code == LV_EVENT_SHORT_CLICKED) {
+        if (g->block_click) lv_indev_stop_processing(indev);
+    }
+}
+
+void ui_touch_guard_attach(lv_indev_t *indev)
+{
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;
+    ui_touch_guard_t *slot = NULL;
+    for (size_t i = 0; i < UI_TOUCH_GUARD_MAX; i++) {
+        if (s_touch_guards[i].indev == indev) return;
+        if (!s_touch_guards[i].indev && !slot) slot = &s_touch_guards[i];
+    }
+    if (!slot) return;
+    slot->indev = indev;
+    slot->press_obj = NULL;
+    slot->block_click = false;
+    lv_indev_add_event_cb(indev, ui_touch_guard_cb, LV_EVENT_ALL, slot);
+}
+
 void ui_set_name(lv_obj_t *obj, const char *name)
 {
     if (!obj || !name) return;

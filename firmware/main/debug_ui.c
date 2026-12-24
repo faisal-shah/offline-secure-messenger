@@ -888,6 +888,7 @@ void debug_ui_lvgl_init(void)
         /* Commands call lv_indev_read() explicitly; EVENT mode stops the
          * default 33 ms poll timer from waking light sleep while idle. */
         lv_indev_set_mode(s_synth_indev, LV_INDEV_MODE_EVENT);
+        ui_touch_guard_attach(s_synth_indev);
         lv_indev_add_event_cb(s_synth_indev, synth_activity_cb,
                               LV_EVENT_PRESSED, NULL);
     }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   Reassembler, b64urlDecode, b64urlEncode, buildAckFragment, buildHelloEnvelope,
   buildPairEnvelope, buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex,
-  formatBytes, formatUptime, fragmentMessage, isValidHostName,
+  formatBytes, formatKilobytes, formatUptime, fragmentMessage, isValidHostName,
   MAX_ENVELOPE_SIZE, normalizeOutboundPaste, parseEnvelope, sha512Short,
   utf8Encode,
 } from "../protocol.js";
@@ -117,6 +117,10 @@ test("formatters", () => {
   assert.equal(formatBytes(2048), "2.0 KB");
   assert.equal(formatBytes(2 * 1024 * 1024), "2.00 MB");
   assert.equal(formatBytes(128 * 1024 * 1024 * 1024), "128.00 GB");
+  assert.equal(formatKilobytes(0), "0 KB");
+  assert.equal(formatKilobytes(1024), "1 KB");
+  assert.equal(formatKilobytes(1048576), "1024 KB");
+  assert.equal(formatKilobytes(1399760), "1367 KB");
   assert.equal(formatUptime(90061), "1d 01:01:01");
 });
 
