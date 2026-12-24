@@ -49,14 +49,21 @@ and web-app captures with annotated architecture slides and voice-over.
 - **Optional microSD mirror:** encrypted message-history mirror on a FAT card;
   internal encrypted storage remains authoritative.
 - **Watchdog and crash-safe storage:** the 5 s Task WDT panics/reboots on
-  hangs (LVGL/app and boot main task are subscribed at real progress
-  boundaries); PBKDF2, OSM2/LittleFS, flash erase, microSD format, BLE drain
-  and OTA are cooperatively sliced so legitimate work never trips it. Inbound
-  messages/keys are acknowledged only after durable saves; corrupt vault
-  files fail closed without overwrite (a corrupt locked inbox refuses
-  overwrite while locked and is discarded after PIN unlock); an explicit
-  **Erase and recover** action on the lock screen handles corrupt
-  lock/storage; interrupted format/factory erase recover through NVS markers.
+  hangs (LVGL/app, boot main and NimBLE host tasks are subscribed at real
+  progress boundaries; the host task arms a 2 s NimBLE callout); PBKDF2,
+  OSM2/LittleFS, flash erase, microSD format, BLE drain and OTA are
+  cooperatively sliced so legitimate work never trips it. GCC stack canaries
+  are enabled in firmware builds. Inbound messages/keys are acknowledged only
+  after durable saves; corrupt vault files fail closed without overwrite (a
+  corrupt locked inbox refuses overwrite while locked and is discarded after
+  PIN unlock); an explicit **Erase and recover** action on the lock screen
+  handles corrupt lock/storage; interrupted format/factory erase recover
+  through NVS markers.
+- **Low-battery safety:** a reported battery at/below 15% shows a red gauge
+  and Diagnostics warning and blocks signed firmware-update approval
+  (`low_battery`) and normal factory erase; recovery erase stays available.
+  Production builds additionally compile out the debug UI, serial console and
+  application logging.
 - **On-device diagnostics and clock:** firmware/build ID, reset reason,
   uptime, heap/PSRAM, flash usage, battery percent/voltage (or not detected),
   microSD status and clock synchronization.
@@ -78,7 +85,7 @@ say 240x320 are incorrect.
 | UI | Touch-only portrait interface with built-in on-screen keyboard |
 | USB-C | ESP32-S3 native USB-Serial/JTAG (`303a:1001`) for development flashing, serial monitor, JTAG and the dev debug console; not an application firmware-update transport |
 | microSD | Optional FAT card on the SDMMC slot, mounted at `/sdcard` |
-| Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected) and Companion App telemetry; no charger-status signal is connected |
+| Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected), Companion App telemetry and <=15% warning/OTA/factory-erase gating; no charger-status signal is connected |
 | Status LED | WS2812 RGB on GPIO40: blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full |
 | Clock | No battery-backed RTC; the ESP32-S3 internal RTC is restored from NVS `osmclock` and synced by the Companion App or set on-device |
 | Identity | Unique device ID `OSM-<12 hex>` derived from the ESP32-S3 eFuse base MAC; user-editable device name |

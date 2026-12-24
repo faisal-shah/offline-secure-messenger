@@ -400,6 +400,23 @@ def test_firmware_helper_defaults(tmp_path):
             Path(p).read_text() for p in prod_defaults.split(";")
             if p.endswith(".signing")
         )
+        prod_cfg = (REPO / "firmware" / "sdkconfig.production.defaults").read_text()
+        for required in (
+                "CONFIG_SECURE_BOOT=y",
+                "CONFIG_SECURE_BOOT_V2_ENABLED=y",
+                "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y",
+                "CONFIG_SECURE_DISABLE_ROM_DL_MODE=y",
+                "CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y",
+                "CONFIG_APP_REPRODUCIBLE_BUILD=y",
+                "CONFIG_OSM_REQUIRE_EFUSE_ROOT=y",
+                "CONFIG_ESP_CONSOLE_NONE=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+                "CONFIG_LOG_DEFAULT_LEVEL_NONE=y"):
+            assert required in prod_cfg, required
+        assert "# CONFIG_OSM_DEBUG_UI is not set" in prod_cfg
+        dev_cfg = (REPO / "firmware" / "sdkconfig.defaults").read_text()
+        assert "CONFIG_ESP_TASK_WDT_PANIC=y" in dev_cfg
+        assert "CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y" in dev_cfg
     finally:
         (REPO / "firmware" / "sdkconfig.prod.signing").unlink(missing_ok=True)
 

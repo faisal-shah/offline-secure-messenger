@@ -142,6 +142,7 @@ export function firmwareErrorMessage(code) {
     case "aborted": return "The update was cancelled.";
     case "locked": return "The OSM device was locked during the update.";
     case "not_receiving": return "The OSM device was not ready to receive firmware data.";
+    case "low_battery": return "The OSM device battery is too low. Connect power before updating.";
     default: return `Firmware update failed on the OSM device (${code || "error"}).`;
   }
 }

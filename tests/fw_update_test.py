@@ -380,6 +380,34 @@ def test_fw_update_header_and_policy_rejections():
             bad.disconnect()
 
 
+def test_fw_update_blocks_low_battery(monkeypatch):
+    work = tempfile.mkdtemp(prefix="osm_fw_lowbatt_")
+    o = ca = None
+    pending = []
+    try:
+        monkeypatch.setenv("OSM_BATTERY_PERCENT", "10")
+        o = start_ready("Alice", work_dir=work)
+        assert o.text("status_battery") == "10%"
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, _, _ = make_package(version="0.2.1", build="rel-low")
+        start_update_prompt(ca, pending, blob)
+        assert o.find("update_card") is not None
+        o.tap_obj("update_install_btn")
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="low battery error")
+        assert err == b"OSM:FW_ERROR:low_battery", err
+        wait_text(o, "update_title", "Update Failed")
+        assert "Battery too low" in (o.text("update_detail") or "")
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
+        assert o.find("update_card") is None
+    finally:
+        cleanup(o, ca, work)
+
+
 def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
     # No microSD card is required: the update streams to inactive OTA slot.
     work = tempfile.mkdtemp(prefix="osm_fw_nosd_")

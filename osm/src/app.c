@@ -160,6 +160,11 @@ void app_battery_refresh(void)
     app_battery_poll(true);
 }
 
+bool app_battery_is_low(void)
+{
+    return g_app.battery_valid && g_app.battery_pct <= APP_BATTERY_FLASH_MIN_PCT;
+}
+
 static void refresh_kex_ui(void)
 {
     ui_status_bar_refresh_all();
@@ -1967,6 +1972,11 @@ static bool app_erase_impl(bool recovery)
 {
     if (!recovery) {
         if (g_app.locked || !secure_storage_vault_ready()) return false;
+        app_battery_refresh();
+        if (app_battery_is_low()) {
+            app_log("Lock", "Factory erase deferred: battery too low");
+            return false;
+        }
     } else if (!app_recovery_available()) {
         return false;
     }

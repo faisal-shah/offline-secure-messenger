@@ -309,11 +309,15 @@ idf.py -B build_prod \
 Check the generated `build_prod/config/sdkconfig.h` shows
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT 1`, `CONFIG_SECURE_BOOT 1`,
 `CONFIG_SECURE_FLASH_ENC_ENABLED 1`,
-`CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK 1`, and that the build output is signed
+`CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK 1`, `CONFIG_ESP_CONSOLE_NONE 1`,
+`CONFIG_ESP_CONSOLE_SECONDARY_NONE 1`, `CONFIG_LOG_DEFAULT_LEVEL_NONE 1`,
+`CONFIG_COMPILER_STACK_CHECK 1` (and no `CONFIG_OSM_DEBUG_UI`), and that the
+build output is signed
 (`Generating signed binary image`; expected signed bootloader `0xc000`, signed
-app `0x161000`, `flash_args` writes the partition table at `0x10000`, OTA data
+app `0x141000`, `flash_args` writes the partition table at `0x10000`, OTA data
 at `0x17000`, app at `0x20000`). The signed production app fits the 4 MB
-layout's `0x170000` OTA slot with 61,440 B headroom; re-check size before new
+layout's `0x170000` OTA slot with 192,512 B raw headroom (maximum aligned
+signed image `0x161000`, 128 KiB usable growth); re-check size before new
 features. Keep separate build directories for dev (`build/`) and production
 (`build_prod/`).
 
@@ -354,9 +358,10 @@ features. Keep separate build directories for dev (`build/`) and production
    - no unintended key blocks programmed;
    - signed bootloader sits at `0x0` (included in `flash_args-prod.txt`),
      partition table at `0x10000`, OTA data at `0x17000`, app at `0x20000`.
-6. Query device diagnostics from the Companion App or serial log to confirm
-   firmware version/build and that storage initializes with no fatal root-key
-   error. Run the full acceptance tests (Section 5) on a dedicated pilot unit
+6. Query device diagnostics from the Companion App (production has no serial
+   console or application log output) to confirm firmware version/build,
+   storage usage and battery telemetry, and that storage initializes without
+   fail-closed retries. Run the full acceptance tests (Section 5) on a dedicated pilot unit
    from each batch; do not ship units that have had a test PIN/vault created
    unless an authorized rework flow or an unlocked **Device & Hosts →
    Settings → RESET → Erase all data** resets the storage partition before
@@ -414,25 +419,28 @@ features. Keep separate build directories for dev (`build/`) and production
 Run these checks on a sample from each production batch (and record results):
 
 1. **Root key present and non-exportable**: boot production firmware; verify
-   no "NVS development root key" log and storage works. On a separate dev board
-   without HMAC_UP, a production build must fail closed (cannot create vault).
+   through Companion App Diagnostics that the firmware/build reports and
+   storage initializes (production compiles out serial console and app logs).
+   On a separate dev board without HMAC_UP, a production build must fail closed
+   (cannot create vault).
 2. **Secure boot**: attempt to flash an unsigned image (test bench only) — the
    bootloader must reject it and the device must keep booting the signed image.
 3. **Flash encryption**: read the flash back with a programmer/ROM tool — it
    must be ciphertext; app-layer storage files remain `OSM2` encrypted blobs
    even if flash encryption is considered transparent.
 4. **PIN lock**: first-boot Setup requires 6–12 digit PIN and confirmation;
-   setup creates vault. Lock via **Lock now**; verify clock/waiting count only,
-   no contacts/messages in UI or `CMD:STATE` equivalent, wrong PIN error,
-   correct PIN restores vault, five wrong PINs trigger cooldown and a
-   power-cycle/boot re-applies the persisted cooldown (correct PIN still
-   blocked until it expires). Power-cycle with PIN configured must start
-   locked. Check the brightness slider (Device & Hosts → Settings) adjusts backlight,
-   dim scales with selected brightness, and the value persists across reboot.
+   setup creates vault. Lock via **Lock now**; verify lock screen/waiting count
+   only, no contacts/messages in UI or Companion App diagnostics snapshot,
+   wrong PIN error, correct PIN restores vault, five wrong PINs trigger
+   cooldown and a power-cycle/boot re-applies the persisted cooldown (correct
+   PIN still blocked until it expires). Power-cycle with PIN configured must
+   start locked. Check the brightness slider (Device & Hosts → Settings)
+   adjusts backlight, dim scales with selected brightness, and the value
+   persists across reboot.
 5. **Async ciphertext while locked**: pair a host, lock device, send
-   encrypted message from host — device logs buffered encrypted item, no
-   plaintext appears, pairing a new host returns `PAIR_DENIED:locked`, unlock
-   processes the queued message.
+   encrypted message from host — verify no plaintext appears on device or
+   Companion App, new-host pairing is denied (`PAIR_DENIED:locked`), and
+   unlock processes the queued locked-inbox message.
 6. **At-rest data**: with messages/contacts present, image dump/flash read must
    not contain message/contact plaintext or private keys; SD card (if fitted)
    contains only `OSM2` encrypted `osm_messages.dat`; corrupting/removing SD
@@ -455,6 +463,15 @@ Run these checks on a sample from each production batch (and record results):
    tooling on a test unit: the bootloader/eFuse anti-rollback must refuse.
    Verify a bridge release accepts both old- and new-key packages, then a
    cleanup release rejects old-key packages.
+9. **Battery telemetry / low-battery gate**: Diagnostics and status bar show
+   a plausible percent/voltage (or `not detected`), matching the Companion
+   App battery chip; there is no charger-status signal. With a reported
+   battery at/below 15% on a bench-supplied unit, Diagnostics shows the low
+   battery warning and firmware-update approval/erase-all refuse with
+   `low_battery` / battery-too-low messaging while recovery erase remains
+   available; confirm the cell voltage/charging observation is recorded in
+   the batch manifest. Battery-only/charging characterization requires
+   unplugging USB and noting the readings.
 
 ---
 
@@ -469,10 +486,11 @@ Run these checks on a sample from each production batch (and record results):
   `firmware/partitions_4mb_production.csv` (two `0x170000` OTA slots at
   `0x20000`/`0x190000`, 1 MiB `storage` at `0x300000`; partition table at
   `0x10000` for the secure bootloader). The measured signed production image
-  is **1,445,888 B (`0x161000`)**, leaving 61,440 B (~60 KiB, 4.0%) in each
-  `0x170000` OTA slot; verify the production build size before committing a
-  batch. Production bootloader is 49,152 B (`0xc000`), leaving 16,384 B
-  (`0x4000`) below the `0x10000` partition-table offset.
+  is **1,314,816 B (`0x141000`)**, leaving 192,512 B (~188 KiB) raw headroom
+  in each `0x170000` OTA slot (the secure-boot 64 KiB alignment caps usable
+  signed growth at `0x161000`, 128 KiB); verify the production build size
+  before committing a batch. Production bootloader is 49,152 B (`0xc000`),
+  leaving 16,384 B (`0x4000`) below the `0x10000` partition-table offset.
   GPIO26–32 are used by in-package flash/PSRAM; route microSD and other
   peripherals only to free GPIOs and adjust `OSM_SD_*` in `osm_board_pins.h`.
   Keep `CONFIG_LV_USE_CLIB_MALLOC=y` and PSRAM budgets as documented in
@@ -571,6 +589,12 @@ physical unit.
 
 ### Residual risks and operational limits
 
+- **Battery/charger telemetry:** the ES3C35P has voltage-only battery sense on
+  GPIO8/ADC1_CH7 and no charger-status or charge-control signal. A reported
+  battery at/below 15% shows a warning and blocks OTA approval and normal
+  factory erase (recovery erase remains available); this is a conservative
+  voltage-derived gate, not a fuel gauge or graceful shutdown, and battery-only
+  discharge/charge behavior needs a physical USB-unplug bench check.
 - **Offline PIN guessing if flash is extracted without flash encryption:** a
   development build (NVS root, no flash encryption) is not theft-resistant.
   Even with production flash encryption, an attacker who extracts the device

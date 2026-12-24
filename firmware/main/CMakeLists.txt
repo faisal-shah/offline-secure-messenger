@@ -188,13 +188,23 @@ if("${OSM_BUILD_PROFILE}" STREQUAL "prod"
             "Production/hardened build requires CONFIG_OSM_REQUIRE_EFUSE_ROOT=y; "
             "use --prod and sdkconfig.production.defaults")
     endif()
+    if(CONFIG_OSM_DEBUG_UI)
+        message(FATAL_ERROR
+            "Production/hardened build must not enable CONFIG_OSM_DEBUG_UI "
+            "(check sdkconfig.production.defaults)")
+    endif()
     foreach(_osm_req
             CONFIG_SECURE_BOOT
             CONFIG_SECURE_BOOT_V2_ENABLED
             CONFIG_SECURE_FLASH_ENC_ENABLED
             CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE
+            CONFIG_SECURE_DISABLE_ROM_DL_MODE
             CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK
-            CONFIG_APP_REPRODUCIBLE_BUILD)
+            CONFIG_APP_REPRODUCIBLE_BUILD
+            CONFIG_ESP_CONSOLE_NONE
+            CONFIG_ESP_CONSOLE_SECONDARY_NONE
+            CONFIG_LOG_DEFAULT_LEVEL_NONE
+            CONFIG_COMPILER_STACK_CHECK)
         set(_osm_val "${${_osm_req}}")
         if(NOT _osm_val)
             message(FATAL_ERROR

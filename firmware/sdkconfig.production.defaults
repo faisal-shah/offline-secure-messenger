@@ -46,3 +46,12 @@ CONFIG_APP_REPRODUCIBLE_BUILD=y
 # Keep production/QEMU builds free of dev-only power-management diagnostics.
 # CONFIG_PM_PROFILING is not set
 # CONFIG_PM_LIGHT_SLEEP_CALLBACKS is not set
+
+# Production has no serial console or application log output: debug UI is
+# omitted, logging calls/strings compile out, and USB-Serial/JTAG console is
+# disabled (initial factory flashing still uses the chip ROM download mode).
+# This removes ~128 KiB from the signed Secure Boot app and keeps crash/state
+# diagnostics on the same physical device only.
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

@@ -89,7 +89,9 @@ for approval on the OSM hardware, regardless of transport.
   - Reconnecting with a stale token returns `OSM:UNPAIRED` and shows the same
     unpaired state.
   - Battery percent appears in the top bar (with voltage tooltip) and in the
-    Device tab diagnostics; missing battery telemetry hides it. A green
+    Device tab diagnostics; missing battery telemetry hides it. A low-battery
+    update refusal surfaces the device's `low_battery` message advising the
+    user to connect power. A green
     microSD chip appears in the top bar only while the selected device
     reports a mounted card (tooltip has free/total space); the Device tab
     microSD card shows mounted/not mounted, used, total and free.
@@ -189,7 +191,7 @@ this app:
 | `OSM:FW_ACK:<received>` | device → host | Chunk received/written to inactive OTA slot |
 | `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |
 | `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`; legacy firmware may send `no_sd`/`no_space`) |
-| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
+| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
 
 All messages except `OSM:PAIR` / `OSM:HELLO` / `OSM:UNPAIR` require an
 authenticated host session. Firmware update messages additionally require an
