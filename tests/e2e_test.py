@@ -48,6 +48,9 @@ BINARY = os.path.abspath(
 )
 PORT_A = 19210
 PORT_B = 19211
+APP_VERSION = open(
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                 "VERSION"), encoding="utf-8").read().strip()
 
 # Data files that OSM persists (relative to cwd)
 DATA_FILES = ["device_root.bin", "osm_data.img"]
@@ -5250,7 +5253,7 @@ def test_diag_and_host_protocol():
     ca = TcpClient(PORT_A, "Laptop")
     assert ca.connect(), "CA failed to pair/connect"
     assert ca.device_id and ca.device_id.startswith("OSM-"), ca.device_id
-    assert ca.fw_version == "0.2.0" and ca.build_id, (ca.fw_version, ca.build_id)
+    assert ca.fw_version == APP_VERSION and ca.build_id, (ca.fw_version, ca.build_id)
     dev = osm.send_cmd("CMD:DEVICE")
     assert ca.device_id in dev and ":1" in dev, dev
     assert "CMD:HOST:" in osm.send_cmd("CMD:STATE")
@@ -5262,7 +5265,7 @@ def test_diag_and_host_protocol():
     diag_msgs = [d for _, d in msgs if d.startswith(b"OSM:DIAG:")]
     assert diag_msgs, "no diagnostics response"
     diag = json.loads(diag_msgs[0].decode()[len("OSM:DIAG:"):])
-    assert diag["fw"] == "0.2.0" and diag["build"] == ca.build_id, diag
+    assert diag["fw"] == APP_VERSION and diag["build"] == ca.build_id, diag
     for key in ("reset", "uptime", "heap_free", "heap_total", "storage_total", "tasks"):
         assert key in diag, (key, diag)
     assert isinstance(diag["tasks"], list) and diag["tasks"]
@@ -5846,7 +5849,7 @@ def test_input_validation_and_partial_tcp_frames():
         msgs = ca.poll_until(
             lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=3)
         diag = [d for _, d in msgs if d.startswith(b"OSM:DIAG:")][0]
-        assert json_mod.loads(diag.decode()[len("OSM:DIAG:"):])["fw"] == "0.2.0"
+        assert json_mod.loads(diag.decode()[len("OSM:DIAG:"):])["fw"] == APP_VERSION
     finally:
         if raw:
             raw.close()

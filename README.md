@@ -59,11 +59,15 @@ and web-app captures with annotated architecture slides and voice-over.
   PIN unlock); an explicit **Erase and recover** action on the lock screen
   handles corrupt lock/storage; interrupted format/factory erase recover
   through NVS markers.
-- **Low-battery safety:** a reported battery at/below 15% shows a red gauge
-  and Diagnostics warning and blocks signed firmware-update approval
-  (`low_battery`) and normal factory erase; recovery erase stays available.
-  Production builds additionally compile out the debug UI, serial console and
-  application logging.
+- **Low-battery safety and crash recovery:** a reported battery at/below 15%
+  shows a red gauge and Diagnostics warning, blocks signed firmware-update
+  approval (`low_battery`), aborts an active transfer before further chunks if
+  voltage drops, and blocks normal factory erase; recovery erase stays
+  available. Three consecutive abnormal resets (panic/WDT) enter a minimal
+  **Safe mode** screen with Retry or confirmed internal erase (microSD/eFuse
+  untouched); a healthy 30 s boot clears the reset streak. Production builds
+  additionally compile out the debug UI, serial console and application
+  logging.
 - **On-device diagnostics and clock:** firmware/build ID, reset reason,
   uptime, heap/PSRAM, flash usage, battery percent/voltage (or not detected),
   microSD status and clock synchronization.
@@ -395,8 +399,11 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   file** for owner-signed custom builds instead of the public catalog; public
   catalog packages match `dev`/`prod` builds only.
 - **Update flow:** in the Companion App **Device** tab, choose a local `.osmfw`
-  file or tap **Check latest** to download the same-origin catalog package
-  (SHA-256 verified in the browser). Resolve any blockers shown (device
+  file or tap **Check latest** to load the stable release catalog built from
+  GitHub Releases, which lists all available stable versions for the
+  board/update key (newest first, selectable). The chosen package downloads same-origin and
+  its catalog SHA-256 is verified in the browser; unreleased builds are not
+  listed. Resolve any blockers shown (device
   locked, board mismatch, OTA unsupported, update in progress), tap **Install firmware
   update**, verify the host/version/build/board/size prompt on the OSM and tap
   **Install**; both screens show progress in whole kilobytes during the slow
@@ -510,8 +517,10 @@ OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
 
 Other gated hardware suites are `tests/firmware_ui_test.py`
 (`OSM_HARDWARE_UI_TEST=1`), `tests/firmware_storage_test.py`
-(`OSM_HARDWARE_STORAGE_TEST=1`) and `tests/firmware_webapp_test.py`
-(`OSM_HARDWARE_WEBAPP_TEST=1`); see `docs/DEVELOPMENT.md` for their setup and
+(`OSM_HARDWARE_STORAGE_TEST=1`), `tests/firmware_webapp_test.py`
+(`OSM_HARDWARE_WEBAPP_TEST=1`) and `tests/firmware_recovery_test.py`
+(`OSM_HARDWARE_RECOVERY_TEST=1` and destructive
+`OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for their setup and
 side effects.
 
 Firmware notes relevant to the update path: BLE link adaptation requests

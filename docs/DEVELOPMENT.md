@@ -196,16 +196,20 @@ introspection protocol and widget names).
 ./dev test ui                 # built-in + touch + browser UI
 ./dev test all                # standard + ASan/UBSan + QEMU firmware + BLE
 ./dev test e2e --keep-going   # run remaining suites even if one fails
+
+# CI static analysis over first-party simulator and firmware C sources
+./dev build sim && python3 tools/ci/static_analysis.py --scope simulator
+./dev firmware build && python3 tools/ci/static_analysis.py --scope firmware
 ```
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers |
-| `node` | 17 protocol/transport + 4 firmware-package + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
+| `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers, release catalog builder, static web staging |
+| `node` | 17 protocol/transport + 5 firmware-package/catalog + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 40 tests: 27 touch device UI suites + 2 Home launcher (tiles/swipe/clock/badge) + 5 password-manager + 6 TOTP authenticator/protocol/data/RFC suites |
-| `firmware_update` | 9 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including low-battery refusal and whole-KB progress) |
+| `touch` | 41 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge) + 5 password-manager + 6 TOTP authenticator/protocol/data/RFC suites |
+| `firmware_update` | 10 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) |
@@ -231,18 +235,32 @@ pull requests and `workflow_dispatch`:
 - `web`: stages the ten static app files (including `totp.js` and vendored
   `vendor/jsQR.js`/license) + runs Node protocol/firmware/TOTP/QR tests and
   bridge API tests.
-- `simulator`: runs `./dev test quick firmware_update fuzz`.
-- `firmware`: builds ESP-IDF v5.5.5 dev firmware, stages images and packs
+- `simulator`: runs `./dev test quick firmware_update fuzz`, then
+  `python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build`
+  (GCC `-fanalyzer` over the first-party simulator C sources).
+- `firmware`: builds ESP-IDF v5.5.5 dev firmware, runs
+  `python3 tools/ci/static_analysis.py --scope firmware --build-dir firmware/build`
+  over the first-party firmware C sources, stages images and packs
   `osm_firmware-dev.osmfw` with the checked-in dev key; when
   `OSM_PRODUCTION_SIGNING_KEY` (Secure Boot v2 PEM) is set it also builds and
   stages production firmware, and when `OSM_FW_SIGNING_KEY` (Ed25519 seed hex)
   is set it packs `osm_firmware-prod.osmfw` after checking the app descriptor
   version/secure version.
-- `pages` (master/main): publishes the static app plus
-  `firmware/manifest.json` and signed `.osmfw` catalog for the Companion App's
-  **Check latest** flow.
 - `release` (`v*` tags): publishes firmware binaries/packages, `SHA256SUMS` and
-  notes.
+  notes as a GitHub Release, then dispatches `catalog.yml` on the default
+  branch.
+- `.github/workflows/catalog.yml` (master/main push + dispatch): stages the
+  static app, runs `tools/ci/build_release_catalog.py` to list stable GitHub
+  Releases (`vX.Y.Z`, non-draft/non-prerelease), download each
+  `osm_firmware-<profile>.osmfw`, verify it against the release
+  `SHA256SUMS`, copy it under `firmware/releases/<tag>/` and write
+  `firmware/manifest.json` (schema 2, newest release first), then deploys
+  GitHub Pages. The Companion App's **Check latest** flow lists all stable
+  releases for the device's board/update key and defaults to the newest; local
+  and owner-signed custom builds still use **Choose file**. GitHub release
+  asset downloads do not send CORS headers, so the Pages workflow makes
+  same-origin copies. Drafts/prereleases and unreleased master builds are not
+  shown; the newest 20 stable releases are kept.
 
 `.github/workflows/soak.yml` runs the fuzz/soak suite every 6 hours and on
 demand with `OSM_SOAK_ITERS=120` and a rotating deterministic seed. Production
@@ -254,6 +272,8 @@ python3 tools/ci/stage_web.py --out /tmp/osm-site
 uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
     --profile dev --image firmware/build/osm_firmware.bin --out /tmp/osm-dev.osmfw
 python3 tools/ci/make_release.py --tag v0.2.0 --staged /tmp/stage --out /tmp/release
+python3 tools/ci/build_release_catalog.py --releases-file /tmp/releases.json \
+    --out-dir /tmp/site/firmware   # usually invoked by catalog.yml with GITHUB_TOKEN
 ```
 
 ## ESP32-S3 hardware development
@@ -346,6 +366,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:DELETE:<name>` | delete a contact, its messages, and its queued outbound envelopes |
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
+| `CMD:SIM_BATTERY:<0-100|off>` | Desktop simulator-only battery override (overrides env, refreshes telemetry; `off` clears the override); used by mid-transfer low-battery OTA test |
 | `CMD:STATE` | one-line state summary with contacts/hosts/outbox/active host/storage flags and battery (`contacts=...,battery_pct=...;contact:...;host:...;outbox:...`) |
 | `CMD:BATTERY` | `CMD:BATTERY:valid=0/1,pct=<0-100>,mv=<millivolts>` (forces a fresh ADC read) |
 | `CMD:SD` | `CMD:SD:mounted=0/1,total=<bytes>,free=<bytes>` |
@@ -359,6 +380,7 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key; forces a fresh battery read) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
+| `CMD:TEST_HANG[:ms]` | Dev-only deliberate hang: block the subscribed LVGL task (default 10 s, range 6-60 s) without replies so the 5 s Task WDT panics/resets; used by `tests/firmware_recovery_test.py` to exercise crash counter/safe mode |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
 `CMD:TAP` and `CMD:TOUCH_*` behave like real touches: while the display is
@@ -481,15 +503,40 @@ the stored host token. It leaves hosts removed and the board unlocked. The
 firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, measured full transfers of the 1,399,776
-B dev image took 628.0 s and 633.8 s (1460.69 s / 24:21 for the whole two-way
-test, ~2 KB/s); a modern DLE/2M adapter should be substantially faster. The board must
+4.0 CSR adapter used for bench tests, measured full transfers of the 1,404,112 B dev
+image took 633.6 s and 637.8 s (1477.90 s / 24:37 for the whole
+two-way test, ~2 KB/s); a modern DLE/2M adapter should be substantially faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
 
 For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
 through `companion-app/run_local.py` and `tests/osm_touch_helpers.py`.
+
+### Hardware watchdog, crash counter and safe-mode test
+
+`tests/firmware_recovery_test.py` is gated by
+`OSM_HARDWARE_RECOVERY_TEST=1` and uses the dev-only `CMD:TEST_HANG:10000`
+command. It waits for the 5 s Task WDT panic/reset, verifies the reset reason
+reported by `CMD:DIAG` (`Task WDT`) and `crash_count`, lets a healthy boot run
+30 s to confirm the counter clears, then triggers three quick hangs to enter
+safe mode, checks the safe screen text, taps **Retry boot**, and confirms the
+counter clears without erasing storage/lock state. It also checks hardware
+`heap_min >= 32 KiB` and task stack high-water marks `>= 256 B`:
+
+```bash
+OSM_HARDWARE_RECOVERY_TEST=1 OSM_PORT=/dev/ttyACM0 \
+    uv run --with pytest --no-project pytest tests/firmware_recovery_test.py -v -s
+```
+
+The destructive safe-mode erase path is also covered by the simulator
+safe-mode test and shared `hal_storage_erase_all()` QEMU tests. On the bench
+board it is verified with `OSM_HARDWARE_RECOVERY_ERASE=1` (with the test
+file): the device enters safe mode via three hangs, taps **Erase all data** ->
+confirm, reboots to fresh Setup with no PIN/vault, and generates a fresh
+identity; then re-provision the board with
+`OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1`. This wipes internal data and
+NVS (microSD/eFuse untouched).
 
 ### Real Chrome Web Bluetooth pairing
 

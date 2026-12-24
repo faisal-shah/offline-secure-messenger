@@ -789,6 +789,17 @@ static void handle_command(char *cmd)
             reply("CMD:FW_STATE:%s", buf);
         else
             reply("CMD:ERR:fw_state");
+    } else if (strncmp(cmd, "TEST_HANG", 9) == 0) {
+        /* Dev-only deliberate hang for Task WDT reset/crash-counter tests.
+         * Do not reply: the subscribed LVGL task stops feeding the 5 s TWDT
+         * and the MCU should panic/reset before this returns. */
+        uint32_t ms = 10000;
+        if (cmd[9] == ':') {
+            long v = atol(cmd + 10);
+            if (v >= 6000 && v <= 60000) ms = (uint32_t)v;
+        }
+        vTaskDelay(pdMS_TO_TICKS(ms));
+        reply("CMD:OK:hang_survived");
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;

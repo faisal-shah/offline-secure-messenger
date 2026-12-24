@@ -477,6 +477,17 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 - GCC stack-canary protection is enabled in dev, QEMU and production builds
   (`CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`); FreeRTOS task stack high-water
   marks are reported in diagnostics.
+- Persistent boot guard (`osm/src/hal/hal_boot_guard.h`,
+  `firmware/main/hal_boot_guard_esp.c`): NVS namespace `osmcrash` key `count`
+  increments on consecutive abnormal reset reasons (panic, Int/Task/RTC WDT,
+  CPU lockup, power glitch), clears on normal reset reasons, and clears after
+  30 s healthy uptime (`hal_boot_guard_mark_stable()` from
+  `app_transport_poll()`). At 3 the app enters a minimal safe screen
+  (`osm/src/screens/scr_safe.c`) before storage/root/BLE initialization:
+  **Retry boot** clears the count and restarts; **Erase all data** confirms
+  then runs `hal_storage_erase_all()` (marker + reboot recovery; microSD and
+  eFuse keys untouched). Desktop tests inject safe mode with
+  `OSM_SIM_SAFE_MODE=1`.
 - `osm/src/hal/hal_coop.h` + `firmware/main/hal_coop_esp.c` provide
   cooperative slicing: `hal_cooperate()` yields one tick at most every ~50 ms
   and resets only the calling subscribed task. Slices cover PBKDF2 per
@@ -516,7 +527,7 @@ offset, no `TZ` dependency.
   Device & Hosts and saved in `data_device.json`; invalid persisted values
   fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
   INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.2.0`), git short hash + `-dirty`
+- `version.c`: version from repo `VERSION` (`0.2.2`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
@@ -543,7 +554,9 @@ offset, no `TZ` dependency.
   image length (`esp_image_get_metadata`) / partition size, and all tasks via
   `uxTaskGetSystemState()` (`CONFIG_FREERTOS_USE_TRACE_FACILITY=y`) with
   minimum free stack (high-water mark bytes). Exposed on Diagnostics screen and
-  over `OSM:DIAG_REQ`/`OSM:DIAG:<json>` (web app Device tab).
+  over `OSM:DIAG_REQ`/`OSM:DIAG:<json>` (web app Device tab). `OSM:DIAG` also
+  includes `crash_count`, `crash_limit` (3) and `safe_mode` from the boot
+  guard.
 
 ### Status bar, battery and 12-hour clock
 
@@ -562,9 +575,10 @@ offset, no `TZ` dependency.
   and y extents; host width shrinks if needed so badges never overlap the
   right group. Battery <=35% turns the gauge and percent amber; <=15% turns
   them red, shows the low-battery warning note in Diagnostics, blocks
-  firmware-update approval (`FW_ERROR:low_battery`) and normal factory erase
-  when a battery is reported (missing battery does not block; recovery erase
-  stays available).
+  firmware-update approval (`FW_ERROR:low_battery`), re-checks during receive
+  (every <=2 s before chunk writes; aborts with the same error if the reported
+  battery drops to <=15%) and blocks normal factory erase when a battery is
+  reported (missing battery does not block; recovery erase stays available).
 - Pending-sent key exchange wording: Contacts/Key Exchange show **Key queued
   (not sent)** while the key is locally queued, **Sending key...** while
   awaiting transport ACK, and **Waiting for key reply** / **Key sent -
@@ -578,7 +592,8 @@ offset, no `TZ` dependency.
   unavailable` when <=15% or `GPIO8 ADC; charging state unavailable`
   otherwise. There is no charger-status signal on the documented pin map, so
   charging state is not reported; the low-battery guard uses voltage/percent
-  only and is checked at update approval and erase time.
+  only and is checked at update approval, periodically during an active
+  transfer and at erase time.
 - All user-facing timestamps (status bar clock, conversation bubbles, Inbox
   metadata) use 12-hour `H:MM AM/PM`; Date & Time input fields stay 24-hour
   `HH:MM` for unambiguous manual entry.
@@ -609,19 +624,19 @@ offset, no `TZ` dependency.
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
-  direct signed BLE update engine, FIDO2 prototype and TOTP authenticator):
-  **1,508,256 B app binary (`0x1703a0`, 28% free in each 2 MB OTA slot)**;
-  this dev image is 928 B larger than the optional 4 MB FH4R2 `0x170000` OTA
-  slots (adjust partitions or trim size before using that layout); QEMU
-  profile app 876,944 B / `0xd6190` fits its 1 MB factory slot with 16.4%
-  free (measured before TOTP); static `.ext_ram.bss`/PSRAM budget ~966,940 B
-  plus lock/FIDO/TOTP state, plus the 2 KiB DMA buffer; flash image total
-  ~1.44 MiB. The production profile disables application logging and the
-  serial console and compiles out their strings/formatting, reducing the
-  Secure Boot v2 + flash encryption + anti-rollback signed app to 1,314,816 B
-  (`0x141000`, 1,310,720 B unsigned plus the 4 KiB signature sector; 37.3%
-  free in a 2 MB slot, measured before TOTP and not rebuilt here; the 4 MB
-  layout's `0x170000` slot had 192,512 B raw headroom / 128 KiB
+  direct signed BLE update engine, crash guard/safe mode, password manager,
+  FIDO2 prototype, TOTP authenticator and Home launcher):
+  **1,513,040 B app binary (`0x171650`, 27.8% free in each 2 MB OTA slot)**;
+  this dev image is 0x1650 (5,712 B) larger than the optional 4 MB FH4R2
+  `0x170000` OTA slots (adjust partitions or trim size before using that
+  layout); QEMU profile app 876,944 B / `0xd6190` fits its 1 MB factory slot
+  with 16.4% free (measured before TOTP/home); static `.ext_ram.bss`/PSRAM
+  budget ~966,940 B plus lock/FIDO/TOTP state, plus the 2 KiB DMA buffer;
+  flash image total ~1.44 MiB. The production profile disables application
+  logging and the serial console and compiles out their strings/formatting;
+  the pre-merge signed production image was 1,314,816 B (`0x141000`, 1,310,720
+  B unsigned plus the 4 KiB signature sector; 37.3% free in a 2 MB slot, fits
+  the 4 MB layout's `0x170000` slot with 192,512 B raw headroom / 128 KiB
   usable aligned growth). Production signed bootloader is `0xc000` (16 KiB free
   below the `0x10000` partition table).
 - Conversation history renders 20 messages per page, bounding LVGL objects.
@@ -694,8 +709,9 @@ reason JSON), `CMD:BATTERY`, `CMD:POWER` (query state/level/configured
 brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 `POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM`/`CMD:PM:STATS`/`CMD:PM:RAW`
 (PM configuration and profiling), `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`
-(low-power self-test/counters, dev bench) and `CMD:FW_STATE` (update engine
-state) on the USB-Serial/JTAG console. Use
+(low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
+state) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
+`tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -773,7 +789,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,400,400 B (`0x155e50`); signed production binary 1,314,816 B (`0x141000`) fits with 192,512 B raw slot headroom (128 KiB usable aligned growth) |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | dev binary 1,404,112 B (`0x156cd0`); signed production binary 1,314,816 B (`0x141000`) fits with 192,512 B raw slot headroom (128 KiB usable aligned growth) |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -865,11 +881,14 @@ remaining:
    connected cell while USB was attached, `CMD:BATTERY` read 4124-4204 mV
    (92-100%) while increasing to full, Diagnostics showed matching percent/voltage plus
    `GPIO8 ADC; charging state unavailable`, and the web top bar/Device tab
-   matched. Battery-only/unplug behavior still needs a physical test: unplug
-   USB-C briefly and confirm the device stays running, voltage falls under
-   discharge, and reconnecting USB restores charging voltage.
-   `OSM_BATTERY_PERCENT=10` in the simulator exercises the low-battery note and
-   OTA/erase refusal; on hardware that requires a depleted cell/bench supply.
+   matched. The owner briefly unplugged USB and observed the device continuing
+   to run normally on battery (no charging indicator); reading voltage
+   telemetry while powered only from the cell still needs a bench measurement.
+   `OSM_BATTERY_PERCENT=10` in the simulator exercises the low-battery note,
+   OTA approval/mid-transfer refusal and erase refusal; on hardware that
+   requires a depleted cell/bench supply. `tests/firmware_recovery_test.py`
+   (`OSM_HARDWARE_RECOVERY_TEST=1`) validates deliberate Task WDT resets,
+   `crash_count`, 30 s healthy clear, safe mode after 3 hangs and Retry.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
    confirm NVS-restored epoch/offset. Confirm the compact battery gauge/percent

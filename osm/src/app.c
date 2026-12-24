@@ -28,7 +28,9 @@
 #include "fido/fido_store.h"
 #include "fido/fido_hid.h"
 #include "fido/fido_ble.h"
+#include "screens/scr_safe.h"
 #include "screens/ui_common.h"
+#include "hal/hal_boot_guard.h"
 #include "fw_update.h"
 #include "hal/hal_ota.h"
 #include "security/secure_storage.h"
@@ -81,6 +83,7 @@ static uint32_t s_screen_activity_ms;
 static uint32_t s_screen_dim_ms = SCREEN_DIM_DEFAULT_MS;
 static uint32_t s_screen_off_ms = SCREEN_OFF_DEFAULT_MS;
 static bool s_screen_inited;
+static bool s_boot_guard_cleared;
 
 static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
@@ -1561,8 +1564,8 @@ static bool handle_encrypted_msg(const char *ciphertext)
                            plaintext, sizeof(plaintext))) {
             message_t *msg = messages_add(c->id, MSG_RECEIVED, "");
             if (msg) {
-                strncpy(msg->plaintext, plaintext, MAX_TEXT_LEN - 1);
-                strncpy(msg->ciphertext, ciphertext, MAX_CIPHER_LEN - 1);
+                snprintf(msg->plaintext, sizeof(msg->plaintext), "%s", plaintext);
+                snprintf(msg->ciphertext, sizeof(msg->ciphertext), "%s", ciphertext);
                 c->unread_count++;
                 /* ACK only after the message and unread counter are durable.
                  * On failure keep them in RAM and return false so the host
@@ -1668,6 +1671,9 @@ void app_build_diag_json(char *out, size_t out_len)
     uint64_t diag_sd_total = 0, diag_sd_free = 0;
     if (hal_sd_is_mounted())
         hal_sd_get_usage(&diag_sd_total, &diag_sd_free);
+    hal_boot_guard_state_t bg;
+    memset(&bg, 0, sizeof(bg));
+    hal_boot_guard_get(&bg);
 
     int pos = snprintf(out, out_len,
         "{\"fw\":\"%s\",\"build\":\"%s\",\"built\":\"%s\",\"reset\":\"%s\","
@@ -1681,6 +1687,7 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"update_key\":\"%s\",\"sd_mounted\":%d,"
         "\"sd_total\":%llu,\"sd_free\":%llu,"
         "\"battery_valid\":%d,\"battery_pct\":%u,\"battery_mv\":%u,"
+        "\"crash_count\":%u,\"crash_limit\":%u,\"safe_mode\":%d,"
         "\"tasks\":[",
         fw_s, build_s, built_s, reset_s,
         (unsigned)d.uptime_s,
@@ -1695,7 +1702,9 @@ void app_build_diag_json(char *out, size_t out_len)
         hal_sd_is_mounted() ? 1 : 0,
         (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
         g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
-        (unsigned)g_app.battery_mv);
+        (unsigned)g_app.battery_mv,
+        (unsigned)bg.count, (unsigned)bg.threshold,
+        bg.safe_mode ? 1 : 0);
     if (pos < 0) pos = 0;
     for (uint32_t i = 0; i < d.task_count && (size_t)pos + 96 < out_len; i++) {
         char name[24];
@@ -2040,6 +2049,34 @@ void app_init(lv_display_t *disp,
     if (auto_pair && atoi(auto_pair) != 0) g_app.auto_pair = true;
 #endif
 
+    /* Persistent crash-loop guard: NVS is initialized before app_init by the
+     * firmware; desktop tests inject safe mode with OSM_SIM_SAFE_MODE=1. */
+    s_boot_guard_cleared = false;
+    hal_boot_guard_begin();
+    hal_boot_guard_state_t bg;
+    hal_boot_guard_get(&bg);
+    if (bg.safe_mode) {
+        g_app.safe_mode = true;
+        lv_display_set_default(disp);
+        lv_theme_t *safe_th = lv_theme_default_init(
+            disp, lv_color_hex(0x00B0FF), lv_color_hex(0xFF6D00), true,
+            &lv_font_montserrat_14);
+        lv_display_set_theme(disp, safe_th);
+#ifndef OSM_MCU_BUILD
+        extern void app_test_input_init(void);
+        app_test_input_init();
+#endif
+        ui_touch_guard_attach(mouse);
+        ui_touch_guard_attach(kb);
+        hal_power_init();
+        hal_power_set_brightness(HAL_POWER_BRIGHTNESS_DEFAULT);
+        scr_safe_create();
+        s_screen_state = HAL_SCREEN_ON;
+        s_screen_activity_ms = hal_get_ms();
+        s_screen_inited = true;
+        return;
+    }
+
     /* Initialize wall clock (firmware restores NVS-saved RTC time) */
     hal_time_init();
     hal_hid_init();
@@ -2227,6 +2264,7 @@ static void secure_zero(void *p, size_t n)
 
 void app_deinit(void)
 {
+    if (g_app.safe_mode) return;
     transport_stop(&g_app.transport);
     if (!g_app.factory_erased) {
         if (!g_app.locked && secure_storage_vault_ready()) {
@@ -2446,6 +2484,12 @@ void app_outbox_flush(void)
 
 void app_transport_poll(void)
 {
+    if (g_app.safe_mode) return;
+    if (!s_boot_guard_cleared &&
+        hal_get_ms() >= HAL_BOOT_GUARD_STABLE_UPTIME_MS) {
+        hal_boot_guard_mark_stable();
+        s_boot_guard_cleared = true;
+    }
     transport_poll(&g_app.transport);
 
     /* Try to flush outbox on each poll (in case CA just connected) */
@@ -3241,7 +3285,7 @@ static void process_stdin_command(char *cmd)
         }
         if (!c) { printf("CMD:ERR:contact_not_found:%s\n", name); fflush(stdout); return; }
         const char *pubkey = g_app.pending_keys[0].pubkey_b64;
-        strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
+        snprintf(c->public_key, sizeof(c->public_key), "%s", pubkey);
         c->status = CONTACT_ESTABLISHED;
         contacts_save();
         app_pending_key_remove(0);
@@ -3261,7 +3305,7 @@ static void process_stdin_command(char *cmd)
         const char *pubkey = g_app.pending_keys[0].pubkey_b64;
         contact_t *c = contacts_add(name);
         if (!c) { printf("CMD:ERR:create_failed\n"); fflush(stdout); return; }
-        strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
+        snprintf(c->public_key, sizeof(c->public_key), "%s", pubkey);
         c->status = CONTACT_PENDING_RECEIVED;
         contacts_save();
         app_pending_key_remove(0);
@@ -3526,6 +3570,24 @@ static void process_stdin_command(char *cmd)
         printf("CMD:DIAG:%s\n", json);
         fflush(stdout);
     }
+    else if (strncmp(cmd, "CMD:SIM_BATTERY:", 16) == 0) {
+        const char *arg = cmd + 16;
+        if (strcmp(arg, "off") == 0 || strcmp(arg, "-1") == 0) {
+            hal_battery_sim_set(-1);
+            app_battery_refresh();
+            printf("CMD:OK:sim_battery:off\n");
+        } else {
+            long pct = strtol(arg, NULL, 10);
+            if (pct >= 0 && pct <= 100) {
+                hal_battery_sim_set((int)pct);
+                app_battery_refresh();
+                printf("CMD:OK:sim_battery:%ld\n", pct);
+            } else {
+                printf("CMD:ERR:sim_battery_range\n");
+            }
+        }
+        fflush(stdout);
+    }
     else if (strcmp(cmd, "CMD:LOCK") == 0) {
         if (lock_has_pin()) {
             app_lock_device();
@@ -3663,8 +3725,7 @@ static void process_stdin_command(char *cmd)
         size_t plen = sep - rest;
         if (plen >= sizeof(pub_b64)) plen = sizeof(pub_b64) - 1;
         memcpy(pub_b64, rest, plen); pub_b64[plen] = '\0';
-        strncpy(priv_b64, sep + 1, sizeof(priv_b64) - 1);
-        priv_b64[sizeof(priv_b64) - 1] = '\0';
+        snprintf(priv_b64, sizeof(priv_b64), "%s", sep + 1);
         uint8_t pub_tmp[CRYPTO_PUBKEY_BYTES], priv_tmp[CRYPTO_PRIVKEY_BYTES];
         size_t pub_len = 0, priv_len = 0;
         if (!crypto_b64_decode(pub_b64, pub_tmp, sizeof(pub_tmp), &pub_len) ||

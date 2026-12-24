@@ -61,6 +61,12 @@ unlock; a successful unlock opens the **Home** app launcher.
   internal storage and NVS, then restarts to Setup; microSD and one-way eFuse
   keys are untouched. This path is only offered for fail-closed corruption,
   not as a PIN bypass.
+- **Safe mode:** if startup resets abnormally (panic or watchdog) three times
+  in a row before running healthily for 30 s, the device shows a minimal
+  **Safe mode** screen before opening storage or Bluetooth. **Retry boot**
+  clears the reset streak and restarts without erasing data; **Erase all
+  data** opens a confirmation and wipes internal storage/NVS to Setup (microSD
+  and eFuse keys untouched). A healthy boot clears the streak after 30 s.
 - **On-screen keyboard:** every text and numeric field uses the built-in
   keyboard; numbers and symbols have their own pages. Tap a field to open it.
 - **Tap activation:** a button or row activates only when the finger lifts on
@@ -441,8 +447,15 @@ keys; use **Choose file** rather than the public catalog for those builds (see
 ### Update flow
 
 1. In the Companion App Device tab, select a local `.osmfw` or tap **Check
-   latest** to download the same-origin catalog package (SHA-256 verified).
-   The browser checks the file header and image SHA-512 before selection.
+   latest** to load the stable release catalog generated from GitHub Releases.
+   For the device's board and update-key type, the card lists every available
+   stable release (newest first, with version/build/date and size); the latest
+   is selected by default and you can choose an earlier stable release from
+   the dropdown before **Use latest**/**Use selected**. The package is
+   downloaded same-origin and its catalog SHA-256 is verified before the
+   browser checks the header and image SHA-512. Unreleased master builds,
+   drafts and prereleases are not listed; local/owner-signed builds use
+   **Choose file**.
 2. Resolve any blockers shown in the card: device locked, board mismatch,
   OTA unsupported, or another update in progress.
 3. Tap **Install firmware update**. The app sends `OSM:FW_BEGIN` with the
@@ -451,8 +464,10 @@ keys; use **Choose file** rather than the public catalog for those builds (see
    **Firmware Update** prompt and tap **Install** (or **Cancel**). Approval
    refreshes battery telemetry; if a reported battery is at/below 15% the
    device refuses with **Battery too low (N%). Connect power before updating.**
-   (`FW_ERROR:low_battery`) without opening a slot write. A missing battery
-   does not block updates.
+   (`FW_ERROR:low_battery`) without opening a slot write. During a transfer the
+   device re-checks battery every ~2 s and aborts the inactive-slot write with
+   the same error if a reported battery drops to 15% or below; retry after
+   connecting power. A missing battery does not block updates.
 5. The device shows progress stages: **Preparing** the inactive slot,
    **Receiving update...** with whole-kilobyte received/total progress
    (e.g. `1126 KB of 1367 KB`) and chunk ACKs, **Verifying update...**, then
@@ -501,7 +516,7 @@ appears.
 | `FW_ERROR:bad_image` | Not an ESP app image, descriptor mismatch, or incomplete |
 | `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
 | `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
-| `FW_ERROR:low_battery` | Reported battery at/below 15% at approval; connect power and retry |
+| `FW_ERROR:low_battery` | Reported battery at/below 15% at approval or during transfer; connect power and retry |
 | `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
 | `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 15-minute total transfer limit or 30 s chunk wait); current firmware stays bootable |
 | `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
@@ -574,7 +589,9 @@ eFuses on a development board.
   heap, PSRAM, app/storage flash usage, battery percent/voltage (or `Battery:
   not detected`; note `GPIO8 ADC; charging state unavailable`, or `Low
   battery; GPIO8 ADC; charging unavailable` at <=15%) and per-task minimum
-  free stack.
+  free stack. Device diagnostics JSON (`OSM:DIAG`) also carries
+  `crash_count`, `crash_limit` (3) and `safe_mode` from the persistent boot
+  guard.
 - **In Companion App:** Device tab snapshot and **Refresh** button. Works while
   locked for paired hosts over diagnostics only.
 
@@ -590,6 +607,7 @@ eFuses on a development board.
 | Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
 | Forgot PIN | No PIN recovery from the UI or lock screen: normal on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
 | Lock screen shows `Storage data damaged - recovery required` | Lock/vault integrity failed. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup; microSD and one-way eFuse keys are untouched. This is not a PIN bypass; it erases the vault |
+| Device shows **Safe mode** on startup | Startup reset abnormally 3 times in a row. Tap **Retry boot** (clears the crash streak, preserves data) or confirmed **Erase all data** (wipes to Setup; microSD/eFuse untouched). Repeated hangs can be diagnosed from `CMD:DIAG`/reset reason on dev builds |
 | Erase all data missing or fails | The RESET section appears only when a PIN and ready vault exist; unlock the device, exit any active firmware update, and if it says **Battery too low** connect power and wait for charge, then retry **Settings → RESET → Erase all data**. Cancel leaves everything untouched; confirm restarts to Setup (desktop simulator exits). Precheck/remove failures show an error with storage usable; an interrupted flash erase reboots and finishes on next boot via the NVS marker |
 | microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card and retry Format card, or eject and run on internal storage |
 | Firmware update fails | Verify the device is unlocked, board matches, package comes from the signed catalog/release, and the device stays nearby. See the error table in Section 9; the current firmware remains bootable |

@@ -368,6 +368,8 @@ flowchart LR
     TRIGGER -->|"Erase all data (Settings RESET)<br/>confirmed: wipe storage/NVS"| RESET["Setup after reboot<br/>(desktop: simulator exits)"]
     LOCK -->|"correct PIN: normally"| HOME["Home / Apps launcher"]
     LOCK -->|"correct PIN: queued key"| ASSIGN
+    SAFE["Safe mode (3 abnormal resets)<br/>minimal pre-storage/pre-BLE screen"] -->|"Retry boot (clear counter)"| CONTACTS
+    SAFE -->|"confirmed Erase all data<br/>storage/NVS + reboot recovery"| RESET
     MODAL["Pair new host? and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
 ```
 
@@ -384,8 +386,13 @@ PIN/security controls, brightness, and the gated **RESET → Erase all data**
 confirmation flow described in Section 3 (confirmed erase wipes internal
 storage/NVS and restarts to Setup; microSD and eFuse keys remain). Pairing
 prompts and the firmware-update modal live on `lv_layer_top()` so they appear
-over any screen; auto-lock can fire from any unlocked screen. The UI is
-portrait 320x480 and touch-only with a shared on-screen keyboard.
+over any screen; auto-lock can fire from any unlocked screen. A persistent
+boot guard (`hal_boot_guard_*`, NVS `osmcrash/count`) counts consecutive
+abnormal resets and enters the minimal safe screen before storage/root/BLE
+initialization after 3; Retry clears the count and restarts, while confirmed
+erase runs the same internal storage/NVS wipe + boot recovery (microSD/eFuse
+untouched). A healthy 30 s boot clears the reset streak. The UI is portrait
+320x480 and touch-only with a shared on-screen keyboard.
 
 ## 7. Companion App structure
 
@@ -428,14 +435,13 @@ flowchart LR
     CI --> WEBJOB["web job<br/>stage_web.py, Node tests,<br/>bridge API tests"]
     CI --> SIMJOB["simulator job<br/>quick + firmware_update + fuzz"]
     CI --> FWJOB["firmware job<br/>ESP-IDF v5.5.5 build/sign<br/>dev always; prod when<br/>OSM_PRODUCTION_SIGNING_KEY set;<br/>prod .osmfw needs OSM_FW_SIGNING_KEY"]
-    WEBJOB --> PAGES["Pages job (master/main, non-PR):<br/>static app + signed catalog<br/>manifest.json + .osmfw"]
-    SIMJOB --> PAGES
-    FWJOB --> PAGES
     WEBJOB --> RELEASE["Release job (v* tags):<br/>firmware/package assets,<br/>SHA256SUMS, notes"]
     SIMJOB --> RELEASE
     FWJOB --> RELEASE
-    PAGES --> SITE["GitHub Pages<br/>Companion App + signed catalog"]
-    RELEASE --> ASSETS["GitHub Release downloads"]
+    RELEASE --> ASSETS["GitHub Releases<br/>(stable firmware assets)"]
+    RELEASE -. "dispatch after publish" .-> CATALOG
+    CATALOG["catalog.yml (master/main push + dispatch):<br/>stage static app, list stable GitHub Releases,<br/>verify SHA256SUMS, copy packages, write schema 2 manifest"] --> PAGES["GitHub Pages<br/>Companion App + stable release catalog"]
+    ASSETS --> CATALOG
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 

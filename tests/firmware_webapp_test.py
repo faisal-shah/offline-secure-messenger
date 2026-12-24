@@ -48,6 +48,9 @@ import nacl.bindings
 import pytest
 from playwright.sync_api import sync_playwright
 
+APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(
+    encoding="utf-8").strip()
+
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
@@ -255,7 +258,7 @@ def test_hardware_companion_webapp_e2e():
             page.locator("#tab-device").click()
             page.wait_for_selector("#diag-content:not(.hidden)", timeout=6000)
             diag_upper = page.locator("#panel-device").inner_text().upper()
-            assert "V0.2.0" in diag_upper, diag_upper[:300]
+            assert f"V{APP_VERSION}" in diag_upper, diag_upper[:300]
             assert "INTERNAL HEAP" in diag_upper
             assert "PSRAM" in diag_upper and "NOT PRESENT" not in diag_upper
             assert "FLASH — STORAGE" in diag_upper
