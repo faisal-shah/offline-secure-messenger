@@ -317,7 +317,10 @@ static void erase_confirm_cb(lv_event_t *e)
     (void)e;
     bool ok = app_factory_erase();
     if (!ok && erase_error_lbl)
-        lv_label_set_text(erase_error_lbl, "Could not erase device data.");
+        lv_label_set_text(erase_error_lbl,
+            app_battery_is_low()
+                ? "Battery too low - connect power before erasing."
+                : "Could not erase device data.");
 }
 
 static void auto_lock_cycle_cb(lv_event_t *e)

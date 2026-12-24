@@ -207,8 +207,11 @@ tabs.
 - **Diagnostics**: full-screen health view (firmware, build time, reset
   reason, uptime, internal heap, PSRAM, app/storage flash usage, battery
   percent and voltage or `not detected`, task stack high-water marks). Battery
-  telemetry is voltage-only from GPIO8; charging state is not reported.
-  Refreshes while open; Back returns here.
+  telemetry is voltage-only from GPIO8; charging state is not reported. A
+  reported battery at/below 15% shows `Low battery; GPIO8 ADC; charging
+  unavailable` and the status-bar gauge/percent turn red; the warning does not
+  appear when no plausible battery is detected. Refreshes while open; Back
+  returns here.
 - **Outbox**: live count (`Empty`, `1 queued`, `N queued`) and entry to the
   Outbox screen.
 - **microSD Card**: mount state and free-space summary; opens the microSD
@@ -233,11 +236,15 @@ tabs.
     undone. Cancel (`X`) closes the modal without changing anything; the red
     trash confirm button erases and restarts (on the desktop simulator the
     process exits cleanly).
-  - Erasing requires the device to be unlocked with the vault ready and no
-    firmware update active; otherwise the modal shows **Could not erase
-    device data.** and does not restart (exit an active update and retry). It
-    wipes internal flash storage/NVS (or the simulator's `osm_data.img`) and
-    RAM vault data, restarts to fresh Setup with a new identity/PIN, and
+  - Erasing requires the device to be unlocked with the vault ready, no
+    firmware update active, and (when a battery is reported) more than 15%
+    charge; otherwise the modal does not restart and shows **Could not erase
+    device data.** or **Battery too low - connect power before erasing.**
+    (exit an active update / connect power and retry). The lock-screen **Erase
+    and recover** path is not battery-gated so a corrupt device stays
+    recoverable. Erasing wipes internal flash storage/NVS (or the simulator's
+    `osm_data.img`) and RAM vault data, restarts to fresh Setup with a new
+    identity/PIN, and
     leaves burned eFuse keys (Secure Boot, flash encryption, HMAC_UP root) in
     place. The hardware-derived device ID stays the same on firmware; the
     desktop simulator generates a new random ID. Erase or format the microSD
@@ -362,7 +369,11 @@ keys; use **Choose file** rather than the public catalog for those builds (see
 3. Tap **Install firmware update**. The app sends `OSM:FW_BEGIN` with the
    header only and shows **Waiting for approval**.
 4. On the OSM screen, verify the host, version, build, board and size in the
-   **Firmware Update** prompt and tap **Install** (or **Cancel**).
+   **Firmware Update** prompt and tap **Install** (or **Cancel**). Approval
+   refreshes battery telemetry; if a reported battery is at/below 15% the
+   device refuses with **Battery too low (N%). Connect power before updating.**
+   (`FW_ERROR:low_battery`) without opening a slot write. A missing battery
+   does not block updates.
 5. The device shows progress stages: **Preparing** the inactive slot,
    **Receiving update...** with byte count/progress and chunk ACKs,
    **Verifying update...**, then **Installing update...** and **Update
@@ -410,6 +421,7 @@ appears.
 | `FW_ERROR:bad_image` | Not an ESP app image, descriptor mismatch, or incomplete |
 | `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
 | `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
+| `FW_ERROR:low_battery` | Reported battery at/below 15% at approval; connect power and retry |
 | `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
 | `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 15-minute total transfer limit or 30 s chunk wait); current firmware stays bootable |
 | `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
@@ -480,7 +492,8 @@ eFuses on a development board.
 - **On device:** **Device & Hosts → Device → Diagnostics**. Shows firmware
   version/build ID, build time, reset reason, uptime, free/min/total internal
   heap, PSRAM, app/storage flash usage, battery percent/voltage (or `Battery:
-  not detected`; `GPIO8 ADC; charging state unavailable`) and per-task minimum
+  not detected`; note `GPIO8 ADC; charging state unavailable`, or `Low
+  battery; GPIO8 ADC; charging unavailable` at <=15%) and per-task minimum
   free stack.
 - **In Companion App:** Device tab snapshot and **Refresh** button. Works while
   locked for paired hosts over diagnostics only.
@@ -497,7 +510,7 @@ eFuses on a development board.
 | Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
 | Forgot PIN | No PIN recovery from the UI or lock screen: normal on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
 | Lock screen shows `Storage data damaged - recovery required` | Lock/vault integrity failed. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup; microSD and one-way eFuse keys are untouched. This is not a PIN bypass; it erases the vault |
-| Erase all data missing or fails | The RESET section appears only when a PIN and ready vault exist; unlock the device, exit any active firmware update, then retry **Settings → RESET → Erase all data**. Cancel leaves everything untouched; confirm restarts to Setup (desktop simulator exits). Precheck/remove failures show an error with storage usable; an interrupted flash erase reboots and finishes on next boot via the NVS marker |
+| Erase all data missing or fails | The RESET section appears only when a PIN and ready vault exist; unlock the device, exit any active firmware update, and if it says **Battery too low** connect power and wait for charge, then retry **Settings → RESET → Erase all data**. Cancel leaves everything untouched; confirm restarts to Setup (desktop simulator exits). Precheck/remove failures show an error with storage usable; an interrupted flash erase reboots and finishes on next boot via the NVS marker |
 | microSD format fails | A usable card must be inserted; internal history and contacts are unaffected. Check the card and retry Format card, or eject and run on internal storage |
 | Firmware update fails | Verify the device is unlocked, board matches, package comes from the signed catalog/release, and the device stays nearby. See the error table in Section 9; the current firmware remains bootable |
 | Device appears stuck on a black screen while updating | Wait; the device reboots after install. On desktop/simulator, restart the simulator process if needed; check `fw_update_test`/`Diagnostics` logs |

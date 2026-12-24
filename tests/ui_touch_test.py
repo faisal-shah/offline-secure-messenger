@@ -996,6 +996,28 @@ def test_diagnostics_battery_voltage_and_missing_state():
         diag = o.diag()
         assert diag["battery_valid"] == 0
         assert diag["battery_pct"] == 0 and diag["battery_mv"] == 0
+        o.cleanup()
+        o = None
+        shutil.rmtree(work, ignore_errors=True)
+
+        # Low battery (<=15%) shows a warning and blocks normal factory erase.
+        os.environ["OSM_BATTERY_PERCENT"] = "10"
+        work = tempfile.mkdtemp(prefix="osm_ui_batt_low_")
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        assert o.text("status_battery") == "10%"
+        o.tap_obj("settings_btn")
+        o.tap_obj("diag_btn")
+        assert o.text("diag_battery") == "Battery: 10%  3.50 V"
+        note = o.text("diag_battery_note")
+        assert "Low battery" in note and "GPIO8 ADC" in note
+        o.tap_obj("back_btn")
+        o.tap_obj("hosts_tab_settings")
+        o.tap_obj("erase_device_btn")
+        o.tap_obj("erase_device_confirm_btn")
+        err = o.text("erase_device_error") or ""
+        assert "Battery too low" in err, err
+        assert o.p.poll() is None
+        assert os.path.exists(os.path.join(work, "osm_data.img"))
     finally:
         _cleanup(o)
         if old_batt is None:

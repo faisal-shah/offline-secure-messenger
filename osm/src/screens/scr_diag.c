@@ -198,8 +198,14 @@ void scr_diag_refresh(void)
                               (unsigned)g_app.battery_pct,
                               (unsigned)(g_app.battery_mv / 1000u),
                               (unsigned)((g_app.battery_mv % 1000u) / 10u));
+        lv_label_set_text(battery_note,
+            app_battery_is_low()
+                ? "Low battery; GPIO8 ADC; charging unavailable"
+                : "GPIO8 ADC; charging state unavailable");
     } else {
         lv_label_set_text(battery_lbl, "Battery: not detected");
+        lv_label_set_text(battery_note,
+                          "GPIO8 ADC; charging state unavailable");
     }
 
     lv_label_set_text_fmt(tasks_title, "Tasks (%u)", (unsigned)d.task_count);

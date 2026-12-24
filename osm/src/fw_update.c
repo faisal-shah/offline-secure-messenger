@@ -557,6 +557,13 @@ void fw_update_user_approve(void)
         fail_update("locked", "Unlock the device before updating.");
         return;
     }
+    app_battery_refresh();
+    if (app_battery_is_low()) {
+        fail_update("low_battery",
+                    "Battery too low (%u%%). Connect power before updating.",
+                    (unsigned)g_app.battery_pct);
+        return;
+    }
     if (!session_valid(s_fw.client_idx)) {
         fail_update("disconnected", "Update cancelled: connection lost.");
         return;

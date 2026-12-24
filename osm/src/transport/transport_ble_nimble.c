@@ -27,6 +27,7 @@
 
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "nimble/nimble_npl.h"
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
 #include "host/util/util.h"
@@ -593,10 +594,41 @@ static void on_sync(void)
     hal_log(TAG, "BLE advertising");
 }
 
+static struct ble_npl_callout s_host_wdt_callout;
+static bool s_host_wdt_callout_ready;
+
+static void host_wdt_callout_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (!s_host_wdt_callout_ready) return;
+    hal_wdt_feed();
+    ble_npl_callout_reset(&s_host_wdt_callout,
+                          ble_npl_time_ms_to_ticks32(2000));
+}
+
 static void host_task(void *param)
 {
     (void)param;
+    /* NimBLE's host task owns the event loop and radio callbacks. Subscribe it
+     * to the Task WDT and arm a periodic callout so a deadlocked/hung host
+     * task cannot leave BLE wedged forever without resetting the MCU. The
+     * 2 s callout is only a liveness feed; it yields/resets nothing else. */
+    struct ble_npl_eventq *evq = nimble_port_get_dflt_eventq();
+    if (evq &&
+        ble_npl_callout_init(&s_host_wdt_callout, evq,
+                             host_wdt_callout_cb, NULL) == 0) {
+        s_host_wdt_callout_ready = true;
+        hal_wdt_subscribe_current();
+        ble_npl_callout_reset(&s_host_wdt_callout,
+                              ble_npl_time_ms_to_ticks32(2000));
+    }
     nimble_port_run();
+    if (s_host_wdt_callout_ready) {
+        s_host_wdt_callout_ready = false;
+        ble_npl_callout_stop(&s_host_wdt_callout);
+        ble_npl_callout_deinit(&s_host_wdt_callout);
+        hal_wdt_unsubscribe_current();
+    }
     nimble_port_freertos_deinit();
 }
 

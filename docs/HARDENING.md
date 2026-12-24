@@ -23,18 +23,17 @@ Related documents: [Architecture](ARCHITECTURE.md),
 |---|---|---|
 | Interrupt WDT | `CONFIG_ESP_INT_WDT=y`, 800 ms, both cores | Panic/reset on ISR spin or an interrupt-disabled/cache-disabled window longer than 800 ms |
 | Task WDT | `CONFIG_ESP_TASK_WDT_EN=y`, `CONFIG_ESP_TASK_WDT_INIT=y`, 5 s timeout, `CONFIG_ESP_TASK_WDT_PANIC=y`, idle CPU0/CPU1 checks enabled | Panic/reset when an idle task or any subscribed task fails to reset within 5 s |
+| NimBLE host task | Subscribes in `host_task()` (`transport_ble_nimble.c`) and runs a 2 s periodic `ble_npl_callout` on NimBLE's default event queue that calls `hal_wdt_feed()` | A blocked/deadlocked BLE host event loop stops feeding and resets via the 5 s Task WDT instead of leaving BLE wedged |
 | LVGL/app task | `app_tick_cb()` calls `hal_wdt_subscribe_current()`; `hal_wdt_feed()` runs at each 20/100 ms tick and cooperative feed points | A blocked/hung UI, crypto, storage, SD or OTA callback resets instead of wedging |
 | Boot main task | Subscribed in normal `app_main()` before NVS/storage/display/app init; fed at progress boundaries; unsubscribed before the 300 s idle sleep loop | Boot hangs reset; the sleeping runtime main task is not falsely monitored |
 | Bootloader RTC WDT | `CONFIG_BOOTLOADER_WDT_ENABLE=y`, 9 s | Protects bootloader/startup before app code runs |
 | Panic policy | `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y`, reboot delay 0, no GDB stub panic by default | Panic prints a backtrace and immediately reboots |
 | Brownout | `CONFIG_ESP_BROWNOUT_DET=y`, level 7, interrupt enabled, flash brownout reset enabled | Brownout resets the chip; reset reason is reported by `hal_diag_esp.c` |
-| Battery | Voltage/percent telemetry on GPIO8/ADC1_CH7 with shared Li-ion curve | Informational only; no charger-status/charge-control input and no low-battery shutdown policy |
+| Battery | Voltage/percent telemetry on GPIO8/ADC1_CH7 with shared Li-ion curve; low-battery state at <=15% | Diagnostics warning note and red status gauge; blocks firmware-update approval (`FW_ERROR:low_battery`) and normal factory erase when a battery is reported (missing battery does not block); no charger-status/charge-control input, no graceful shutdown; recovery erase stays available |
 
-The NimBLE host task is not independently subscribed. A CPU-starved host task
-is caught by the core-0 idle check; a task blocked on a semaphore leaves the UI
-alive but BLE unavailable, and `nimble_port_stop()` during factory/recovery
-erase runs on the subscribed LVGL task so an indefinite vendor wait resets the
-MCU and boot recovery retries (see Section 4).
+`nimble_port_stop()` during factory/recovery erase runs on the subscribed LVGL
+task; the vendor call has no timeout, so an indefinite wait resets via the
+LVGL task's Task WDT and boot recovery retries (see Section 4).
 
 ## 2. Cooperative slicing
 
@@ -122,11 +121,11 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 
 ## 4. Residual reliability gaps
 
-- **NimBLE host task liveness:** the host task is not a TWDT subscriber and
-  `nimble_port_stop()` has no vendor timeout. A deadlocked host blocks
-  factory/recovery erase until the subscribed LVGL task's 5 s TWDT panic
-  resets the MCU; boot recovery then retries. Add host-task liveness/watchdog
-  integration when a supported NimBLE hook is available.
+- **NimBLE host task / stop timeout:** the host task is subscribed and its
+  event loop feeds through a NimBLE callout, so a deadlocked host resets via
+  the Task WDT. `nimble_port_stop()` has no vendor timeout: a wedge inside that
+  call blocks factory/recovery erase until the subscribed LVGL task's 5 s TWDT
+  panic resets the MCU, then boot recovery retries.
 - **Blocked main task during boot:** the boot task is subscribed only during
   normal firmware initialization; QEMU and bootloader early phases rely on
   bootloader RTC WDT/idle checks. Long boot scans in QEMU test helpers should
@@ -138,17 +137,27 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 - **Aggressive failures remain fail-closed:** RNG self-test failure logs but
   continues; display/touch initialization errors can leave `app_main()`
   returning or abort. No runtime display recovery loop exists.
-- **Battery is telemetry-only:** no charger-status signal is wired on the
-  ES3C35P; no low-battery warning, OTA/erase gating or graceful shutdown is
-  implemented.
-- **Memory safety:** FreeRTOS stack canaries and task high-water diagnostics
-  are enabled, but compiler stack protection, firmware ASan/UBSan and
-  allocator-failure coverage are not enabled. Several 1–2 KB staging buffers
-  remain on task stacks; stack-depth tests and static analysis are future work.
-- **Storage capacity/wear:** the 4 MB FH4R2 production layout has 61,440 B OTA
-  headroom for the signed production image and 1 MiB LittleFS; LittleFS
-  headroom/reserved-space refusal and SD `.tmp`/`.bak` orphan cleanup are not
-  automated.
+- **Battery policy is conservative voltage gating:** no charger-status or
+  charge-current signal is wired on the ES3C35P, so charging state cannot be
+  reported and voltage-only sensing cannot distinguish a full cell, charging
+  voltage or a charger rail on USB. A reported battery <=15% shows the warning
+  and blocks OTA approval and normal factory erase (recovery erase remains
+  available so a corrupt unit stays recoverable); missing battery does not
+  block. There is no graceful low-battery shutdown and no mid-transfer abort
+  when voltage falls after approval. Battery-only discharge/charging behavior
+  still needs a physical USB-unplug test; readings are taken while USB-powered.
+- **Memory safety:** GCC stack-canary protection
+  (`CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`) and FreeRTOS task stack
+  high-water diagnostics are enabled in dev, QEMU and production builds.
+  Firmware ASan/UBSan, allocator-failure injection and stack-depth stress tests
+  are not enabled (sanitizers run on the simulator only); several 1–2 KB
+  staging buffers remain on task stacks, and static analysis remains future
+  work.
+- **Storage capacity/wear:** the 4 MB FH4R2 production layout has 192,512 B raw
+  OTA headroom for the signed production image (1,314,816 B / `0x141000` in a
+  `0x170000` slot; maximum 64 KiB-aligned signed image `0x161000`, i.e. ~128
+  KiB usable aligned growth) and 1 MiB LittleFS; LittleFS headroom/reserved-
+  space refusal and SD `.tmp`/`.bak` orphan cleanup are not automated.
 - **Power-cut HIL matrix:** QEMU covers erase failure/recovery and A/B OTA/
   boot confirmation; physical power-cut at every finish/commit/format point
   and forced-rollback hardware tests require a controllable power fixture.
@@ -158,29 +167,34 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`.
 
-- **Simulator suites (final):** tooling 10, Node protocol/transport/firmware
-  21, bridge 5, built-in 99 checks + 33 screenshots, touch UI 26/26 (including
-  corrupt vault fail-closed/recovery-erase modal; 67.9 s, 78.0 s under ASan),
-  firmware update 7, fuzz/soak 4, E2E 59 (343.5 s), ASan/UBSan suite passed
-  in 190.9 s (built-in, 26 touch, 4 critical E2E, firmware update, fuzz), and
-  Playwright web UI passed (8.4 s).
+- **Simulator suites (final):** tooling 10 (4.8 s), Node protocol/transport/
+  firmware 21, bridge 5 (2.3 s), built-in 99 checks + 33 screenshots (8.8 s),
+  touch UI 26/26 (including corrupt vault fail-closed/recovery-erase modal and
+  low-battery warning/erase refusal; 78.6 s standard, 79.4 s under ASan),
+  firmware update 8/8 (23.2 s standard, 32.0 s ASan; low-battery refusal
+  included), fuzz/soak 4, E2E 59 (345.6 s), ASan/UBSan suite passed in 203.3 s
+  (built-in 99, 26 touch, 4 critical E2E, firmware update 8, fuzz 4), and
+  Playwright web UI passed (8.2 s).
 - **ESP32-S3 QEMU:** 122/122 checks across three boots (`RESULT:PASS pass=122
   fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox,
   raw-flash plaintext scans, full storage/NVS erase, injected erase failures
   and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation
   under the panic-enabled Task WDT and cooperative slicing (no false resets).
-- **Physical dev board (final dev build `0x152710`, 1,386,256 B):** UI/touch/
-  lock fresh-setup and PBKDF2 under Task WDT panic (2 passed in 73.68 s),
-  storage/persistence (1 passed in 45.78 s), browser web-app E2E (1 passed in
-  32.81 s), and full two-way signed BLE OTA over the Companion App (`ota_0`→
-  `ota_1`→`ota_0`, boot-confirmation resets, HELLO reconnect, unpair; 1 passed
-  in 1422.22 s = 23:42, transfers 616.6 s / 624.3 s on the BLE 4.0 bench
+- **Physical dev board (final dev build `0x155bd0`, 1,399,760 B, stack
+  protection enabled):** UI/touch/lock fresh-setup and PBKDF2 under Task WDT
+  panic (2 passed in 76.95 s), storage/persistence (1 passed in 46.48 s),
+  browser web-app E2E (1 passed in 33.69 s), and full two-way signed BLE OTA
+  over the Companion App (`ota_0`→`ota_1`→`ota_0`, boot-confirmation resets,
+  HELLO reconnect, unpair; 1 passed in 1460.69 s = 24:21, transfers 628.0 s /
+  633.8 s on the 1,399,776 B `0x155be0` pre-guard build on the BLE 4.0 bench
   adapter within the 15 min per-transfer budget); see
   [Firmware README](../firmware/README.md) and [Development](DEVELOPMENT.md)
   for commands and test-state side effects. Battery telemetry was read on
-  hardware (GPIO8 ADC/curve/Diagnostics card; 4.124-4.164 V / 92-96% on USB
-  power, Companion top-bar/Device tab matching), with a physical cell/charging
-  test pending.
+  hardware with a connected cell while USB was attached (GPIO8 ADC/curve/
+  Diagnostics card; 4.124-4.204 V / 92-100% while rising to full, Companion
+  top-bar/Device tab matching), consistent with charging; a physical
+  battery-only/unplug and charge characterization test remains pending because
+  the USB host cannot cut VBUS.
 - **Not executed:** deliberate hang/WDT-panic injection (reset path relies on
   IDF Task WDT semantics; legitimate-work runs confirm no false resets),
   hardware power-cut at every save/format/erase/OTA point, forced-rollback

@@ -29,6 +29,10 @@
 #define HOST_TOKEN_LEN  33
 #define MAX_LOCKED_INBOX 32
 #define MAX_LOCKED_ENVELOPE_LEN 2300
+/* Battery threshold for safety gating of firmware updates/erase (voltage-only
+ * telemetry; <= this percent blocks flash-writing operations when a battery is
+ * reported). */
+#define APP_BATTERY_FLASH_MIN_PCT 15
 
 /*====================
    DATA TYPES
@@ -328,6 +332,7 @@ bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b
 bool app_send_diag_to_client(int client_idx);
 void app_build_diag_json(char *out, size_t out_len);
 void app_battery_refresh(void);
+bool app_battery_is_low(void);
 bool app_send_to_client(int client_idx, const char *envelope);
 
 /* Pending key queue management */

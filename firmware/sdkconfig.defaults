@@ -99,3 +99,6 @@ CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 # CONFIG_OSM_REQUIRE_EFUSE_ROOT is not set
 
 CONFIG_OSM_DEBUG_UI=y
+
+# Stack smashing protection (canaries) in task/function frames.
+CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y
