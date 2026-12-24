@@ -1,4 +1,5 @@
 #include "messages.h"
+#include "../fmt_util.h"
 #include "../crypto.h"
 #include "../data/contacts.h"
 #include "../security/secure_storage.h"
@@ -42,6 +43,58 @@ static void json_unescape(char *dst, const char *src, size_t max)
         }
     }
     dst[j] = '\0';
+}
+
+static void messages_hash_ciphertext(const char *ciphertext, uint8_t out[16])
+{
+    uint8_t digest[64];
+    crypto_sha512_ctx_t ctx;
+    crypto_sha512_init(&ctx);
+    if (ciphertext) crypto_sha512_update(&ctx, ciphertext, strlen(ciphertext));
+    crypto_sha512_final(&ctx, digest);
+    memcpy(out, digest, 16);
+    crypto_wipe(digest, sizeof(digest));
+}
+
+void messages_set_ciphertext_hash(message_t *m, const char *ciphertext)
+{
+    if (!m) return;
+    if (!ciphertext || !ciphertext[0]) {
+        memset(m->ct_hash, 0, sizeof(m->ct_hash));
+        return;
+    }
+    messages_hash_ciphertext(ciphertext, m->ct_hash);
+}
+
+bool messages_ciphertext_hash_matches(const message_t *m, const char *ciphertext)
+{
+    if (!m || !ciphertext || !ciphertext[0]) return false;
+    uint8_t h[16];
+    messages_hash_ciphertext(ciphertext, h);
+    bool eq = memcmp(m->ct_hash, h, sizeof(h)) == 0;
+    crypto_wipe(h, sizeof(h));
+    return eq;
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void messages_parse_hash(const char *base, uint8_t out[16])
+{
+    const char *p = strstr(base, "\"ch\":\"");
+    if (!p) return;
+    p += 6;
+    for (size_t i = 0; i < 16; i++) {
+        int hi = hex_nibble(p[i * 2]);
+        int lo = hex_nibble(p[i * 2 + 1]);
+        if (hi < 0 || lo < 0) { memset(out, 0, 16); return; }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
 }
 
 static uint32_t messages_revision_of(const char *buf)
@@ -88,8 +141,8 @@ static void messages_parse(const char *buf, char *raw, size_t raw_cap)
 
         const char *ts_str = strstr(id_str, "\"ts\":");
         if (ts_str) {
-            long long ts_ll = 0;
-            if (sscanf(ts_str, "\"ts\":%lld", &ts_ll) == 1)
+            int64_t ts_ll = 0;
+            if (osm_parse_i64(ts_str + 5, &ts_ll, NULL))
                 m->timestamp = (time_t)ts_ll;
         }
 
@@ -111,6 +164,8 @@ static void messages_parse(const char *buf, char *raw, size_t raw_cap)
             raw[j] = '\0';
             json_unescape(m->plaintext, raw, MAX_TEXT_LEN);
         }
+
+        messages_parse_hash(id_str, m->ct_hash);
 
         if (m->id >= g_app.next_message_id)
             g_app.next_message_id = m->id + 1;
@@ -280,7 +335,7 @@ bool messages_save(void)
     if (!secure_storage_vault_ready()) return false;
     /* Messages can be large; use heap buffer (backed by PSRAM on firmware). */
     size_t buf_size = 320 + (size_t)g_app.message_count *
-                      (MAX_TEXT_LEN * 2 + 128);
+                      (MAX_TEXT_LEN * 2 + 192);
     char *buf = malloc(buf_size);
     if (!buf) {
         g_app.storage_error = true;
@@ -298,9 +353,29 @@ bool messages_save(void)
         message_t *m = &g_app.messages[i];
         char escaped[MAX_TEXT_LEN * 2];
         json_escape(escaped, m->plaintext, sizeof(escaped));
+        char chhex[33];
+        bool have_hash = false;
+        for (size_t k = 0; k < sizeof(m->ct_hash); k++) {
+            if (m->ct_hash[k]) { have_hash = true; break; }
+        }
+        if (have_hash) {
+            static const char hex[] = "0123456789abcdef";
+            for (size_t k = 0; k < sizeof(m->ct_hash); k++) {
+                chhex[k * 2] = hex[m->ct_hash[k] >> 4];
+                chhex[k * 2 + 1] = hex[m->ct_hash[k] & 0x0f];
+            }
+            chhex[32] = '\0';
+        } else {
+            chhex[0] = '\0';
+        }
+        char tsbuf[24];
+        osm_i64_to_dec((int64_t)m->timestamp, tsbuf, sizeof(tsbuf));
         pos += snprintf(buf + pos, buf_size - (size_t)pos,
-                "  {\"id\":%u, \"cid\":%u, \"dir\":%d, \"ts\":%lld, \"text\":\"%s\"}%s\n",
-                m->id, m->contact_id, m->direction, (long long)m->timestamp, escaped,
+                "  {\"id\":%u, \"cid\":%u, \"dir\":%d, \"ts\":%s, \"text\":\"%s\"%s%s%s}%s\n",
+                m->id, m->contact_id, m->direction, tsbuf, escaped,
+                have_hash ? ", \"ch\":\"" : "",
+                chhex,
+                have_hash ? "\"" : "",
                 (i < g_app.message_count - 1) ? "," : "");
     }
     pos += snprintf(buf + pos, buf_size - (size_t)pos, "]}\n");
@@ -323,6 +398,19 @@ bool messages_save(void)
     return wrote_internal;
 }
 
+bool messages_make_ciphertext(uint32_t contact_id, const char *plaintext,
+                              char *out_b64, size_t out_b64_len)
+{
+    if (!plaintext || !out_b64 || out_b64_len == 0) return false;
+    uint8_t peer_pk[CRYPTO_PUBKEY_BYTES];
+    contact_t *c = contacts_find_by_id(contact_id);
+    if (!g_app.identity.valid || !c || c->public_key[0] == '\0' ||
+        !crypto_b64_to_pubkey(c->public_key, peer_pk))
+        return false;
+    return crypto_encrypt(plaintext, peer_pk, g_app.identity.privkey,
+                          out_b64, out_b64_len);
+}
+
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext)
 {
     if (!plaintext || strlen(plaintext) >= MAX_TEXT_LEN) return NULL;
@@ -334,20 +422,6 @@ message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *pl
     m->contact_id = contact_id;
     m->direction = dir;
     strncpy(m->plaintext, plaintext, MAX_TEXT_LEN - 1);
-
-    /* Encrypt if identity and peer key are available */
-    uint8_t peer_pk[CRYPTO_PUBKEY_BYTES];
-    contact_t *c = contacts_find_by_id(contact_id);
-    if (g_app.identity.valid && c &&
-        c->public_key[0] != '\0' &&
-        crypto_b64_to_pubkey(c->public_key, peer_pk)) {
-        if (!crypto_encrypt(m->plaintext, peer_pk, g_app.identity.privkey,
-                            m->ciphertext, MAX_CIPHER_LEN))
-            return NULL;
-    } else {
-        snprintf(m->ciphertext, MAX_CIPHER_LEN, "(unencrypted)");
-    }
-
     g_app.next_message_id++;
     m->timestamp = hal_time_now();
     g_app.message_count++;

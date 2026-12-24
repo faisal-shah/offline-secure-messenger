@@ -15,6 +15,7 @@
 #include "scr_diag.h"
 #include "scr_sd.h"
 #include "ui_common.h"
+#include "fmt_util.h"
 #include "../app.h"
 #include "../crypto.h"
 #include "../hal/hal_log.h"
@@ -49,7 +50,7 @@ static void back_cb(lv_event_t *e)
 static void fmt_bytes(size_t bytes, char *out, size_t out_len)
 {
     if (bytes >= 1024u)
-        snprintf(out, out_len, "%.1f KB", (double)bytes / 1024.0);
+        osm_format_size(bytes, 1024u, 1, " KB", out, out_len);
     else
         snprintf(out, out_len, "%u B", (unsigned)bytes);
 }

@@ -1180,14 +1180,12 @@ static void keyboard_popup_show(lv_obj_t *kb, uint32_t btn_id, const lv_point_t 
         return;
     }
 
-    const lv_font_t *font = &lv_font_montserrat_40;
+    const lv_font_t *font = &lv_font_montserrat_20;
     int32_t w = 84, h = 84;
     const char *display = txt;
     if (strcmp(txt, "Space") == 0) {
-        font = &lv_font_montserrat_24;
         w = 144; h = 64;
     } else if (strlen(txt) > utf8_glyph_len(txt)) {
-        font = &lv_font_montserrat_24;
         w = 108; h = 64;
     }
 
@@ -1402,7 +1400,7 @@ void ui_keyboard_init(void)
     g_kb_popup_lbl = lv_label_create(g_kb_popup);
     lv_label_set_text(g_kb_popup_lbl, "");
     lv_obj_set_style_text_color(g_kb_popup_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(g_kb_popup_lbl, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_font(g_kb_popup_lbl, &lv_font_montserrat_20, 0);
     lv_obj_center(g_kb_popup_lbl);
     ui_set_name(g_kb_popup_lbl, "kb_popup_label");
 }

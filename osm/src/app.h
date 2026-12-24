@@ -69,8 +69,8 @@ typedef struct {
     uint32_t        contact_id;
     msg_direction_t direction;
     char            plaintext[MAX_TEXT_LEN];
-    char            ciphertext[MAX_CIPHER_LEN];
     time_t          timestamp;
+    uint8_t         ct_hash[16]; /* SHA-512/128 of ciphertext for replay dedupe */
 } message_t;
 
 /*====================

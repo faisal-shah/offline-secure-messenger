@@ -33,3 +33,7 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 # so tests exercise real A/B slot switching, boot confirmation, rollback and
 # storage persistence across updates.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_qemu.csv"
+
+# The headless test harness runs phase1() (large local vectors + diag task
+# snapshot) on the main task; -Os raised its stack use beyond the 8 KiB base.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384

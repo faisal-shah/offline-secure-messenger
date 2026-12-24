@@ -10,6 +10,7 @@
 #if CONFIG_OSM_DEBUG_UI
 
 #include "app.h"
+#include "fmt_util.h"
 #include "hal/hal_time.h"
 #include "screens/ui_common.h"
 
@@ -284,13 +285,15 @@ bool low_power_format_stats(char *out, size_t out_len)
     if (!out || out_len == 0) return false;
     lp_counters_t c = lp_snapshot();
     uint32_t sleeps = c.exits >= c.zero_exits ? c.exits - c.zero_exits : 0;
+    char exp_s[24], act_s[24];
+    osm_u64_to_dec(c.expected_us, exp_s, sizeof(exp_s));
+    osm_u64_to_dec(c.actual_us, act_s, sizeof(act_s));
     int n = snprintf(out, out_len,
-        "entries=%u,exits=%u,zero=%u,sleeps=%u,expected_us=%llu,actual_us=%llu,"
+        "entries=%u,exits=%u,zero=%u,sleeps=%u,expected_us=%s,actual_us=%s,"
         "expected_max_us=%u,min_us=%u,max_us=%u,ge1ms=%u,ge5ms=%u,ge10ms=%u,"
         "serial_quiet=%d,phase=%u,screen=%s",
         (unsigned)c.entries, (unsigned)c.exits, (unsigned)c.zero_exits,
-        (unsigned)sleeps, (unsigned long long)c.expected_us,
-        (unsigned long long)c.actual_us, (unsigned)c.expected_max_us,
+        (unsigned)sleeps, exp_s, act_s, (unsigned)c.expected_max_us,
         (unsigned)c.min_us,
         (unsigned)c.max_us, (unsigned)c.ge1ms, (unsigned)c.ge5ms,
         (unsigned)c.ge10ms, s_serial_quiet ? 1 : 0, (unsigned)s_phase,
@@ -370,10 +373,8 @@ static bool parse_pm_dump(const char *dump, char *out, size_t out_len)
         }
         char name[32] = "", type[32] = "";
         int arg = 0, active = 0;
-        unsigned long long cnt = 0, held = 0;
-        int pct = 0;
-        int fields = sscanf(line, "%31s %31s %d %d %llu %llu %d",
-                            name, type, &arg, &active, &cnt, &held, &pct);
+        int fields = sscanf(line, "%31s %31s %d %d",
+                            name, type, &arg, &active);
         if (fields >= 4 && active >= 0) {
             if (strcmp(name, "osm_screen") == 0) osm_screen = active;
             if (strcmp(name, "usb_serial_jtag") == 0) usb_active = active;
@@ -386,13 +387,18 @@ static bool parse_pm_dump(const char *dump, char *out, size_t out_len)
     }
     free(copy);
 
+    char sleep_s[24], apbmin_s[24], apbmax_s[24], cpumax_s[24];
+    osm_i64_to_dec(mode_sleep_us, sleep_s, sizeof(sleep_s));
+    osm_i64_to_dec(apb_min_us, apbmin_s, sizeof(apbmin_s));
+    osm_i64_to_dec(apb_max_us, apbmax_s, sizeof(apbmax_s));
+    osm_i64_to_dec(cpu_max_us, cpumax_s, sizeof(cpumax_s));
     int n = snprintf(out, out_len,
         "osm_screen=%d,usb_serial_jtag=%d,light_sleep_counts=%d,"
-        "light_sleep_reject=%d,mode_sleep_us=%lld,mode_sleep_pct=%d,"
-        "mode_apb_min_us=%lld,mode_apb_max_us=%lld,mode_cpu_max_us=%lld,"
+        "light_sleep_reject=%d,mode_sleep_us=%s,mode_sleep_pct=%d,"
+        "mode_apb_min_us=%s,mode_apb_max_us=%s,mode_cpu_max_us=%s,"
         "active_locks=%s",
-        osm_screen, usb_active, slp_counts, slp_reject, mode_sleep_us,
-        mode_sleep_pct, apb_min_us, apb_max_us, cpu_max_us,
+        osm_screen, usb_active, slp_counts, slp_reject, sleep_s,
+        mode_sleep_pct, apbmin_s, apbmax_s, cpumax_s,
         active_locks[0] ? active_locks : "-");
     return n > 0 && (size_t)n < out_len;
 }
@@ -653,13 +659,18 @@ bool low_power_format_result(char *out, size_t out_len)
     if (r.elapsed_ms > 0)
         off_pct = (r.off_actual_us * 100ULL) /
                   ((uint64_t)r.elapsed_ms * 1000ULL);
+    char on_act_s[24], off_exp_s[24], off_act_s[24], off_pct_s[24];
+    osm_u64_to_dec(r.on_actual_us, on_act_s, sizeof(on_act_s));
+    osm_u64_to_dec(r.off_expected_us, off_exp_s, sizeof(off_exp_s));
+    osm_u64_to_dec(r.off_actual_us, off_act_s, sizeof(off_act_s));
+    osm_u64_to_dec(off_pct, off_pct_s, sizeof(off_pct_s));
     int n = snprintf(out, out_len,
         "present=1,running=%d,magic=0x%08x,version=%u,ok=%d,fail_bits=%u,"
         "off_requested_ms=%u,elapsed_ms=%u,on_elapsed_ms=%u,off_elapsed_ms=%u,"
-        "on_entries=%u,on_exits=%u,on_actual_us=%llu,"
-        "off_entries=%u,off_exits=%u,off_zero=%u,off_expected_us=%llu,"
-        "off_actual_us=%llu,off_expected_max_us=%u,off_min_us=%u,off_max_us=%u,"
-        "off_ge1ms=%u,off_ge5ms=%u,off_ge10ms=%u,off_sleep_pct_of_test=%llu,"
+        "on_entries=%u,on_exits=%u,on_actual_us=%s,"
+        "off_entries=%u,off_exits=%u,off_zero=%u,off_expected_us=%s,"
+        "off_actual_us=%s,off_expected_max_us=%u,off_min_us=%u,off_max_us=%u,"
+        "off_ge1ms=%u,off_ge5ms=%u,off_ge10ms=%u,off_sleep_pct_of_test=%s,"
         "off_timer_sample_ms=%u,off_unpaused_timers=%u,off_min_period_ms=%u,"
         "off_refr_period=%u,off_refr_paused=%u,off_touch_period=%u,"
         "off_touch_paused=%u,"
@@ -669,12 +680,11 @@ bool low_power_format_result(char *out, size_t out_len)
         running ? 1 : 0, r.magic, r.version,
         (r.fail_bits == 0) ? 1 : 0, r.fail_bits,
         r.off_requested_ms, r.elapsed_ms, r.on_elapsed_ms, r.off_elapsed_ms,
-        r.on_entries, r.on_exits, (unsigned long long)r.on_actual_us,
+        r.on_entries, r.on_exits, on_act_s,
         r.off_entries, r.off_exits, r.off_zero_exits,
-        (unsigned long long)r.off_expected_us,
-        (unsigned long long)r.off_actual_us, r.off_expected_max_us,
+        off_exp_s, off_act_s, r.off_expected_max_us,
         r.off_min_us, r.off_max_us, r.off_ge1ms, r.off_ge5ms, r.off_ge10ms,
-        (unsigned long long)off_pct,
+        off_pct_s,
         r.off_timer_sample_ms, r.off_unpaused_timers, r.off_min_period_ms,
         r.off_refr_period, r.off_refr_paused, r.off_touch_period,
         r.off_touch_paused,

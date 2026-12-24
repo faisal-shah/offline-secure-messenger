@@ -19,6 +19,7 @@
 #include "scr_time.h"
 #include "scr_home.h"
 #include "ui_common.h"
+#include "fmt_util.h"
 #include "../app.h"
 #include "../version.h"
 #include "../security/lock.h"
@@ -367,13 +368,13 @@ static void brightness_released_cb(lv_event_t *e)
 static void fmt_capacity(uint64_t bytes, char *out, size_t out_len)
 {
     if (bytes >= 1024ULL * 1024ULL * 1024ULL)
-        snprintf(out, out_len, "%.1f GB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+        osm_format_size(bytes, 1024U * 1024U * 1024U, 1, " GB", out, out_len);
     else if (bytes >= 1024ULL * 1024ULL)
-        snprintf(out, out_len, "%.0f MB", (double)bytes / (1024.0 * 1024.0));
+        osm_format_size(bytes, 1024U * 1024U, 0, " MB", out, out_len);
     else if (bytes >= 1024ULL)
-        snprintf(out, out_len, "%.0f KB", (double)bytes / 1024.0);
+        osm_format_size(bytes, 1024U, 0, " KB", out, out_len);
     else
-        snprintf(out, out_len, "%llu B", (unsigned long long)bytes);
+        snprintf(out, out_len, "%u B", (unsigned)bytes);
 }
 
 void scr_hosts_create(void)

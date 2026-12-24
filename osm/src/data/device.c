@@ -1,5 +1,6 @@
 /* Device identity (globally unique ID + user name) and paired-host storage. */
 #include "../app.h"
+#include "../fmt_util.h"
 #include "../hal/hal_id.h"
 #include "../hal/hal_rng.h"
 #include "../security/secure_storage.h"
@@ -290,9 +291,11 @@ bool hosts_save(void)
     pos += snprintf(buf + pos, sizeof(buf) - pos, "[\n");
     for (uint32_t i = 0; i < g_app.host_count; i++) {
         paired_host_t *h = &g_app.hosts[i];
+        char pairbuf[24];
+        osm_i64_to_dec((int64_t)h->paired_at, pairbuf, sizeof(pairbuf));
         pos += snprintf(buf + pos, sizeof(buf) - pos,
-                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\",\"paired\":%lld}%s\n",
-                h->host_id, h->host_name, h->token, (long long)h->paired_at,
+                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\",\"paired\":%s}%s\n",
+                h->host_id, h->host_name, h->token, pairbuf,
                 (i + 1 < g_app.host_count) ? "," : "");
         if (pos >= (int)sizeof(buf) - 1) break;
     }
@@ -351,8 +354,8 @@ void hosts_load(void)
             snprintf(h->token, sizeof(h->token), "%s", tok);
             const char *paired_key = strstr(tend, "\"paired\":");
             if (paired_key) {
-                long long paired_ll = 0;
-                if (sscanf(paired_key, "\"paired\":%lld", &paired_ll) == 1)
+                int64_t paired_ll = 0;
+                if (osm_parse_i64(paired_key + 9, &paired_ll, NULL))
                     h->paired_at = (time_t)paired_ll;
             }
         }

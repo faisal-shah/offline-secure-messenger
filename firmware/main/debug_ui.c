@@ -10,6 +10,7 @@
  *
  * Production builds compile this out (CONFIG_OSM_DEBUG_UI=n).
  */
+#include "fmt_util.h"
 #include "debug_ui.h"
 #include "sdkconfig.h"
 
@@ -587,13 +588,20 @@ static void handle_command(char *cmd)
             } else if (c->status != CONTACT_ESTABLISHED) {
                 reply("CMD:ERR:not_established:%s", name);
             } else {
-                message_t *m = messages_add(c->id, MSG_SENT, plaintext);
-                if (!m) {
-                    reply("CMD:ERR:send_msg_add_failed");
+                char ciphertext[MAX_CIPHER_LEN];
+                if (!messages_make_ciphertext(c->id, plaintext, ciphertext,
+                                              sizeof(ciphertext))) {
+                    reply("CMD:ERR:send_encrypt_failed");
                 } else {
-                    app_send_encrypted_msg(c->name, m->ciphertext);
-                    messages_save();
-                    reply("CMD:OK:send:%s:%u", name, (unsigned)m->id);
+                    message_t *m = messages_add(c->id, MSG_SENT, plaintext);
+                    if (!m) {
+                        reply("CMD:ERR:send_msg_add_failed");
+                    } else {
+                        messages_set_ciphertext_hash(m, ciphertext);
+                        app_send_encrypted_msg(c->name, ciphertext);
+                        messages_save();
+                        reply("CMD:OK:send:%s:%u", name, (unsigned)m->id);
+                    }
                 }
             }
         }
@@ -642,10 +650,13 @@ static void handle_command(char *cmd)
         uint64_t sd_total = 0, sd_free = 0;
         if (hal_sd_is_mounted())
             hal_sd_get_usage(&sd_total, &sd_free);
+        char sdt[24], sdf[24];
+        osm_u64_to_dec(sd_total, sdt, sizeof(sdt));
+        osm_u64_to_dec(sd_free, sdf, sizeof(sdf));
         reply("CMD:STATE:contacts=%u,pending=%u,outbox=%u,hosts=%u,"
               "connected_hosts=%d,active_host=%s,storage_error=%d,"
               "storage_full=%d,battery_valid=%d,battery_pct=%u,battery_mv=%u,"
-              "sd_mounted=%d,sd_total=%llu,sd_free=%llu",
+              "sd_mounted=%d,sd_total=%s,sd_free=%s",
               (unsigned)g_app.contact_count,
               (unsigned)g_app.pending_key_count,
               (unsigned)g_app.outbox_count,
@@ -658,8 +669,7 @@ static void handle_command(char *cmd)
               (unsigned)g_app.battery_pct,
               (unsigned)g_app.battery_mv,
               hal_sd_is_mounted() ? 1 : 0,
-              (unsigned long long)sd_total,
-              (unsigned long long)sd_free);
+              sdt, sdf);
         for (uint32_t i = 0; i < g_app.contact_count; i++) {
             contact_t *c = &g_app.contacts[i];
             reply(";contact:%s:%d:%u", c->name, (int)c->status,
@@ -690,9 +700,11 @@ static void handle_command(char *cmd)
         uint64_t total = 0, free_b = 0;
         bool mounted = hal_sd_is_mounted();
         if (mounted) hal_sd_get_usage(&total, &free_b);
-        reply("CMD:SD:mounted=%d,total=%llu,free=%llu",
-              mounted ? 1 : 0, (unsigned long long)total,
-              (unsigned long long)free_b);
+        char sdt[24], sdf[24];
+        osm_u64_to_dec(total, sdt, sizeof(sdt));
+        osm_u64_to_dec(free_b, sdf, sizeof(sdf));
+        reply("CMD:SD:mounted=%d,total=%s,free=%s",
+              mounted ? 1 : 0, sdt, sdf);
     } else if (strcmp(cmd, "POWER") == 0) {
         uint32_t dim_ms = 0, off_ms = 0;
         app_screen_get_timeouts(&dim_ms, &off_ms);

@@ -11,6 +11,7 @@
  *
  * Keep large test buffers static: the ESP-IDF main task stack is only 8 KB.
  */
+#include "fmt_util.h"
 #include "qemu_test.h"
 
 #include "app.h"
@@ -290,13 +291,15 @@ static bool phase1(void)
     qemu_check(g_app.contact_count == 1 && c->public_key[0],
                "contact with peer key saved");
 
+    char ct1[MAX_CIPHER_LEN];
+    bool enc1 = messages_make_ciphertext(c->id, "QEMU_MESSAGE_ONE",
+                                         ct1, sizeof(ct1));
+    qemu_check(enc1 && ct1[0] &&
+               strstr(ct1, "QEMU_MESSAGE_ONE") == NULL,
+               "message ciphertext contains no plaintext");
     message_t *m1 = messages_add(c->id, MSG_SENT, "QEMU_MESSAGE_ONE");
     qemu_check(m1 != NULL, "sent message stored");
-    if (m1) {
-        qemu_check(m1->ciphertext[0] &&
-                   strstr(m1->ciphertext, "QEMU_MESSAGE_ONE") == NULL,
-                   "message ciphertext contains no plaintext");
-    }
+    if (m1 && enc1) messages_set_ciphertext_hash(m1, ct1);
     uint32_t rev_before = g_app.message_revision;
     messages_save();
     qemu_check(g_app.message_revision == rev_before + 1,
@@ -358,17 +361,23 @@ static bool phase1(void)
                "device rename broadcast to authenticated host");
 
     const long long epoch1 = 1790000000LL;
-    snprintf(s_env, sizeof(s_env), "OSM:TIME:%lld:-360", epoch1);
+    char epbuf[24];
+    osm_i64_to_dec((int64_t)epoch1, epbuf, sizeof(epbuf));
+    snprintf(s_env, sizeof(s_env), "OSM:TIME:%s:-360", epbuf);
     qemu_transport_test_inject(&g_app.transport, 0, s_env);
     long long now = (long long)hal_time_now();
     qemu_check(now >= epoch1 && now <= epoch1 + 5 &&
                hal_time_tz_offset_minutes() == -360,
                "TIME envelope sets clock and timezone");
 
+    char ct2[MAX_CIPHER_LEN];
+    bool enc2 = messages_make_ciphertext(c->id, "QEMU_OUTBOX_TEXT",
+                                         ct2, sizeof(ct2));
     message_t *m2 = messages_add(c->id, MSG_SENT, "QEMU_OUTBOX_TEXT");
-    qemu_check(m2 != NULL && m2->ciphertext[0], "second message encrypted");
-    if (m2) {
-        app_send_encrypted_msg(c->name, m2->ciphertext);
+    qemu_check(m2 != NULL && enc2 && ct2[0], "second message encrypted");
+    if (m2 && enc2) {
+        messages_set_ciphertext_hash(m2, ct2);
+        app_send_encrypted_msg(c->name, ct2);
         messages_save();
     }
     qemu_check(g_app.outbox_count == 1,
@@ -490,7 +499,9 @@ static bool phase2(void)
                "diagnostics available to authenticated host while locked");
 
     const long long epoch2 = 1790003600LL;
-    snprintf(s_env, sizeof(s_env), "OSM:TIME:%lld:120", epoch2);
+    char epbuf[24];
+    osm_i64_to_dec((int64_t)epoch2, epbuf, sizeof(epbuf));
+    snprintf(s_env, sizeof(s_env), "OSM:TIME:%s:120", epbuf);
     qemu_transport_test_inject(&g_app.transport, 0, s_env);
     long long now2 = (long long)hal_time_now();
     qemu_check(now2 >= epoch2 && now2 <= epoch2 + 5 &&

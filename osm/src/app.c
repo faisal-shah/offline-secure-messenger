@@ -47,6 +47,7 @@
 #include "hal/hal_power.h"
 #include "hal/hal_hid.h"
 #include "version.h"
+#include "fmt_util.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -1577,10 +1578,9 @@ static bool handle_encrypted_msg(const char *ciphertext)
     if (sep) ciphertext = sep + 1;
     /* Ciphertexts use a random nonce, so an identical ciphertext is a replay
      * or an outbox resend after reconnect; ignore it instead of appending a
-     * duplicate message. Stored messages persist across reboot. */
+     * duplicate message. Only a 128-bit digest is retained in RAM/storage. */
     for (uint32_t i = 0; i < g_app.message_count; i++) {
-        if (g_app.messages[i].ciphertext[0] &&
-            strcmp(g_app.messages[i].ciphertext, ciphertext) == 0) {
+        if (messages_ciphertext_hash_matches(&g_app.messages[i], ciphertext)) {
             /* If the first delivery could not be persisted we kept it in RAM
              * and withheld the ACK; persist again before acknowledging. */
             bool msg_ok = messages_save();
@@ -1612,10 +1612,9 @@ static bool handle_encrypted_msg(const char *ciphertext)
         char plaintext[MAX_TEXT_LEN];
         if (crypto_decrypt(ciphertext, peer_pubkey, g_app.identity.privkey,
                            plaintext, sizeof(plaintext))) {
-            message_t *msg = messages_add(c->id, MSG_RECEIVED, "");
+            message_t *msg = messages_add(c->id, MSG_RECEIVED, plaintext);
             if (msg) {
-                snprintf(msg->plaintext, sizeof(msg->plaintext), "%s", plaintext);
-                snprintf(msg->ciphertext, sizeof(msg->ciphertext), "%s", ciphertext);
+                messages_set_ciphertext_hash(msg, ciphertext);
                 c->unread_count++;
                 /* ACK only after the message and unread counter are durable.
                  * On failure keep them in RAM and return false so the host
@@ -1661,17 +1660,19 @@ static bool handle_encrypted_msg(const char *ciphertext)
 
 static void handle_time_msg(const char *arg)
 {
-    long long epoch_ll = 0;
-    int tz_min = 0;
-    int consumed = 0;
-    if (sscanf(arg, "%lld:%d%n", &epoch_ll, &tz_min, &consumed) != 2 ||
-        arg[consumed] != '\0') {
+    int64_t epoch_ll = 0;
+    int64_t tz_ll = 0;
+    const char *end = NULL;
+    if (!arg || !osm_parse_i64(arg, &epoch_ll, &end) ||
+        !end || *end != ':' ||
+        !osm_parse_i64(end + 1, &tz_ll, &end) ||
+        !end || *end != '\0' || tz_ll < -840 || tz_ll > 840) {
         app_log("CA->OSM", "Malformed TIME message");
         return;
     }
-    if (epoch_ll < (long long)HAL_TIME_MIN_EPOCH ||
-        epoch_ll >= (long long)HAL_TIME_MAX_EPOCH ||
-        tz_min < -840 || tz_min > 840) {
+    int tz_min = (int)tz_ll;
+    if (epoch_ll < (int64_t)HAL_TIME_MIN_EPOCH ||
+        epoch_ll >= (int64_t)HAL_TIME_MAX_EPOCH) {
         app_log("CA->OSM", "TIME message out of range");
         return;
     }
@@ -1724,6 +1725,9 @@ void app_build_diag_json(char *out, size_t out_len)
     hal_boot_guard_state_t bg;
     memset(&bg, 0, sizeof(bg));
     hal_boot_guard_get(&bg);
+    char sd_total_s[24], sd_free_s[24];
+    osm_u64_to_dec(diag_sd_total, sd_total_s, sizeof(sd_total_s));
+    osm_u64_to_dec(diag_sd_free, sd_free_s, sizeof(sd_free_s));
 
     int pos = snprintf(out, out_len,
         "{\"fw\":\"%s\",\"build\":\"%s\",\"built\":\"%s\",\"reset\":\"%s\","
@@ -1735,7 +1739,7 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"brightness\":%d,\"screen_level\":%d,"
         "\"board\":\"%s\",\"ota_supported\":%d,\"fw_slot\":\"%s\","
         "\"update_key\":\"%s\",\"sd_mounted\":%d,"
-        "\"sd_total\":%llu,\"sd_free\":%llu,"
+        "\"sd_total\":%s,\"sd_free\":%s,"
         "\"battery_valid\":%d,\"battery_pct\":%u,\"battery_mv\":%u,"
         "\"crash_count\":%u,\"crash_limit\":%u,\"safe_mode\":%d,"
         "\"tasks\":[",
@@ -1750,7 +1754,7 @@ void app_build_diag_json(char *out, size_t out_len)
         hal_ota_board_id(), hal_ota_supported() ? 1 : 0,
         hal_ota_running_slot(), fw_update_key_type(),
         hal_sd_is_mounted() ? 1 : 0,
-        (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
+        sd_total_s, sd_free_s,
         g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
         (unsigned)g_app.battery_mv,
         (unsigned)bg.count, (unsigned)bg.threshold,
@@ -2952,9 +2956,11 @@ bool app_pending_keys_save(void)
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
         hal_cooperate();
         pending_key_t *pk = &g_app.pending_keys[i];
+        char recvbuf[24];
+        osm_i64_to_dec((int64_t)pk->received_at, recvbuf, sizeof(recvbuf));
         int n = snprintf(buf + pos, buf_size - (size_t)pos,
-                "  {\"pubkey\":\"%s\", \"received\":%lld}%s\n",
-                pk->pubkey_b64, (long long)pk->received_at,
+                "  {\"pubkey\":\"%s\", \"received\":%s}%s\n",
+                pk->pubkey_b64, recvbuf,
                 (i < g_app.pending_key_count - 1) ? "," : "");
         if (n < 0 || (size_t)n >= buf_size - (size_t)pos) { pos = -1; break; }
         pos += n;
@@ -3034,8 +3040,8 @@ bool app_pending_keys_load(void)
         const char *line_end = strchr(end, '\n');
         const char *ts_str = strstr(pk_str, "\"received\":");
         if (ts_str && (!line_end || ts_str < line_end)) {
-            long long ts_ll = 0;
-            if (sscanf(ts_str, "\"received\":%lld", &ts_ll) == 1)
+            int64_t ts_ll = 0;
+            if (osm_parse_i64(ts_str + 12, &ts_ll, NULL))
                 pk->received_at = (time_t)ts_ll;
         }
 
@@ -3681,16 +3687,19 @@ static void process_stdin_command(char *cmd)
         uint64_t sd_total = 0, sd_free = 0;
         if (hal_sd_is_mounted())
             hal_sd_get_usage(&sd_total, &sd_free);
+        char sd_total_s[24], sd_free_s[24];
+        osm_u64_to_dec(sd_total, sd_total_s, sizeof(sd_total_s));
+        osm_u64_to_dec(sd_free, sd_free_s, sizeof(sd_free_s));
         printf("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,"
                "failed=%u,cooldown=%u,auto_lock=%d,sd=%d,"
-               "sd_total=%llu,sd_free=%llu\n",
+               "sd_total=%s,sd_free=%s\n",
                g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
                lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
                (unsigned)lock_failed_attempts(),
                (unsigned)lock_cooldown_remaining_s(),
                lock_auto_lock_minutes(),
                hal_sd_is_mounted() ? 1 : 0,
-               (unsigned long long)sd_total, (unsigned long long)sd_free);
+               sd_total_s, sd_free_s);
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:SET_AUTO_LOCK:", 18) == 0) {
@@ -3744,7 +3753,9 @@ static void process_stdin_command(char *cmd)
             message_t *m = &g_app.messages[i];
             fprintf(stdout, "CMD:MSG:%u:%u:%d:%s\n",
                    m->id, m->contact_id, m->direction, m->plaintext);
-            fprintf(stdout, "CMD:MSGTS:%u:%lld\n", m->id, (long long)m->timestamp);
+            char tsbuf[24];
+            osm_i64_to_dec((int64_t)m->timestamp, tsbuf, sizeof(tsbuf));
+            fprintf(stdout, "CMD:MSGTS:%u:%s\n", m->id, tsbuf);
             fflush(stdout);
         }
         fprintf(stdout, "CMD:STATE:END\n");
@@ -3880,9 +3891,15 @@ static void process_stdin_command(char *cmd)
             printf("CMD:ERR:not_established:%s\n", name); fflush(stdout); return;
         }
 
+        char ciphertext[MAX_CIPHER_LEN];
+        if (!messages_make_ciphertext(c->id, plaintext, ciphertext,
+                                      sizeof(ciphertext))) {
+            printf("CMD:ERR:send_encrypt_failed\n"); fflush(stdout); return;
+        }
         message_t *msg = messages_add(c->id, MSG_SENT, plaintext);
         if (!msg) { printf("CMD:ERR:send_msg_add_failed\n"); fflush(stdout); return; }
-        app_send_encrypted_msg(c->name, msg->ciphertext);
+        messages_set_ciphertext_hash(msg, ciphertext);
+        app_send_encrypted_msg(c->name, ciphertext);
         messages_save();
         printf("CMD:OK:send:%s:%u\n", name, msg->id);
         fflush(stdout);
@@ -4260,8 +4277,10 @@ static void process_stdin_command(char *cmd)
         time_t now = hal_time_now();
         struct tm lt;
         hal_time_localtime(now, &lt);
-        printf("CMD:TIME:%lld:%04d-%02d-%02dT%02d:%02d:%02d:%d\n",
-               (long long)now, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+        char nowbuf[24];
+        osm_i64_to_dec((int64_t)now, nowbuf, sizeof(nowbuf));
+        printf("CMD:TIME:%s:%04d-%02d-%02dT%02d:%02d:%02d:%d\n",
+               nowbuf, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
                lt.tm_hour, lt.tm_min, lt.tm_sec,
                hal_time_tz_offset_minutes());
         fflush(stdout);

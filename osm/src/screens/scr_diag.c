@@ -7,6 +7,7 @@
 #include "scr_contacts.h"
 #include "scr_time.h"
 #include "ui_common.h"
+#include "fmt_util.h"
 #include "../app.h"
 #include "../version.h"
 #include "../hal/hal_diag.h"
@@ -32,9 +33,9 @@ static screen_id_t back_screen = SCR_HOSTS;
 static void fmt_bytes(uint32_t bytes, char *out, size_t out_len)
 {
     if (bytes >= 1024u * 1024u)
-        snprintf(out, out_len, "%.2f MB", (double)bytes / (1024.0 * 1024.0));
+        osm_format_size(bytes, 1024u * 1024u, 2, " MB", out, out_len);
     else if (bytes >= 1024u)
-        snprintf(out, out_len, "%.1f KB", (double)bytes / 1024.0);
+        osm_format_size(bytes, 1024u, 1, " KB", out, out_len);
     else
         snprintf(out, out_len, "%u B", (unsigned)bytes);
 }
