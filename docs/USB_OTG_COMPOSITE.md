@@ -65,6 +65,17 @@ reconnect, TOTP v2 provisioning, diagnostics, clock sync, signed `.osmfw`
 firmware update with the same verification/physical approval/locked denial)
 works unchanged over USB because it uses the shared transport/app code.
 
+Dev builds (`CONFIG_OSM_DEBUG_UI`) multiplex the line-oriented `CMD:` touch
+debug console on this same CDC stream. Valid OSM protocol frames start with a
+4-byte length <= 1024, so the first byte is always `0x00`; at frame boundaries
+printable ASCII is parsed as a debug command line and answered as plain
+`CMD:...\n` text. Production builds compile this out and keep one binary CDC
+stream. `tests/usb_cdc_client.py` (`CdcMuxSocket`) separates plain debug lines
+from binary frames for `TcpClient`, and `tools/osm_dev/hw_ui.py`
+(`RemoteDebugUi`) wraps it with the simulator/hardware touch-console API.
+This is how the automated composite tests unlock the board and approve
+pairing, FIDO and update prompts over only the CDC cable.
+
 ## Companion App (Web Serial)
 
 `companion-app/transports.js` implements `WebSerialLink` over Web Serial
@@ -81,46 +92,64 @@ provisioning and signed firmware update.
 ## Validation and host tools
 
 - Unit/simulator coverage: `tests/usb_cdc_client_test.py` verifies the Python
-  host CDC framing adapter; Node tests verify `UsbCdcFrameDecoder` and
-  `WebSerialLink` framing; `companion-app/tests/ui_test.py` exercises pairing,
-  reconnect, TOTP provisioning and OTA over mock Web Serial CDC; simulator and
-  QEMU suites cover shared protocol v2/auth/TOTP/OTA; firmware dev/QEMU/prod
-  profiles compile the USB stack (QEMU profile omits USB-OTG hardware).
-- Hardware harness (gated): `tests/usb_hardware_test.py` with
-  `OSM_HARDWARE_USB_TEST=1` drives protocol v2 pairing/reconnect, diagnostics,
-  TOTP v2 provisioning and signed OTA over `/dev/ttyACM*` (`303a:8053`),
-  checks CTAPHID INIT/PING/CTAP2 GetInfo/U2F_VERSION over the FIDO hidraw
-  node, optionally runs MakeCredential/GetAssertion/Reset
-  (`OSM_USB_FIDO_WRITE=1`), and can capture Linux HID keyboard events
-  (`OSM_USB_KEYBOARD_MANUAL=1`).
+  host CDC framing adapter and `CdcMuxSocket` separation of debug lines from
+  protocol frames; Node tests verify `UsbCdcFrameDecoder` and `WebSerialLink`
+  framing; `companion-app/tests/ui_test.py` exercises pairing, reconnect, TOTP
+  provisioning and OTA over mock Web Serial CDC; simulator and QEMU suites
+  cover shared protocol v2/auth/TOTP/OTA; firmware dev/QEMU/prod profiles
+  compile the USB stack (QEMU profile omits USB-OTG hardware).
+- Automated hardware suite (gated by `OSM_HARDWARE_USB_TEST=1`):
+  `tests/usb_composite_hardware_test.py` arms a one-shot composite boot when
+  the board is in USJ mode and drives the CDC protocol + debug console. It
+  covers protocol v2 pairing, diagnostics, TOTP v2 provisioning and device UI
+  verification/deletion, reconnect challenge-response auth, FIDO HID against
+  the local Auth Test Site (discoverable FIDO2 and non-discoverable U2F-style
+  credential registration/login plus `U2F_VERSION`), Password Manager → USB
+  HID keyboard output captured from Linux evdev (`OSMtest123` including
+  Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
+  installing to the inactive slot and rebooting into it with host records
+  preserved.
+- Legacy manual harness: `tests/usb_hardware_test.py` remains gated by
+  `OSM_HARDWARE_USB_TEST=1` for raw CTAPHID INIT/PING/GetInfo/U2F checks and
+  optional interactive keyboard capture (`OSM_USB_KEYBOARD_MANUAL=1`).
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a
   socket-like adapter over a serial port compatible with `TcpClient`).
-- Bench activation (dev board, no fuses burned): one-shot arming from
-  `/dev/ttyACM0` re-enumerated as `303a:8053` with interfaces CDC-ACM
-  (`cdc_acm`, `/dev/ttyACM0`, `/dev/serial/by-id/usb-OSM_OSM_Security_Key_<uid>-if00`),
-  boot HID keyboard (`usbhid`, input event26) and FIDO HID (`/dev/hidraw9`,
-  report descriptor usage page `0xF1D0`). FIDO CTAPHID INIT/PING/CTAP2
-  GetInfo/U2F_VERSION passed over hidraw while the device was locked
-  (`tests/usb_hardware_test.py::test_usb_fido_hid_ctaphid_ctap2_and_u2f`).
-  Legacy PAIR/PAIR2/AUTH CDC protocol tests and Web Serial hardware pairing
-  still need the host udev rule installed for `303a:8053` (updated in
-  `tools/udev/99-osm-esp32s3.rules`; run `./dev setup udev` once and replug).
-- **Recovery bug found and fixed (physical re-test pending):** after the
-  300 s inactivity timeout the device disconnected from the composite mode
-  but did not re-enumerate as USB-Serial/JTAG because the `RTCCNTL` USB PHY
-  mux bits survive a software reset and the dev console does not install the
-  USJ driver. `usb_mode_boot_check()` now restores the internal PHY to USJ
-  (`usb_serial_jtag_ll_phy_enable_external(false)`, pad enable) whenever the
-  one-shot flag is absent (and on watchdog timer failure), so the next boot
-  returns to the dev console. Dev/QEMU/prod builds were rebuilt after the fix;
-  the bench board was left untouched per safety policy and needs a physical
-  RESET/power-cycle before re-verification. Treat the original bench result as:
-  composite activation and FIDO/descriptor enumeration validated; auto-recovery
-  code fixed but pending physical confirmation (manually RESET/power-cycle the
-  bench board before treating it as recovered).
-- Hardware notes: real OS/browser WebAuthn clients, Windows/macOS USB HID and
-  Web Serial behavior, CDC pairing/TOTP/OTA, keyboard event capture and
-  physical recovery re-test remain pending; the dev board must never burn
-  fuses or hold real data. BLE and USB HID keyboard outputs are both active
-  when both links are ready; a plugged-in USB host sees the device as a
-  keyboard/FIDO token while unlocked (same trust caveat as BLE HOGP).
+- Bench validation (dev board, no fuses burned, battery-free power cycling via
+  the switchable hub):
+  - one-shot arming enumerates `303a:8053` with CDC-ACM
+    (`/dev/ttyACM*`, `/dev/serial/by-id/usb-OSM_OSM_Security_Key_<uid>-if00`),
+    HID keyboard (303a:8053 input event) and FIDO HID (`hidraw`, report
+    descriptor usage page `0xF1D0`); `lsusb` shows the four composite
+    interfaces.
+  - CDC protocol v2 pairing/auth/reconnect, TOTP provisioning, and signed OTA
+    with the real dev image (`fw_slot` switched `ota_0` → `ota_1` after
+    reboot) passed over composite mode, including device-side approval via the
+    multiplexed debug console.
+  - USB FIDO `MakeCredential`/`GetAssertion`/`Reset` passed for both resident
+    and non-resident credentials while verified by the local auth test site.
+  - USB HID keyboard output from Password Manager (including uppercase Shift)
+    was captured on Linux evdev as the exact expected text.
+  - Inactivity timeout recovery: arming a 30 s one-shot composite boot, then
+    leaving USB idle, rebooted back to `303a:1001` USB-Serial/JTAG after
+    ~31.8 s; `CMD:USB_STATE` reported `active=0,one_shot=0`, the debug console
+    answered, and the reset reason was `Software` with fresh uptime. The PHY
+    mux restore fix is confirmed on hardware.
+  - Switchable hub power control: the Plugable USBC-HUB7BC uses two cascaded
+    VIA Labs hub stages per speed (`2109:2817` USB2 ×2, `2109:0817` USB3 ×2).
+    The board is at USB2 path `1-1.3.3`; VBUS is only cut when PORT_POWER is
+    cleared on both the USB2 and USB3 controller of the matched hub stage.
+    `tools/osm_dev/usb_power.py` resolves this pair and cycles the port. With
+    the battery disconnected, a 6 s off window produces a real `Power-on`
+    reset (cold boot, BLE off while unpowered) and a clean return to
+    USB-Serial/JTAG. See `docs/DEVELOPMENT.md` for the one-time udev rule.
+  - Power-fault tests (`tests/hardware_power_fault_test.py`, gated by
+    `OSM_HARDWARE_POWER_FAULT_TEST=1`) verify one-shot timeout recovery, cold
+    power-cycle recovery from composite mode, cutting power mid-OTA over USB
+    composite and BLE (running slot, host records and storage remain intact),
+    power loss during a pairing prompt (no phantom host record), and TOTP
+    entry persistence across a sudden power loss.
+- Remaining platform notes: real OS/browser Web Serial host behavior on
+  Windows/macOS and live physical-touch testing remain manual; the dev board
+  must never burn fuses or hold real data. BLE and USB HID keyboard outputs are
+  both active when both links are ready; a plugged-in USB host sees the device
+  as a keyboard/FIDO token while unlocked (same trust caveat as BLE HOGP).

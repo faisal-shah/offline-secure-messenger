@@ -79,7 +79,16 @@ class FirmwareUi:
                 pass
 
     def _send(self, line: str) -> None:
-        os.write(self.fd, (line + "\n").encode())
+        data = (line + "\n").encode()
+        off = 0
+        deadline = time.time() + 2.0
+        while off < len(data):
+            try:
+                off += os.write(self.fd, data[off:])
+            except BlockingIOError:
+                if time.time() >= deadline:
+                    raise
+                select.select([], [self.fd], [], 0.05)
 
     def _read_response(self, timeout: float) -> str:
         end = time.time() + timeout
@@ -179,6 +188,19 @@ class FirmwareUi:
 
     def reset_busy(self) -> None:
         self.expect_ok("CMD:RESET_BUSY")
+
+    def clock(self) -> dict[str, Any] | None:
+        resp = self.cmd("CMD:TIME")
+        if not resp.startswith("CMD:TIME:"):
+            return None
+        parts = resp[len("CMD:TIME:"):].split(":")
+        if len(parts) < 5:
+            return None
+        return {
+            "epoch": int(parts[0]),
+            "local": ":".join(parts[1:4]),
+            "tz": int(parts[4]),
+        }
 
     def text(self, name: str) -> str:
         resp = self.cmd("CMD:TEXT:" + name)
@@ -367,6 +389,45 @@ class FirmwareUi:
 
     def reset(self) -> str:
         return self.expect_ok("CMD:RESET", 5.0)
+
+
+class RemoteDebugUi(FirmwareUi):
+    """FirmwareUi-compatible console over another transport's debug_cmd.
+
+    Used for the dev-only composite CDC debug channel, which is multiplexed
+    with the OSM protocol on the same serial connection: pass
+    ``UsbCdcClient.debug_cmd`` so protocol frames and debug text stay
+    separated by the client's :class:`CdcMuxSocket`.
+    """
+
+    def __init__(self, cmd_fn: Callable[[str, float], str]):
+        self.port = "<cdc-debug>"
+        self.fd = -1
+        self.buf = b""
+        self.log = []
+        self.raw_log = bytearray()
+        self.kb_mode = "lower"
+        self._cmd_fn = cmd_fn
+
+    def cmd(self, line: str, timeout: float = 6.0) -> str:
+        return self._cmd_fn(line, timeout)
+
+    def close(self) -> None:
+        pass
+
+    def wait_ready(self, timeout: float = 10.0) -> str:
+        end = time.time() + timeout
+        last: Exception | None = None
+        while time.time() < end:
+            try:
+                resp = self.cmd("CMD:PING", 2.5)
+                if resp.startswith("CMD:PONG:"):
+                    return resp
+                last = AssertionError(resp)
+            except Exception as exc:  # noqa: BLE001 - retry until timeout
+                last = exc
+            time.sleep(0.1)
+        raise TimeoutError(f"remote debug console not ready: {last!r}")
 
 
 def _build_parser() -> argparse.ArgumentParser:

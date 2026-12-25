@@ -197,12 +197,16 @@ def sync_clock(ui: FirmwareUi):
                 timeout=5.0, desc="TIME screen")
     # Align close to a host minute boundary so the minute-only input leaves
     # the device clock within a few seconds of the host (TOTP tolerance is
-    # one 30-second step either way). The test board's timezone offset is the
-    # default UTC (it has not been changed by a Companion App time sync).
+    # one 30-second step either way). Enter local time using the device's
+    # stored UTC offset (set by Companion time sync) so the resulting epoch
+    # matches the host UTC clock.
+    clock = ui.clock()
+    assert clock is not None, "device did not answer CMD:TIME"
+    tz_min = clock["tz"]
     while time.time() % 60 > 5.0:
         time.sleep(0.2)
     target = int(time.time()) // 60 * 60
-    local = time.gmtime(target)
+    local = time.gmtime(target + tz_min * 60)
     for field, value in (
             ("date_input", time.strftime("%Y-%m-%d", local)),
             ("time_input", time.strftime("%H:%M", local))):

@@ -497,7 +497,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 | [`docs/SECURITY_ROADMAP.md`](docs/SECURITY_ROADMAP.md) | Hardware-wallet baseline comparison, ESP32-S3 security ceiling, minimal-MCU + secure-element + separate BLE radio plan and staged roadmap |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | `./dev` CLI, simulator walkthrough, builds, tests, BLE/JTAG hardware workflows, QEMU and debugging |
 | [`docs/FIDO2_TOKEN_EXPLORATION.md`](docs/FIDO2_TOKEN_EXPLORATION.md) | FIDO2/U2F security-key implementation: protocols, credential storage, UP prompt, validation, limits and enablement notes |
-| [`docs/USB_OTG_COMPOSITE.md`](docs/USB_OTG_COMPOSITE.md) | USB-OTG composite CDC-ACM/HID keyboard/FIDO HID: descriptors, framing, one-shot dev activation/recovery, Web Serial and host harnesses |
+| [`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md) | Loopback password + TOTP + WebAuthn (FIDO2/U2F-style) test site and browser/device end-to-end tests |
+| [`docs/USB_OTG_COMPOSITE.md`](docs/USB_OTG_COMPOSITE.md) | USB-OTG composite CDC-ACM/HID keyboard/FIDO HID: descriptors, framing, one-shot dev activation/recovery, dev debug CDC, power-fault tests, Web Serial and host harnesses |
 | [`firmware/README.md`](firmware/README.md) | Board pinout, firmware layout, BLE stack, encrypted storage, signed updates, QEMU and hardware checklist |
 | [`companion-app/README.md`](companion-app/README.md) | Browser requirements, app features, local bridge and wire protocol |
 
@@ -545,10 +546,15 @@ OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
 Other gated hardware suites are `tests/firmware_ui_test.py`
 (`OSM_HARDWARE_UI_TEST=1`), `tests/firmware_storage_test.py`
 (`OSM_HARDWARE_STORAGE_TEST=1`), `tests/firmware_webapp_test.py`
-(`OSM_HARDWARE_WEBAPP_TEST=1`) and `tests/firmware_recovery_test.py`
+(`OSM_HARDWARE_WEBAPP_TEST=1`), `tests/usb_composite_hardware_test.py`
+(`OSM_HARDWARE_USB_TEST=1`), `tests/hardware_power_fault_test.py`
+(`OSM_HARDWARE_POWER_FAULT_TEST=1` with the hub udev rule),
+`tests/auth_site_hardware_test.py` (`OSM_HARDWARE_AUTH_SITE_TEST=1`) and
+`tests/firmware_recovery_test.py`
 (`OSM_HARDWARE_RECOVERY_TEST=1` and destructive
 `OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for their setup and
-side effects.
+side effects. The local password/TOTP/WebAuthn test site is described in
+[`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md).
 
 Firmware notes relevant to the update path: BLE link adaptation requests
 7.5-15 ms intervals and LE 2M PHY during signed transfers and restores the
