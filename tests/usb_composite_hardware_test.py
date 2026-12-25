@@ -63,7 +63,9 @@ from usb_cdc_client import UsbCdcClient  # noqa: E402
 from osm_touch_helpers import CHAR_UUID_RX  # noqa: E402
 from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
 import osm_dev.fw_pack as fw  # noqa: E402
-from fw_update_test import begin_update, poll_until, send_chunks  # noqa: E402
+from fw_update_test import (  # noqa: E402
+    begin_update, parse_fw_ready, poll_until, send_stream_image,
+)
 from usb_hardware_test import (  # noqa: E402
     HidrawFido, _KEYCODES, _find_keyboard_event_nodes, _select_fido_node,
 )
@@ -523,16 +525,25 @@ def test_signed_ota_install_reboots_to_inactive_slot(composite):
         lambda d: d.startswith((b"OSM:FW_READY:", b"OSM:FW_ERROR:",
                                 b"OSM:FW_DENIED:")),
         timeout=15.0, desc="FW_READY")
-    assert ready.startswith(b"OSM:FW_READY:"), ready
-    parts = ready.decode().split(":")
-    chunk_max = int(parts[2])
-    assert int(parts[3]) == len(image)
-    send_chunks(ca, pending, image, min(chunk_max, 3000))
+    assert ready.startswith(b"OSM:FW_READY:2:"), ready
+    info = parse_fw_ready(ready)
+    assert info["image_size"] == len(image)
+    assert info["max_frame"] > 200 and info["window"] >= 8192, info
+    t0 = time.time()
+    send_stream_image(ca, pending, image, info["max_frame"], info["window"],
+                      timeout=45.0)
+    transferred = time.time() - t0
     installed = poll_until(
         ca, pending,
         lambda d: d.startswith((b"OSM:FW_INSTALLED:", b"OSM:FW_ERROR:")),
         timeout=60.0, desc="FW_INSTALLED")
+    elapsed = time.time() - t0
     assert installed == f"OSM:FW_INSTALLED:{version}:usb-hardware".encode(), installed
+    print(f"  USB OTA: {len(image)} B, max_frame={info['max_frame']} "
+          f"window={info['window']}, stream={transferred:.2f}s, "
+          f"stream+verify/install={elapsed:.2f}s "
+          f"({len(image) / elapsed / 1024:.1f} KB/s); "
+          f"{ui.cmd('CMD:FW_STATE')}", flush=True)
     ca.disconnect()
 
     # A dev one-shot composite boot returns to USB-Serial/JTAG after reboot.

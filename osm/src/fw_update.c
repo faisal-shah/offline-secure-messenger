@@ -1,17 +1,26 @@
 /* Secure firmware update engine (shared desktop/firmware).
  *
- * Flow:
+ * Control plane (small authenticated text envelopes):
  *   host -> device  OSM:FW_BEGIN:<header_b64url>
  *   device UI       confirmation prompt (version/build/size/board)
- *   host -> device  OSM:FW_CHUNK:<offset>:<b64url image bytes>
- *   device          streams image to the inactive OTA slot while hashing
- *   device          verifies SHA-512, Ed25519 signature, board/version,
- *                   finishes platform validation, selects the slot, reboots
+ *   device -> host  OSM:FW_READY:2:<max_frame>:<window>:<image_size>
+ *   device -> host  OSM:FW_ACK:<processed>    (cumulative durable offset)
+ *   device -> host  OSM:FW_ERROR:<code> / OSM:FW_INSTALLED:<version>:<build>
  *
- * The startup partition table has two OTA slots; the running slot remains
- * bootable until the new image is fully verified and committed. A failure,
- * timeout, disconnect or lock aborts the inactive slot write without touching
- * boot selection. No microSD card is required. */
+ * Data plane (dedicated binary stream characteristic/UUID, no base64):
+ *   host -> device  [u32 LE absolute image offset][raw image bytes]
+ *   Frames are accepted in order into a bounded window ring buffer and
+ *   written sequentially to the inactive OTA slot while streaming SHA-512.
+ *   The window is advertised in bytes; the host may have at most that many
+ *   bytes beyond the last cumulative FW_ACK in flight.  A receive pump in the
+ *   app loop drains the ring into flash in bounded slices and ACKs durable
+ *   progress so the host stays within the window without per-frame waits.
+ *
+ * Verification/install remains unchanged: verify image SHA-512, Ed25519
+ * signature, board/version/descriptor, validate the slot with esp_ota_end,
+ * select the boot partition and reboot after 1.5 s. Any failure, disconnect,
+ * lock or timeout frees the ring and aborts the inactive slot without
+ * touching boot selection. No microSD card is required. */
 #include "app.h"
 #include "fw_update.h"
 #include "fw_update_pubkey.h"
@@ -48,6 +57,15 @@
 #define FW_BATTERY_CHECK_MS 2000u
 #define FW_LEGACY_STAGING_BASENAME "osm_fw.part"
 
+/* Binary data-plane protocol. */
+#define FW_STREAM_PROTO 2u
+#define FW_FRAME_HEADER_SIZE 4u /* u32 LE image offset */
+#define FW_RX_WINDOW_MAX 32768u
+#define FW_ACK_STEP_BYTES 4096u
+#define FW_ACK_INTERVAL_MS 100u
+#define FW_PUMP_BYTES_PER_TICK 16384u
+#define FW_PREPARE_DEFER_MS 40u
+
 typedef enum {
     FW_ST_IDLE = 0,
     FW_ST_PROMPT,
@@ -56,6 +74,7 @@ typedef enum {
     FW_ST_INSTALLING,
     FW_ST_INSTALLED,
     FW_ST_ERROR,
+    FW_ST_PREPARING,
 } fw_state_t;
 
 static struct {
@@ -73,7 +92,13 @@ static struct {
     crypto_sha512_ctx_t image_hash;
     uint8_t image_head[FW_IMAGE_HEAD_SIZE];
     uint32_t image_head_len;
-    uint32_t received;
+    uint32_t received;        /* durable bytes written to flash + hashed */
+    uint32_t rx_next;         /* next byte offset accepted into ring */
+    uint32_t window;          /* ring capacity / advertised send window */
+    uint32_t max_frame;       /* max binary frame bytes incl. 4-byte header */
+    uint32_t ack_sent;        /* last durable offset acknowledged to host */
+    uint32_t last_ack_ms;
+    uint8_t *ring;
     uint32_t last_battery_ms;
     uint32_t last_activity_ms;
     uint32_t last_ui_ms;
@@ -99,12 +124,18 @@ static uint32_t env_timeout_ms(const char *name, uint32_t fallback)
 }
 #endif
 
-static uint8_t s_chunk_buf[FW_UPDATE_CHUNK_MAX + 16];
-
 static uint32_t rd_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t floor_pow2_u32(uint32_t v)
+{
+    if (v == 0) return 0;
+    uint32_t p = 1;
+    while (p <= v / 2u) p <<= 1;
+    return p;
 }
 
 static void fmt_size(size_t bytes, char *out, size_t out_len)
@@ -149,21 +180,33 @@ static bool session_valid(int client_idx)
     return true;
 }
 
-static void send_client(const char *fmt, ...)
+static bool send_client(const char *fmt, ...)
 {
-    if (!session_valid(s_fw.client_idx)) return;
+    if (!session_valid(s_fw.client_idx)) return false;
     char env[192];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(env, sizeof(env), fmt, ap);
     va_end(ap);
-    app_send_to_client(s_fw.client_idx, env);
+    return app_send_to_client(s_fw.client_idx, env);
+}
+
+static void release_ring(void)
+{
+    if (s_fw.ring) {
+        free(s_fw.ring);
+        s_fw.ring = NULL;
+    }
+    s_fw.rx_next = s_fw.received;
+    s_fw.window = 0;
+    s_fw.max_frame = 0;
 }
 
 static void clear_session(void)
 {
     transport_set_fast_link(&g_app.transport, false);
     hal_ota_abort();
+    release_ring();
     s_fw.state = FW_ST_IDLE;
     s_fw.client_idx = -1;
     s_fw.client_host_id[0] = '\0';
@@ -175,6 +218,9 @@ static void clear_session(void)
     s_fw.board[0] = '\0';
     s_fw.image_head_len = 0;
     s_fw.received = 0;
+    s_fw.rx_next = 0;
+    s_fw.ack_sent = 0;
+    s_fw.last_ack_ms = 0;
     s_fw.last_ui_ms = 0;
     s_fw.last_ui_pct = -1;
     s_fw.reboot_at_ms = 0;
@@ -198,6 +244,7 @@ static void fail_update(const char *code, const char *fmt, ...)
     bool was_sending = session_valid(s_fw.client_idx);
     transport_set_fast_link(&g_app.transport, false);
     hal_ota_abort();
+    release_ring();
     s_fw.state = FW_ST_ERROR;
     s_fw.reboot_at_ms = 0;
     snprintf(s_fw.error_code, sizeof(s_fw.error_code), "%s", code ? code : "failed");
@@ -328,6 +375,7 @@ static bool verify_signature(const uint8_t digest[64],
 
 static void handle_receiving_complete(void)
 {
+    release_ring();
     s_fw.state = FW_ST_VERIFYING;
     s_fw.last_activity_ms = hal_get_ms();
     scr_update_show_progress("Verifying update...",
@@ -443,98 +491,128 @@ static void handle_receiving_complete(void)
     app_log("Update", "Firmware installed; restarting into new slot");
 }
 
-static void handle_chunk(int client_idx, const char *rest, size_t rest_len)
+static void update_progress_ui(uint32_t now, bool force)
 {
+    uint32_t pct = (uint32_t)(((uint64_t)s_fw.received * 100u) /
+                              s_fw.image_size);
+    if (pct > 100) pct = 100;
+    if (!force && (int)pct == s_fw.last_ui_pct &&
+        (uint32_t)(now - s_fw.last_ui_ms) < 100u)
+        return;
+    s_fw.last_ui_pct = (int)pct;
+    s_fw.last_ui_ms = now;
+    char done_s[24], total_s[24], detail[96];
+    fmt_size(s_fw.received, done_s, sizeof(done_s));
+    fmt_size(s_fw.image_size, total_s, sizeof(total_s));
+    snprintf(detail, sizeof(detail),
+             "%s of %s\nDo not power off.", done_s, total_s);
+    scr_update_set_progress("Receiving update...", detail, (int)pct);
+}
+
+static bool check_battery(uint32_t now)
+{
+    if ((uint32_t)(now - s_fw.last_battery_ms) < FW_BATTERY_CHECK_MS)
+        return true;
+    s_fw.last_battery_ms = now;
+    app_battery_refresh();
+    if (!app_battery_is_low()) return true;
+    fail_update("low_battery",
+                "Battery too low (%u%%). Connect power and retry.",
+                (unsigned)g_app.battery_pct);
+    return false;
+}
+
+static void pump_received(uint32_t now)
+{
+    if (s_fw.state != FW_ST_RECEIVING || !s_fw.ring || s_fw.window == 0)
+        return;
+    uint32_t budget = FW_PUMP_BYTES_PER_TICK;
+    while (budget > 0 && s_fw.rx_next != s_fw.received) {
+        uint32_t pending = s_fw.rx_next - s_fw.received;
+        size_t pos = s_fw.received & (s_fw.window - 1u);
+        size_t contiguous = s_fw.window - pos;
+        size_t take = pending;
+        if (take > contiguous) take = contiguous;
+        if (take > budget) take = budget;
+        if (!check_battery(now)) return;
+        const uint8_t *src = s_fw.ring + pos;
+        char err[96] = "";
+        if (!hal_ota_write(src, take, err, sizeof(err))) {
+            fail_update("ota_failed", "Could not write update to flash: %s",
+                        err[0] ? err : "flash write failed");
+            return;
+        }
+        if (s_fw.image_head_len < FW_IMAGE_HEAD_SIZE) {
+            size_t room = FW_IMAGE_HEAD_SIZE - s_fw.image_head_len;
+            size_t copy = take < room ? take : room;
+            memcpy(s_fw.image_head + s_fw.image_head_len, src, copy);
+            s_fw.image_head_len += (uint32_t)copy;
+        }
+        crypto_sha512_update(&s_fw.hash, src, take);
+        crypto_sha512_update(&s_fw.image_hash, src, take);
+        s_fw.received += (uint32_t)take;
+        budget -= (uint32_t)take;
+        app_note_activity();
+        update_progress_ui(hal_get_ms(), s_fw.received == s_fw.image_size);
+        now = hal_get_ms();
+    }
+
+    if (s_fw.state != FW_ST_RECEIVING) return;
+    now = hal_get_ms();
+    bool due = s_fw.received != s_fw.ack_sent &&
+               (s_fw.received - s_fw.ack_sent >= FW_ACK_STEP_BYTES ||
+                (uint32_t)(now - s_fw.last_ack_ms) >= FW_ACK_INTERVAL_MS ||
+                s_fw.received == s_fw.image_size);
+    if (due && send_client("OSM:FW_ACK:%u", (unsigned)s_fw.received)) {
+        s_fw.ack_sent = s_fw.received;
+        s_fw.last_ack_ms = now;
+    }
+    if (s_fw.received == s_fw.image_size &&
+        s_fw.rx_next == s_fw.image_size && s_fw.ack_sent == s_fw.received)
+        handle_receiving_complete();
+}
+
+void fw_update_handle_stream(int client_idx, const uint8_t *data, size_t len)
+{
+    if (!data || len == 0) return;
     if (s_fw.state != FW_ST_RECEIVING) {
         if (session_valid(client_idx))
             app_send_to_client(client_idx, "OSM:FW_ERROR:not_receiving");
         return;
     }
-    if (client_idx != s_fw.client_idx || !session_valid(s_fw.client_idx)) {
+    if (client_idx != s_fw.client_idx || !session_valid(s_fw.client_idx))
+        return;
+    if (g_app.locked) {
+        fail_update("locked", "Unlock the device before updating.");
         return;
     }
-    const char *colon = memchr(rest, ':', rest_len);
-    if (!colon) {
-        fail_update("bad_chunk", "Malformed firmware data chunk.");
+    if (len <= FW_FRAME_HEADER_SIZE || len > s_fw.max_frame) {
+        fail_update("bad_frame", "Firmware data frame rejected.");
         return;
     }
-    size_t off_len = (size_t)(colon - rest);
-    const char *off_s = rest;
-    const char *b64 = colon + 1;
-    size_t b64_len = rest_len - off_len - 1;
-    if (off_len == 0 || b64_len == 0) {
-        fail_update("bad_chunk", "Malformed firmware data chunk.");
+    uint32_t off = rd_u32(data);
+    uint32_t dlen = (uint32_t)(len - FW_FRAME_HEADER_SIZE);
+    uint32_t queued = s_fw.rx_next - s_fw.received;
+    if (off != s_fw.rx_next || off > s_fw.image_size ||
+        dlen > s_fw.image_size - off ||
+        queued + dlen > s_fw.window) {
+        fail_update("bad_frame", "Firmware data frame rejected.");
         return;
     }
-    uint64_t off = 0;
-    for (size_t i = 0; i < off_len; i++) {
-        char c = off_s[i];
-        if (c < '0' || c > '9' || off > 0xFFFFFFFFULL) {
-            fail_update("bad_chunk", "Malformed firmware data offset.");
-            return;
-        }
-        off = off * 10u + (uint64_t)(c - '0');
-        if (off > 0xFFFFFFFFULL) break;
-    }
-    size_t dlen = 0;
-    if (off > 0xFFFFFFFFULL || off != s_fw.received ||
-        !crypto_b64url_decode_n(b64, b64_len, s_chunk_buf,
-                                sizeof(s_chunk_buf), &dlen) ||
-        dlen == 0 || dlen > FW_UPDATE_CHUNK_MAX ||
-        off + dlen > s_fw.image_size) {
-        fail_update("bad_chunk", "Firmware data chunk rejected.");
+    if (!s_fw.ring || (s_fw.window & (s_fw.window - 1u)) != 0) {
+        fail_update("ota_failed", "Firmware receive buffer unavailable.");
         return;
     }
-    /* Re-check battery during a long transfer so a voltage drop after
-     * approval aborts cleanly before more flash writes. */
-    uint32_t batt_now = hal_get_ms();
-    if (batt_now - s_fw.last_battery_ms >= FW_BATTERY_CHECK_MS) {
-        s_fw.last_battery_ms = batt_now;
-        app_battery_refresh();
-        if (app_battery_is_low()) {
-            fail_update("low_battery",
-                        "Battery too low (%u%%). Connect power and retry.",
-                        (unsigned)g_app.battery_pct);
-            return;
-        }
-    }
-    char err[96] = "";
-    if (!hal_ota_write(s_chunk_buf, dlen, err, sizeof(err))) {
-        fail_update("ota_failed", "Could not write update to flash: %s",
-                    err[0] ? err : "flash write failed");
-        return;
-    }
-    if (s_fw.image_head_len < FW_IMAGE_HEAD_SIZE) {
-        size_t room = FW_IMAGE_HEAD_SIZE - s_fw.image_head_len;
-        size_t take = dlen < room ? dlen : room;
-        memcpy(s_fw.image_head + s_fw.image_head_len, s_chunk_buf, take);
-        s_fw.image_head_len += (uint32_t)take;
-    }
-    crypto_sha512_update(&s_fw.hash, s_chunk_buf, dlen);
-    crypto_sha512_update(&s_fw.image_hash, s_chunk_buf, dlen);
-    s_fw.received += (uint32_t)dlen;
+    size_t pos = s_fw.rx_next & (s_fw.window - 1u);
+    size_t first = s_fw.window - pos;
+    if (first > dlen) first = dlen;
+    memcpy(s_fw.ring + pos, data + FW_FRAME_HEADER_SIZE, first);
+    if (dlen > first)
+        memcpy(s_fw.ring, data + FW_FRAME_HEADER_SIZE + first, dlen - first);
+    s_fw.rx_next += dlen;
     uint32_t now = hal_get_ms();
-    app_note_activity();
     s_fw.last_activity_ms = now;
-    uint32_t pct = (uint32_t)(((uint64_t)s_fw.received * 100u) / s_fw.image_size);
-    if (pct > 100) pct = 100;
-    if ((int)pct != s_fw.last_ui_pct || now - s_fw.last_ui_ms >= 100u ||
-        s_fw.received == s_fw.image_size) {
-        s_fw.last_ui_pct = (int)pct;
-        s_fw.last_ui_ms = now;
-        char done_s[24], total_s[24], detail[96];
-        fmt_size(s_fw.received, done_s, sizeof(done_s));
-        fmt_size(s_fw.image_size, total_s, sizeof(total_s));
-        snprintf(detail, sizeof(detail),
-                 "%s of %s\nDo not power off.", done_s, total_s);
-        scr_update_set_progress("Receiving update...", detail, (int)pct);
-        app_note_activity();
-    }
-    char env[64];
-    snprintf(env, sizeof(env), "OSM:FW_ACK:%u", (unsigned)s_fw.received);
-    app_send_to_client(s_fw.client_idx, env);
-    if (s_fw.received == s_fw.image_size)
-        handle_receiving_complete();
+    app_note_activity();
 }
 
 static bool fw_prefix(const char *msg, size_t len, const char *prefix,
@@ -557,11 +635,10 @@ void fw_update_handle_message(int client_idx, const uint8_t *data, size_t len)
     if (fw_prefix(msg, len, MSG_PREFIX_FW_BEGIN, &plen)) {
         if (!session_valid(client_idx)) return;
         handle_begin(client_idx, msg + plen, len - plen);
-    } else if (fw_prefix(msg, len, MSG_PREFIX_FW_CHUNK, &plen)) {
-        handle_chunk(client_idx, msg + plen, len - plen);
     } else if (fw_prefix(msg, len, MSG_PREFIX_FW_ABORT, &plen) &&
                len == plen) {
-        if (s_fw.state == FW_ST_PROMPT &&
+        if ((s_fw.state == FW_ST_PROMPT ||
+             s_fw.state == FW_ST_PREPARING) &&
             client_idx == s_fw.client_idx) {
             send_client("OSM:FW_DENIED:cancelled");
             clear_session();
@@ -593,25 +670,63 @@ void fw_update_user_approve(void)
         fail_update("disconnected", "Update cancelled: connection lost.");
         return;
     }
+    /* Return to the LVGL loop after showing the preparing state so the screen
+     * can render it and the touch/debug response is not blocked by the
+     * image-sized inactive-slot erase performed on the next app tick. */
+    s_fw.state = FW_ST_PREPARING;
+    s_fw.last_activity_ms = hal_get_ms();
     scr_update_show_progress("Preparing update...",
                              "Preparing the inactive firmware slot.\nDo not power off.",
                              0);
     send_client("OSM:FW_STATUS:preparing");
     app_note_activity();
+}
+
+static void start_prepared_transfer(uint32_t now)
+{
+    if (s_fw.state != FW_ST_PREPARING) return;
+    if (!session_valid(s_fw.client_idx)) {
+        s_fw.client_idx = -1;
+        fail_update("disconnected", "Update cancelled: connection lost.");
+        return;
+    }
     char err[96] = "";
     if (!hal_ota_begin(s_fw.image_size, err, sizeof(err))) {
         fail_update("ota_failed", "Could not prepare update: %s",
                     err[0] ? err : "flash unavailable");
         return;
     }
+    transport_client_t *tc = &g_app.transport.clients[s_fw.client_idx];
+    uint32_t max_frame = (uint32_t)tc->stream_max_frame;
+    uint32_t window = (uint32_t)tc->stream_window;
+    if (max_frame < 64u) max_frame = 200u;
+    if (max_frame > TRANSPORT_MAX_MSG_SIZE) max_frame = TRANSPORT_MAX_MSG_SIZE;
+    if (window == 0u) window = 4096u;
+    if (window > FW_RX_WINDOW_MAX) window = FW_RX_WINDOW_MAX;
+    window = floor_pow2_u32(window);
+    if (window < 2048u) window = 4096u;
+    /* max_frame includes the 4-byte stream header; leave room for at least
+     * one complete frame in the ring. */
+    if (max_frame > window) max_frame = window;
+    uint8_t *ring = malloc(window);
+    if (!ring) {
+        fail_update("ota_failed", "Could not allocate update buffer.");
+        return;
+    }
+    s_fw.ring = ring;
+    s_fw.window = window;
+    s_fw.max_frame = max_frame;
     transport_set_fast_link(&g_app.transport, true);
     crypto_sha512_init(&s_fw.hash);
     crypto_sha512_update(&s_fw.hash, s_fw.header, FW_UPDATE_PREFIX_SIZE);
     crypto_sha512_init(&s_fw.image_hash);
     s_fw.image_head_len = 0;
     s_fw.received = 0;
+    s_fw.rx_next = 0;
+    s_fw.ack_sent = 0;
+    s_fw.last_ack_ms = hal_get_ms();
     s_fw.state = FW_ST_RECEIVING;
-    s_fw.last_activity_ms = hal_get_ms();
+    s_fw.last_activity_ms = s_fw.last_ack_ms;
     s_fw.last_battery_ms = s_fw.last_activity_ms;
     s_fw.transfer_deadline_ms =
         s_fw.last_activity_ms + s_fw.transfer_timeout_ms;
@@ -622,14 +737,16 @@ void fw_update_user_approve(void)
     snprintf(detail, sizeof(detail), "0 %s of %s\nDo not power off.",
              s_fw.image_size >= 1024u ? "KB" : "B", total_s);
     scr_update_show_progress("Receiving update...", detail, 0);
-    char env[80];
-    snprintf(env, sizeof(env), "OSM:FW_READY:%u:%u",
-             (unsigned)FW_UPDATE_CHUNK_MAX, (unsigned)s_fw.image_size);
+    char env[96];
+    snprintf(env, sizeof(env), "OSM:FW_READY:%u:%u:%u:%u",
+             (unsigned)FW_STREAM_PROTO, (unsigned)max_frame,
+             (unsigned)window, (unsigned)s_fw.image_size);
     if (!app_send_to_client(s_fw.client_idx, env)) {
         fail_update("disconnected", "Update cancelled: connection lost.");
         return;
     }
     app_log("Update", "Update approved; receiving image into inactive slot");
+    (void)now;
 }
 
 void fw_update_user_deny(void)
@@ -652,7 +769,8 @@ void fw_update_user_dismiss(void)
 void fw_update_on_disconnect(int client_idx)
 {
     if (client_idx != s_fw.client_idx) return;
-    if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_RECEIVING) {
+    if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_PREPARING ||
+        s_fw.state == FW_ST_RECEIVING) {
         /* Disable sending since the client is going away; show error so the
          * user knows why the prompt/progress disappeared. */
         s_fw.client_idx = -1;
@@ -669,7 +787,8 @@ void fw_update_on_lock(void)
         scr_update_hide();
         return;
     }
-    if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_RECEIVING) {
+    if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_PREPARING ||
+        s_fw.state == FW_ST_RECEIVING) {
         bool client_ok = session_valid(s_fw.client_idx);
         int cidx = s_fw.client_idx;
         clear_session();
@@ -684,6 +803,14 @@ void fw_update_on_lock(void)
 
 void fw_update_tick(uint32_t now)
 {
+    if (s_fw.state == FW_ST_PREPARING) {
+        /* Let the Preparing screen render before the blocking block-erase. */
+        if ((int32_t)(now - s_fw.last_activity_ms) <
+            (int32_t)FW_PREPARE_DEFER_MS)
+            return;
+        start_prepared_transfer(now);
+        return;
+    }
     if (s_fw.state == FW_ST_PROMPT) {
         if (!session_valid(s_fw.client_idx)) {
             s_fw.client_idx = -1;
@@ -703,6 +830,9 @@ void fw_update_tick(uint32_t now)
             fail_update("timeout", "Update timed out (transfer limit).");
             return;
         }
+        pump_received(now);
+        if (s_fw.state != FW_ST_RECEIVING) return;
+        now = hal_get_ms();
         if ((uint32_t)(now - s_fw.last_activity_ms) >= s_fw.recv_timeout_ms)
             fail_update("timeout", "Update timed out waiting for data.");
     } else if (s_fw.state == FW_ST_INSTALLED && s_fw.reboot_at_ms != 0 &&
@@ -728,7 +858,8 @@ bool fw_update_is_active(void)
     /* Blocks pairing only while an update is actually being requested,
      * transferred, verified or installed. ERROR/INSTALLED keep the result
      * modal on screen (and block a new FW_BEGIN) without blocking pairing. */
-    return s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_RECEIVING ||
+    return s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_PREPARING ||
+           s_fw.state == FW_ST_RECEIVING ||
            s_fw.state == FW_ST_VERIFYING || s_fw.state == FW_ST_INSTALLING;
 }
 
@@ -746,12 +877,15 @@ const char *fw_update_key_type(void)
 bool fw_update_debug_state(char *out, size_t out_len)
 {
     if (!out || out_len == 0) return false;
+    uint32_t queued = s_fw.rx_next >= s_fw.received
+        ? s_fw.rx_next - s_fw.received : 0u;
     int n = snprintf(out, out_len,
-                     "state=%d,received=%u,size=%u,version=%s,build=%s,"
-                     "error=%s",
+                     "state=%d,received=%u,queued=%u,size=%u,window=%u,"
+                     "max_frame=%u,version=%s,build=%s,error=%s",
                      (int)s_fw.state, (unsigned)s_fw.received,
-                     (unsigned)s_fw.image_size, s_fw.version, s_fw.build,
-                     s_fw.error_code);
+                     (unsigned)queued, (unsigned)s_fw.image_size,
+                     (unsigned)s_fw.window, (unsigned)s_fw.max_frame,
+                     s_fw.version, s_fw.build, s_fw.error_code);
     return n > 0 && (size_t)n < out_len;
 }
 

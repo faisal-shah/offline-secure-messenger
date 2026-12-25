@@ -31,6 +31,7 @@
 #define CHAR_UUID_RX      0xFE03  /* CA → OSM (Write) */
 #define CHAR_UUID_STATUS  0xFE04
 #define CHAR_UUID_INFO    0xFE05
+#define CHAR_UUID_FW      0xFE06  /* CA → OSM binary firmware stream */
 
 /* Client connection state */
 typedef enum {
@@ -48,6 +49,11 @@ typedef struct {
     size_t          rx_expected_len;
     uint16_t        rx_expected_seq;
     bool            rx_active;
+    /* Per-client binary stream capabilities, set by the transport backend
+     * when a client connects (max_frame includes the 4-byte stream header;
+     * stream_window is the unacknowledged byte window offered to the host). */
+    size_t          stream_max_frame;
+    size_t          stream_window;
 
 #ifdef TRANSPORT_TCP
     /* TCP-specific */
@@ -73,12 +79,17 @@ typedef bool (*transport_on_message_cb)(int client_idx, uint16_t char_uuid,
                                        const uint8_t *data, size_t len);
 typedef void (*transport_on_ack_cb)(int client_idx,
                                     const uint8_t msg_id[TRANSPORT_ACK_ID_LEN]);
+/* Raw bulk frame on a dedicated stream characteristic (binary firmware
+ * update data). The callback must copy/consume the frame synchronously. */
+typedef void (*transport_on_stream_cb)(int client_idx, uint16_t char_uuid,
+                                       const uint8_t *data, size_t len);
 
 typedef struct {
     transport_on_connect_cb    on_connect;
     transport_on_disconnect_cb on_disconnect;
     transport_on_message_cb    on_message;
     transport_on_ack_cb        on_ack;
+    transport_on_stream_cb     on_stream;
 } transport_callbacks_t;
 
 typedef struct {
@@ -150,5 +161,10 @@ bool transport_send_ack(transport_t *t, int client_idx,
 void transport_process_fragment(transport_t *t, int client_idx,
                                 uint16_t char_uuid,
                                 const uint8_t *data, size_t len);
+
+/* Dispatch one raw binary stream frame (no reassembly or transport ACK). */
+void transport_process_stream(transport_t *t, int client_idx,
+                              uint16_t char_uuid,
+                              const uint8_t *data, size_t len);
 
 #endif /* TRANSPORT_H */

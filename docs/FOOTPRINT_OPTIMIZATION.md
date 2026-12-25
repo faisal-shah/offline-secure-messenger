@@ -1,9 +1,12 @@
 # Footprint Optimization (Structural / Algorithmic)
 
-Scope: pure structural and algorithmic memory reductions on the v0.4.0
-firmware/desktop shared code. No compiler or runtime configuration switches,
-no security trims, no feature or capacity reductions, and no protocol format
-break were taken.
+Scope: structural and algorithmic memory reductions on the v0.4.0
+firmware/desktop shared code, followed on the same branch by the dedicated
+binary firmware-transfer data plane (a deliberate firmware-update protocol
+replacement; see [`FIRMWARE_UPDATE.md`](FIRMWARE_UPDATE.md)). No compiler
+optimization flags, security trims, feature removals or capacity reductions
+were taken; the one runtime config change is raising the TinyUSB CDC RX FIFO
+from 512 B to 8 KiB for USB bulk streaming (`sdkconfig.defaults`).
 
 ## Results (dev build, local `/tmp` worktree)
 
@@ -14,14 +17,14 @@ transient allocations removed.
 
 | Metric | v0.4.0 baseline | Current | Delta |
 |---|---:|---:|---:|
-| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,597,120 B (`0x185ec0`) | +7,424 B |
-| `.flash.text` | 1,069,544 B | 1,076,904 B | +7,360 B |
-| `.flash.rodata` | 377,472 B | 377,536 B | +64 B |
-| `.dram0.data` | 24,428 B | 24,428 B | 0 |
+| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,598,080 B (`0x186280`) | +8,384 B |
+| `.flash.text` | 1,069,544 B | 1,077,764 B | +8,220 B |
+| `.flash.rodata` | 377,472 B | 377,600 B | +128 B |
+| `.dram0.data` | 24,428 B | 24,460 B | +32 B |
 | Signed production app | 1,314,816 B (`0x141000`) | 1,314,816 B (`0x141000`) | 0 (same 4 MB slot) |
-| `.dram0.bss` | 31,984 B (`0x7cf0`) | 25,072 B (`0x61f0`) | -6,912 B |
-| `.ext_ram.bss` | 1,017,448 B (`0xf8668`) | 497,256 B (`0x79668`) | -520,192 B |
-| `g_app` | 1,001,712 B (`0xf48f0`) | 481,520 B (`0x758f0`) | -520,192 B |
+| `.dram0.bss` | 31,984 B (`0x7cf0`) | 29,760 B (`0x7440`) | -2,224 B |
+| `.ext_ram.bss` | 1,017,448 B (`0xf8668`) | 497,304 B (`0x79698`) | -520,144 B |
+| `g_app` | 1,001,712 B (`0xf48f0`) | 481,568 B (`0x75920`) | -520,144 B |
 | `message_t` | 3,096 B | 1,064 B | -2,032 B per message |
 | Message save/load transient heap | ~557 KB | ~19 KB save (internal+SD), ~15 KB load (worst escaped line) | ~-538 KB |
 | Outbox save/load transient heap | ~70 KB | ~10 KB save, ~11 KB load | ~-60 KB |
@@ -31,14 +34,17 @@ transient allocations removed.
 | Peak LVGL heap during 18-screen tour | 368,184 B | 87,864 B | -280,320 B |
 | Screen create/load/destroy (native simulator `-O2`) | n/a | 0.17–1.15 ms / 1–3 µs / 10–41 µs | first-screen build bounded |
 | Firmware update parse buffer (internal BSS) | 4,097 B `s_env_buf` | 0 (parse receive slice) | -4,097 B |
+| Firmware binary stream ring (static / transfer) | 3,016 B `s_chunk_buf` static | 0 static; 4–32 KiB heap only while receiving, freed on abort/finish | -3,016 B static |
 | Diagnostics envelope buffer (internal BSS) | 2,048 B `static env` | heap during request | -2,048 B |
 | Diagnostics task snapshot (internal BSS) | 864 B `static tasks[24]` | heap during request | -864 B |
 
-The dev binary grows only slightly because the streaming writer/reader and
-JSON helpers add code while the duplicate whole-file OSM2 implementation and
-unused SD whole-file APIs were removed. Static internal SRAM and PSRAM drop
-substantially, and peak heap during message/store save and load is now bounded
-by chunk/line buffers instead of the number of stored messages or entries.
+The dev binary grows only slightly because the streaming writer/reader,
+binary firmware-stream/pre-erase path and JSON helpers add code while the
+duplicate whole-file OSM2 implementation and unused SD whole-file APIs were
+removed. The 8 KiB TinyUSB CDC RX FIFO adds 7,680 B of `.bss` for USB bulk
+streaming, so the net internal static reduction is ~2.1 KiB, while PSRAM
+`.ext_ram.bss` drops ~508 KiB and peak heap during message/store save and load
+is bounded by chunk/line buffers instead of stored messages or entries.
 
 ## Changes
 
@@ -65,8 +71,20 @@ by chunk/line buffers instead of the number of stored messages or entries.
   preserved (message records gain the optional digest field).
 - **Direct firmware-update slice parsing** (`fw_update.c`, `crypto.c/.h`):
   removed the 4,097 B internal receive-envelope copy; firmware update
-  BEGIN/CHUNK/ABORT parsing reads the transport receive slice with
-  length-aware prefix matching and new `crypto_b64url_decode_n()`.
+  BEGIN/ABORT control parsing reads the transport receive slice with
+  length-aware prefix matching and `crypto_b64url_decode_n()` decodes the
+  one-time header.
+- **Dedicated binary firmware stream** (`fw_update.c/.h`, `transport*.c`,
+  `usb_composite.c`, `hal_ota_esp.c`, companion app): image bytes no longer
+  travel through base64 text envelopes or the 3,016 B `s_chunk_buf`; they
+  arrive as raw `[u32 LE offset][image bytes]` frames on a new `0xFE06`
+  characteristic/logical UUID, enter a window-sized ring allocated only for
+  the transfer (32 KiB USB/TCP, 8 KiB BLE at MTU 247), and are pumped into
+  the inactive slot in 4 KiB writes (up to 16 KiB per tick) with cumulative
+  durable ACKs. The inactive image region is block-erased up front; USB CDC
+  drains up to 16 KiB per poll with an 8 KiB RX FIFO; BLE uses negotiated
+  MTU-sized writes. Closing/error paths free the ring and abort the inactive
+  slot.
 - **Diagnostics buffers on heap** (`app.c`, `hal_diag_esp.c`): the 2,048 B static
   diag envelope and the 864 B task-snapshot array are allocated only while
   building a diagnostic reply; request paths are unchanged.
@@ -126,35 +144,39 @@ next tuning knob without giving back the idle PSRAM win.
 
 ## Verification
 
-- `./dev test standard` passed (tooling, Node, bridge, built-in 99 checks +
-  33 screenshots, touch 50, firmware update 10, fuzz 4, FIDO2 13, E2E 59,
-  webui 16 + 7 TOTP/QR flows, authsite 3); built-in/screenshot smoke and
-  quick suites reran on the final build.
-- `./dev test asan` passed (ASan/UBSan: built-in 99, touch/Home 30, critical
-  E2E 4, firmware update 10, fuzz 4, FIDO2 13) in 233.4 s.
-- `./dev test quick` passed on the final build (tooling 12, Node 36, bridge 5,
-  built-in 99 + 33 screenshots, FIDO2 13).
-- `./dev firmware qemu-test` passed **122/122** across three boots, including
-  persisted replay-digest checks (`earlier messages and replay digests restored
-  after reboot`) and the live diagnostics task snapshot.
-- Manual multi-chunk check: 12×900-character queued messages produced a
-  3-chunk SD mirror (12,368 B) and 12 persisted outbox entries; restart kept
-  all messages/outbox entries, including under the ASan/UBSan simulator build.
+- `./dev test standard` passed on the final build: tooling 12 (5.3 s), Node
+  37 (0.2 s), bridge 5 (2.3 s), built-in 99 + 33 screenshots (8.8 s), touch
+  51 (171.3 s), firmware_update 12 (29.6 s), fuzz/soak 4 (19.9 s), FIDO2 13
+  (19.9 s), E2E 59 (344.9 s), webui 16 flows + 7 TOTP/QR flows (14.1 s),
+  authsite 3 (3.4 s).
+- `./dev test asan` passed (ASan/UBSan: built-in 99, touch/Home 30, 4 critical
+  E2E tests, firmware_update 12, fuzz 4, FIDO2 13) in 235.4 s.
+- `./dev test qemu` passed **122/122** across three boots in 85.7 s, including
+  persisted replay-digest checks and the live diagnostics task snapshot; QEMU
+  app 1,021,408 B (`0xf95e0`, ~3% free in its 1 MB factory slot).
 - `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
   firmware C sources, 0 analyzer findings.
-- Dev build: 1,597,120 B (`0x185ec0`); production Secure Boot signed build
-  with an ephemeral local key: 1,314,816 B (`0x141000`), still fitting both
-  `0x170000` 4 MB production OTA slots. No board flashing or eFuse operations
-  were performed.
+- Dev build: 1,598,080 B (`0x186280`, 24% free in each 2 MB ES3C35P OTA slot);
+  production Secure Boot signed build with an ephemeral local key: 1,314,816 B
+  (`0x141000`, 1,310,720 B unsigned + 4 KiB signature) with the 8 KiB CDC RX
+  FIFO, still fitting both `0x170000` 4 MB production OTA slots. No eFuse
+  provisioning was performed.
+- Manual multi-chunk check: 12×900-character queued messages produced a
+  3-chunk SD mirror (12,368 B) and 12 persisted outbox entries; restart kept
+  all messages/outbox entries under the ASan/UBSan simulator build.
+- Dev-board hardware validation on the final build (no eFuses burned):
+  USB composite suite 4/4 in 80.22 s (1,598,080 B USB OTA stream 19.64 s,
+  stream+verify/install 20.55 s, 76.0 KB/s); hub power-fault suite 6/6 in
+  264.95 s (mid-OTA power cut over BLE and USB preserves running slot/hosts);
+  BLE browser OTA suite 1/1 in 1356.68 s (22:36), transfers 565.8 s and
+  562.6 s (~2.8 KB/s on BLE 4.0 vs ~2.2 KB/s on the old base64 chunk path),
+  including boot confirmation, reconnect and unpair.
 
 ## Lazy screen verification
 
-- Final committed code passed the full standard suite (tooling 12, Node 36,
-  bridge 5, built-in 99 + 33 screenshots, touch 50, firmware_update 10,
-  fuzz 4, FIDO2 13, E2E 59, webui 16 + 7 scenarios, authsite 3),
-  ASan/UBSan (233.4 s), QEMU firmware tests 122/122, and static analysis
-  (64 simulator + 25 firmware first-party C files, 0 findings).
+- Final code passed the full standard suite, ASan/UBSan (235.4 s), QEMU
+  122/122 (85.7 s) and static analysis (64 simulator + 25 firmware first-party
+  C files, 0 findings).
 - Simulator LVGL allocator idle heap dropped from 368,184 B eager to 42,592 B
   lazy; host screen creation measured 0.17–1.15 ms and destruction 10–41 µs.
-  Physical-board timing was not measured to keep the bench board untouched;
   QEMU emulator timings are listed above as a firmware-scale indication.

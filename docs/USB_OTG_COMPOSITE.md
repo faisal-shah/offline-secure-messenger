@@ -59,11 +59,14 @@ plus ROM download mode before production fuses disable ROM download.
 ## Protocol over CDC-ACM
 
 The CDC-ACM byte stream carries transport frames (not textual `CMD:` console
-lines). The host sends fragments on `0xFE03`; the device sends on `0xFE02`.
-Everything above the transport (protocol v2 pairing, `AUTH_REQ` challenge-HMAC
-reconnect, TOTP v2 provisioning, diagnostics, clock sync, signed `.osmfw`
-firmware update with the same verification/physical approval/locked denial)
-works unchanged over USB because it uses the shared transport/app code.
+lines). The host sends control fragments on `0xFE03`, firmware binary stream
+frames on `0xFE06` (`[u32 LE offset][raw image bytes]`, up to 1024-byte frame
+payload), and the device sends on `0xFE02`. Everything above the transport
+(protocol v2 pairing, `AUTH_REQ` challenge-HMAC reconnect, TOTP v2
+provisioning, diagnostics, clock sync, signed `.osmfw` firmware update with
+the same verification/physical approval/locked denial) works over USB because
+it uses the shared transport/app code; image bytes bypass the text envelope
+layer and use the binary firmware-data ring (32 KiB window).
 
 Dev builds (`CONFIG_OSM_DEBUG_UI`) multiplex the line-oriented `CMD:` touch
 debug console on this same CDC stream. Valid OSM protocol frames start with a
@@ -80,9 +83,10 @@ pairing, FIDO and update prompts over only the CDC cable.
 
 `companion-app/transports.js` implements `WebSerialLink` over Web Serial
 (`navigator.serial`, Chrome/Edge desktop). It opens ports at 115200 baud
-(CDC ignores the rate), writes `[len BE][0xFE03 BE][fragment]` frames and
-incrementally decodes device `0xFE02` frames (split/coalesced transfers,
-rejects zero/oversized frames). The sidebar exposes **Pair USB** when Web
+(CDC ignores the rate), writes `[len BE][uuid BE][payload]` frames on `0xFE03`
+(control) or `0xFE06` (binary firmware stream), and incrementally decodes
+device `0xFE02` frames (split/coalesced transfers, rejects zero/oversized
+frames). The sidebar exposes **Pair USB** when Web
 Serial is available; paired USB records store `usb: true` and reconnect via
 the granted serial port (or the chooser when multiple ports exist). The local
 Playwright test injects a mock Web Serial port that speaks the real CDC
@@ -108,7 +112,9 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved.
+  preserved. On the bench dev board the full suite passed 4/4 in 80.22 s; the
+  1,598,080 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
+  in 19.64 s (20.55 s stream+verify/install, 76.0 KB/s).
 - Legacy manual harness: `tests/usb_hardware_test.py` remains gated by
   `OSM_HARDWARE_USB_TEST=1` for raw CTAPHID INIT/PING/GetInfo/U2F checks and
   optional interactive keyboard capture (`OSM_USB_KEYBOARD_MANUAL=1`).
@@ -147,7 +153,8 @@ provisioning and signed firmware update.
     power-cycle recovery from composite mode, cutting power mid-OTA over USB
     composite and BLE (running slot, host records and storage remain intact),
     power loss during a pairing prompt (no phantom host record), and TOTP
-    entry persistence across a sudden power loss.
+    entry persistence across a sudden power loss. The final dev build passed
+    6/6 in 264.95 s.
 - Remaining platform notes: real OS/browser Web Serial host behavior on
   Windows/macOS and live physical-touch testing remain manual; the dev board
   must never burn fuses or hold real data. BLE and USB HID keyboard outputs are

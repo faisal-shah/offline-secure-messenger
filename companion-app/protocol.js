@@ -378,6 +378,25 @@ export function parseEnvelope(payload) {
   }
   if (payload.startsWith("OSM:FW_READY:")) {
     const parts = payload.slice("OSM:FW_READY:".length).split(":");
+    /* Protocol 2 uses a dedicated binary stream:
+     * OSM:FW_READY:2:<max_frame>:<window>:<image_size>.
+     * The two-field form is kept for old firmware so a new companion can
+     * still install the first protocol-2 release over the legacy chunk path. */
+    if (parts.length === 4) {
+      if (parts[0] !== "2") return { type: "invalid", raw: payload };
+      const maxFrame = Number(parts[1]);
+      const windowSize = Number(parts[2]);
+      const imageSize = Number(parts[3]);
+      if (!Number.isInteger(maxFrame) || maxFrame <= 4 || maxFrame > 4096 ||
+          !Number.isInteger(windowSize) || windowSize <= 0 || windowSize > 1048576 ||
+          !Number.isInteger(imageSize) || imageSize <= 0) {
+        return { type: "invalid", raw: payload };
+      }
+      return {
+        type: "fw_ready", protocol: 2, maxFrame, windowSize, imageSize,
+      };
+    }
+    if (parts.length !== 2) return { type: "invalid", raw: payload };
     const chunkMax = Number(parts[0]);
     const imageSize = Number(parts[1]);
     if (!Number.isInteger(chunkMax) || chunkMax <= 0 || chunkMax > 4096 ||
@@ -489,6 +508,18 @@ export function normalizeOutboundPaste(text) {
     return { ok: false, error: "Envelope is too long for the OSM device." };
   }
   return { ok: true, envelope };
+}
+
+/* Binary firmware-stream frame: [u32 LE image offset][raw image bytes]. */
+export function buildFirmwareFrame(offset, chunk) {
+  if (!Number.isInteger(offset) || offset < 0 ||
+      !(chunk instanceof Uint8Array) || chunk.length === 0) {
+    throw new Error("Invalid firmware stream frame");
+  }
+  const frame = new Uint8Array(4 + chunk.length);
+  new DataView(frame.buffer).setUint32(0, offset, true);
+  frame.set(chunk, 4);
+  return frame;
 }
 
 /* ---- Fragmentation / reassembly ---- */

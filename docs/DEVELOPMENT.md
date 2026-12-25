@@ -182,7 +182,7 @@ introspection protocol and widget names).
 | `OSM_BATTERY_PERCENT=0..100` / `OSM_BATTERY_MV=2500..4600` | Simulator battery telemetry override for status-bar/web tests; the desktop HAL uses the same Li-ion curve as firmware, and `OSM_BATTERY_MV` alone derives percent from the curve |
 | `OSM_SCREEN_POWER=1` | Enable shared display dim/off state machine on the simulator (no physical backlight) |
 | `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Override simulator screen dim/off timeouts (ms, e.g. for touch tests) |
-| `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` | Override firmware-update prompt (120 s) and chunk receive (30 s) timeouts in desktop tests |
+| `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` / `OSM_FW_TRANSFER_TIMEOUT_MS` | Override firmware-update prompt (120 s), receive-inactivity (30 s) and absolute transfer (900 s) timeouts in desktop tests |
 | `OSM_OTA_SLOT_SIZE` | Override desktop update slot size limit (default 2 MiB) |
 | `OSM_OTA_FAIL_BEGIN` / `OSM_OTA_FAIL_FINISH` / `OSM_OTA_FAIL_COMMIT` | Inject desktop OTA HAL failures at begin/finish/commit |
 | `OSM_OTA_FAIL_WRITE_AT` | Inject a desktop OTA write failure at the given byte offset |
@@ -209,8 +209,8 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 5 firmware-package/catalog + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 50 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (5) + USB CDC client/multiplexer (2) suites |
-| `firmware_update` | 10 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including approval/mid-transfer low-battery refusal and whole-KB progress) |
+| `touch` | 51 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (4) + USB CDC client/multiplexer (4) suites |
+| `firmware_update` | 12 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) |
@@ -466,7 +466,7 @@ automatically without the USB-Serial/JTAG console.
 | `CMD:PM` | `CMD:PM:ok=1,max_mhz=160,min_mhz=80,light_sleep=1` (ESP-IDF PM configuration) |
 | `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
-| `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
+| `CMD:FW_STATE` | Firmware-update engine state (`state=...` (7 pre-erase), `received` durable bytes, `queued` ring bytes, `size`, `window`, `max_frame`, `version`, `build`, `error`) |
 | `CMD:USB_STATE` | USB mode state (`active`, `one_shot`, `timeout_s`, `armed`) |
 | `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL` | Arm one-shot USB-OTG composite for N seconds then reset / clear a pending flag |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key; forces a fresh battery read) |
@@ -599,16 +599,17 @@ OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
 It covers browser-side image-hash/board guards; device prompt metadata plus
 device denial and web cancellation; device-side bad signature, package/image
 metadata mismatch and invalid ESP image rejection over real BLE; a reset
-mid-transfer leaving the running slot selected; and full signed updates from
-`ota_0` → `ota_1` → `ota_0` through the web app, including automatic reboot,
+mid-transfer leaving the running slot selected; and full signed updates across both A/B slots
+(`ota_1` → `ota_0` → `ota_1` in the final run) through the web app, including automatic reboot,
 boot confirmation surviving a further `CMD:RESET`, and HELLO reconnection with
 the stored host token. It leaves hosts removed and the board unlocked. The
 firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, measured full transfers of the 1,404,112 B
-0.2.2 dev image took 633.6 s and 637.8 s (1477.90 s / 24:37 for the whole
-two-way test, ~2 KB/s); a modern DLE/2M adapter should be substantially faster. The board must
+4.0 CSR adapter used for bench tests, the final 1,598,080 B dev image completed
+the two signed transfers in 565.8 s and 562.6 s (1356.68 s / 22:36 for the
+whole two-way test, ~2.8 KB/s vs ~2.2 KB/s for the earlier base64 chunk path);
+a modern DLE/2M adapter should be substantially faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
 
@@ -730,9 +731,9 @@ The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
 (1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
 ~196 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
-ES3C35P slots. The merged dev image is 1,597,120 B (`0x185ec0`, 24% free in
-the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,014,176 B
-(`0xf79d0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+ES3C35P slots. The merged dev image is 1,598,080 B (`0x186280`, 24% free in
+the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,021,408 B
+(`0xf95e0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,

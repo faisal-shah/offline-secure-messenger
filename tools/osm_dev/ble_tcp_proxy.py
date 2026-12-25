@@ -11,8 +11,10 @@ Exposes a real OSM ESP32-S3 BLE peripheral as a local TCP simulator endpoint
 to it through the same localhost bridge used by simulated firmware nodes.
 
 Wire mapping (identical to the simulator TCP transport):
-  TCP client -> proxy:  [u32 len][u16 char_uuid][fragment bytes]
-                        proxied to BLE RX characteristic (0000fe03)
+  TCP client -> proxy:  [u32 len][u16 char_uuid][payload bytes]
+                        char_uuid 0xFE03 -> BLE RX characteristic (0000fe03)
+                        char_uuid 0xFE06 -> BLE firmware-stream characteristic
+                                             (0000fe06, binary update frames)
   BLE TX notifications (0000fe02) -> TCP client:
                         [u32 len][u16 0xfe02][fragment bytes]
 
@@ -34,7 +36,10 @@ from bleak.exc import BleakError
 SERVICE_UUID = "0000fe00-0000-1000-8000-00805f9b34fb"
 TX_UUID = "0000fe02-0000-1000-8000-00805f9b34fb"
 RX_UUID = "0000fe03-0000-1000-8000-00805f9b34fb"
+FW_UUID = "0000fe06-0000-1000-8000-00805f9b34fb"
 CHAR_UUID_TX = 0xFE02
+CHAR_UUID_RX = 0xFE03
+CHAR_UUID_FW = 0xFE06
 MAX_FRAME = 4096
 
 
@@ -105,11 +110,17 @@ class BleTcpProxy:
                                   flush=True)
                         break
                     try:
-                        if char_uuid == 0xFE03:
+                        if char_uuid == CHAR_UUID_RX:
                             await self.ble.write_gatt_char(
                                 RX_UUID, payload, response=False)
                             if self.verbose:
                                 print("BLE write ok", flush=True)
+                        elif char_uuid == CHAR_UUID_FW:
+                            await self.ble.write_gatt_char(
+                                FW_UUID, payload, response=False)
+                            if self.verbose:
+                                print(f"BLE stream write ok ({len(payload)} B)",
+                                      flush=True)
                     except (BleakError, OSError) as exc:
                         print(f"BLE write failed: {exc}", file=sys.stderr,
                               flush=True)

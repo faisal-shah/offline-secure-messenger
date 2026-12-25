@@ -31,7 +31,7 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol, transport, TOTP/QR + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites (50)",
+    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites (51)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",

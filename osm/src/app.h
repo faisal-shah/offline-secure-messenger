@@ -365,7 +365,6 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_TOTP_ERR   "OSM:TOTP_ERR:"
 #define MSG_PREFIX_DIAG       "OSM:DIAG:"
 #define MSG_PREFIX_FW_BEGIN   "OSM:FW_BEGIN:"
-#define MSG_PREFIX_FW_CHUNK   "OSM:FW_CHUNK:"
 #define MSG_PREFIX_FW_ABORT   "OSM:FW_ABORT"
 #define MSG_PREFIX_FW_READY   "OSM:FW_READY:"
 #define MSG_PREFIX_FW_ACK     "OSM:FW_ACK:"

@@ -63,7 +63,7 @@ flowchart TB
         DRAIN["transport_poll()<br/>drain transport events"]
         OUTBOX["outbox_flush / ACK handling"]
         SCREEN["display dim/off state,<br/>auto-lock check"]
-        FWTICK["fw_update_tick()<br/>timeouts and delayed reboot"]
+        FWTICK["fw_update_tick()<br/>prepare erase, ring pump,<br/>timeouts and reboot"]
         LED["update_status_led()"]
         RENDER["esp_lvgl_port loop<br/>LVGL rendering, touch input,<br/>on-screen keyboard"]
         RENDER --> APPTICK
@@ -75,7 +75,7 @@ flowchart TB
         APPTICK --> LED
     end
 
-    RADIO["Transport input<br/>NimBLE BLE radio + TinyUSB CDC<br/>or TCP / BlueZ on desktop"] -->|"queued events/fragments"| QUEUE["Transport event queue"]
+    RADIO["Transport input<br/>NimBLE BLE radio + TinyUSB CDC<br/>or TCP / BlueZ on desktop"] -->|"queued events/fragments/stream frames"| QUEUE["Transport event queue"]
     QUEUE --> DRAIN
     DRAIN -->|"TX notifications / CDC frames / ACKs"| RADIO
     POLL --> HAL["HAL calls: LittleFS, NVS, microSD,<br/>OTA, power, RTC, battery, RNG"]
@@ -101,8 +101,8 @@ keeps the console responsive while a dev board is attached over USB.
 subscribes at runtime; the main task is subscribed during firmware boot and
 unsubscribed before its 300 s sleep loop. Long operations call
 `hal_cooperate()` (`crypto.c` PBKDF2 per 128 iterations, `OSM2` per 4 KB chunk,
-LittleFS block callbacks, 64 KB erase slices and verify scans, per-chunk OTA
-writes, per-write SD format, JSON parse/serialize loops, and a 24-event cap
+LittleFS block callbacks, 64 KB erase slices and verify scans, per-write OTA
+chunks, per-write SD format, JSON parse/serialize loops, and a 24-event cap
 per BLE poll). `hal_cooperate()` yields one tick at most every ~50 ms and
 resets only the subscribed task doing the work; no timer/helper task feeds the
 watchdog. Details and residual gaps are in [`HARDENING.md`](HARDENING.md).
@@ -231,7 +231,8 @@ sequenceDiagram
   OS supports). HOGP/FIDO and OSM clients share a 4-connection slot budget;
   the USB CDC client is slot 4.
 - **USB:** the composite CDC-ACM interface carries the transport frames
-  `[u32 len BE][u16 uuid BE][fragment]` (RX `0xFE03`, TX `0xFE02`), plus HID
+  `[u32 len BE][u16 uuid BE][payload]` (control RX `0xFE03`, binary firmware
+  stream `0xFE06`, TX `0xFE02`), plus HID
   keyboard (8-byte boot reports) and FIDO HID (64-byte CTAPHID reports). Dev
   builds default to USB-Serial/JTAG; one-shot composite activation consumes an
   NVS flag at early boot and auto-recovers on host inactivity timeout or reset.
@@ -256,12 +257,17 @@ sequenceDiagram
 
 ### 4.1 Update protocol (Companion App and OSM device)
 
+Control uses the shared text envelopes; image bytes use a dedicated binary
+data plane (`0xFE06`, `[u32 LE offset][raw bytes]`) with a byte-window flow
+control. Full architecture and transport limits are in
+[`FIRMWARE_UPDATE.md`](FIRMWARE_UPDATE.md).
+
 ```mermaid
 sequenceDiagram
     autonumber
     participant App as Companion App
     participant Dev as OSM device
-    App->>Dev: OSM:FW_BEGIN (256-byte signed header)
+    App->>Dev: OSM:FW_BEGIN (256-byte signed header, control plane)
     Note over Dev: Validate magic/version/flags/board/<br/>size/secure version (unlocked only)
     alt Header rejected, busy or locked
         Dev-->>App: OSM:FW_DENIED:<reason>
@@ -275,13 +281,14 @@ sequenceDiagram
             Note over Dev: Disconnect clears the session locally,<br/>no message can be sent
         else User taps Install
             Dev-->>App: OSM:FW_STATUS:preparing
-            Dev->>Dev: hal_ota_begin() inactive slot
+            Dev->>Dev: block-erase inactive image region,<br/>allocate window ring
             Note over Dev: Begin failure sends FW_ERROR:ota_failed<br/>without FW_READY
-            Dev-->>App: OSM:FW_READY:<chunk_max>:<image_size>
-            loop Each chunk until image complete
-                App->>Dev: OSM:FW_CHUNK:<offset>:<base64url>
-                Dev->>Dev: write chunk, SHA-512, keep head
-                Dev-->>App: OSM:FW_ACK:<received>
+            Dev-->>App: OSM:FW_READY:2:<max_frame>:<window>:<image_size>
+            loop Binary stream until image complete (windowed)
+                App->>Dev: 0xFE06 [u32 LE offset][raw image bytes]
+                Dev->>Dev: accept into ring (strict offset, <= window)
+                Dev->>Dev: pump flash write + SHA-512 (<=16 KiB/tick), keep head
+                Dev-->>App: OSM:FW_ACK:<processed> (4 KiB / 100 ms / final)
             end
             Dev-->>App: OSM:FW_STATUS:verifying
             Dev->>Dev: verify hash, Ed25519, descriptor
@@ -290,33 +297,36 @@ sequenceDiagram
                 Dev->>Dev: hal_ota_finish(), then commit()
                 Dev-->>App: OSM:FW_INSTALLED:<version>:<build>
                 Note over Dev: Reboot after 1.5 s, desktop<br/>stays in installed state
-            else Any chunk, flash, hash, signature,<br/>image, finish or commit failure
+            else Any bad frame, flash, hash, signature,<br/>image, finish or commit failure
                 Dev-->>App: OSM:FW_ERROR:<code>
-                Dev->>Dev: hal_ota_abort()
+                Dev->>Dev: free ring, hal_ota_abort()
                 Note over Dev: Running slot stays selected
             end
         end
     end
 ```
 
-A chunk rejection, flash-write failure, timeout, disconnect or lock inside the
-transfer loop aborts the open slot handle immediately; the chunk/flash lock
-case sends `OSM:FW_ERROR:bad_chunk`/`ota_failed`/`timeout`/`locked` while the
-transfer is connected (a disconnect clears the peer locally and shows the
-`disconnected` error on-device). `OSM:FW_ABORT` during a prompt sends
-`FW_DENIED:cancelled`, during transfer sends `FW_ERROR:aborted`; a chunk sent
-outside a receiving session gets `not_receiving`; `hal_ota_begin()` failure
-sends `ota_failed` before `FW_READY`. `FW_DENIED:unsupported`/`busy`/`board`/
-`security`/`size`/`format`/`locked` cover header and policy failures before a
-prompt opens. `FW_STATUS:verifying` is sent at the start of verification, and
-`FW_STATUS:installing:100` after checks pass before finish/commit.
+A malformed binary frame (`bad_frame`), flash-write failure, timeout,
+disconnect or lock inside the transfer loop frees the ring and aborts the open
+slot handle immediately (`ota_failed`/`timeout`/`locked`/`disconnected`).
+`OSM:FW_ABORT` during a prompt sends `FW_DENIED:cancelled`, during transfer
+sends `FW_ERROR:aborted`; a binary frame sent outside a receiving session gets
+`not_receiving`; `hal_ota_begin()` failure sends `ota_failed` before
+`FW_READY`. `FW_DENIED:unsupported`/`busy`/`board`/`security`/`size`/`format`/
+`locked` cover header and policy failures before a prompt opens.
+`FW_STATUS:verifying` is sent at the start of verification, and
+`FW_STATUS:installing:100` after checks pass before finish/commit. Legacy
+`OSM:FW_CHUNK` envelopes are rejected by current firmware (`unknown`); the new
+Companion App retains the legacy sender only for updating older firmware.
 
 During an active transfer the device requests a 7.5-15 ms BLE connection
 interval and LE 2M PHY (best-effort: BLE 4.0 centrals stay on 1M/use the faster
-interval) and restores the 80-120 ms low-power interval on failure/cancel; the
-absolute transfer budget is 15 minutes with a 30 s inactivity timeout, so a
-full 1.39 MB image can finish even on older BLE 4.0 adapters while newer
-hardware with Data Length Extension/2M PHY completes faster.
+interval), advertises the transport's binary max frame/window (BLE MTU-derived
+up to 244 B/8 KiB, USB/TCP 1 KiB/32 KiB) and restores the 80-120 ms
+low-power interval on failure/cancel. The absolute transfer budget is 15
+minutes with a 30 s inactivity timeout; the binary stream removes base64 and
+per-chunk waits, so the same BLE 4.0 adapter completes faster while modern
+Data Length Extension/2M PHY hardware completes much faster.
 
 Packages carry a 256-byte v1 header (magic, image size, minimum security
 version, flags, board/version/build ASCII, image SHA-512, reserved, Ed25519

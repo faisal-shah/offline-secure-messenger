@@ -106,16 +106,20 @@ OSM hardware screen.
   no microSD card is required for current firmware) and only enables **Install
   firmware update** when connected and ready. The modal sends `OSM:FW_BEGIN`
   (header only), waits for the user to confirm on the OSM touchscreen, then
-  streams 3000-byte chunks with `OSM:FW_CHUNK`/`OSM:FW_ACK` pacing, showing
+  streams raw binary frames over the dedicated `0xFE06` stream
+  (`[u32 LE offset][image bytes]`) within the window advertised by
+  `OSM:FW_READY:2:<max_frame>:<window>:<image_size>`, paced by cumulative
+  durable `OSM:FW_ACK:<processed>` messages, showing
   preparing/receiving/verification/install progress (whole-kilobyte
-  transferred/total text, no MB rounding) and error/denial messages.
-  The browser does not share the device's Ed25519 key; the OSM device performs
-  the authoritative hash/signature/image verification while streaming into the
+  transferred/total text, no MB rounding) and error/denial messages. The
+  browser does not share the device's Ed25519 key; the OSM device performs the
+  authoritative hash/signature/image verification while streaming into the
   inactive OTA slot and reboots after commit. The device requests a faster BLE
   connection interval and 2M PHY during the transfer when its central supports
-  them; BLE 4.0 hosts still work at ~2 KB/s (~10-12 min for a full image,
-  within the device's 15-minute transfer limit) and progress stays visible in
-  the modal. Devices report their update-key
+  them; BLE 4.0 hosts still work within the device's 15-minute transfer limit
+  and progress stays visible in the modal. New companions keep a legacy
+  `OSM:FW_CHUNK` sender only for old firmware that replies with the two-field
+  `OSM:FW_READY:<chunk_max>:<image_size>`. Devices report their update-key
   type as `dev`, `prod` or `custom` in diagnostics; the catalog latest-package
   lookup only matches `dev`/`prod`, so owner-signed `custom` builds use a local
   `.osmfw` file (see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md)).
@@ -221,9 +225,11 @@ verification, base64url helpers and error/denial strings.
 
 ## Wire protocol additions
 
-All host traffic uses the transport fragmentation protocol in
-`osm/src/transport/` (200-byte fragments, SHA-512/8 ACKs). Envelopes handled by
-this app:
+All host control traffic uses the transport fragmentation protocol in
+`osm/src/transport/` (200-byte fragments, SHA-512/8 ACKs). Firmware image bytes
+use the dedicated binary stream characteristic/UUID `0xFE06` (`[u32 LE
+offset][raw bytes]`) and never enter the base64/text envelope path on current
+firmware; envelopes and stream frames handled by this app:
 
 | Envelope | Direction | Meaning |
 |---|---|---|
@@ -246,16 +252,17 @@ this app:
 | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | device → host | Encrypted message with recipient |
 | `OSM:MSG:<cipher_b64>` | host → device | Encrypted message to decrypt |
 | `OSM:FW_BEGIN:<header_b64url>` | host → device | Request signed firmware update (256-byte `.osmfw` header) |
-| `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Firmware image chunk (<=3000 bytes) |
+| `0xFE06` binary frame `[u32 LE offset][raw image bytes]` | host → device | Firmware image stream frame (≤ advertised `max_frame`; BLE up to 244 B, USB/TCP 1024 B); bypasses text/base64 |
+| `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Legacy firmware-only image chunk (still sent to old two-field `FW_READY` devices) |
 | `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
 | `OSM:FW_STATUS:prompt|preparing|verifying|installing:<pct>` | device → host | Update stage/progress (`installing:100` while validating/committing) |
 | `OSM:TOTP_OK:<entry_id>` | device → host | Authenticator entry stored (or idempotent duplicate) |
 | `OSM:TOTP_ERR:<code>` | device → host | Provisioning rejected (`unauth`, `locked`, `bad_crypto`, `invalid`, `full`, `storage`) |
-| `OSM:FW_READY:<chunk_max>:<image_size>` | device → host | Prompt approved; device ready for chunks |
-| `OSM:FW_ACK:<received>` | device → host | Chunk received/written to inactive OTA slot |
+| `OSM:FW_READY:2:<max_frame>:<window>:<image_size>` | device → host | Prompt approved; binary stream caps and receive window |
+| `OSM:FW_ACK:<processed>` | device → host | Cumulative bytes written to inactive OTA slot + hashed |
 | `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |
 | `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`; legacy firmware may send `no_sd`/`no_space`) |
-| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
+| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_frame`, `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `bad_chunk`/`sd_write`/`no_sd`/`no_space`) |
 
 Pairing/auth control envelopes and the legacy `OSM:UNPAIR` path are handled
 before session authentication; messages that change state (diagnostics, clock,
@@ -265,5 +272,5 @@ failed response clears the pending session. Legacy `proto=1` host records are
 upgraded to `proto=2` on first successful v2 auth; tokenless unpair is accepted
 on an authenticated session. Firmware update messages additionally require an
 unlocked device and only the initiating host can drive a session. Names and
-update headers/chunks use unpadded base64url so colon-delimited parsing stays
-unambiguous.
+update headers use unpadded base64url so colon-delimited parsing stays
+unambiguous; image bytes never enter the text/base64 path on current firmware.

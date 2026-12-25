@@ -92,10 +92,14 @@ bool hal_ota_begin(size_t image_size, char *err, size_t err_len)
         }
     }
 #endif
-    /* Sequential writes erase sectors incrementally so an aborted transfer
-     * does not erase the whole inactive slot up front. */
+    /* Erase the image-sized inactive region up front: the flash driver uses
+     * block erases for aligned 64 KiB runs instead of one 4 KiB sector erase
+     * per write, which is much faster for a multi-hundred-KB update. The
+     * running slot is untouched; a failed attempt only consumes inactive-slot
+     * write cycles. */
+    hal_cooperate_force(); /* feed the subscribed app task right before erase */
     esp_ota_handle_t handle = 0;
-    esp_err_t rc = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    esp_err_t rc = esp_ota_begin(part, image_size, &handle);
     hal_cooperate_force();
     if (rc != ESP_OK) {
         fmt_err(err, err_len, "OTA begin failed", (int)rc);

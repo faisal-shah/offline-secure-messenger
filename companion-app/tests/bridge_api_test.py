@@ -63,13 +63,15 @@ class FakeSession:
         self.closed = False
         self.last_seen = time.monotonic() if now is None else now
         self.sent = []
+        self.sent_uuids = []
         self.poll_timeouts = []
         self.close_calls = 0
 
-    def send_fragment(self, fragment):
+    def send_fragment(self, fragment, char_uuid=0xFE03):
         if self.closed:
             raise OSError("closed")
         self.sent.append(fragment)
+        self.sent_uuids.append(char_uuid)
 
     def poll(self, after, timeout):
         self.poll_timeouts.append(timeout)
@@ -114,8 +116,18 @@ def test_connect_and_send_reject_non_object_json(http_server):
                           {"data": base64.b64encode(b"\x00\x01\x02").decode()})
     assert status == 200
     assert sess.sent == [b"\x00\x01\x02"]
+    assert sess.sent_uuids == [0xFE03]
     status, _ = post_json(port, "/api/session/testsession/send",
                           {"data": base64.b64encode(b"x" * 513).decode()})
+    assert status == 400
+    status, _ = post_json(port, "/api/session/testsession/send",
+                          {"data": base64.b64encode(b"x" * 1024).decode(),
+                           "uuid": 0xFE06})
+    assert status == 200
+    assert sess.sent_uuids[-1] == 0xFE06 and len(sess.sent[-1]) == 1024
+    status, _ = post_json(port, "/api/session/testsession/send",
+                          {"data": base64.b64encode(b"x").decode(),
+                           "uuid": 0xFE02})
     assert status == 400
 
 

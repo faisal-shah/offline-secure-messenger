@@ -124,6 +124,8 @@ static void disconnect_client(transport_t *t, int idx)
     c->rx_expected_len = 0;
     c->tcp_buf_len = 0;
     c->tx_len = 0;
+    c->stream_max_frame = 0;
+    c->stream_window = 0;
     {
         char msg[32];
         snprintf(msg, sizeof(msg), "Client %d disconnected", idx);
@@ -155,6 +157,8 @@ static void accept_new_clients(transport_t *t)
     memset(c, 0, sizeof(*c));
     c->fd = cfd;
     c->state = CLIENT_CONNECTED;
+    c->stream_max_frame = 1024;
+    c->stream_window = 32768;
     snprintf(c->name, sizeof(c->name), "CA-%d", slot);
 
     {
@@ -240,8 +244,12 @@ static void read_client(transport_t *t, int idx)
             break;
 
         pos += TCP_FRAME_HEADER_SIZE;
-        transport_process_fragment(t, idx, char_uuid,
-                                   c->tcp_buf + pos, msg_len);
+        if (char_uuid == CHAR_UUID_FW)
+            transport_process_stream(t, idx, char_uuid,
+                                     c->tcp_buf + pos, msg_len);
+        else
+            transport_process_fragment(t, idx, char_uuid,
+                                       c->tcp_buf + pos, msg_len);
         pos += msg_len;
         if (c->state != CLIENT_CONNECTED) return;
     }

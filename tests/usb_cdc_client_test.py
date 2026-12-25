@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from usb_cdc_client import SerialSocket, UsbCdcClient  # noqa: E402
 from osm_touch_helpers import (  # noqa: E402
-    ACK_ID_LEN, CHAR_UUID_RX, CHAR_UUID_TX, FRAG_FLAG_ACK,
+    ACK_ID_LEN, CHAR_UUID_FW, CHAR_UUID_RX, CHAR_UUID_TX, FRAG_FLAG_ACK,
     FRAG_FLAG_END, FRAG_FLAG_START, MTU,
 )
 
@@ -100,6 +100,18 @@ def test_usb_cdc_client_wire_framing_matches_firmware():
     assert len(tx) == 6 + 3 + ACK_ID_LEN
     client.disconnect()
     assert ser.closed
+
+
+def test_usb_cdc_stream_frames_are_raw_binary_uuid_frames():
+    ser = FakeSerial()
+    client = UsbCdcClient.from_serial(ser, "USB Stream", host_id="usb-host-fw")
+    payload = bytes(range(64))
+    client.send_stream_frame(0x12345678, payload)
+    tx = bytes(ser.tx)
+    assert tx[:6] == struct.pack("!IH", 4 + len(payload), CHAR_UUID_FW)
+    assert tx[6:10] == struct.pack("<I", 0x12345678)
+    assert tx[10:] == payload
+    client.disconnect()
 
 
 def test_cdc_mux_socket_separates_debug_lines_and_protocol_frames():

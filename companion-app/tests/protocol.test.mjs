@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   Reassembler, b64urlDecode, b64urlEncode, buildAckFragment,
-  buildAuthRequestEnvelope, buildAuthResponseEnvelope, buildHelloEnvelope,
+  buildAuthRequestEnvelope, buildAuthResponseEnvelope,
+  buildFirmwareFrame, buildHelloEnvelope,
   buildPair2Envelope, buildPairEnvelope, buildTimeSyncEnvelope,
   buildUnpairEnvelope, bytesToHex, computeAuthMac, concatBytes,
   createPairingKeypair, decryptPairingPayload, decryptTotpGrant, formatBytes,
@@ -11,7 +12,8 @@ import {
   utf8Encode, b64urlToBytes,
 } from "../protocol.js";
 import {
-  LocalBridgeLink, OsmConnection, USB_CDC_RX_CHAR_UUID, USB_CDC_TX_CHAR_UUID,
+  FW_CHAR_UUID, LocalBridgeLink, OsmConnection, USB_CDC_FW_CHAR_UUID,
+  USB_CDC_RX_CHAR_UUID, USB_CDC_TX_CHAR_UUID,
   UsbCdcFrameDecoder, WebBluetoothLink, WebSerialLink, describeSerialPort,
   encodeUsbCdcFrame, USB_SERIAL_FILTERS,
 } from "../transports.js";
@@ -73,6 +75,14 @@ test("parse pairing and metadata envelopes", () => {
     { type: "fw_error", code: "bad_signature" });
   assert.deepEqual(parseEnvelope("OSM:FW_READY:3000:4096"),
     { type: "fw_ready", chunkMax: 3000, imageSize: 4096 });
+  assert.deepEqual(parseEnvelope("OSM:FW_READY:2:1024:32768:1597120"),
+    { type: "fw_ready", protocol: 2, maxFrame: 1024,
+      windowSize: 32768, imageSize: 1597120 });
+  assert.equal(parseEnvelope("OSM:FW_READY:3:1024:32768:1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:FW_READY:2:4:32768:1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:FW_READY:2:1024:0:1").type, "invalid");
+  assert.deepEqual(Array.from(buildFirmwareFrame(0x12345678, new Uint8Array([9, 8]))),
+    [0x78, 0x56, 0x34, 0x12, 9, 8]);
   assert.deepEqual(parseEnvelope("OSM:FW_ACK:1234"),
     { type: "fw_ack", received: 1234 });
   assert.deepEqual(parseEnvelope("OSM:FW_STATUS:installing:42"),
@@ -375,8 +385,13 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
         }
         return char;
       },
-      async writeValueWithoutResponse() {},
-      async writeValue() {},
+      writes: [],
+      async writeValueWithoutResponse(bytes) {
+        this.writes.push(Array.from(bytes));
+      },
+      async writeValue(bytes) {
+        this.writes.push(Array.from(bytes));
+      },
       async readValue() { return new DataView(new TextEncoder().encode("OSM").buffer); },
       emit(bytes) {
         const value = new DataView(new Uint8Array(bytes).buffer);
@@ -386,7 +401,7 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
     state.chars.push(char);
     return char;
   }
-  let rx, tx;
+  let rx, tx, fw;
   const server = {
     async getPrimaryService() {
       return {
@@ -394,6 +409,7 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
           if (uuid.endsWith("fe03-0000-1000-8000-00805f9b34fb") ||
               uuid === "0000fe03-0000-1000-8000-00805f9b34fb") return rx;
           if (uuid === "0000fe02-0000-1000-8000-00805f9b34fb") return tx;
+          if (uuid === FW_CHAR_UUID) return fw;
           throw new Error("unknown characteristic");
         },
       };
@@ -410,6 +426,7 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
         state.connected = true;
         rx = makeChar("0000fe03-0000-1000-8000-00805f9b34fb");
         tx = makeChar("0000fe02-0000-1000-8000-00805f9b34fb");
+        fw = makeChar(FW_CHAR_UUID);
         return server;
       },
       disconnect() {
@@ -428,7 +445,8 @@ test("WebBluetoothLink routes Chromium notifications to the active reconnect", a
   const seen1 = [];
   link1.onFragment = (b) => seen1.push(Array.from(b));
   await link1.connect();
-  const firstTx = device.state.chars[1];
+  const txUuid = "0000fe02-0000-1000-8000-00805f9b34fb";
+  const firstTx = device.state.chars.find((c) => c.uuid === txUuid);
   assert.ok(firstTx.listeners.size > 0, "first TX wrapper should have a listener");
   firstTx.emit([1, 2, 3]);
   assert.deepEqual(seen1, [[1, 2, 3]]);
@@ -440,7 +458,8 @@ test("WebBluetoothLink routes Chromium notifications to the active reconnect", a
   const seen2 = [];
   link2.onFragment = (b) => seen2.push(Array.from(b));
   await link2.connect();
-  const secondTx = device.state.chars[device.state.chars.length - 1];
+  const txChars = device.state.chars.filter((c) => c.uuid === txUuid);
+  const secondTx = txChars[txChars.length - 1];
   assert.notEqual(firstTx, secondTx);
   assert.equal(secondTx.listeners.size, 0);
   firstTx.emit([4, 5, 6]);
@@ -457,11 +476,30 @@ test("WebBluetoothLink failed first startNotifications does not poison reconnect
   const seen = [];
   good.onFragment = (b) => seen.push(Array.from(b));
   await good.connect();
-  const tx = device.state.chars[device.state.chars.length - 1];
+  const tx = device.state.chars
+    .filter((c) => c.uuid === "0000fe02-0000-1000-8000-00805f9b34fb")
+    .pop();
   assert.ok(tx.listeners.size > 0);
   tx.emit([9]);
   assert.deepEqual(seen, [[9]]);
   good.disconnect();
+});
+
+test("WebBluetoothLink writes binary stream frames to the FW characteristic", async () => {
+  const device = fakeBluetoothDevice("bt-fw-stream");
+  const link = new WebBluetoothLink(device);
+  await link.connect();
+  const conn = new OsmConnection(link, { onEnvelope() {} });
+  const frame = buildFirmwareFrame(64, new Uint8Array([1, 2, 3, 4]));
+  await conn.sendStream(frame);
+  const fw = device.state.chars.find((c) => c.uuid === FW_CHAR_UUID);
+  assert.ok(fw);
+  assert.deepEqual(fw.writes, [Array.from(frame)]);
+  await conn.sendEnvelope("OSM:DIAG_REQ");
+  const rx = device.state.chars.find(
+    (c) => c.uuid === "0000fe03-0000-1000-8000-00805f9b34fb");
+  assert.ok(rx.writes.length >= 1);
+  conn.close();
 });
 
 test("LocalBridgeLink drains bridge write response bodies", async () => {
@@ -481,6 +519,7 @@ test("LocalBridgeLink drains bridge write response bodies", async () => {
       },
     };
   };
+  let body = null;
   try {
     await link.writeFragment(new Uint8Array([1, 2, 3]));
   } finally {
@@ -488,6 +527,22 @@ test("LocalBridgeLink drains bridge write response bodies", async () => {
   }
   assert.equal(drained, true, "write response body must be consumed");
   assert.match(url, /\/api\/session\/sess\/send$/);
+
+  const seen = [];
+  globalThis.fetch = async (target, opts) => {
+    seen.push(JSON.parse(opts.body));
+    return {
+      ok: true,
+      async arrayBuffer() { return new ArrayBuffer(0); },
+    };
+  };
+  try {
+    await link.writeBulk(new Uint8Array([7, 8]));
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  assert.equal(seen[0].uuid, USB_CDC_FW_CHAR_UUID);
+  assert.deepEqual(Array.from(Buffer.from(seen[0].data, "base64")), [7, 8]);
 });
 
 
@@ -685,6 +740,11 @@ test("WebSerialLink frames writes and decodes incoming USB CDC fragments", async
   await waitFor(() => port.writes.length === 1);
   assert.deepEqual(Array.from(port.writes[0]),
     [0, 0, 0, 2, 0xfe, USB_CDC_RX_CHAR_UUID & 0xff, 0xaa, 0xbb]);
+  await link.writeBulk(buildFirmwareFrame(5, new Uint8Array([7, 8])));
+  await waitFor(() => port.writes.length === 2);
+  assert.deepEqual(Array.from(port.writes[1]),
+    [0, 0, 0, 6, 0xfe, USB_CDC_FW_CHAR_UUID & 0xff,
+      5, 0, 0, 0, 7, 8]);
 
   link.disconnect();
   await waitFor(() => port.isClosed === true);
