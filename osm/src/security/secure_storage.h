@@ -37,11 +37,10 @@ char *secure_storage_read(sec_tier_t tier, const char *name, size_t *out_len);
 bool secure_storage_remove(sec_tier_t tier, const char *name);
 bool secure_storage_exists(sec_tier_t tier, const char *name);
 
-/* microSD encrypted files (always VAULT tier / requires unlocked vault). */
-bool secure_storage_write_sd(const char *name, const void *data, size_t len);
-char *secure_storage_read_sd(const char *name, size_t *out_len);
+/* microSD encrypted files (always VAULT tier / requires unlocked vault).
+ * Whole-file reads/writes use the streaming APIs below; sd_exists checks
+ * whether a mirror archive is present on a mounted card. */
 bool secure_storage_sd_exists(const char *name);
-bool secure_storage_remove_sd(const char *name);
 
 /* Number of sealed chunks for a plaintext size (exposed for tests/format). */
 uint32_t secure_storage_chunk_count(size_t len);
@@ -51,5 +50,56 @@ int secure_storage_last_error(void);
 
 /* Zero a heap buffer before freeing it. */
 void secure_storage_free(void *p, size_t len);
+
+/* Incremental encrypted writers/readers (same OSM2 format). Used for large
+ * JSON stores so save/load peak heap stays bounded by the 4 KiB chunk size
+ * instead of the full plaintext file. Writers need the exact total length up
+ * front (every chunk authenticates it); callers can run their emitter once
+ * with a counting sink first. */
+typedef struct secure_storage_writer secure_storage_writer_t;
+typedef struct secure_storage_reader secure_storage_reader_t;
+
+secure_storage_writer_t *secure_storage_writer_open(sec_tier_t tier,
+                                                    const char *name,
+                                                    size_t total_len);
+secure_storage_writer_t *secure_storage_writer_open_sd(const char *name,
+                                                       size_t total_len);
+bool secure_storage_writer_write(secure_storage_writer_t *w,
+                                 const void *data, size_t len);
+/* Finalizes and frees the writer. Returns false (and removes the temp file)
+ * if any chunk/write failed. */
+bool secure_storage_writer_finish(secure_storage_writer_t *w);
+void secure_storage_writer_abort(secure_storage_writer_t *w);
+
+secure_storage_reader_t *secure_storage_reader_open(sec_tier_t tier,
+                                                    const char *name,
+                                                    size_t *out_len);
+secure_storage_reader_t *secure_storage_reader_open_sd(const char *name,
+                                                       size_t *out_len);
+/* Returns up to cap plaintext bytes; *out_len==0 at clean EOF. Returns false
+ * on I/O or authentication failure. */
+bool secure_storage_reader_read(secure_storage_reader_t *r, void *buf,
+                                size_t cap, size_t *out_len);
+/* Authenticates any unread chunks and checks the complete stream length.
+ * Does not free the reader; call secure_storage_reader_close() afterwards. */
+bool secure_storage_reader_finish(secure_storage_reader_t *r);
+void secure_storage_reader_close(secure_storage_reader_t *r);
+
+/* Line reader over an OSM2 reader. next() returns 1 for a line (newline
+ * stripped, optional trailing CR stripped), 0 at clean EOF, -1 on I/O/auth
+ * error, or -2 when the line exceeds the caller's buffer. The caller owns
+ * the line buffer; wipe the reader state with ..._wipe() when done. */
+typedef struct {
+    secure_storage_reader_t *r;
+    uint8_t buf[256];
+    size_t pos;
+    size_t len;
+} secure_storage_line_reader_t;
+
+void secure_storage_line_reader_init(secure_storage_line_reader_t *lr,
+                                     secure_storage_reader_t *r);
+int  secure_storage_line_reader_next(secure_storage_line_reader_t *lr,
+                                     char *line, size_t cap, size_t *out_len);
+void secure_storage_line_reader_wipe(secure_storage_line_reader_t *lr);
 
 #endif /* SECURE_STORAGE_H */

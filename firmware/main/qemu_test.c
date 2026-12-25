@@ -349,13 +349,15 @@ static bool phase1(void)
     qemu_check(g_app.contact_count == 1 && c->public_key[0],
                "contact with peer key saved");
 
+    bool enc1 = messages_make_ciphertext(c->id, "QEMU_MESSAGE_ONE",
+                                         s_ct, sizeof(s_ct));
+    qemu_check(enc1 && s_ct[0] &&
+               strstr(s_ct, "QEMU_MESSAGE_ONE") == NULL,
+               "message ciphertext contains no plaintext");
     message_t *m1 = messages_add(c->id, MSG_SENT, "QEMU_MESSAGE_ONE");
     qemu_check(m1 != NULL, "sent message stored");
-    if (m1) {
-        qemu_check(m1->ciphertext[0] &&
-                   strstr(m1->ciphertext, "QEMU_MESSAGE_ONE") == NULL,
-                   "message ciphertext contains no plaintext");
-    }
+    if (m1 && enc1) messages_set_ciphertext_hash(m1, s_ct);
+    crypto_wipe(s_ct, sizeof(s_ct));
     uint32_t rev_before = g_app.message_revision;
     messages_save();
     qemu_check(g_app.message_revision == rev_before + 1,
@@ -435,12 +437,16 @@ static bool phase1(void)
                hal_time_tz_offset_minutes() == -360,
                "TIME envelope sets clock and timezone");
 
+    bool enc2 = messages_make_ciphertext(c->id, "QEMU_OUTBOX_TEXT",
+                                         s_ct, sizeof(s_ct));
     message_t *m2 = messages_add(c->id, MSG_SENT, "QEMU_OUTBOX_TEXT");
-    qemu_check(m2 != NULL && m2->ciphertext[0], "second message encrypted");
-    if (m2) {
-        app_send_encrypted_msg(c->name, m2->ciphertext);
+    qemu_check(m2 != NULL && enc2 && s_ct[0], "second message encrypted");
+    if (m2 && enc2) {
+        messages_set_ciphertext_hash(m2, s_ct);
+        app_send_encrypted_msg(c->name, s_ct);
         messages_save();
     }
+    crypto_wipe(s_ct, sizeof(s_ct));
     qemu_check(g_app.outbox_count == 1,
                "outbound envelope queued to active host");
     got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
@@ -600,14 +606,20 @@ static bool phase2(void)
     qemu_check(g_app.pending_key_count == 1,
                "pending key persisted across reboot");
     bool found_secret = false, found_msg1 = false, found_msg2 = false;
+    bool digests_ok = true;
     for (uint32_t i = 0; i < g_app.message_count; i++) {
         const char *t = g_app.messages[i].plaintext;
         if (strcmp(t, "QEMU_LOCKED_SECRET") == 0) found_secret = true;
         if (strcmp(t, "QEMU_MESSAGE_ONE") == 0) found_msg1 = true;
         if (strcmp(t, "QEMU_OUTBOX_TEXT") == 0) found_msg2 = true;
+        bool nonzero = false;
+        for (size_t k = 0; k < sizeof(g_app.messages[i].ct_hash); k++)
+            if (g_app.messages[i].ct_hash[k]) nonzero = true;
+        if (!nonzero) digests_ok = false;
     }
     qemu_check(found_secret, "locked inbox decrypted and processed after unlock");
-    qemu_check(found_msg1 && found_msg2, "earlier messages restored after reboot");
+    qemu_check(found_msg1 && found_msg2 && digests_ok,
+               "earlier messages and replay digests restored after reboot");
     qemu_check(g_app.locked_inbox_count == 0, "locked inbox cleared after processing");
     qemu_check(g_app.host_count == 1 &&
                strcmp(g_app.hosts[0].host_id, s_host_id) == 0,

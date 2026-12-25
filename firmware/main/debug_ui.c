@@ -618,13 +618,22 @@ static void handle_command(char *cmd)
             } else if (c->status != CONTACT_ESTABLISHED) {
                 reply("CMD:ERR:not_established:%s", name);
             } else {
-                message_t *m = messages_add(c->id, MSG_SENT, plaintext);
-                if (!m) {
+                char ciphertext[MAX_CIPHER_LEN];
+                if (!messages_make_ciphertext(c->id, plaintext, ciphertext,
+                                              sizeof(ciphertext))) {
+                    crypto_wipe(ciphertext, sizeof(ciphertext));
                     reply("CMD:ERR:send_msg_add_failed");
                 } else {
-                    app_send_encrypted_msg(c->name, m->ciphertext);
-                    messages_save();
-                    reply("CMD:OK:send:%s:%u", name, (unsigned)m->id);
+                    message_t *m = messages_add(c->id, MSG_SENT, plaintext);
+                    if (!m) {
+                        reply("CMD:ERR:send_msg_add_failed");
+                    } else {
+                        messages_set_ciphertext_hash(m, ciphertext);
+                        app_send_encrypted_msg(c->name, ciphertext);
+                        messages_save();
+                        reply("CMD:OK:send:%s:%u", name, (unsigned)m->id);
+                    }
+                    crypto_wipe(ciphertext, sizeof(ciphertext));
                 }
             }
         }

@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *reset_reason_name(esp_reset_reason_t r)
@@ -70,7 +71,8 @@ void hal_diag_get(hal_diag_stats_t *out)
             out->app_used = (uint32_t)meta.image_len;
     }
 
-    static TaskStatus_t tasks[24];
+    TaskStatus_t *tasks = malloc(sizeof(TaskStatus_t) * 24);
+    if (!tasks) return;
     UBaseType_t n = uxTaskGetSystemState(tasks, 24, NULL);
     if (n > HAL_DIAG_MAX_TASKS) n = HAL_DIAG_MAX_TASKS;
     out->task_count = (uint32_t)n;
@@ -82,4 +84,5 @@ void hal_diag_get(hal_diag_stats_t *out)
         t->stack_total = 0;
         t->priority = (uint8_t)tasks[i].uxCurrentPriority;
     }
+    free(tasks);
 }

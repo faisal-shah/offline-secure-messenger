@@ -15,6 +15,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/data/passwords.c"
     "${OSM_SRC}/text_util.c"
     "${OSM_SRC}/data/totp_store.c"
+    "${OSM_SRC}/json_stream.c"
     "${OSM_SRC}/totp.c"
     "${OSM_SRC}/security/lock.c"
     "${OSM_SRC}/security/secure_storage.c"
