@@ -4170,25 +4170,6 @@ static void process_stdin_command(char *cmd)
         printf("CMD:OK:fido_pin_save_fail_armed\n");
         fflush(stdout);
     }
-    else if (strcmp(cmd, "CMD:TEST_FIDO_LEGACY_STORE") == 0) {
-        size_t flen = 0;
-        char *fbuf = secure_storage_read(SEC_TIER_VAULT, FIDO_STORE_FILE,
-                                         &flen);
-        static const char v2hdr[] = "OSMFIDO 2\n";
-        static const char v1hdr[] = "OSMFIDO 1\n";
-        bool ok = fbuf && flen >= sizeof(v2hdr) - 1 &&
-                  memcmp(fbuf, v2hdr, sizeof(v2hdr) - 1) == 0;
-        if (ok) {
-            memcpy(fbuf, v1hdr, sizeof(v1hdr) - 1);
-            ok = secure_storage_write(SEC_TIER_VAULT, FIDO_STORE_FILE,
-                                      fbuf, flen);
-        }
-        if (fbuf) secure_storage_free(fbuf, flen);
-        if (ok && secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE))
-            ok = secure_storage_remove(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
-        printf("CMD:%s:fido_legacy_store\n", ok ? "OK" : "ERR");
-        fflush(stdout);
-    }
     else if (strcmp(cmd, "CMD:TEST_FIDO_REMOVE_COUNTERS") == 0) {
         bool ok = !secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE) ||
                   secure_storage_remove(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);

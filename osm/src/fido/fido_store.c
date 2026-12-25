@@ -11,9 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STORE_MAGIC_V1 "OSMFIDO 1"
-#define STORE_MAGIC_V2 "OSMFIDO 2"
-#define STORE_MAGIC STORE_MAGIC_V2
+#define STORE_MAGIC "OSMFIDO 2"
 #define STORE_LINE_MAX 1024
 #define STORE_MAX_BYTES (FIDO_MAX_CREDENTIALS * STORE_LINE_MAX + 64)
 #define COUNTER_MAGIC "OSMFIDOCNT 1"
@@ -417,7 +415,6 @@ fido_store_load_result_t fido_store_load(void)
     if (!buf) return FIDO_STORE_LOAD_CORRUPT;
 
     bool ok = true;
-    bool legacy_v1 = false;
     size_t pos = 0;
     bool first = true;
     uint32_t parsed = 0;
@@ -438,11 +435,7 @@ fido_store_load_result_t fido_store_load(void)
         pos = (nl < len) ? nl + 1 : len;
 
         if (first) {
-            if (strcmp(line, STORE_MAGIC_V2) == 0) {
-                legacy_v1 = false;
-            } else if (strcmp(line, STORE_MAGIC_V1) == 0) {
-                legacy_v1 = true;
-            } else {
+            if (strcmp(line, STORE_MAGIC) != 0) {
                 ok = false;
                 break;
             }
@@ -494,25 +487,11 @@ fido_store_load_result_t fido_store_load(void)
     crypto_wipe(line, sizeof(line));
     if (first) ok = false; /* empty file/missing header */
     secure_storage_free(buf, len);
-    if (ok) {
-        /* v2 requires the separate counter overlay once credentials exist.
-         * A pre-v2 (0.5.0) store had no counter file; its structural snapshot
-         * is authoritative and is merged with a counter file only if present
-         * (for example after an interrupted migration). */
-        if (!legacy_v1 || secure_storage_exists(SEC_TIER_VAULT,
-                                                FIDO_COUNTERS_FILE))
-            ok = store_load_counters_file();
-    }
+    if (ok)
+        ok = store_load_counters_file();
     if (!ok) {
         fido_store_clear_ram();
         return FIDO_STORE_LOAD_CORRUPT;
-    }
-    if (legacy_v1) {
-        /* One-time best-effort migration to v2: seed counters from the
-         * snapshot before rewriting the credential header. If either write
-         * fails, the v1 store stays usable and migration retries next load. */
-        if (fido_store_save_counters())
-            (void)store_save_credentials_file();
     }
     return FIDO_STORE_LOAD_OK;
 }

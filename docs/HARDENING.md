@@ -252,7 +252,7 @@ Validation is layered; commands write isolated logs/screenshots under
   contains **29 tests** and passed in the final standard run (`32.8 s`) plus
   29/29 under ASan/UBSan (`38.42 s`), covering clientPIN protocol 1/2,
   retry/lockout/power-cycle rules, credential management/account picker,
-  counter-store separation, v1->v2 store migration, legacy-token preview
+  counter-store separation, mandatory missing-counter fail-closed, legacy-token preview
   `0x41` restriction, PIN-save storage fault, reset PIN-first order, Security
   Key UI delete-by-credential-ID/reset, corrupt PIN/counter fail-closed
   behavior and prior CTAPHID/BLE/CTAP2/U2F/prompt tests. The final dev app is
