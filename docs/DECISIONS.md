@@ -16,7 +16,7 @@ secure offline messenger, and what evidence exists.
   firmware path and documented. *Accepted risk* = a known limitation accepted
   for the present product. *Deferred* = designed-out for now. Validation
   evidence and unverified areas are in Section 6.
-- **Repository basis:** `VERSION` 0.3.0, `SECURITY_VERSION` 1.
+- **Repository basis:** `VERSION` 0.4.0, `SECURITY_VERSION` 1.
 
 Related documents: [Architecture](ARCHITECTURE.md),
 [User Guide](USER_GUIDE.md), [Production Provisioning](PRODUCTION_PROVISIONING.md),

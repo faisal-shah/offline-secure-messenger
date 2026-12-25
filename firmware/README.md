@@ -570,7 +570,7 @@ offset, no `TZ` dependency.
   Device & Hosts and saved in `data_device.json`; invalid persisted values
   fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
   INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.3.0`), git short hash + `-dirty`
+- `version.c`: version from repo `VERSION` (`0.4.0`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).

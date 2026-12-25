@@ -29,7 +29,7 @@ Status vocabulary:
   decision and the stated gate.
 - **Gap / accepted risk:** known limitation of the current platform.
 
-Repository basis: `VERSION` 0.3.0, `SECURITY_VERSION` 1. Related documents:
+Repository basis: `VERSION` 0.4.0, `SECURITY_VERSION` 1. Related documents:
 [`DECISIONS.md`](DECISIONS.md), [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md),
 [`OWNERSHIP.md`](OWNERSHIP.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
 [`USER_GUIDE.md`](USER_GUIDE.md), [`../firmware/README.md`](../firmware/README.md),
