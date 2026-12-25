@@ -90,27 +90,39 @@ static void send_reply_cb(lv_event_t *e)
         show_feedback("Contact no longer exists");
         return;
     }
-    message_t *msg = messages_add(c->id, MSG_SENT, text);
-    if (!msg) {
-        show_feedback(g_app.message_count >= MAX_MESSAGES
-                      ? "Message list is full (256)"
-                      : "Could not encrypt message");
+    if (g_app.message_count >= MAX_MESSAGES) {
+        show_feedback("Message list is full (256)");
         return;  /* keep draft so the user does not lose it */
     }
+    char ciphertext[MAX_CIPHER_LEN];
+    if (!messages_make_ciphertext(c->id, text, ciphertext, sizeof(ciphertext))) {
+        crypto_wipe(ciphertext, sizeof(ciphertext));
+        show_feedback("Could not encrypt message");
+        return;  /* keep draft so the user does not lose it */
+    }
+    message_t *msg = messages_add(c->id, MSG_SENT, text);
+    if (!msg) {
+        crypto_wipe(ciphertext, sizeof(ciphertext));
+        show_feedback("Could not encrypt message");
+        return;  /* keep draft so the user does not lose it */
+    }
+    messages_set_ciphertext_hash(msg, ciphertext);
     uint32_t msg_id = msg->id;
     ui_busy_show("Saving message...");
     /* Save local history durably before queuing/transmitting. */
     if (!messages_save()) {
         messages_delete_by_id(msg_id);
+        crypto_wipe(ciphertext, sizeof(ciphertext));
         ui_busy_hide();
         show_feedback("Storage error — message not sent");
         return;  /* keep draft */
     }
-    if (!app_send_encrypted_msg(c->name, msg->ciphertext)) {
+    if (!app_send_encrypted_msg(c->name, ciphertext)) {
         /* Outbox save failed; undo the history entry so the bubble does not
          * claim an unsent message was sent. */
         messages_delete_by_id(msg_id);
         (void)messages_save();
+        crypto_wipe(ciphertext, sizeof(ciphertext));
         ui_busy_hide();
         show_feedback("Storage error — message not queued");
         return;  /* keep draft */
@@ -118,8 +130,9 @@ static void send_reply_cb(lv_event_t *e)
     {
         char ctx[128];
         snprintf(ctx, sizeof(ctx), "Encrypted Msg -> %s", c->name);
-        app_log(ctx, msg->ciphertext);
+        app_log(ctx, ciphertext);
     }
+    crypto_wipe(ciphertext, sizeof(ciphertext));
     ui_busy_hide();
     lv_textarea_set_text(reply_ta, "");
     ui_keyboard_hide();

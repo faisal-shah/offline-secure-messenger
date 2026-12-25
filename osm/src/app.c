@@ -32,6 +32,7 @@
 #include "screens/ui_common.h"
 #include "hal/hal_boot_guard.h"
 #include "fw_update.h"
+#include "json_stream.h"
 #include "hal/hal_ota.h"
 #include "security/secure_storage.h"
 #include "security/lock.h"
@@ -1965,10 +1966,13 @@ static bool handle_encrypted_msg(const char *ciphertext)
     if (sep) ciphertext = sep + 1;
     /* Ciphertexts use a random nonce, so an identical ciphertext is a replay
      * or an outbox resend after reconnect; ignore it instead of appending a
-     * duplicate message. Stored messages persist across reboot. */
+     * duplicate message. Messages persist a 128-bit ciphertext digest so
+     * replay detection survives reloads without storing a 2 KiB copy each. */
+    uint8_t ct_digest[16];
+    messages_ciphertext_digest(ciphertext, ct_digest);
     for (uint32_t i = 0; i < g_app.message_count; i++) {
-        if (g_app.messages[i].ciphertext[0] &&
-            strcmp(g_app.messages[i].ciphertext, ciphertext) == 0) {
+        if (memcmp(g_app.messages[i].ct_hash, ct_digest,
+                   sizeof(ct_digest)) == 0) {
             /* If the first delivery could not be persisted we kept it in RAM
              * and withheld the ACK; persist again before acknowledging. */
             bool msg_ok = messages_save();
@@ -2000,10 +2004,9 @@ static bool handle_encrypted_msg(const char *ciphertext)
         char plaintext[MAX_TEXT_LEN];
         if (crypto_decrypt(ciphertext, peer_pubkey, g_app.identity.privkey,
                            plaintext, sizeof(plaintext))) {
-            message_t *msg = messages_add(c->id, MSG_RECEIVED, "");
+            message_t *msg = messages_add(c->id, MSG_RECEIVED, plaintext);
             if (msg) {
-                snprintf(msg->plaintext, sizeof(msg->plaintext), "%s", plaintext);
-                snprintf(msg->ciphertext, sizeof(msg->ciphertext), "%s", ciphertext);
+                messages_set_ciphertext_hash(msg, ciphertext);
                 c->unread_count++;
                 /* ACK only after the message and unread counter are durable.
                  * On failure keep them in RAM and return false so the host
@@ -2162,10 +2165,13 @@ bool app_send_diag_to_client(int client_idx)
 {
     if (!session_is_authed(client_idx)) return false;
     app_battery_poll(true);
-    static char env[MAX_CIPHER_LEN];
-    int p = snprintf(env, sizeof(env), "%s", MSG_PREFIX_DIAG);
-    app_build_diag_json(env + p, sizeof(env) - (size_t)p);
-    return send_envelope_to_client(client_idx, env);
+    char *env = malloc(MAX_CIPHER_LEN);
+    if (!env) return false;
+    int p = snprintf(env, MAX_CIPHER_LEN, "%s", MSG_PREFIX_DIAG);
+    app_build_diag_json(env + p, MAX_CIPHER_LEN - (size_t)p);
+    bool ok = send_envelope_to_client(client_idx, env);
+    secure_storage_free(env, MAX_CIPHER_LEN);
+    return ok;
 }
 
 static bool totp_b64url_valid(const char *s, size_t min_len, size_t max_len)
@@ -3093,36 +3099,79 @@ void app_transport_poll(void)
     }
 }
 
-bool app_outbox_save(void)
-{
-    if (!secure_storage_vault_ready()) return false;
-    /* Each entry can be ~2KB (MAX_CIPHER_LEN), use heap */
-    size_t buf_size = 64 + g_app.outbox_count * (MAX_CIPHER_LEN + 128);
-    char *buf = malloc(buf_size);
-    if (!buf) { g_app.storage_error = true; return false; }
+#define OUTBOX_JSON_MAX_BYTES (2u * 1024u * 1024u)
 
-    int pos = 0;
-    pos += snprintf(buf + pos, buf_size - pos, "[\n");
-    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+typedef struct { size_t total; } outbox_count_sink_t;
+
+static bool outbox_count_write(void *ctx, const char *data, size_t len)
+{
+    (void)data;
+    outbox_count_sink_t *c = (outbox_count_sink_t *)ctx;
+    if (len > (size_t)OUTBOX_JSON_MAX_BYTES - c->total) return false;
+    c->total += len;
+    return true;
+}
+
+static bool outbox_file_write(void *ctx, const char *data, size_t len)
+{
+    return secure_storage_writer_write((secure_storage_writer_t *)ctx,
+                                       data, len);
+}
+
+static bool outbox_emit_json(json_stream_write_fn write, void *ctx)
+{
+    json_stream_t o;
+    json_stream_init(&o, write, ctx);
+    json_stream_puts(&o, "[\n");
+    for (uint32_t i = 0; i < g_app.outbox_count && o.ok; i++) {
         hal_cooperate();
         outbox_entry_t *e = &g_app.outbox[i];
         char hex[TRANSPORT_ACK_ID_LEN * 2 + 1];
         for (int k = 0; k < TRANSPORT_ACK_ID_LEN; k++)
             snprintf(hex + k * 2, 3, "%02x", e->msg_id[k]);
-        pos += snprintf(buf + pos, buf_size - pos,
-                "  {\"uuid\":%u,\"id\":\"%s\",\"data\":\"%s\",\"host\":\"%s\"}%s\n",
-                e->char_uuid, hex, e->data, e->host_id,
-                (i < g_app.outbox_count - 1) ? "," : "");
+        json_stream_puts(&o, "  {\"uuid\":");
+        json_stream_u64(&o, e->char_uuid);
+        json_stream_puts(&o, ",\"id\":\"");
+        json_stream_puts(&o, hex);
+        json_stream_puts(&o, "\",\"data\":\"");
+        json_stream_puts(&o, e->data);
+        json_stream_puts(&o, "\",\"host\":\"");
+        json_stream_puts(&o, e->host_id);
+        json_stream_puts(&o, "\"}");
+        if (i + 1 < g_app.outbox_count) json_stream_putc(&o, ',');
+        json_stream_putc(&o, '\n');
     }
-    pos += snprintf(buf + pos, buf_size - pos, "]\n");
-    bool ok = secure_storage_write(SEC_TIER_VAULT, OUTBOX_FILE, buf,
-                                   (size_t)pos);
-    if (!ok) {
+    json_stream_puts(&o, "]\n");
+    json_stream_finish(&o);
+    return o.ok;
+}
+
+bool app_outbox_save(void)
+{
+    if (!secure_storage_vault_ready()) return false;
+    outbox_count_sink_t count = {0};
+    if (!outbox_emit_json(outbox_count_write, &count) ||
+        count.total == 0 || count.total > OUTBOX_JSON_MAX_BYTES) {
         g_app.storage_error = true;
-        if (secure_storage_last_error() == LFS_ERR_NOSPC) g_app.storage_full = true;
+        return false;
     }
-    secure_storage_free(buf, buf_size);
-    return ok;
+    secure_storage_writer_t *w =
+        secure_storage_writer_open(SEC_TIER_VAULT, OUTBOX_FILE, count.total);
+    if (!w) {
+        g_app.storage_error = true;
+        if (secure_storage_last_error() == LFS_ERR_NOSPC)
+            g_app.storage_full = true;
+        return false;
+    }
+    bool emitted = outbox_emit_json(outbox_file_write, w);
+    bool ok = secure_storage_writer_finish(w);
+    if (!emitted || !ok) {
+        g_app.storage_error = true;
+        if (secure_storage_last_error() == LFS_ERR_NOSPC)
+            g_app.storage_full = true;
+        return false;
+    }
+    return true;
 }
 
 bool app_outbox_load(void)
@@ -3130,64 +3179,63 @@ bool app_outbox_load(void)
     g_app.outbox_count = 0;
     if (!secure_storage_vault_ready()) return false;
     if (!secure_storage_exists(SEC_TIER_VAULT, OUTBOX_FILE)) return true;
-    size_t len = 0;
-    char *buf = secure_storage_read(SEC_TIER_VAULT, OUTBOX_FILE, &len);
-    if (!buf) {
+    secure_storage_reader_t *r =
+        secure_storage_reader_open(SEC_TIER_VAULT, OUTBOX_FILE, NULL);
+    if (!r) {
         app_log("Outbox", "Outbox file unreadable/corrupt; failing closed");
         return false;
     }
-    bool doc_ok = false;
-    {
-        size_t i = 0;
-        while (i < len && (unsigned char)buf[i] <= ' ') i++;
-        size_t j = len;
-        while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
-        doc_ok = i < j && buf[i] == '[' && buf[j - 1] == ']';
-    }
-    if (!doc_ok) {
-        secure_storage_free(buf, len);
-        app_log("Outbox", "Outbox file malformed; failing closed");
+    const size_t cap = MAX_CIPHER_LEN + HOST_ID_LEN + 128;
+    char *line = malloc(cap);
+    if (!line) {
+        secure_storage_reader_close(r);
         return false;
     }
+    secure_storage_line_reader_t lr;
+    secure_storage_line_reader_init(&lr, r);
+    bool read_err = false, line_overflow = false;
+    bool have_first = false;
+    char first_ch = '\0', last_ch = '\0';
+    bool saw_uuid = false;
+    for (;;) {
+        size_t len = 0;
+        int rr = secure_storage_line_reader_next(&lr, line, cap, &len);
+        if (rr == 0) break;
+        if (rr == -1) { read_err = true; break; }
+        if (rr == -2) { line_overflow = true; break; }
+        for (size_t i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)line[i];
+            if (c <= ' ') continue;
+            if (!have_first) { first_ch = (char)c; have_first = true; }
+            last_ch = (char)c;
+        }
+        if (strstr(line, "\"uuid\":")) saw_uuid = true;
+        if (g_app.outbox_count >= MAX_OUTBOX) continue;
 
-    const char *buf_end = buf + len;
-    const char *p = buf;
-    while (g_app.outbox_count < MAX_OUTBOX) {
-        hal_cooperate();
-        const char *entry = strstr(p, "\"uuid\":");
-        if (!entry || entry >= buf_end) break;
-        const char *line_end = memchr(entry, '\n', (size_t)(buf_end - entry));
-        if (!line_end) line_end = buf_end;
-
+        const char *entry = strstr(line, "\"uuid\":");
+        if (!entry) continue;
+        const char *line_end = line + len;
         unsigned int uuid_val = 0;
         if (sscanf(entry, "\"uuid\":%u", &uuid_val) != 1 ||
-            uuid_val > 0xFFFF) {
-            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            uuid_val > 0xFFFF)
             continue;
-        }
-
         const char *data_tag = strstr(entry, "\"data\":\"");
         const char *host_tag = strstr(entry, "\"host\":\"");
         if (!data_tag || data_tag >= line_end ||
-            !host_tag || host_tag >= line_end) {
-            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            !host_tag || host_tag >= line_end)
             continue;
-        }
         const char *data_start = data_tag + 8;
-        const char *data_end = memchr(data_start, '"', (size_t)(line_end - data_start));
+        const char *data_end = memchr(data_start, '"',
+                                      (size_t)(line_end - data_start));
         const char *host_start = host_tag + 8;
-        const char *host_end = memchr(host_start, '"', (size_t)(line_end - host_start));
-        if (!data_end || !host_end) {
-            p = (line_end < buf_end) ? line_end + 1 : buf_end;
-            continue;
-        }
+        const char *host_end = memchr(host_start, '"',
+                                      (size_t)(line_end - host_start));
+        if (!data_end || !host_end) continue;
         size_t dlen = (size_t)(data_end - data_start);
         size_t hlen = (size_t)(host_end - host_start);
         if (dlen == 0 || dlen >= MAX_CIPHER_LEN ||
-            hlen >= sizeof(g_app.outbox[0].host_id)) {
-            p = (line_end < buf_end) ? line_end + 1 : buf_end;
+            hlen >= sizeof(g_app.outbox[0].host_id))
             continue;
-        }
         bool host_ok = true;
         for (size_t i = 0; i < hlen; i++) {
             unsigned char ch = (unsigned char)host_start[i];
@@ -3196,10 +3244,7 @@ bool app_outbox_load(void)
                 break;
             }
         }
-        if (!host_ok) {
-            p = (line_end < buf_end) ? line_end + 1 : buf_end;
-            continue;
-        }
+        if (!host_ok) continue;
 
         outbox_entry_t *e = &g_app.outbox[g_app.outbox_count];
         memset(e, 0, sizeof(*e));
@@ -3213,19 +3258,32 @@ bool app_outbox_load(void)
         if (!hosts_find_by_id(e->host_id)) e->host_id[0] = '\0';
         transport_compute_msg_id((const uint8_t *)e->data, dlen, e->msg_id);
         g_app.outbox_count++;
-        p = (line_end < buf_end) ? line_end + 1 : buf_end;
     }
+    if (!read_err && !line_overflow)
+        read_err = !secure_storage_reader_finish(r);
+    secure_storage_line_reader_wipe(&lr);
+    crypto_wipe(line, cap);
+    free(line);
+    secure_storage_reader_close(r);
 
-    bool bad_entries = (g_app.outbox_count == 0 &&
-                        strstr(buf, "\"uuid\":") != NULL);
-    secure_storage_free(buf, len);
-    if (bad_entries) {
+    if (read_err) {
         g_app.outbox_count = 0;
+        app_log("Outbox", "Outbox file unreadable/corrupt; failing closed");
+        return false;
+    }
+    bool doc_ok = have_first && first_ch == '[' && last_ch == ']';
+    if (line_overflow || !doc_ok) {
+        g_app.outbox_count = 0;
+        app_log("Outbox", "Outbox file malformed; failing closed");
+        return false;
+    }
+    if (g_app.outbox_count == 0 && saw_uuid) {
         app_log("Outbox", "Outbox contained no valid entries; failing closed");
         return false;
     }
     char logbuf[48];
-    snprintf(logbuf, sizeof(logbuf), "Loaded %u queued messages", g_app.outbox_count);
+    snprintf(logbuf, sizeof(logbuf), "Loaded %u queued messages",
+             g_app.outbox_count);
     app_log("Outbox", logbuf);
     return true;
 }
@@ -4402,9 +4460,20 @@ static void process_stdin_command(char *cmd)
             printf("CMD:ERR:not_established:%s\n", name); fflush(stdout); return;
         }
 
+        char ciphertext[MAX_CIPHER_LEN];
+        if (!messages_make_ciphertext(c->id, plaintext, ciphertext,
+                                      sizeof(ciphertext))) {
+            crypto_wipe(ciphertext, sizeof(ciphertext));
+            printf("CMD:ERR:send_msg_add_failed\n"); fflush(stdout); return;
+        }
         message_t *msg = messages_add(c->id, MSG_SENT, plaintext);
-        if (!msg) { printf("CMD:ERR:send_msg_add_failed\n"); fflush(stdout); return; }
-        app_send_encrypted_msg(c->name, msg->ciphertext);
+        if (!msg) {
+            crypto_wipe(ciphertext, sizeof(ciphertext));
+            printf("CMD:ERR:send_msg_add_failed\n"); fflush(stdout); return;
+        }
+        messages_set_ciphertext_hash(msg, ciphertext);
+        app_send_encrypted_msg(c->name, ciphertext);
+        crypto_wipe(ciphertext, sizeof(ciphertext));
         messages_save();
         printf("CMD:OK:send:%s:%u\n", name, msg->id);
         fflush(stdout);

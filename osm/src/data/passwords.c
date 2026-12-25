@@ -5,6 +5,7 @@
 #include "passwords.h"
 #include "../app.h"
 #include "../crypto.h"
+#include "../json_stream.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_log.h"
 #include "../hal/hal_storage.h"
@@ -73,150 +74,173 @@ void passwords_clear(void)
 
 /* ---- JSON serialization ---- */
 
-static size_t escaped_len(const char *s)
+#define PASSWORDS_JSON_MAX_BYTES (2u * 1024u * 1024u)
+typedef struct { size_t total; } pw_count_sink_t;
+
+static bool pw_count_write(void *ctx, const char *data, size_t len)
 {
-    size_t n = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p == '"' || *p == '\\' || *p == '\n' || *p == '\r' || *p == '\t')
-            n += 2;
-        else if (*p < 0x20)
-            n += 6;
-        else
-            n++;
-    }
-    return n;
+    (void)data;
+    pw_count_sink_t *c = (pw_count_sink_t *)ctx;
+    if (len > (size_t)PASSWORDS_JSON_MAX_BYTES - c->total) return false;
+    c->total += len;
+    return true;
 }
 
-static char *write_escaped(char *out, const char *s)
+static bool pw_file_write(void *ctx, const char *data, size_t len)
 {
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        switch (*p) {
-        case '"':  *out++ = '\\'; *out++ = '"'; break;
-        case '\\': *out++ = '\\'; *out++ = '\\'; break;
-        case '\n': *out++ = '\\'; *out++ = 'n'; break;
-        case '\r': *out++ = '\\'; *out++ = 'r'; break;
-        case '\t': *out++ = '\\'; *out++ = 't'; break;
-        default:
-            if (*p < 0x20) {
-                static const char hex[] = "0123456789abcdef";
-                memcpy(out, "\\u00", 4);
-                out += 4;
-                *out++ = hex[(*p >> 4) & 0xF];
-                *out++ = hex[*p & 0xF];
-            } else {
-                *out++ = (char)*p;
-            }
-            break;
-        }
-    }
-    return out;
+    return secure_storage_writer_write((secure_storage_writer_t *)ctx,
+                                       data, len);
 }
 
-static size_t serialized_capacity(void)
+static bool passwords_emit(json_stream_write_fn write, void *ctx)
 {
-    size_t cap = 96;
-    for (uint32_t i = 0; i < g_app.password_count; i++) {
+    json_stream_t o;
+    json_stream_init(&o, write, ctx);
+    json_stream_puts(&o, "{\n  \"version\": ");
+    json_stream_u64(&o, PASSWORDS_VERSION);
+    json_stream_puts(&o, ",\n  \"entries\": [");
+    for (uint32_t i = 0; i < g_app.password_count && o.ok; i++) {
+        hal_cooperate();
         pm_entry_t *e = &g_app.passwords[i];
-        cap += 128 + escaped_len(e->title);
+        if (i) json_stream_putc(&o, ',');
+        json_stream_puts(&o, "\n    {\n      \"id\": ");
+        json_stream_u64(&o, e->id);
+        json_stream_puts(&o, ",\n      \"title\": ");
+        json_stream_string(&o, e->title);
+        json_stream_puts(&o, ",\n      \"fields\": [");
         for (uint32_t j = 0; j < e->field_count; j++) {
             pm_field_t *f = &e->fields[j];
-            cap += 128 + escaped_len(f->label) + escaped_len(f->value);
+            if (j) json_stream_putc(&o, ',');
+            json_stream_puts(&o, "\n        {\"type\": ");
+            json_stream_u64(&o, f->type);
+            json_stream_puts(&o, ", \"label\": ");
+            json_stream_string(&o, f->label);
+            json_stream_puts(&o, ", \"value\": ");
+            json_stream_string(&o, f->value);
+            json_stream_putc(&o, '}');
         }
+        json_stream_puts(&o, "\n      ]\n    }");
     }
-    return cap;
+    json_stream_puts(&o, "\n  ]\n}\n");
+    json_stream_finish(&o);
+    return o.ok;
 }
 
 bool passwords_save(void)
 {
     if (!secure_storage_vault_ready()) return false;
-    size_t cap = serialized_capacity();
-    char *buf = malloc(cap);
-    if (!buf) {
-        g_app.storage_error = true;
-        return false;
-    }
-
-    char *p = buf;
-    p += sprintf(p, "{\n  \"version\": %u,\n  \"entries\": [", PASSWORDS_VERSION);
-    for (uint32_t i = 0; i < g_app.password_count; i++) {
-        hal_cooperate();
-        pm_entry_t *e = &g_app.passwords[i];
-        p += sprintf(p, "%s\n    {\n      \"id\": %u,\n      \"title\": \"",
-                     i ? "," : "", (unsigned)e->id);
-        p = write_escaped(p, e->title);
-        p += sprintf(p, "\",\n      \"fields\": [");
-        for (uint32_t j = 0; j < e->field_count; j++) {
-            pm_field_t *f = &e->fields[j];
-            p += sprintf(p, "%s\n        {\"type\": %u, \"label\": \"",
-                         j ? "," : "", (unsigned)f->type);
-            p = write_escaped(p, f->label);
-            memcpy(p, "\", \"value\": \"", sizeof("\", \"value\": \"") - 1);
-            p += sizeof("\", \"value\": \"") - 1;
-            p = write_escaped(p, f->value);
-            memcpy(p, "\"}", 2);
-            p += 2;
+    pw_count_sink_t count = {0};
+    bool ok = passwords_emit(pw_count_write, &count) &&
+              count.total > 0 &&
+              count.total <= PASSWORDS_JSON_MAX_BYTES;
+    bool opened = false;
+    if (ok) {
+        secure_storage_writer_t *w = secure_storage_writer_open(
+            SEC_TIER_VAULT, PASSWORDS_FILE, count.total);
+        opened = true;
+        if (!w) {
+            ok = false;
+        } else {
+            bool emitted = passwords_emit(pw_file_write, w);
+            bool finished = secure_storage_writer_finish(w);
+            ok = emitted && finished;
         }
-        p += sprintf(p, "\n      ]\n    }");
     }
-    p += sprintf(p, "\n  ]\n}\n");
-    size_t len = (size_t)(p - buf);
-    bool ok = secure_storage_write(SEC_TIER_VAULT, PASSWORDS_FILE, buf, len);
     if (!ok) {
         g_app.storage_error = true;
-        if (secure_storage_last_error() == LFS_ERR_NOSPC)
+        if (opened && secure_storage_last_error() == LFS_ERR_NOSPC)
             g_app.storage_full = true;
         hal_log("Passwords", "Password store write failed");
     }
-    secure_storage_free(buf, cap);
     return ok;
 }
 
-/* ---- Fail-closed JSON parser (exact schema, no trailing data) ---- */
+/* ---- Fail-closed streaming JSON parser (exact schema, no trailing data) ---- */
+
+#define JP_NONE (-3)
+#define JP_EOF  (-1)
+#define JP_ERR  (-2)
 
 typedef struct {
-    const char *p;
-    const char *end;
+    secure_storage_reader_t *r;
+    uint8_t buf[256];
+    size_t pos;
+    size_t len;
+    int look;
+    bool failed;
 } jp_t;
+
+static int jp_raw_get(jp_t *j)
+{
+    if (j->pos >= j->len) {
+        size_t got = 0;
+        if (!secure_storage_reader_read(j->r, j->buf, sizeof(j->buf), &got)) {
+            j->failed = true;
+            return JP_ERR;
+        }
+        if (got == 0) return JP_EOF;
+        j->len = got;
+        j->pos = 0;
+    }
+    return (int)j->buf[j->pos++];
+}
+
+static int jp_peek(jp_t *j)
+{
+    if (j->look == JP_NONE) j->look = jp_raw_get(j);
+    return j->look;
+}
+
+static int jp_next(jp_t *j)
+{
+    if (j->look != JP_NONE) {
+        int c = j->look;
+        j->look = JP_NONE;
+        return c;
+    }
+    return jp_raw_get(j);
+}
 
 static bool jp_skip_ws(jp_t *j)
 {
-    while (j->p < j->end) {
-        char c = *j->p;
+    for (;;) {
+        int c = jp_peek(j);
         if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
-        j->p++;
+        (void)jp_next(j);
     }
-    return true;
+    return !j->failed;
 }
 
 static bool jp_consume(jp_t *j, char c)
 {
-    jp_skip_ws(j);
-    if (j->p >= j->end || *j->p != c) return false;
-    j->p++;
+    if (!jp_skip_ws(j)) return false;
+    if (jp_peek(j) != (unsigned char)c) return false;
+    (void)jp_next(j);
     return true;
 }
 
 static bool jp_key(jp_t *j, const char *key)
 {
     if (!jp_consume(j, '"')) return false;
-    size_t klen = strlen(key);
-    if ((size_t)(j->end - j->p) < klen + 1) return false;
-    if (memcmp(j->p, key, klen) != 0 || j->p[klen] != '"') return false;
-    j->p += klen + 1;
+    for (const char *p = key; *p; p++) {
+        if (jp_next(j) != (unsigned char)*p) return false;
+    }
+    if (jp_next(j) != '"') return false;
     return jp_consume(j, ':');
 }
 
 static bool jp_u32(jp_t *j, uint32_t *out)
 {
-    jp_skip_ws(j);
-    if (j->p >= j->end || *j->p < '0' || *j->p > '9') return false;
+    if (!jp_skip_ws(j)) return false;
+    int c = jp_peek(j);
+    if (c < '0' || c > '9') return false;
     uint64_t v = 0;
     int digits = 0;
-    while (j->p < j->end && *j->p >= '0' && *j->p <= '9') {
+    while ((c = jp_peek(j)) >= '0' && c <= '9') {
         if (++digits > 10) return false;
-        v = v * 10u + (uint64_t)(*j->p - '0');
+        v = v * 10u + (uint64_t)(c - '0');
         if (v > UINT32_MAX) return false;
-        j->p++;
+        (void)jp_next(j);
     }
     *out = (uint32_t)v;
     return true;
@@ -226,8 +250,10 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
 {
     if (!jp_consume(j, '"')) return false;
     size_t n = 0;
-    while (j->p < j->end) {
-        unsigned char c = (unsigned char)*j->p++;
+    for (;;) {
+        int ci = jp_next(j);
+        if (ci < 0) return false;
+        unsigned char c = (unsigned char)ci;
         if (c == '"') {
             if (n >= cap) return false;
             out[n] = '\0';
@@ -235,9 +261,9 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
         }
         if (c < 0x20) return false;
         if (c == '\\') {
-            if (j->p >= j->end) return false;
-            char esc = *j->p++;
-            switch (esc) {
+            int ei = jp_next(j);
+            if (ei < 0) return false;
+            switch (ei) {
             case '"':  c = '"'; break;
             case '\\': c = '\\'; break;
             case '/':  c = '/'; break;
@@ -252,7 +278,6 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
         if (n + 1 >= cap) return false;
         out[n++] = (char)c;
     }
-    return false;
 }
 
 static bool parse_field(jp_t *j, pm_field_t *f)
@@ -290,17 +315,17 @@ static bool parse_entry(jp_t *j, pm_entry_t *e)
     if (!jp_consume(j, ',')) return false;
     if (!jp_key(j, "fields")) return false;
     if (!jp_consume(j, '[')) return false;
-    jp_skip_ws(j);
-    if (j->p < j->end && *j->p == ']') {
-        j->p++;
+    if (!jp_skip_ws(j)) return false;
+    if (jp_peek(j) == ']') {
+        (void)jp_next(j);
     } else {
         for (;;) {
             if (e->field_count >= MAX_PM_FIELDS) return false;
             if (!parse_field(j, &e->fields[e->field_count])) return false;
             e->field_count++;
-            jp_skip_ws(j);
-            if (j->p < j->end && *j->p == ',') {
-                j->p++;
+            if (!jp_skip_ws(j)) return false;
+            if (jp_peek(j) == ',') {
+                (void)jp_next(j);
                 continue;
             }
             break;
@@ -312,42 +337,41 @@ static bool parse_entry(jp_t *j, pm_entry_t *e)
     return true;
 }
 
-static bool parse_doc(const char *buf, size_t len)
+static bool parse_doc(jp_t *j)
 {
-    jp_t j = { buf, buf + len };
-    if (!jp_consume(&j, '{')) return false;
-    if (!jp_key(&j, "version")) return false;
+    if (!jp_consume(j, '{')) return false;
+    if (!jp_key(j, "version")) return false;
     uint32_t version = 0;
-    if (!jp_u32(&j, &version) || version != PASSWORDS_VERSION) return false;
-    if (!jp_consume(&j, ',')) return false;
-    if (!jp_key(&j, "entries")) return false;
-    if (!jp_consume(&j, '[')) return false;
-    jp_skip_ws(&j);
-    if (j.p < j.end && *j.p == ']') {
-        j.p++;
+    if (!jp_u32(j, &version) || version != PASSWORDS_VERSION) return false;
+    if (!jp_consume(j, ',')) return false;
+    if (!jp_key(j, "entries")) return false;
+    if (!jp_consume(j, '[')) return false;
+    if (!jp_skip_ws(j)) return false;
+    if (jp_peek(j) == ']') {
+        (void)jp_next(j);
     } else {
         for (;;) {
             if (g_app.password_count >= MAX_PM_ENTRIES) return false;
             pm_entry_t *e = &g_app.passwords[g_app.password_count];
-            if (!parse_entry(&j, e)) return false;
+            if (!parse_entry(j, e)) return false;
             for (uint32_t i = 0; i < g_app.password_count; i++) {
                 if (g_app.passwords[i].id == e->id) return false;
             }
             g_app.password_count++;
             if (e->id >= g_app.next_password_id)
                 g_app.next_password_id = e->id + 1;
-            jp_skip_ws(&j);
-            if (j.p < j.end && *j.p == ',') {
-                j.p++;
+            if (!jp_skip_ws(j)) return false;
+            if (jp_peek(j) == ',') {
+                (void)jp_next(j);
                 continue;
             }
             break;
         }
-        if (!jp_consume(&j, ']')) return false;
+        if (!jp_consume(j, ']')) return false;
     }
-    if (!jp_consume(&j, '}')) return false;
-    jp_skip_ws(&j);
-    return j.p == j.end;
+    if (!jp_consume(j, '}')) return false;
+    if (!jp_skip_ws(j)) return false;
+    return !j->failed && jp_peek(j) == JP_EOF;
 }
 
 bool passwords_load(void)
@@ -356,18 +380,26 @@ bool passwords_load(void)
     if (!secure_storage_vault_ready()) return false;
     if (!secure_storage_exists(SEC_TIER_VAULT, PASSWORDS_FILE))
         return true;
-    size_t len = 0;
-    char *buf = secure_storage_read(SEC_TIER_VAULT, PASSWORDS_FILE, &len);
-    if (!buf) {
+    secure_storage_reader_t *r =
+        secure_storage_reader_open(SEC_TIER_VAULT, PASSWORDS_FILE, NULL);
+    if (!r) {
         hal_log("Passwords", "Password store unreadable/corrupt; failing closed");
         return false;
     }
-    bool ok = parse_doc(buf, len);
+    jp_t j;
+    memset(&j, 0, sizeof(j));
+    j.r = r;
+    j.look = JP_NONE;
+    bool ok = parse_doc(&j);
+    bool read_failed = j.failed;
+    crypto_wipe(j.buf, sizeof(j.buf));
+    secure_storage_reader_close(r);
     if (!ok) {
         passwords_clear();
-        hal_log("Passwords", "Password store malformed; failing closed");
+        hal_log("Passwords", read_failed
+                ? "Password store unreadable/corrupt; failing closed"
+                : "Password store malformed; failing closed");
     }
-    secure_storage_free(buf, len);
     return ok;
 }
 
