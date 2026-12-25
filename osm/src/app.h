@@ -29,6 +29,10 @@
 #define DEVICE_ID_LEN   24
 #define HOST_ID_LEN     40
 #define HOST_TOKEN_LEN  33
+#define HOST_TOTP_KEY_LEN 65
+#define HOST_PROTO_LEGACY 1
+#define HOST_PROTO_V2     2
+#define AUTH_CHALLENGE_TIMEOUT_MS 10000u
 #define MAX_LOCKED_INBOX 32
 #define MAX_LOCKED_ENVELOPE_LEN 2300
 /* Battery threshold for safety gating of firmware updates/erase (voltage-only
@@ -114,7 +118,9 @@ typedef struct {
 typedef struct {
     char   host_id[HOST_ID_LEN];     /* globally unique host UUID */
     char   host_name[MAX_NAME_LEN];  /* user-visible browser/computer name */
-    char   token[HOST_TOKEN_LEN];    /* hex pairing secret */
+    char   token[HOST_TOKEN_LEN];    /* 32-hex host auth key (never sent v2) */
+    char   totp_key[HOST_TOTP_KEY_LEN]; /* 64-hex independent TOTP key */
+    uint8_t proto;                   /* HOST_PROTO_LEGACY or HOST_PROTO_V2 */
     time_t paired_at;
 } paired_host_t;
 
@@ -130,6 +136,7 @@ typedef enum {
     CLIENT_SESS_NONE = 0,
     CLIENT_SESS_PAIR_QUEUED,
     CLIENT_SESS_PAIR_PROMPT,
+    CLIENT_SESS_AUTH_CHALLENGE,
     CLIENT_SESS_AUTHED,
     CLIENT_SESS_DENIED,
 } client_session_state_t;
@@ -139,6 +146,12 @@ typedef struct {
     int8_t host_idx;                 /* index into g_app.hosts when AUTHED */
     char   host_id[HOST_ID_LEN];
     char   host_name[MAX_NAME_LEN];
+    /* PAIR2 host ephemeral P-256 public key while awaiting touch approval. */
+    bool   pair_pub_valid;
+    uint8_t pair_pub[65];
+    /* AUTH_REQ challenge nonce/expiry while CLIENT_SESS_AUTH_CHALLENGE. */
+    char   auth_nonce[32];
+    uint32_t auth_expires_ms;
 } client_session_t;
 
 /*====================
@@ -268,6 +281,7 @@ paired_host_t *hosts_add(const char *host_id, const char *host_name,
                          char out_token[HOST_TOKEN_LEN]);
 bool hosts_remove(const char *host_id);
 void hosts_generate_token(char out[HOST_TOKEN_LEN]);
+void hosts_generate_totp_key(char out[HOST_TOTP_KEY_LEN]);
 
 /* Host pairing & routing helpers */
 bool app_host_is_connected(const char *host_id);
@@ -329,14 +343,22 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_MSG        "OSM:MSG:"
 #define MSG_PREFIX_TIME       "OSM:TIME:"
 #define MSG_PREFIX_PAIR       "OSM:PAIR:"
+#define MSG_PREFIX_PAIR2      "OSM:PAIR2:"
 #define MSG_PREFIX_HELLO      "OSM:HELLO:"
 #define MSG_PREFIX_PAIR_OK    "OSM:PAIR_OK:"
+#define MSG_PREFIX_PAIR_OK2   "OSM:PAIR_OK2:"
 #define MSG_PREFIX_PAIR_DENIED "OSM:PAIR_DENIED:"
 #define MSG_PREFIX_PAIR_FULL  "OSM:PAIR_FULL:"
 #define MSG_PREFIX_HELLO_OK   "OSM:HELLO_OK:"
+#define MSG_PREFIX_HELLO_OK2  "OSM:HELLO_OK2:"
+#define MSG_PREFIX_HELLO_ERR  "OSM:HELLO_ERR:"
+#define MSG_PREFIX_AUTH_REQ   "OSM:AUTH_REQ:"
+#define MSG_PREFIX_AUTH_CHALLENGE "OSM:AUTH_CHALLENGE:"
+#define MSG_PREFIX_AUTH_RESPONSE  "OSM:AUTH_RESPONSE:"
 #define MSG_PREFIX_UNPAIRED   "OSM:UNPAIRED:"
 #define MSG_PREFIX_UNPAIR     "OSM:UNPAIR:"
 #define MSG_PREFIX_DEV_NAME   "OSM:DEV_NAME:"
+#define MSG_PREFIX_HOST_NAME  "OSM:HOST_NAME:"
 #define MSG_PREFIX_DIAG_REQ   "OSM:DIAG_REQ"
 #define MSG_PREFIX_TOTP       "OSM:TOTP:"
 #define MSG_PREFIX_TOTP_OK    "OSM:TOTP_OK:"

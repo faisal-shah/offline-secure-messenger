@@ -140,6 +140,8 @@ def test_udev_rule_looks_valid():
     text = rule.read_text()
     assert 'idVendor}=="303a"' in text
     assert 'idProduct}=="1001"' in text
+    assert 'idProduct}=="8053"' in text
+    assert 'SUBSYSTEM!="usb|tty|hidraw|input"' in text
     assert 'GROUP="plugdev"' in text
     if shutil.which("udevadm"):
         res = subprocess.run(["udevadm", "verify", str(rule)],

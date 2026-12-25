@@ -158,20 +158,28 @@ def totp_plaintext(entry):
 
 def encrypt_totp_envelope(token, host_id, device_id, entry, nonce=None,
                           key_token=None, aad_host=None, aad_device=None,
-                          plaintext=None):
+                          plaintext=None, totp_key=None, key_totp=None,
+                          version=None):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    token_for_key = key_token if key_token is not None else token
-    key = hashlib.sha256(
-        b"OSM:TOTP-KEY-V1:" + token_for_key.encode()).digest()
+    if totp_key is not None or key_totp is not None or version == 2:
+        ver = 2
+        totp_for_key = key_totp if key_totp is not None else totp_key
+        key = hashlib.sha256(
+            b"OSM:TOTP-KEY-V2:" + totp_for_key.encode()).digest()
+    else:
+        ver = 1
+        token_for_key = key_token if key_token is not None else token
+        key = hashlib.sha256(
+            b"OSM:TOTP-KEY-V1:" + token_for_key.encode()).digest()
     pts = plaintext if plaintext is not None else totp_plaintext(entry)
     if not isinstance(pts, bytes):
         pts = pts.encode()
     iv = nonce if nonce is not None else os.urandom(12)
     aad_host = aad_host if aad_host is not None else host_id
     aad_device = aad_device if aad_device is not None else device_id
-    aad = f"OSM:TOTP:1:{aad_host}:{aad_device}".encode()
+    aad = f"OSM:TOTP:{ver}:{aad_host}:{aad_device}".encode()
     ct = AESGCM(key).encrypt(iv, pts, aad)
-    return (f"OSM:TOTP:1:{host_id}:"
+    return (f"OSM:TOTP:{ver}:{host_id}:"
             f"{base64.urlsafe_b64encode(iv).decode().rstrip('=')}:"
             f"{base64.urlsafe_b64encode(ct).decode().rstrip('=')}")
 
@@ -190,8 +198,13 @@ def send_totp_envelope(ca, envelope, timeout=3.0):
 
 
 def provision_entry(o, ca, entry, **kwargs):
-    envelope = encrypt_totp_envelope(
-        ca.token, ca.host_id, ca.device_id, entry, **kwargs)
+    if kwargs.get("version") == 1 or not getattr(ca, "totp_key", None):
+        envelope = encrypt_totp_envelope(
+            ca.token, ca.host_id, ca.device_id, entry, **kwargs)
+    else:
+        envelope = encrypt_totp_envelope(
+            ca.token, ca.host_id, ca.device_id, entry,
+            totp_key=ca.totp_key, **kwargs)
     return send_totp_envelope(ca, envelope)
 
 

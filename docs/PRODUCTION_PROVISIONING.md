@@ -314,13 +314,17 @@ Check the generated `build_prod/config/sdkconfig.h` shows
 `CONFIG_COMPILER_STACK_CHECK 1` (and no `CONFIG_OSM_DEBUG_UI`), and that the
 build output is signed
 (`Generating signed binary image`; expected signed bootloader `0xc000`, signed
-app `0x161000`, `flash_args` writes the partition table at `0x10000`, OTA data
-at `0x17000`, app at `0x20000`). The signed production app is 1,445,888 B
-(`0x161000`; 1,441,792 B / `0x160000` unsigned plus 4 KiB signature), fits
-the 4 MB layout's `0x170000` OTA slot with 61,440 B raw headroom, and is the
-maximum 64 KiB-aligned signed image (zero aligned growth); the merged dev
-image is 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev 4 MB slot;
-27.5% free in the 2 MB ES3C35P slot); re-check size before new features. Keep separate build directories for dev (`build/`) and production
+app `0x141000` with `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and
+`CONFIG_TINYUSB_DEBUG_LEVEL=0`, `flash_args` writes the partition table at
+`0x10000`, OTA data at `0x17000`, app at `0x20000`). The signed production app
+is 1,314,816 B (`0x141000`; 1,310,720 B / `0x140000` unsigned plus 4 KiB
+signature), fits the 4 MB layout's `0x170000` OTA slot with ~196 KiB raw
+headroom; the current dev image is 1,588,848 B (`0x183e70`, over the optional
+dev 4 MB slot, 24% free in the 2 MB ES3C35P slot); re-check size before new
+features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
+`OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
+updates use Web Serial CDC unless ROM download mode is entered before fuses
+lock it down. Keep separate build directories for dev (`build/`) and production
 (`build_prod/`).
 
 > **Field updates after download-mode lockdown.**
@@ -495,10 +499,10 @@ Run these checks on a sample from each production batch (and record results):
   `firmware/partitions_4mb_production.csv` (two `0x170000` OTA slots at
   `0x20000`/`0x190000`, 1 MiB `storage` at `0x300000`; partition table at
   `0x10000` for the secure bootloader). The measured signed production image
-  is **1,445,888 B (`0x161000`; 1,441,792 B / `0x160000` unsigned plus 4 KiB
-  signature)**, leaving 61,440 B raw headroom in each `0x170000` OTA slot;
-  `0x161000` is the maximum 64 KiB-aligned signed image (zero aligned growth
-  left), so verify/trim the production build size before committing a batch. Production bootloader is 49,152 B (`0xc000`),
+  with `-Os` is **1,314,816 B (`0x141000`; 1,310,720 B / `0x140000` unsigned
+  plus 4 KiB signature)**, leaving ~196 KiB raw headroom in each `0x170000`
+  OTA slot; verify the production build size before committing a batch.
+  Production bootloader is 49,152 B (`0xc000`),
   leaving 16,384 B (`0x4000`) below the `0x10000` partition-table offset.
   GPIO26–32 are used by in-package flash/PSRAM; route microSD and other
   peripherals only to free GPIOs and adjust `OSM_SD_*` in `osm_board_pins.h`.
@@ -629,15 +633,17 @@ physical unit.
   flow erases internal storage/NVS and wipes RAM vault state but does not
   remove the eFuse root; physical destruction/disposal policy should match
   the deployment threat model.
-- **BLE link layer and bearer tokens:** the NimBLE GATT link currently uses
-  the protocol's own pairing token (`OSM:PAIR_OK`/`OSM:HELLO`) over an
-  unencrypted BLE connection rather than requiring LE Secure Connections
-  bonding. A passive radio sniffer within range could capture the bearer token
-  and impersonate a paired host; message payloads remain end-to-end encrypted
-  under the vault key, but pairing/HELLO/UNPAIR control traffic and queued
-  ciphertext metadata are exposed to a nearby radio attacker. Keep real-data
-  deployments within a trusted radio environment until LE Secure Connections
-  bonding is enabled and validated on hardware.
+- **BLE/USB link layer and bearer tokens:** BLE GATT/HOGP/FIDO require a
+  bonded encrypted link (NimBLE LE Secure Connections preferred, legacy
+  fallback allowed; NVS bonds) and protocol v2 encrypts pairing secrets to an
+  ephemeral P-256 key and uses 10-second challenge-HMAC reconnects with
+  encrypted TOTP grants; legacy clear-token pairing is denied and pre-v2 host
+  records upgrade on first v2 auth. Residual risks: first pairing still uses
+  Just Works on hosts without passkey/display verification (active MITM during
+  initial pairing), legacy `proto=1` records retain legacy token semantics
+  until upgraded, and the USB-OTG composite (CDC/HID/FIDO) trusts physical
+  cable access while unlocked. Protocol v2 TOTP uses an independent key rather
+  than the auth token.
 - **No secure element / anti-tamper:** ESP32-S3 eFuse protections resist
   software and casual flash/JTAG attacks, not invasive die/EM/fault attacks or
   a powered-on attacker with a valid unlocked session. There is no hardware

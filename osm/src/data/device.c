@@ -105,6 +105,15 @@ static bool valid_token(const char *token)
     return true;
 }
 
+static bool valid_totp_key(const char *key)
+{
+    if (!key || strlen(key) != HOST_TOTP_KEY_LEN - 1) return false;
+    for (size_t i = 0; key[i]; i++) {
+        if (!isxdigit((unsigned char)key[i])) return false;
+    }
+    return true;
+}
+
 static void generate_device_id(char *out, size_t out_len)
 {
     uint8_t uid[6];
@@ -239,6 +248,16 @@ void hosts_generate_token(char out[HOST_TOKEN_LEN])
     out[32] = '\0';
 }
 
+void hosts_generate_totp_key(char out[HOST_TOTP_KEY_LEN])
+{
+    uint8_t raw[32];
+    hal_random_bytes(raw, sizeof(raw));
+    for (int i = 0; i < 32; i++) {
+        snprintf(out + i * 2, 3, "%02x", raw[i]);
+    }
+    out[64] = '\0';
+}
+
 paired_host_t *hosts_find_by_id(const char *host_id)
 {
     if (!host_id) return NULL;
@@ -264,6 +283,8 @@ paired_host_t *hosts_add(const char *host_id, const char *host_name,
     }
     snprintf(h->host_name, sizeof(h->host_name), "%s", host_name);
     hosts_generate_token(h->token);
+    hosts_generate_totp_key(h->totp_key);
+    h->proto = HOST_PROTO_V2;
     h->paired_at = hal_time_now();
     if (out_token) snprintf(out_token, HOST_TOKEN_LEN, "%s", h->token);
     return h;
@@ -285,20 +306,32 @@ bool hosts_remove(const char *host_id)
 
 bool hosts_save(void)
 {
-    char buf[2048];
-    int pos = 0;
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "[\n");
+    size_t cap = 512;
+    for (uint32_t i = 0; i < g_app.host_count; i++)
+        cap += strlen(g_app.hosts[i].host_id) +
+               strlen(g_app.hosts[i].host_name) +
+               strlen(g_app.hosts[i].token) +
+               strlen(g_app.hosts[i].totp_key) + 160;
+    char *buf = malloc(cap);
+    if (!buf) {
+        g_app.storage_error = true;
+        return false;
+    }
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, cap - pos, "[\n");
     for (uint32_t i = 0; i < g_app.host_count; i++) {
         paired_host_t *h = &g_app.hosts[i];
-        pos += snprintf(buf + pos, sizeof(buf) - pos,
-                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\",\"paired\":%lld}%s\n",
-                h->host_id, h->host_name, h->token, (long long)h->paired_at,
+        pos += (size_t)snprintf(buf + pos, cap - pos,
+                "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\","
+                "\"totp_key\":\"%s\",\"proto\":%u,\"paired\":%lld}%s\n",
+                h->host_id, h->host_name, h->token, h->totp_key,
+                (unsigned)h->proto, (long long)h->paired_at,
                 (i + 1 < g_app.host_count) ? "," : "");
-        if (pos >= (int)sizeof(buf) - 1) break;
+        if (pos + 1 >= cap) break;
     }
-    pos += snprintf(buf + pos, sizeof(buf) - pos, "]\n");
-    bool ok = secure_storage_write(SEC_TIER_DEVICE, HOSTS_FILE, buf,
-                                   (size_t)pos);
+    pos += (size_t)snprintf(buf + pos, cap - pos, "]\n");
+    bool ok = secure_storage_write(SEC_TIER_DEVICE, HOSTS_FILE, buf, pos);
+    secure_storage_free(buf, cap);
     if (!ok) g_app.storage_error = true;
     return ok;
 }
@@ -342,6 +375,38 @@ void hosts_load(void)
         if (tlen >= sizeof(tok)) tlen = sizeof(tok) - 1;
         memcpy(tok, tp, tlen);
 
+        /* Bound optional field searches to this record. */
+        const char *next_id = strstr(tend + 1, "\"id\":\"");
+        const char *limit = next_id ? next_id : buf + len;
+        char totp[HOST_TOTP_KEY_LEN] = "";
+        uint8_t proto = HOST_PROTO_LEGACY;
+        const char *tkey = strstr(tend, "\"totp_key\":\"");
+        if (tkey && tkey < limit) {
+            tkey += 12;
+            const char *tkend = strchr(tkey, '"');
+            if (!tkend || tkend > limit) tkey = NULL;
+            else {
+                size_t tklen = (size_t)(tkend - tkey);
+                if (tklen < sizeof(totp)) {
+                    memcpy(totp, tkey, tklen);
+                    totp[tklen] = '\0';
+                }
+            }
+        }
+        const char *proto_key = strstr(tend, "\"proto\":");
+        if (proto_key && proto_key < limit) {
+            unsigned pv = 0;
+            if (sscanf(proto_key, "\"proto\":%u", &pv) == 1 &&
+                pv == HOST_PROTO_V2)
+                proto = HOST_PROTO_V2;
+        }
+        if (proto == HOST_PROTO_V2 && !valid_totp_key(totp)) {
+            /* Incomplete/corrupt v2 record: keep the host but require a v2
+             * auth upgrade before the TOTP key is regenerated. */
+            totp[0] = '\0';
+            proto = HOST_PROTO_LEGACY;
+        }
+
         if (valid_host_id(hid) && valid_token(tok) &&
             device_valid_name(hname, MAX_NAME_LEN - 1)) {
             paired_host_t *h = &g_app.hosts[g_app.host_count++];
@@ -349,8 +414,10 @@ void hosts_load(void)
             snprintf(h->host_id, sizeof(h->host_id), "%s", hid);
             snprintf(h->host_name, sizeof(h->host_name), "%s", hname);
             snprintf(h->token, sizeof(h->token), "%s", tok);
+            snprintf(h->totp_key, sizeof(h->totp_key), "%s", totp);
+            h->proto = proto;
             const char *paired_key = strstr(tend, "\"paired\":");
-            if (paired_key) {
+            if (paired_key && paired_key < limit) {
                 long long paired_ll = 0;
                 if (sscanf(paired_key, "\"paired\":%lld", &paired_ll) == 1)
                     h->paired_at = (time_t)paired_ll;

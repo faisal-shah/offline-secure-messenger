@@ -35,6 +35,7 @@
 #include "hal/hal_ota.h"
 #include "security/secure_storage.h"
 #include "security/lock.h"
+#include "security/proto_crypto.h"
 #include "data/locked_inbox.h"
 #include "hal/hal_log.h"
 #include "hal/hal_coop.h"
@@ -46,6 +47,9 @@
 #include "hal/hal_battery.h"
 #include "hal/hal_power.h"
 #include "hal/hal_hid.h"
+#ifdef OSM_MCU_BUILD
+#include "fido_transport_esp.h"
+#endif
 #include "version.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -140,7 +144,7 @@ static void fido_hid_send_report_cb(void *ctx,
 #ifndef OSM_MCU_BUILD
     fido_emit_hex_line("CMD:FIDO_HID_OUT:", report, FIDO_HID_PACKET_SIZE);
 #else
-    (void)report;
+    (void)fw_fido_hid_send_report(report);
 #endif
 }
 
@@ -150,7 +154,7 @@ static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 #ifndef OSM_MCU_BUILD
     fido_emit_hex_line("CMD:FIDO_BLE_OUT:", frag, len);
 #else
-    (void)frag; (void)len;
+    (void)fw_fido_ble_send_frag(frag, len);
 #endif
 }
 
@@ -381,6 +385,93 @@ static bool token_equal(const char *a, const char *b)
     return diff == 0;
 }
 
+static bool b64url_field_valid(const char *s, size_t min_len, size_t max_len)
+{
+    if (!s) return false;
+    size_t n = strlen(s);
+    if (n < min_len || n > max_len) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return false;
+    }
+    return true;
+}
+
+static bool valid_totp_key_arg(const char *key)
+{
+    if (!key || strlen(key) != HOST_TOTP_KEY_LEN - 1) return false;
+    for (size_t i = 0; key[i]; i++) {
+        if (!isxdigit((unsigned char)key[i])) return false;
+    }
+    return true;
+}
+
+/* PAIR2 key: SHA256("OSM:PAIR-KEY-V2:" || Z || host_pub || device_pub). */
+static bool derive_pair_key(const uint8_t shared[32],
+                            const uint8_t host_pub[65],
+                            const uint8_t dev_pub[65], uint8_t key[32])
+{
+    static const char prefix[] = "OSM:PAIR-KEY-V2:";
+    uint8_t buf[sizeof(prefix) - 1 + 32 + 65 + 65];
+    size_t pos = 0;
+    memcpy(buf + pos, prefix, sizeof(prefix) - 1);
+    pos += sizeof(prefix) - 1;
+    memcpy(buf + pos, shared, 32); pos += 32;
+    memcpy(buf + pos, host_pub, 65); pos += 65;
+    memcpy(buf + pos, dev_pub, 65); pos += 65;
+    bool ok = proto_sha256(buf, pos, key);
+    crypto_wipe(buf, sizeof(buf));
+    return ok;
+}
+
+/* TOTP key grant key: SHA256("OSM:TOTP-GRANT-V1:" || token || ":" ||
+ * host_id || ":" || device_id). */
+static bool derive_grant_key(const char *token, const char *host_id,
+                             const char *device_id, uint8_t key[32])
+{
+    char material[256];
+    int n = snprintf(material, sizeof(material),
+                     "OSM:TOTP-GRANT-V1:%s:%s:%s", token, host_id,
+                     device_id);
+    if (n <= 0 || (size_t)n >= sizeof(material)) return false;
+    bool ok = proto_sha256((const uint8_t *)material, (size_t)n, key);
+    crypto_wipe(material, sizeof(material));
+    return ok;
+}
+
+static bool build_totp_grant(const paired_host_t *h, char *out, size_t cap)
+{
+    if (!h || !valid_totp_key_arg(h->totp_key) || !out || cap == 0)
+        return false;
+    uint8_t key[32];
+    if (!derive_grant_key(h->token, h->host_id, g_app.device_id, key))
+        return false;
+    char aad[192];
+    int alen = snprintf(aad, sizeof(aad), "OSM:TOTP-GRANT-V1:%s:%s",
+                        h->host_id, g_app.device_id);
+    uint8_t nonce[PROTO_GCM_NONCE_LEN];
+    hal_random_bytes(nonce, sizeof(nonce));
+    uint8_t sealed[PROTO_GCM_TAG_LEN + 64];
+    size_t sealed_len = 0;
+    bool ok = alen > 0 && (size_t)alen < sizeof(aad) &&
+        proto_aes_gcm_seal(key, nonce, (const uint8_t *)aad, (size_t)alen,
+                           (const uint8_t *)h->totp_key, 64,
+                           sealed, sizeof(sealed), &sealed_len);
+    uint8_t blob[PROTO_GCM_NONCE_LEN + sizeof(sealed)];
+    if (ok) {
+        memcpy(blob, nonce, sizeof(nonce));
+        memcpy(blob + sizeof(nonce), sealed, sealed_len);
+        ok = crypto_b64url_encode(blob, sizeof(nonce) + sealed_len,
+                                  out, cap) > 0;
+    }
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(sealed, sizeof(sealed));
+    crypto_wipe(blob, sizeof(blob));
+    return ok;
+}
+
 static bool session_is_authed(int client_idx)
 {
     if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
@@ -595,6 +686,13 @@ static bool pair_approve_session(int client_idx)
     if (sess->state != CLIENT_SESS_PAIR_PROMPT &&
         sess->state != CLIENT_SESS_PAIR_QUEUED)
         return false;
+    if (!sess->pair_pub_valid || !proto_p256_pub_valid(sess->pair_pub)) {
+        char env[64];
+        snprintf(env, sizeof(env), "%s", MSG_PREFIX_PAIR_DENIED "invalid");
+        send_envelope_to_client(client_idx, env);
+        sess->state = CLIENT_SESS_DENIED;
+        return false;
+    }
 
     paired_host_t *existing = hosts_find_by_id(sess->host_id);
     if (!existing && g_app.host_count >= MAX_PAIRED_HOSTS) {
@@ -605,29 +703,79 @@ static bool pair_approve_session(int client_idx)
         return false;
     }
 
+    uint8_t dev_pub[PROTO_P256_PUB_LEN];
+    uint8_t dev_priv[PROTO_P256_PRIV_LEN];
+    uint8_t shared[32];
+    uint8_t pair_key[PROTO_AES_KEY_LEN];
+    if (!proto_p256_keygen(dev_pub, dev_priv) ||
+        !proto_p256_shared(dev_priv, sess->pair_pub, shared) ||
+        !derive_pair_key(shared, sess->pair_pub, dev_pub, pair_key)) {
+        crypto_wipe(dev_priv, sizeof(dev_priv));
+        crypto_wipe(shared, sizeof(shared));
+        crypto_wipe(pair_key, sizeof(pair_key));
+        char env[64];
+        snprintf(env, sizeof(env), "%s", MSG_PREFIX_PAIR_DENIED "crypto");
+        send_envelope_to_client(client_idx, env);
+        sess->state = CLIENT_SESS_DENIED;
+        app_log("Hosts", "Pairing failed: PAIR2 key agreement");
+        return false;
+    }
+    crypto_wipe(dev_priv, sizeof(dev_priv));
+    crypto_wipe(shared, sizeof(shared));
+
     char token[HOST_TOKEN_LEN];
     bool had_existing = existing != NULL;
     paired_host_t prev_host;
     if (had_existing) prev_host = *existing;
     paired_host_t *h = hosts_add(sess->host_id, sess->host_name, token);
     if (!h) {
+        crypto_wipe(pair_key, sizeof(pair_key));
         sess->state = CLIENT_SESS_DENIED;
         return false;
     }
     char new_host_id[HOST_ID_LEN];
     snprintf(new_host_id, sizeof(new_host_id), "%s", h->host_id);
 
+    char plain[160];
+    snprintf(plain, sizeof(plain), "%s:%s", h->token, h->totp_key);
+    uint8_t nonce[PROTO_GCM_NONCE_LEN];
+    hal_random_bytes(nonce, sizeof(nonce));
+    char aad[192];
+    int alen = snprintf(aad, sizeof(aad), "OSM:PAIR2:1:%s:%s",
+                        h->host_id, g_app.device_id);
+    uint8_t sealed[PROTO_GCM_TAG_LEN + sizeof(plain)];
+    size_t sealed_len = 0;
+    bool sealed_ok = alen > 0 && (size_t)alen < sizeof(aad) &&
+        proto_aes_gcm_seal(pair_key, nonce, (const uint8_t *)aad,
+                           (size_t)alen, (const uint8_t *)plain,
+                           strlen(plain), sealed, sizeof(sealed), &sealed_len);
+    crypto_wipe(pair_key, sizeof(pair_key));
+    crypto_wipe(plain, sizeof(plain));
+
+    char dev_pub_b64[128];
+    char nonce_b64[32];
+    char cipher_b64[256];
+    bool enc_ok = sealed_ok &&
+        crypto_b64url_encode(dev_pub, sizeof(dev_pub), dev_pub_b64,
+                             sizeof(dev_pub_b64)) > 0 &&
+        crypto_b64url_encode(nonce, sizeof(nonce), nonce_b64,
+                             sizeof(nonce_b64)) > 0 &&
+        crypto_b64url_encode(sealed, sealed_len, cipher_b64,
+                             sizeof(cipher_b64)) > 0;
+    crypto_wipe(sealed, sizeof(sealed));
+
     char name_b64[128];
     b64url_encode_text(g_app.device_name, name_b64, sizeof(name_b64));
     char env[MAX_CIPHER_LEN];
-    snprintf(env, sizeof(env), "%s%s:%s:%s:%s:%s:%s",
-             MSG_PREFIX_PAIR_OK, g_app.device_id, name_b64,
-             h->token, h->host_id, osm_get_version(), osm_get_build_id());
-
-    /* Persist the host/token before the browser ever sees it. A storage
-     * failure leaves the prompt retryable instead of granting a token the
-     * device cannot authenticate after reboot. */
-    if (!hosts_save()) {
+    int env_len = 0;
+    if (enc_ok) {
+        env_len = snprintf(env, sizeof(env), "%s%s:%s:%s:%s:%s:%s:%s:%s",
+                           MSG_PREFIX_PAIR_OK2, g_app.device_id, name_b64,
+                           osm_get_version(), osm_get_build_id(),
+                           h->host_id, dev_pub_b64, nonce_b64, cipher_b64);
+    }
+    if (!enc_ok || env_len <= 0 || (size_t)env_len >= sizeof(env) ||
+        !hosts_save()) {
         if (had_existing) {
             paired_host_t *cur = hosts_find_by_id(prev_host.host_id);
             if (cur) *cur = prev_host;
@@ -640,9 +788,6 @@ static bool pair_approve_session(int client_idx)
         return false;
     }
     if (!send_envelope_to_client(client_idx, env)) {
-        /* Never leave a persisted pairing the host never received a token
-         * for: roll back the in-memory record, best-effort restore disk, and
-         * keep the prompt retryable. */
         if (had_existing) {
             paired_host_t *cur = hosts_find_by_id(prev_host.host_id);
             if (cur) *cur = prev_host;
@@ -652,7 +797,7 @@ static bool pair_approve_session(int client_idx)
         (void)hosts_save();
         sess->state = CLIENT_SESS_PAIR_PROMPT;
         sess->host_idx = -1;
-        app_log("Hosts", "Pairing failed: PAIR_OK not delivered");
+        app_log("Hosts", "Pairing failed: PAIR_OK2 not delivered");
         scr_hosts_refresh_if_active();
         ui_status_bar_refresh_all();
         return false;
@@ -663,6 +808,8 @@ static bool pair_approve_session(int client_idx)
     int8_t host_idx = (int8_t)(h - g_app.hosts);
     sess->state = CLIENT_SESS_AUTHED;
     sess->host_idx = host_idx;
+    sess->pair_pub_valid = false;
+    memset(sess->pair_pub, 0, sizeof(sess->pair_pub));
     snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
     snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
 
@@ -759,6 +906,14 @@ void app_pairing_deny(void)
 
 static void handle_pair_request(int client_idx, const char *arg)
 {
+    (void)arg;
+    if (session_is_authed(client_idx)) return;
+    app_log("CA->OSM", "Legacy PAIR rejected; app update required");
+    send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "legacy");
+}
+
+static void handle_pair2_request(int client_idx, const char *arg)
+{
     if (g_app.locked) {
         send_envelope_to_client(client_idx,
                                 MSG_PREFIX_PAIR_DENIED "locked");
@@ -771,27 +926,50 @@ static void handle_pair_request(int client_idx, const char *arg)
         return;
     }
     if (session_is_authed(client_idx)) return;
-    const char *sep = strchr(arg, ':');
-    if (!sep) {
-        app_log("CA->OSM", "Malformed PAIR message");
+
+    const char *c1 = strchr(arg, ':');
+    if (!c1) { app_log("CA->OSM", "Malformed PAIR2 message"); return; }
+    const char *c2 = strchr(c1 + 1, ':');
+    if (!c2 || strchr(c2 + 1, ':')) {
+        app_log("CA->OSM", "Malformed PAIR2 message");
         return;
     }
-    size_t id_len = (size_t)(sep - arg);
+    size_t id_len = (size_t)(c1 - arg);
     if (id_len == 0 || id_len >= HOST_ID_LEN) {
-        app_log("CA->OSM", "Malformed PAIR host id");
+        app_log("CA->OSM", "Malformed PAIR2 host id");
         return;
     }
     char host_id[HOST_ID_LEN];
     memcpy(host_id, arg, id_len);
     host_id[id_len] = '\0';
     if (!valid_host_id_arg(host_id)) {
-        app_log("CA->OSM", "Invalid PAIR host id");
+        app_log("CA->OSM", "Invalid PAIR2 host id");
         return;
     }
+    char name_b64[128];
+    size_t nlen = (size_t)(c2 - (c1 + 1));
+    if (nlen == 0 || nlen >= sizeof(name_b64)) {
+        app_log("CA->OSM", "Invalid PAIR2 host name");
+        return;
+    }
+    memcpy(name_b64, c1 + 1, nlen);
+    name_b64[nlen] = '\0';
     char host_name[MAX_NAME_LEN];
-    if (!b64url_decode_text(sep + 1, host_name, sizeof(host_name)) ||
+    if (!b64url_decode_text(name_b64, host_name, sizeof(host_name)) ||
         !device_valid_name(host_name, MAX_NAME_LEN - 1)) {
-        app_log("CA->OSM", "Invalid PAIR host name");
+        app_log("CA->OSM", "Invalid PAIR2 host name");
+        return;
+    }
+    const char *pub_b64 = c2 + 1;
+    if (!b64url_field_valid(pub_b64, 80, 96)) {
+        app_log("CA->OSM", "Invalid PAIR2 public key encoding");
+        return;
+    }
+    uint8_t host_pub[PROTO_P256_PUB_LEN];
+    size_t pub_len = 0;
+    if (!crypto_b64url_decode(pub_b64, host_pub, sizeof(host_pub), &pub_len) ||
+        pub_len != sizeof(host_pub) || !proto_p256_pub_valid(host_pub)) {
+        app_log("CA->OSM", "Invalid PAIR2 public key");
         return;
     }
 
@@ -802,13 +980,16 @@ static void handle_pair_request(int client_idx, const char *arg)
     }
 
     client_session_t *sess = &g_app.client_sessions[client_idx];
-    sess->state = CLIENT_SESS_PAIR_QUEUED;
+    memset(sess, 0, sizeof(*sess));
     sess->host_idx = -1;
+    sess->state = CLIENT_SESS_PAIR_QUEUED;
+    sess->pair_pub_valid = true;
+    memcpy(sess->pair_pub, host_pub, sizeof(host_pub));
     snprintf(sess->host_id, sizeof(sess->host_id), "%s", host_id);
     snprintf(sess->host_name, sizeof(sess->host_name), "%s", host_name);
 
     char logbuf[128];
-    snprintf(logbuf, sizeof(logbuf), "Pair request from '%s'", host_name);
+    snprintf(logbuf, sizeof(logbuf), "Pair2 request from '%s'", host_name);
     app_log("CA->OSM", logbuf);
 
     if (g_app.auto_pair) {
@@ -818,6 +999,207 @@ static void handle_pair_request(int client_idx, const char *arg)
     } else {
         app_pairing_show_next();
     }
+}
+
+static void handle_auth_req(int client_idx, const char *arg)
+{
+    const char *c1 = strchr(arg, ':');
+    if (!c1 || strchr(c1 + 1, ':')) {
+        app_log("CA->OSM", "Malformed AUTH_REQ message");
+        return;
+    }
+    size_t id_len = (size_t)(c1 - arg);
+    if (id_len == 0 || id_len >= HOST_ID_LEN) {
+        app_log("CA->OSM", "Invalid AUTH_REQ host id");
+        return;
+    }
+    char host_id[HOST_ID_LEN];
+    memcpy(host_id, arg, id_len);
+    host_id[id_len] = '\0';
+    if (!valid_host_id_arg(host_id)) {
+        app_log("CA->OSM", "Invalid AUTH_REQ host id");
+        return;
+    }
+    char name_b64[128];
+    size_t nlen = (size_t)(strlen(c1 + 1));
+    if (nlen == 0 || nlen >= sizeof(name_b64)) {
+        app_log("CA->OSM", "Invalid AUTH_REQ host name");
+        return;
+    }
+    memcpy(name_b64, c1 + 1, nlen + 1);
+    char host_name[MAX_NAME_LEN];
+    if (!b64url_decode_text(name_b64, host_name, sizeof(host_name)) ||
+        !device_valid_name(host_name, MAX_NAME_LEN - 1)) {
+        app_log("CA->OSM", "Invalid AUTH_REQ host name");
+        return;
+    }
+    paired_host_t *h = hosts_find_by_id(host_id);
+    if (!h) {
+        char env[HOST_ID_LEN + 32];
+        snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
+        send_envelope_to_client(client_idx, env);
+        session_clear(client_idx);
+        app_log("CA->OSM", "AUTH_REQ rejected: unknown host");
+        return;
+    }
+    uint8_t nonce_raw[16];
+    hal_random_bytes(nonce_raw, sizeof(nonce_raw));
+    char nonce[32];
+    if (crypto_b64url_encode(nonce_raw, sizeof(nonce_raw), nonce,
+                             sizeof(nonce)) == 0) {
+        app_log("CA->OSM", "AUTH_REQ failed: nonce encoding");
+        return;
+    }
+    crypto_wipe(nonce_raw, sizeof(nonce_raw));
+
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    memset(sess, 0, sizeof(*sess));
+    sess->host_idx = -1;
+    sess->state = CLIENT_SESS_AUTH_CHALLENGE;
+    snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
+    snprintf(sess->host_name, sizeof(sess->host_name), "%s", host_name);
+    snprintf(sess->auth_nonce, sizeof(sess->auth_nonce), "%s", nonce);
+    sess->auth_expires_ms = hal_get_ms() + AUTH_CHALLENGE_TIMEOUT_MS;
+
+    char env[256];
+    snprintf(env, sizeof(env), "%s%s:%s:%s", MSG_PREFIX_AUTH_CHALLENGE,
+             g_app.device_id, h->host_id, nonce);
+    send_envelope_to_client(client_idx, env);
+    app_log("CA->OSM", "Issued host authentication challenge");
+}
+
+static void handle_auth_response(int client_idx, const char *arg)
+{
+    const char *c1 = strchr(arg, ':');
+    const char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+    if (!c1 || !c2 || strchr(c2 + 1, ':')) {
+        app_log("CA->OSM", "Malformed AUTH_RESPONSE message");
+        return;
+    }
+    size_t id_len = (size_t)(c1 - arg);
+    size_t nonce_len = (size_t)(c2 - (c1 + 1));
+    if (id_len == 0 || id_len >= HOST_ID_LEN || nonce_len == 0 ||
+        nonce_len >= 32) {
+        app_log("CA->OSM", "Invalid AUTH_RESPONSE fields");
+        return;
+    }
+    char host_id[HOST_ID_LEN];
+    char nonce[32];
+    memcpy(host_id, arg, id_len);
+    host_id[id_len] = '\0';
+    memcpy(nonce, c1 + 1, nonce_len);
+    nonce[nonce_len] = '\0';
+    const char *mac_b64 = c2 + 1;
+    if (!b64url_field_valid(mac_b64, 42, 44)) {
+        app_log("CA->OSM", "Invalid AUTH_RESPONSE MAC encoding");
+        return;
+    }
+    uint8_t mac[32];
+    size_t mac_len = 0;
+    if (!crypto_b64url_decode(mac_b64, mac, sizeof(mac), &mac_len) ||
+        mac_len != sizeof(mac)) {
+        app_log("CA->OSM", "Invalid AUTH_RESPONSE MAC");
+        return;
+    }
+
+    client_session_t *sess = &g_app.client_sessions[client_idx];
+    bool state_ok = sess->state == CLIENT_SESS_AUTH_CHALLENGE &&
+                    strcmp(sess->host_id, host_id) == 0 &&
+                    strcmp(sess->auth_nonce, nonce) == 0;
+    if (!state_ok || (int32_t)(hal_get_ms() - sess->auth_expires_ms) >= 0) {
+        char env[HOST_ID_LEN + 32];
+        snprintf(env, sizeof(env), "%s%s:%s", MSG_PREFIX_UNPAIRED, host_id,
+                 state_ok ? "expired" : "unknown");
+        send_envelope_to_client(client_idx, env);
+        session_clear(client_idx);
+        app_log("CA->OSM", "AUTH_RESPONSE rejected: stale challenge");
+        return;
+    }
+    paired_host_t *h = hosts_find_by_id(host_id);
+    if (!h) {
+        session_clear(client_idx);
+        return;
+    }
+    uint8_t key[16];
+    if (!proto_hex_decode_exact(h->token, key, sizeof(key))) {
+        char env[HOST_ID_LEN + 32];
+        snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
+        send_envelope_to_client(client_idx, env);
+        session_clear(client_idx);
+        return;
+    }
+    char msg[192];
+    int mlen = snprintf(msg, sizeof(msg), "OSM:AUTH-V1:%s:%s:%s", host_id,
+                        g_app.device_id, nonce);
+    uint8_t expected[32];
+    bool hmac_ok = mlen > 0 && (size_t)mlen < sizeof(msg) &&
+        proto_hmac_sha256(key, sizeof(key), (const uint8_t *)msg,
+                          (size_t)mlen, expected);
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(msg, sizeof(msg));
+    if (!hmac_ok || !proto_bytes_equal(expected, mac, sizeof(mac))) {
+        char env[HOST_ID_LEN + 32];
+        snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
+        send_envelope_to_client(client_idx, env);
+        session_clear(client_idx);
+        app_log("CA->OSM", "AUTH_RESPONSE rejected: bad MAC");
+        return;
+    }
+
+    /* Persist name/protocol upgrade and ensure a TOTP key exists before the
+     * host receives its grant. Roll back on storage failure. */
+    paired_host_t prev = *h;
+    if (strcmp(h->host_name, sess->host_name) != 0)
+        snprintf(h->host_name, sizeof(h->host_name), "%s", sess->host_name);
+    if (h->proto < HOST_PROTO_V2 || !valid_totp_key_arg(h->totp_key)) {
+        hosts_generate_totp_key(h->totp_key);
+        h->proto = HOST_PROTO_V2;
+    }
+    bool changed = memcmp(&prev, h, sizeof(*h)) != 0;
+    if (changed && !hosts_save()) {
+        *h = prev;
+        send_envelope_to_client(client_idx, MSG_PREFIX_HELLO_ERR "storage");
+        session_clear(client_idx);
+        app_log("Hosts", "Host auth upgrade not persisted");
+        return;
+    }
+
+    char grant[256];
+    if (!build_totp_grant(h, grant, sizeof(grant))) {
+        send_envelope_to_client(client_idx, MSG_PREFIX_HELLO_ERR "crypto");
+        session_clear(client_idx);
+        app_log("Hosts", "TOTP grant creation failed");
+        return;
+    }
+
+    session_kick_host_except(h->host_id, client_idx);
+    sess->state = CLIENT_SESS_AUTHED;
+    sess->host_idx = (int8_t)(h - g_app.hosts);
+    snprintf(sess->host_id, sizeof(sess->host_id), "%s", h->host_id);
+    snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
+    memset(sess->auth_nonce, 0, sizeof(sess->auth_nonce));
+    app_pairing_show_next();
+
+    if (!g_app.active_host_id[0])
+        device_set_active_host(h->host_id);
+
+    char name_b64[128];
+    b64url_encode_text(g_app.device_name, name_b64, sizeof(name_b64));
+    char env[MAX_CIPHER_LEN];
+    snprintf(env, sizeof(env), "%s%s:%s:%s:%s:%s:%s",
+             MSG_PREFIX_HELLO_OK2, g_app.device_id, name_b64,
+             osm_get_version(), osm_get_build_id(), h->host_id, grant);
+    send_envelope_to_client(client_idx, env);
+
+    char logbuf[128];
+    snprintf(logbuf, sizeof(logbuf), "Host '%s' reconnected (%.40s)",
+             h->host_name, h->host_id);
+    app_log("CA->OSM", logbuf);
+    outbox_reset_for_host(h->host_id);
+    ensure_pending_kex_queued();
+    app_outbox_flush();
+    scr_hosts_refresh_if_active();
+    ui_status_bar_refresh_all();
 }
 
 static void handle_hello(int client_idx, const char *arg)
@@ -861,7 +1243,7 @@ static void handle_hello(int client_idx, const char *arg)
     }
 
     paired_host_t *h = hosts_find_by_id(host_id);
-    if (!h || !token_equal(h->token, token)) {
+    if (!h || h->proto >= HOST_PROTO_V2 || !token_equal(h->token, token)) {
         char env[HOST_ID_LEN + 32];
         snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
         send_envelope_to_client(client_idx, env);
@@ -913,15 +1295,21 @@ static void handle_hello(int client_idx, const char *arg)
 static void handle_unpair_request(int client_idx, const char *arg)
 {
     const char *sep = strchr(arg, ':');
-    if (!sep) { app_log("CA->OSM", "Malformed UNPAIR message"); return; }
+    size_t id_len = sep ? (size_t)(sep - arg) : strlen(arg);
+    if (id_len == 0 || id_len >= HOST_ID_LEN) {
+        app_log("CA->OSM", "Malformed UNPAIR message");
+        return;
+    }
     char host_id[HOST_ID_LEN];
-    size_t id_len = (size_t)(sep - arg);
-    if (id_len == 0 || id_len >= sizeof(host_id)) return;
     memcpy(host_id, arg, id_len);
     host_id[id_len] = '\0';
-    const char *token = sep + 1;
+    const char *token = sep ? sep + 1 : "";
     paired_host_t *h = hosts_find_by_id(host_id);
-    if (!h || !valid_token_arg(token) || !token_equal(h->token, token)) {
+    bool authed_match = session_is_authed(client_idx) &&
+        strcmp(g_app.client_sessions[client_idx].host_id, host_id) == 0;
+    bool legacy_ok = h && h->proto < HOST_PROTO_V2 && token[0] &&
+        valid_token_arg(token) && token_equal(h->token, token);
+    if (!h || (!authed_match && !legacy_ok)) {
         app_log("CA->OSM", "UNPAIR rejected: bad host or token");
         return;
     }
@@ -1802,16 +2190,19 @@ static void totp_send_error(int client_idx, const char *code)
 
 static void __attribute__((noinline)) handle_totp_provision(int client_idx, const char *payload)
 {
-    /* OSM:TOTP:1:<host_id>:<nonce_b64url>:<ciphertext_b64url>
-     * Authenticated paired-host provisioning; payload is AES-256-GCM sealed
-     * with SHA-256("OSM:TOTP-KEY-V1:" || host_token) and AAD binding host +
-     * device IDs. Never log the payload or decrypted JSON. */
+    /* OSM:TOTP:<ver>:<host_id>:<nonce_b64url>:<ciphertext_b64url>
+     * v2 uses the random per-host totp_key (independent of the auth token)
+     * with SHA-256("OSM:TOTP-KEY-V2:" || totp_key) and AAD "OSM:TOTP:2:...".
+     * v1 is accepted only for legacy (pre-upgrade) host records. Never log
+     * the payload or decrypted JSON. */
     const char *rest = payload;
     const char *c1 = strchr(rest, ':');
-    if (!c1 || (size_t)(c1 - rest) != 1 || rest[0] != '1') {
+    if (!c1 || (size_t)(c1 - rest) != 1 ||
+        (rest[0] != '1' && rest[0] != '2')) {
         totp_send_error(client_idx, "invalid");
         return;
     }
+    unsigned totp_version = (unsigned)(rest[0] - '0');
     rest = c1 + 1;
     const char *c2 = strchr(rest, ':');
     if (!c2) { totp_send_error(client_idx, "invalid"); return; }
@@ -1857,10 +2248,21 @@ static void __attribute__((noinline)) handle_totp_provision(int client_idx, cons
 
     char plaintext[1024];
     size_t pt_len = 0;
-    bool dec_ok = totp_provision_decrypt(host->token, host_id,
-                                         g_app.device_id, nonce_b64, ct_b64,
-                                         plaintext, sizeof(plaintext),
-                                         &pt_len);
+    bool dec_ok = false;
+    if (totp_version == 2) {
+        dec_ok = host->proto >= HOST_PROTO_V2 &&
+                 valid_totp_key_arg(host->totp_key) &&
+                 totp_provision_decrypt_v2(host->totp_key, host_id,
+                                           g_app.device_id, nonce_b64,
+                                           ct_b64, plaintext,
+                                           sizeof(plaintext), &pt_len);
+    } else {
+        dec_ok = host->proto < HOST_PROTO_V2 &&
+                 totp_provision_decrypt(host->token, host_id,
+                                        g_app.device_id, nonce_b64,
+                                        ct_b64, plaintext,
+                                        sizeof(plaintext), &pt_len);
+    }
     if (!dec_ok) {
         crypto_wipe(plaintext, sizeof(plaintext));
         app_log("Authenticator", "TOTP provisioning rejected: bad crypto");
@@ -1948,6 +2350,12 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
 
     if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0 ||
         strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0 ||
+        strncmp(buf, MSG_PREFIX_PAIR2, strlen(MSG_PREFIX_PAIR2)) == 0 ||
+        strncmp(buf, MSG_PREFIX_AUTH_REQ, strlen(MSG_PREFIX_AUTH_REQ)) == 0 ||
+        strncmp(buf, MSG_PREFIX_AUTH_RESPONSE,
+                strlen(MSG_PREFIX_AUTH_RESPONSE)) == 0 ||
+        strncmp(buf, MSG_PREFIX_HOST_NAME,
+                strlen(MSG_PREFIX_HOST_NAME)) == 0 ||
         strncmp(buf, MSG_PREFIX_UNPAIR, strlen(MSG_PREFIX_UNPAIR)) == 0 ||
         strncmp(buf, MSG_PREFIX_TOTP, strlen(MSG_PREFIX_TOTP)) == 0) {
         app_log("CA->OSM", "[control envelope]");
@@ -1956,8 +2364,22 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
     }
 
     /* Pairing / authentication control messages are allowed before auth. */
+    if (strncmp(buf, MSG_PREFIX_PAIR2, strlen(MSG_PREFIX_PAIR2)) == 0) {
+        handle_pair2_request(client_idx, buf + strlen(MSG_PREFIX_PAIR2));
+        return true;
+    }
     if (strncmp(buf, MSG_PREFIX_PAIR, strlen(MSG_PREFIX_PAIR)) == 0) {
         handle_pair_request(client_idx, buf + strlen(MSG_PREFIX_PAIR));
+        return true;
+    }
+    if (strncmp(buf, MSG_PREFIX_AUTH_REQ, strlen(MSG_PREFIX_AUTH_REQ)) == 0) {
+        handle_auth_req(client_idx, buf + strlen(MSG_PREFIX_AUTH_REQ));
+        return true;
+    }
+    if (strncmp(buf, MSG_PREFIX_AUTH_RESPONSE,
+                strlen(MSG_PREFIX_AUTH_RESPONSE)) == 0) {
+        handle_auth_response(client_idx,
+                             buf + strlen(MSG_PREFIX_AUTH_RESPONSE));
         return true;
     }
     if (strncmp(buf, MSG_PREFIX_HELLO, strlen(MSG_PREFIX_HELLO)) == 0) {
@@ -1984,6 +2406,38 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
     if (!session_is_authed(client_idx)) {
         app_log("CA->OSM", "Ignored unauthenticated message");
         return false;
+    }
+
+    if (strncmp(buf, MSG_PREFIX_HOST_NAME,
+                strlen(MSG_PREFIX_HOST_NAME)) == 0) {
+        const char *arg = buf + strlen(MSG_PREFIX_HOST_NAME);
+        if (!b64url_field_valid(arg, 2, 128)) return true;
+        char new_name[MAX_NAME_LEN];
+        if (!b64url_decode_text(arg, new_name, sizeof(new_name)) ||
+            !device_valid_name(new_name, MAX_NAME_LEN - 1))
+            return true;
+        client_session_t *sess = &g_app.client_sessions[client_idx];
+        if (sess->host_idx < 0 ||
+            (uint32_t)sess->host_idx >= g_app.host_count)
+            return true;
+        paired_host_t *h = &g_app.hosts[sess->host_idx];
+        if (strcmp(h->host_name, new_name) != 0) {
+            char prev[MAX_NAME_LEN];
+            snprintf(prev, sizeof(prev), "%s", h->host_name);
+            snprintf(h->host_name, sizeof(h->host_name), "%s", new_name);
+            if (!hosts_save()) {
+                snprintf(h->host_name, sizeof(h->host_name), "%s", prev);
+                app_log("Hosts", "Host rename not persisted; keeping previous name");
+            } else {
+                char applied_name[MAX_NAME_LEN];
+                snprintf(applied_name, sizeof(applied_name), "%s",
+                         h->host_name);
+                snprintf(sess->host_name, sizeof(sess->host_name), "%s",
+                         applied_name);
+                scr_hosts_refresh_if_active();
+            }
+        }
+        return true;
     }
 
     if (g_app.locked) {
@@ -2556,6 +3010,18 @@ void app_transport_poll(void)
         s_boot_guard_cleared = true;
     }
     transport_poll(&g_app.transport);
+#ifdef OSM_MCU_BUILD
+    fw_transport_poll();
+#endif
+    {
+        uint32_t auth_now = hal_get_ms();
+        for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+            client_session_t *asess = &g_app.client_sessions[i];
+            if (asess->state == CLIENT_SESS_AUTH_CHALLENGE &&
+                (int32_t)(auth_now - asess->auth_expires_ms) >= 0)
+                session_clear(i);
+        }
+    }
 
     /* Try to flush outbox on each poll (in case CA just connected) */
     app_outbox_flush();
@@ -3448,6 +3914,62 @@ static void process_stdin_command(char *cmd)
     else if (strncmp(cmd, "CMD:AUTO_PAIR:", 14) == 0) {
         g_app.auto_pair = atoi(cmd + 14) != 0;
         printf("CMD:OK:auto_pair:%d\n", g_app.auto_pair ? 1 : 0);
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:HOST_STATE") == 0) {
+        printf("CMD:HOST_STATE:count=%u\n", (unsigned)g_app.host_count);
+        for (uint32_t i = 0; i < g_app.host_count; i++) {
+            paired_host_t *h = &g_app.hosts[i];
+            printf("CMD:HOST_ENTRY:%u:%s:proto=%u:totp=%d\n", i,
+                   h->host_id, (unsigned)h->proto,
+                   valid_totp_key_arg(h->totp_key) ? 1 : 0);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEST_LEGACY_HOST:", 21) == 0) {
+        /* Desktop test hook: inject a pre-v2 host record (legacy HELLO only)
+         * to verify compatibility and authenticated upgrade migration. */
+        const char *rest = cmd + 21;
+        const char *c1 = strchr(rest, ':');
+        const char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (!c1 || !c2 || strchr(c2 + 1, ':')) {
+            printf("CMD:ERR:legacy_host_syntax\n");
+        } else {
+            char hid[HOST_ID_LEN] = "";
+            char name_b64[128] = "";
+            size_t hl = (size_t)(c1 - rest);
+            size_t nl = (size_t)(c2 - (c1 + 1));
+            if (hl == 0 || hl >= sizeof(hid) || nl == 0 ||
+                nl >= sizeof(name_b64)) {
+                printf("CMD:ERR:legacy_host_syntax\n");
+            } else {
+                memcpy(hid, rest, hl); hid[hl] = '\0';
+                memcpy(name_b64, c1 + 1, nl); name_b64[nl] = '\0';
+                char hname[MAX_NAME_LEN];
+                const char *tok = c2 + 1;
+                paired_host_t *existing = hosts_find_by_id(hid);
+                bool ok = valid_host_id_arg(hid) &&
+                    b64url_decode_text(name_b64, hname, sizeof(hname)) &&
+                    device_valid_name(hname, MAX_NAME_LEN - 1) &&
+                    valid_token_arg(tok) &&
+                    (existing || g_app.host_count < MAX_PAIRED_HOSTS);
+                if (ok) {
+                    char tmp_tok[HOST_TOKEN_LEN];
+                    paired_host_t *h = hosts_add(hid, hname, tmp_tok);
+                    if (!h) {
+                        ok = false;
+                    } else {
+                        /* Override generated v2 material with legacy state. */
+                        snprintf(h->token, sizeof(h->token), "%s", tok);
+                        memset(h->totp_key, 0, sizeof(h->totp_key));
+                        h->proto = HOST_PROTO_LEGACY;
+                        ok = hosts_save();
+                    }
+                }
+                printf(ok ? "CMD:OK:legacy_host\n"
+                          : "CMD:ERR:legacy_host_failed\n");
+            }
+        }
         fflush(stdout);
     }
     else if (strcmp(cmd, "CMD:PAIR_APPROVE") == 0) {

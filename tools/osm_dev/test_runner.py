@@ -31,12 +31,13 @@ SUITE_DESCRIPTIONS = {
     "node": "Companion protocol, transport, TOTP/QR + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
     "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol and RFC vector suites (43)",
+    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites (50)",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
     "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
-    "webui": "Playwright browser UI flows (pairing/messages/firmware/authenticator) against live simulators",
+    "webui": "Playwright browser UI flows (BLE/simulator/Web Serial CDC pairing, messages, firmware, authenticator) against live simulators",
+    "authsite": "Local password/TOTP/WebAuthn test site browser flows (Playwright virtual authenticator)",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
     "qemu": "ESP32-S3 firmware under QEMU: boot, A/B OTA, storage, erase, lock, protocol",
     "ble": "BLE GATT integration test (skips without an OSM peripheral)",
@@ -46,7 +47,8 @@ SUITE_GROUPS = {
     "quick": ["tooling", "node", "bridge", "builtin", "fido2"],
     "ui": ["builtin", "touch", "webui"],
     "standard": ["tooling", "node", "bridge", "builtin", "touch",
-                 "firmware_update", "fuzz", "fido2", "e2e", "webui"],
+                 "firmware_update", "fuzz", "fido2", "e2e", "webui",
+                 "authsite"],
     "all": ["standard", "asan", "qemu", "ble"],
 }
 
@@ -259,7 +261,9 @@ class Runner:
              "tests/password_manager_data_test.py",
              "tests/ui_totp_test.py",
              "tests/totp_data_test.py",
-             "tests/totp_protocol_test.py", "-q"],
+             "tests/totp_protocol_test.py",
+             "tests/protocol_v2_test.py",
+             "tests/usb_cdc_client_test.py", "-q"],
             cwd=REPO_ROOT,
             env=env,
         )
@@ -269,7 +273,8 @@ class Runner:
         self.run_checked(
             "firmware-update",
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
-             "--no-project", "pytest", "tests/fw_update_test.py", "-q"],
+             "--with", "cryptography", "--no-project", "pytest",
+             "tests/fw_update_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )
@@ -279,7 +284,8 @@ class Runner:
         self.run_checked(
             "fuzz",
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
-             "--no-project", "pytest", "tests/fuzz_soak_test.py", "-q"],
+             "--with", "cryptography", "--no-project", "pytest",
+             "tests/fuzz_soak_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )
@@ -299,8 +305,19 @@ class Runner:
         self.ensure_sim()
         self.run_checked(
             "e2e",
-            ["uv", "run", "--with", "pytest", "--with", "pynacl", "--no-project",
-             "pytest", "tests/e2e_test.py", "-q"],
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--with", "cryptography", "--no-project", "pytest",
+             "tests/e2e_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(),
+        )
+
+    def suite_authsite(self) -> None:
+        self.run_checked(
+            "authsite",
+            ["uv", "run", "--with", "pytest", "--with", "cryptography",
+             "--with", "playwright", "--no-project", "pytest",
+             "tests/auth_site_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )
@@ -310,7 +327,8 @@ class Runner:
         env = self.base_env({"OSM_SCREENSHOT_DIR": str(self.artifacts / "web-screenshots")})
         rc = self.run_checked(
             "webui",
-            ["uv", "run", "--with", "playwright", "--with", "pynacl", "--with", "pillow",
+            ["uv", "run", "--with", "playwright", "--with", "pynacl",
+             "--with", "pillow", "--with", "cryptography",
              "--no-project", "python", "companion-app/tests/ui_test.py"],
             cwd=REPO_ROOT,
             env=env,
@@ -346,7 +364,8 @@ class Runner:
         )
         self.run_checked(
             "asan-touch",
-            ["uv", "run", "--with", "pytest", "--with", "pynacl", "--with", "pillow",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--with", "pillow", "--with", "cryptography",
              "--no-project", "pytest", "tests/ui_touch_test.py",
              "tests/ui_home_test.py", "-q"],
             cwd=REPO_ROOT,
@@ -357,7 +376,8 @@ class Runner:
         )
         self.run_checked(
             "asan-e2e",
-            ["uv", "run", "--with", "pytest", "--with", "pynacl", "--no-project",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--with", "cryptography", "--no-project",
              "pytest", *ASAN_E2E_TESTS, "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(sanitize_env),
@@ -365,14 +385,16 @@ class Runner:
         self.run_checked(
             "asan-fw-update",
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
-             "--no-project", "pytest", "tests/fw_update_test.py", "-q"],
+             "--with", "cryptography", "--no-project", "pytest",
+             "tests/fw_update_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(sanitize_env),
         )
         self.run_checked(
             "asan-fuzz",
             ["uv", "run", "--with", "pytest", "--with", "pynacl",
-             "--no-project", "pytest", "tests/fuzz_soak_test.py", "-q"],
+             "--with", "cryptography", "--no-project", "pytest",
+             "tests/fuzz_soak_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(sanitize_env),
         )
