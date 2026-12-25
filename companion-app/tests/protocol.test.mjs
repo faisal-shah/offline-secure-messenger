@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import {
   Reassembler, b64urlDecode, b64urlEncode, buildAckFragment,
   buildAuthRequestEnvelope, buildAuthResponseEnvelope,
-  buildFirmwareFrame, buildHelloEnvelope,
-  buildPair2Envelope, buildPairEnvelope, buildTimeSyncEnvelope,
+  buildFirmwareFrame,
+  buildPair2Envelope, buildTimeSyncEnvelope,
   buildUnpairEnvelope, bytesToHex, computeAuthMac, concatBytes,
   createPairingKeypair, decryptPairingPayload, decryptTotpGrant, formatBytes,
   formatKilobytes, formatUptime, fragmentMessage, isValidHostName,
@@ -25,36 +25,25 @@ test("base64url round-trip for unicode names", () => {
   assert.ok(!b64urlEncode("hello?").includes("="));
 });
 
-test("pair/hello/unpair/time envelope builders", () => {
-  assert.equal(buildPairEnvelope("host-1", "My Laptop"), "OSM:PAIR:host-1:TXkgTGFwdG9w");
-  assert.match(buildHelloEnvelope("host-1", "abc123", "Laptop"), /^OSM:HELLO:host-1:abc123:/);
-  assert.equal(buildUnpairEnvelope("host-1", "abc123"), "OSM:UNPAIR:host-1:abc123");
+test("unpair and time envelope builders", () => {
+  assert.equal(buildUnpairEnvelope("host-1"), "OSM:UNPAIR:host-1");
   const timeMs = 1966632000 * 1000;
   const tzMinutes = -new Date(timeMs).getTimezoneOffset();
   assert.equal(buildTimeSyncEnvelope(timeMs), `OSM:TIME:1966632000:${tzMinutes}`);
 });
 
-test("parse pairing and metadata envelopes", () => {
+test("parse metadata and data envelopes", () => {
   const name = b64urlEncode("Living Room");
   const name2 = b64urlEncode("Alice");
-  const pair = parseEnvelope(`OSM:PAIR_OK:OSM-AABBCCDDEEFF:${name}:tok123:host-1:0.2.0:abc1234`);
-  assert.deepEqual(pair, {
-    type: "pair_ok", deviceId: "OSM-AABBCCDDEEFF", deviceName: "Living Room",
-    token: "tok123", hostId: "host-1", version: "0.2.0", buildId: "abc1234",
-  });
-  const hello = parseEnvelope(`OSM:HELLO_OK:OSM-AABBCCDDEEFF:${name}:0.2.0:abc1234`);
-  assert.equal(hello.type, "hello_ok");
-  assert.equal(hello.deviceName, "Living Room");
-  assert.equal(hello.buildId, "abc1234");
 
   const msg = parseEnvelope(`OSM:MSG:${name2}:Q0lQSEVSVEVYVA==`);
   assert.equal(msg.type, "data");
   assert.equal(msg.kind, "msg");
   assert.equal(msg.recipient, "Alice");
   assert.equal(msg.copyText, "OSM:MSG:Q0lQSEVSVEVYVA==");
-  const legacy = parseEnvelope("OSM:MSG:Q0lQSEVSVEVYVA==");
-  assert.equal(legacy.recipient, "");
-  assert.equal(legacy.copyText, "OSM:MSG:Q0lQSEVSVEVYVA==");
+  const bare = parseEnvelope("OSM:MSG:Q0lQSEVSVEVYVA==");
+  assert.equal(bare.recipient, "");
+  assert.equal(bare.copyText, "OSM:MSG:Q0lQSEVSVEVYVA==");
   const key = parseEnvelope(`OSM:KEY:${name}:UFVCS0VZ`);
   assert.equal(key.kind, "key");
   assert.equal(key.recipient, "Living Room");
@@ -69,30 +58,60 @@ test("parse pairing and metadata envelopes", () => {
   const diag = parseEnvelope(`OSM:DIAG:{"fw":"0.2.0","reset":"Power-on"}`);
   assert.equal(diag.type, "diag");
   assert.equal(diag.data.reset, "Power-on");
-  assert.deepEqual(parseEnvelope("OSM:FW_DENIED:no_sd"),
-    { type: "fw_denied", reason: "no_sd" });
+  assert.deepEqual(parseEnvelope("OSM:FW_DENIED:busy"),
+    { type: "fw_denied", reason: "busy" });
   assert.deepEqual(parseEnvelope("OSM:FW_ERROR:bad_signature"),
     { type: "fw_error", code: "bad_signature" });
-  assert.deepEqual(parseEnvelope("OSM:FW_READY:3000:4096"),
-    { type: "fw_ready", chunkMax: 3000, imageSize: 4096 });
   assert.deepEqual(parseEnvelope("OSM:FW_READY:2:1024:32768:1597120"),
-    { type: "fw_ready", protocol: 2, maxFrame: 1024,
+    { type: "fw_ready", maxFrame: 1024,
       windowSize: 32768, imageSize: 1597120 });
+  assert.equal(parseEnvelope("OSM:FW_READY:3000:4096").type, "invalid");
   assert.equal(parseEnvelope("OSM:FW_READY:3:1024:32768:1").type, "invalid");
   assert.equal(parseEnvelope("OSM:FW_READY:2:4:32768:1").type, "invalid");
   assert.equal(parseEnvelope("OSM:FW_READY:2:1024:0:1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:FW_READY:2:1024:32768:1:extra").type, "invalid");
+  assert.deepEqual(parseEnvelope("OSM:FW_REGION:local"), { type: "unknown", raw: "OSM:FW_REGION:local" });
   assert.deepEqual(Array.from(buildFirmwareFrame(0x12345678, new Uint8Array([9, 8]))),
     [0x78, 0x56, 0x34, 0x12, 9, 8]);
+  // Reusable frame buffer returns a correctly sized view.
+  const scratch = new Uint8Array(16);
+  const reused = buildFirmwareFrame(7, new Uint8Array([1, 2, 3, 4, 5]), scratch);
+  assert.equal(reused.length, 9);
+  assert.equal(reused.buffer, scratch.buffer);
+  assert.deepEqual(Array.from(reused), [7, 0, 0, 0, 1, 2, 3, 4, 5]);
+  assert.throws(() => buildFirmwareFrame(0, new Uint8Array([1, 2]), new Uint8Array(5)),
+    /frame buffer/);
   assert.deepEqual(parseEnvelope("OSM:FW_ACK:1234"),
     { type: "fw_ack", received: 1234 });
+  assert.equal(parseEnvelope("OSM:FW_ACK:0").received, 0);
+  for (const bad of [
+    "OSM:FW_ACK:", "OSM:FW_ACK:-1", "OSM:FW_ACK:1.5", "OSM:FW_ACK:1e3",
+    "OSM:FW_ACK: 12", "OSM:FW_ACK:0x10", "OSM:FW_ACK:9007199254740992",
+    "OSM:FW_ACK:12x",
+  ]) {
+    assert.equal(parseEnvelope(bad).type, "invalid", bad);
+  }
   assert.deepEqual(parseEnvelope("OSM:FW_STATUS:installing:42"),
     { type: "fw_status", stage: "installing", value: 42 });
   assert.deepEqual(parseEnvelope("OSM:FW_STATUS:verifying"),
     { type: "fw_status", stage: "verifying", value: null });
+  for (const bad of [
+    "OSM:FW_STATUS:", "OSM:FW_STATUS:unknown", "OSM:FW_STATUS:installing:",
+    "OSM:FW_STATUS:installing:abc", "OSM:FW_STATUS:installing:-1",
+    "OSM:FW_STATUS:installing:1.5", "OSM:FW_STATUS:installing:42:extra",
+  ]) {
+    assert.equal(parseEnvelope(bad).type, "invalid", bad);
+  }
   assert.deepEqual(parseEnvelope("OSM:FW_INSTALLED:0.2.1:abc123"),
     { type: "fw_installed", version: "0.2.1", build: "abc123" });
   assert.equal(parseEnvelope("OSM:FW_READY:bad:1").type, "invalid");
-  assert.equal(parseEnvelope("OSM:FW_ACK:-1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:FW_READY:2:1024.0:32768:1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:FW_READY:2:1024:32768:9007199254740992").type, "invalid");
+  // Malformed recipient metadata invalidates the data envelope instead of
+  // silently dropping the recipient tag.
+  assert.equal(parseEnvelope("OSM:MSG:!!!:Q0lQ").type, "invalid");
+  assert.equal(parseEnvelope("OSM:KEY:%%%:UFVCS0VZ").type, "invalid");
+  assert.equal(parseEnvelope("OSM:MSG::Q0lQ").recipient, "");
 });
 
 test("outbound paste normalization", () => {
@@ -158,9 +177,6 @@ test("host name validation matches device byte limits", () => {
 test("malformed metadata envelopes do not throw", () => {
   for (const raw of [
     null, undefined, 42, "",
-    "OSM:PAIR_OK:dev:!!!bad:tok:host",
-    "OSM:PAIR_OK:dev:%%%%:tok:host",
-    "OSM:HELLO_OK:dev:!!!bad",
     "OSM:DEV_NAME:%%%",
     "OSM:PAIR_DENIED:locked",
     "OSM:PAIR_FULL:extra",
@@ -231,6 +247,88 @@ test("reassembler enforces declared total length and malformed START", () => {
   assert.equal(r.push(new Uint8Array([0x03, 0, 0, 0, 0])).kind, "message");
   // Payload exceeding declared total is rejected.
   assert.equal(r.push(start(1, utf8Encode("too long"))), null);
+});
+
+test("reassembler handles multi-fragment streams, ordering and ACKs", () => {
+  const r = new Reassembler();
+  const payload = utf8Encode("OSM:MSG:" + "xyz".repeat(500));
+  const frags = fragmentMessage(payload);
+  assert.ok(frags.length >= 6);
+  // Interleaved ACKs do not disturb an in-progress message.
+  assert.equal(r.push(frags[0]), null);
+  const ack = buildAckFragment(new Uint8Array(8).fill(0x5a));
+  const ackResult = r.push(ack);
+  assert.equal(ackResult.kind, "ack");
+  assert.equal(ackResult.id.length, 8);
+  // A wrong sequence aborts the active message and must not continue it.
+  assert.equal(r.push(frags[1]), null);
+  assert.equal(r.push(frags[1]), null);
+  assert.equal(r.push(frags[2]), null);
+  // START restarts cleanly from sequence zero.
+  let got = null;
+  for (const frag of frags) {
+    const out = r.push(frag);
+    if (out?.kind === "message") got = out.data;
+  }
+  assert.ok(got, "message should complete after restart");
+  assert.deepEqual(Array.from(got), Array.from(payload));
+  // Continuation without START, START with non-zero seq, and missing END
+  // payload boundaries are rejected without throwing.
+  const contOnly = new Uint8Array([0x02, 0, 0, 65]);
+  assert.equal(r.push(contOnly), null);
+  const badSeqStart = new Uint8Array([0x01, 1, 0, 2, 0, 65]);
+  assert.equal(r.push(badSeqStart), null);
+  // START+END that delivers fewer bytes than declared is rejected.
+  assert.equal(r.push(new Uint8Array([0x03, 0, 0, 2, 0, 65])), null);
+  // Complete START+END message works.
+  assert.equal(r.push(new Uint8Array([0x03, 0, 0, 1, 0, 65])).kind, "message");
+  // Too-large declared length (> 4096) is rejected.
+  assert.equal(r.push(new Uint8Array([0x01, 0, 0, 0x01, 0x10])), null);
+  // Short END fragment (claimed total 2, delivered 1) is rejected.
+  assert.equal(r.push(new Uint8Array([0x01, 0, 0, 2, 0, 0x61])), null);
+  assert.equal(r.push(new Uint8Array([0x02, 1, 0])), null);
+  // Subsequent valid message still reassembles after all failures.
+  const okFrags = fragmentMessage(utf8Encode("ok"));
+  assert.equal(r.push(okFrags[0]).kind, "message");
+});
+
+test("OsmConnection reuses a precomputed message ID without rehashing", async () => {
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    writes: [],
+    async writeFragment(frag) { this.writes.push(Array.from(frag)); },
+    disconnect() {},
+  };
+  const conn = new OsmConnection(link, { onEnvelope() {} });
+  const computed = await conn.sendEnvelope("OSM:DIAG_REQ");
+  assert.match(computed, /^[0-9a-f]{16}$/);
+  const subtle = globalThis.crypto.subtle;
+  const hadOwn = Object.prototype.hasOwnProperty.call(subtle, "digest");
+  const originalDescriptor = Object.getOwnPropertyDescriptor(subtle, "digest");
+  const realDigest = subtle.digest.bind(subtle);
+  let calls = 0;
+  Object.defineProperty(subtle, "digest", {
+    configurable: true,
+    value: async (alg, data) => {
+      calls++;
+      return realDigest(alg, data);
+    },
+  });
+  try {
+    const returned = await conn.sendEnvelope("OSM:DIAG_REQ", { msgId: computed });
+    assert.equal(returned, computed);
+    assert.equal(calls, 0);
+    // Invalid precomputed IDs fall back to a fresh digest.
+    const fallback = await conn.sendEnvelope("OSM:DIAG_REQ", { msgId: "bad" });
+    assert.equal(fallback, computed);
+    assert.equal(calls, 1);
+  } finally {
+    if (hadOwn && originalDescriptor) Object.defineProperty(subtle, "digest", originalDescriptor);
+    else delete subtle.digest;
+  }
+  assert.equal(link.writes.length, 3);
+  conn.close();
 });
 
 test("OsmConnection recovers its write queue after a failed write", async () => {
@@ -306,7 +404,7 @@ test("OsmConnection handles messages arriving back-to-back in order", async () =
   };
   const seen = [];
   const conn = new OsmConnection(link, { onEnvelope(text) { seen.push(text); } });
-  const pairText = "OSM:PAIR_OK:OSM-TEST:HOST:token:host:0.2.0:build";
+  const pairText = "OSM:PAIR_OK2:OSM-TEST:HOST:0.4.0:build:host:grant";
   const keyText = "OSM:KEY:ZmFpc2Fs:cHVibGlj";
   const fragPair = fragmentMessage(utf8Encode(pairText))[0];
   const fragKey = fragmentMessage(utf8Encode(keyText))[0];
@@ -359,9 +457,10 @@ test("OsmConnection tears down the link and refuses sends after disconnect", asy
   assert.equal(disconnects, 1);
 });
 
-function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
+function fakeBluetoothDevice(id, { failFirstStart = false, missingFw = false } = {}) {
   const state = {
     failFirstStart,
+    missingFw,
     startCalls: 0,
     chars: [],
     connected: true,
@@ -389,10 +488,6 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
       async writeValueWithoutResponse(bytes) {
         this.writes.push(Array.from(bytes));
       },
-      async writeValue(bytes) {
-        this.writes.push(Array.from(bytes));
-      },
-      async readValue() { return new DataView(new TextEncoder().encode("OSM").buffer); },
       emit(bytes) {
         const value = new DataView(new Uint8Array(bytes).buffer);
         for (const fn of [...this.listeners]) fn({ target: { value } });
@@ -406,10 +501,12 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
     async getPrimaryService() {
       return {
         async getCharacteristic(uuid) {
-          if (uuid.endsWith("fe03-0000-1000-8000-00805f9b34fb") ||
-              uuid === "0000fe03-0000-1000-8000-00805f9b34fb") return rx;
+          if (uuid === "0000fe03-0000-1000-8000-00805f9b34fb") return rx;
           if (uuid === "0000fe02-0000-1000-8000-00805f9b34fb") return tx;
-          if (uuid === FW_CHAR_UUID) return fw;
+          if (uuid === FW_CHAR_UUID) {
+            if (state.missingFw) throw new Error("unknown characteristic");
+            return fw;
+          }
           throw new Error("unknown characteristic");
         },
       };
@@ -426,7 +523,7 @@ function fakeBluetoothDevice(id, { failFirstStart = false } = {}) {
         state.connected = true;
         rx = makeChar("0000fe03-0000-1000-8000-00805f9b34fb");
         tx = makeChar("0000fe02-0000-1000-8000-00805f9b34fb");
-        fw = makeChar(FW_CHAR_UUID);
+        if (!state.missingFw) fw = makeChar(FW_CHAR_UUID);
         return server;
       },
       disconnect() {
@@ -502,6 +599,17 @@ test("WebBluetoothLink writes binary stream frames to the FW characteristic", as
   conn.close();
 });
 
+test("WebBluetoothLink requires the firmware stream characteristic", async () => {
+  const device = fakeBluetoothDevice("bt-missing-fw", { missingFw: true });
+  const link = new WebBluetoothLink(device);
+  await assert.rejects(() => link.connect(), /Firmware stream characteristic/);
+  assert.equal(device.state.disconnectCalls, 1);
+
+  const unconnected = new WebBluetoothLink(fakeBluetoothDevice("bt-unconnected"));
+  await assert.rejects(() => unconnected.writeBulk(new Uint8Array([1, 2])),
+    /Firmware stream characteristic/);
+});
+
 test("LocalBridgeLink drains bridge write response bodies", async () => {
   const link = new LocalBridgeLink(19200);
   link.session = "sess";
@@ -552,8 +660,6 @@ test("protocol v2 auth envelope builders and parser boundaries", () => {
   assert.match(buildAuthResponseEnvelope("host-1234", "nonce", "mac"),
     /^OSM:AUTH_RESPONSE:host-1234:nonce:mac$/);
   assert.equal(buildUnpairEnvelope("host-1234"), "OSM:UNPAIR:host-1234");
-  assert.equal(buildUnpairEnvelope("host-1234", "abc"),
-    "OSM:UNPAIR:host-1234:abc");
   const hostPub = new Uint8Array(65); hostPub[0] = 0x04; hostPub[64] = 1;
   assert.match(buildPair2Envelope("host-1", "Laptop", hostPub),
     /^OSM:PAIR2:host-1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
@@ -682,6 +788,47 @@ test("USB CDC frame decoder handles split/coalesced frames and rejects bad lengt
     assert.equal(bad.failed, true);
   }
   assert.deepEqual(USB_SERIAL_FILTERS, [{ usbVendorId: 0x303A, usbProductId: 0x8053 }]);
+});
+
+test("USB CDC frame decoder handles byte-split, max-frame and failure edges", () => {
+  const got = [];
+  const errors = [];
+  const decoder = new UsbCdcFrameDecoder({
+    onFragment: (payload) => got.push(Array.from(payload)),
+    onError: (e) => errors.push(e),
+  });
+  const maxPayload = new Uint8Array(4096);
+  for (let i = 0; i < maxPayload.length; i++) maxPayload[i] = i & 0xff;
+  const f1 = encodeUsbCdcFrame(USB_CDC_TX_CHAR_UUID, maxPayload);
+  const f2 = encodeUsbCdcFrame(USB_CDC_TX_CHAR_UUID, new Uint8Array([0xaa]));
+  // Byte-by-byte delivery must reassemble the maximum-sized frame, then
+  // coalesced frames in one push must not drop or duplicate payloads.
+  for (let i = 0; i < f1.length; i++) decoder.push(f1.slice(i, i + 1));
+  assert.equal(got.length, 1);
+  assert.equal(got[0].length, 4096);
+  assert.equal(got[0][0], 0);
+  assert.equal(got[0][4095], 4095 & 0xff);
+  decoder.push(new Uint8Array(0));
+  const both = new Uint8Array(f1.length + f2.length);
+  both.set(f1, 0); both.set(f2, f1.length);
+  decoder.push(both);
+  assert.equal(got.length, 3);
+  assert.deepEqual(got[2], [0xaa]);
+  assert.equal(errors.length, 0);
+  assert.equal(decoder.failed, false);
+  // A valid frame followed by a malformed length delivers the valid frame
+  // first, reports one error, and ignores later pushes.
+  const badLen = new Uint8Array(6);
+  new DataView(badLen.buffer).setUint32(0, 4097, false);
+  const mixed = new Uint8Array(f2.length + badLen.length);
+  mixed.set(f2, 0); mixed.set(badLen, f2.length);
+  decoder.push(mixed);
+  assert.equal(got.length, 4);
+  assert.equal(errors.length, 1);
+  assert.equal(decoder.failed, true);
+  decoder.push(encodeUsbCdcFrame(USB_CDC_TX_CHAR_UUID, new Uint8Array([1])));
+  assert.equal(got.length, 4);
+  assert.equal(errors.length, 1);
 });
 
 function mockSerialPort() {

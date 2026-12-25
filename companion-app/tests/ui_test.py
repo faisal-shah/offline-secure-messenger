@@ -222,7 +222,7 @@ def main():
             else:
                 os.environ["OSM_SD_DISABLE"] = old_sd
         # Pending key exchange created before pairing must reach the web queue
-        # once the host pairs (regression for back-to-back PAIR_OK/OSM:KEY).
+        # once the host pairs (regression for back-to-back PAIR_OK2/OSM:KEY).
         sim_a.cmd("CMD:UI_ADD_CONTACT:PrePair")
         assert sim_a.state()["outbox"] >= 1
         bridge = subprocess.Popen(
@@ -271,7 +271,7 @@ def main():
             st = sim_a.state()
             assert_eq(len(st["hosts"]), 1)
             assert_eq(st["hosts"][0]["name"], "Web App")
-            # Queued OSM:KEY arrives after PAIR_OK and renders in the queue.
+            # Queued OSM:KEY arrives after PAIR_OK2 and renders in the queue.
             kex_card = page.locator(".queue-card", has_text="Key exchange for PrePair")
             kex_card.wait_for(timeout=5000)
             assert kex_card.locator(".cipher-box").inner_text().startswith("OSM:KEY:")
@@ -348,6 +348,14 @@ def main():
             print("PASS: queue recipient metadata + clipboard copy")
 
             # Reload persists devices/queue; Connect uses HELLO token (no new host)
+            saved = page.evaluate(
+                "JSON.parse(localStorage.getItem('osm.companion.v1'))")
+            saved_dev = saved["devices"][0]
+            assert "lastSeen" not in saved_dev, saved_dev
+            assert saved_dev["diag"] and "tasks" not in saved_dev["diag"], saved_dev
+            assert all("preview" not in item for item in saved_dev["fromDevice"])
+            assert all("preview" not in item and "copyText" in item
+                       for item in saved_dev["fromDevice"])
             page.reload()
             page.wait_for_selector(".device-item.selected", timeout=4000)
             assert_eq(page.locator("#dev-name").inner_text(), "Living Room")
@@ -763,6 +771,47 @@ def main():
             screenshot(page_usb, "web_11_usb_ota_installed.png")
             print("PASS: signed firmware update over Web Serial USB CDC")
             ctx_usb.close()
+
+            # Bound persisted queue/field normalization: legacy preview/lastSeen
+            # fields and extra items are dropped on load/save, and diagnostics
+            # task rows are omitted from localStorage.
+            ctx_cap = browser.new_context(viewport={"width": 1280, "height": 840})
+            page_cap = ctx_cap.new_page()
+            page_cap.on("pageerror", lambda e: page_errors.append(str(e)))
+            page_cap.goto(url)
+            page_cap.evaluate("""() => {
+              const items = Array.from({ length: 205 }, (_, i) => ({
+                id: `item-${i}`, msgId: "", kind: "msg", recipient: "",
+                copyText: `OSM:MSG:item-${i}`, preview: "legacy",
+                ts: 1000 + i,
+              }));
+              localStorage.setItem("osm.companion.v1", JSON.stringify({
+                version: 1,
+                host: { id: "host-cap-test", name: "Cap Tester" },
+                selectedDeviceId: "OSM-001122334455",
+                devices: [{
+                  id: "OSM-001122334455", name: "Cap Device",
+                  token: "a".repeat(32), totpKey: "b".repeat(64),
+                  paired: true, lastSeen: 12345, fromDevice: items,
+                  toDevice: [],
+                  diag: { fw: "0.4.0", tasks: [{ name: "t", stack_free: 1 }] },
+                  diagUpdated: 55,
+                }],
+              }));
+            }""")
+            page_cap.reload()
+            page_cap.wait_for_selector(".device-item.selected", timeout=4000)
+            assert page_cap.locator(".queue-card").count() == 200
+            page_cap.locator(".queue-card button[title='Remove from queue']").first.click()
+            saved = page_cap.evaluate(
+                "JSON.parse(localStorage.getItem('osm.companion.v1'))")
+            cap_dev = saved["devices"][0]
+            assert len(cap_dev["fromDevice"]) == 199
+            assert "lastSeen" not in cap_dev
+            assert "preview" not in cap_dev["fromDevice"][0]
+            assert "tasks" not in cap_dev["diag"]
+            ctx_cap.close()
+            print("PASS: localStorage normalization and bounded queue/diagnostics")
 
             # Unsupported browser + no bridge displays guidance
             ctx3 = browser.new_context(viewport={"width": 900, "height": 700})

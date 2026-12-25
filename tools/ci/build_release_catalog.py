@@ -26,8 +26,39 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from make_catalog import parse_header, sha256_bytes  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+from osm_dev.osmfw_header import (  # noqa: E402
+    HEADER_SIZE, MAGIC, decode_field, unpack_prefix,
+)
+
+
+def parse_header(blob: bytes) -> dict:
+    if len(blob) < HEADER_SIZE:
+        raise ValueError("truncated header")
+    (magic, ver, image_size, secure_version, flags, board, version,
+     build, image_sha512, reserved) = unpack_prefix(blob)
+    if magic != MAGIC or ver != 1 or flags != 0 or reserved != b"\x00" * 8:
+        raise ValueError("invalid .osmfw header")
+    if len(blob) != HEADER_SIZE + image_size:
+        raise ValueError("file size does not match header")
+    try:
+        return {
+            "board": decode_field(board, "board"),
+            "version": decode_field(version, "version"),
+            "build": decode_field(build, "build"),
+            "secure_version": secure_version,
+            "image_size": image_size,
+            "image_sha512": image_sha512.hex(),
+        }
+    except ValueError as exc:
+        raise ValueError(str(exc).split(" (", 1)[0]) from exc
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
 
 PROFILES = ("dev", "prod")
 STABLE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")

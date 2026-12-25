@@ -249,26 +249,29 @@ rejections get no ACK so the host retries).
 
 - Each transport client index has `client_session_t` (`NONE`, `PAIR_QUEUED`,
   `PAIR_PROMPT`, `AUTHED`, `DENIED`) with pending host id/name or `host_idx`.
-- Incoming `OSM:PAIR:<host_id>:<name_b64url>` validates id/name, checks 8-host
-  limit, queues prompt unless `OSM_AUTO_PAIR=1` (desktop test env) or
-  `CMD:AUTO_PAIR`. Approval generates 32-hex token, upserts host, selects it
-  if no active host, kicks duplicate session, sends
-  `OSM:PAIR_OK:<device>:<name>:<token>:<host>:<fw>:<build>`, resets outbox sent
-  flags for that host, flushes.
-- `OSM:HELLO:<host_id>:<token>:<name_b64url>` validates token; updates host
-  name if changed; sets AUTHED; sends `OSM:HELLO_OK:<device>:<name>:<fw>:<build>`;
-  flushes targeted outbox. Unknown/bad token → `OSM:UNPAIRED:<id>:unknown`.
-- `OSM:UNPAIR:<host_id>:<token>` validated → `OSM:UNPAIRED:<id>:ok` → host
-  removed & sessions cleared. Device-side unpair sends `:removed` first.
-- Only PAIR/HELLO/UNPAIR allowed unauthenticated; all other envelopes from
+- Incoming `OSM:PAIR2:<host_id>:<name_b64url>:<host_p256_pub65_b64url>`
+  validates id/name/public key, checks 8-host limit, queues prompt unless
+  `OSM_AUTO_PAIR=1` (desktop test env) or `CMD:AUTO_PAIR`. Approval generates
+  32-hex token + 64-hex TOTP key, upserts host, selects it if no active host,
+  kicks duplicate session, sends `OSM:PAIR_OK2` with `token:totp_key` sealed
+  under the ECDH-derived key, resets outbox sent flags for that host, flushes.
+- `OSM:AUTH_REQ:<host_id>:<name_b64url>` returns
+  `OSM:AUTH_CHALLENGE:<device>:<host>:<nonce>`; a valid
+  `OSM:AUTH_RESPONSE:<host>:<nonce>:<mac>` sets AUTHED and returns
+  `OSM:HELLO_OK2` with an encrypted TOTP key grant. Unknown/bad/stale
+  responses return `OSM:UNPAIRED:<id>:unknown|expired`.
+- `OSM:UNPAIR:<host_id>` from the matching authenticated session →
+  `OSM:UNPAIRED:<id>:ok` → host removed & sessions cleared. Device-side unpair
+  sends `:removed` first.
+- Only PAIR2/AUTH/UNPAIR are handled unauthenticated; all other envelopes from
   unauthed clients are ignored. ACKs only accepted from authentically matching
   host session.
 - Outbound envelopes (`OSM:KEY`, `OSM:MSG`) include recipient name via
   unpadded base64url before payload; device→host always includes recipient,
   host→device accepts plain or metadata form. `app_outbox_enqueue` stamps
   target `host_id` from active host; `app_outbox_flush` sends only via that
-  host's connected client (one connection per host; reconnect same host uses
-  HELLO token).
+  host's connected client (one connection per host; reconnect authenticates
+  with AUTH_REQ/AUTH_RESPONSE).
 - `OSM:TIME`, `OSM:DIAG_REQ`, `OSM:DIAG` require auth; DIAG response is sent
   directly to requesting client, not queued.
 - Device rename persists + updates transport INFO name + broadcasts
@@ -390,51 +393,43 @@ via normal touch interaction.
 
 ## 8. Test Strategy
 
-1. **Built-in C tests** (`./secure_communicator --test`): 99 checks covering
-   widgets/navigation/CRUD/crypto/transport; saves 33 screenshots 320x480.
-   `osm/tests/smoke_test.py` validates exit code, results, BMP sizes, LittleFS.
-2. **Protocol E2E** (`tests/e2e_test.py`): 59 tests over TCP — KEX, encryption,
-   fragmentation, outbox/ACK/reconnect using same paired host token,
-   adversarial/corrupt frames, persistence across kills/restart, active-host
-   routing across two paired hosts with recipient metadata, pairing
-   approval/deny, HELLO token rejection, diagnostics JSON, device rename
-   broadcast, TIME sync/validation, host unpair, UI-driven flows, encrypted
-   at-rest storage/log redaction, locked inbox, denied locked pairing,
-   wrong PIN/cooldown/boot-locked, encrypted SD mirror + fallback.
-3. **Touch UI E2E** (`tests/ui_touch_test.py`): 24 suites driving real LVGL
-   pointer events/on-screen keyboard, covering Setup + PIN modal, lock screen
-   wrong-PIN retry and unlock queue, Device & Hosts tabs, Settings
-   auto-lock/Lock now and brightness slider bounds/persistence/dim scaling,
-   Outbox inspection/drop/cancel/live-refresh/lock-persistence, all screens, icon-only
-   compact dialogs, erase-all-data cancel/confirm/fresh Setup with microSD
-   untouched and fresh Setup/PIN with empty data (device ID persists on
-  firmware), clock manual/sync/timestamps (12-hour AM/PM
-   status bar and message/inbox times), status bar host/compact-battery/badges/SD
-   layout, device ID/rename persistence, diagnostics screen (incl. lock/SD),
-   manual pairing prompt approve/deny, locked pairing denial, deleting a
-   contact purges its queued outbox envelopes, multi-host active routing,
-   wrong-token rejection, device/host unpair, HELLO reconnect/host rename/
-   device-name broadcast, and screen dim/off/wake-overlay/pairing wake. PNGs in
-   `tests/screenshots/` when run raw (`./dev test` isolates them).
+`./dev test` runs the isolated suites (`quick` = tooling, Node, bridge,
+built-in, FIDO2; `standard` = all host suites plus browser UI/auth-site tests;
+`all` adds ASan/UBSan and ESP32-S3 QEMU). Commands, timings and hardware gates
+are documented in `AGENTS.md` and `docs/DEVELOPMENT.md`.
+
+1. **Built-in C tests** (`./secure_communicator --test`): 100 checks covering
+   widgets/navigation/CRUD/crypto/transport; saves 33 screenshots at 320x480.
+   `./dev test builtin` validates exit code, results, BMP sizes and LittleFS.
+2. **Protocol E2E** (`tests/e2e_test.py`, 20 consolidated tests) over TCP:
+   framing/reassembly and malformed-frame handling, input validation,
+   protocol v2 diagnostics/reconnect, manual pairing approval/deny,
+   KEX/outbox/persistence/ACK ordering, encrypted messaging and replay dedupe,
+   active-host routing, contact/message CRUD/delete, locked inbox, encrypted
+   SD mirror and fail-closed config guards.
+3. **Storage/UI/touch suites**: `storage_data_test.py` (12 tests) covers
+   multi-chunk OSM2, tamper/truncate/reorder rejection, SD adoption without
+   rewriting the card, corrupt device/host/locked-inbox fail-closed behavior
+   and JSON escaping; `ui_touch_test.py` (28) drives real LVGL pointer events
+   and on-screen keyboard across Setup/PIN, lock/cooldown, Device & Hosts,
+   Outbox, brightness/screen power, pairings/unpair, erase/recovery, etc.;
+   `ui_home_test.py` (2), password-manager (6), TOTP (7), protocol v2 (3) and
+   USB CDC client/mux (6) complete the 52-test touch suite.
 4. **Firmware update & fuzz/soak** (`tests/fw_update_test.py`,
-   `tests/fuzz_soak_test.py`): 7 signed update protocol/policy/UI tests
-   (approval, direct-to-slot chunk ACK/progress, install, denial/retry, bad
-   signature/tamper/version mismatch, no-SD operation, write/finish/commit
-   failure injection, irregular chunk splits, policy/board/security/timeout/
-   disconnect) and 4 deterministic parser/protocol/random-header fuzz,
-   reconnect soak and lock-cooldown persistence tests; scheduled CI soak runs
+   `tests/fuzz_soak_test.py`): 14 signed-update protocol/policy/UI tests
+   (binary stream window/ACK progress, client isolation, irregular frames,
+   gap/duplicate-offset rejection, lock/mid-transfer abort, timeout/disconnect,
+   low-battery refusal, whole-KB progress, negative signature/image/board
+   cases) and 5 deterministic parser/protocol/random-header/stream-frame/TOTP
+   URI fuzz, reconnect soak and lock-cooldown persistence tests; CI soak runs
    120 iterations every 6 hours.
-5. **Web Companion tests**: `node --test companion-app/tests/protocol.test.mjs
-   companion-app/tests/firmware.test.mjs` (20 protocol/transport/package unit tests) and
-   `companion-app/tests/ui_test.py` (Playwright against two real simulators
-   through `run_local.py`: pairing approval, pre-pair pending key delivery,
-   recipient queue/copy, localStorage persistence, token reconnect,
-   paste/send+ACK, diagnostics + battery/microSD top-bar chips + Device tab
-   microSD stats, signed firmware upload/approve/install, multi-device,
-   multi-host routing, unpair/re-pair, locked pairing denial, unsupported
-   browser; PNGs `web_*.png`).
-6. **BLE integration tests** (`tests/ble_integration_test.py`): bleak GATT
-   client scan/service/INFO/TX/RX/ACK against BlueZ build or firmware.
-7. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
-   partition/size verified for 16 MB and 4 MB dual-OTA layouts. Hardware-only
-   checklist in `firmware/README.md`.
+5. **Companion tests**: Node (`protocol.test.mjs` 28, `firmware.test.mjs` 7,
+   `totp.test.mjs` 8 = 43), `bridge_api_test.py` (7), `ui_test.py` (17
+   Playwright flows through `run_local.py` and mock Web Serial CDC) and
+   `totp_ui_test.py` (7 authenticator/QR flows); `auth_site_test.py` (3)
+   exercises the local password/TOTP/WebAuthn site with a virtual authenticator.
+6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
+   partition/size verified for 16 MB and 4 MB dual-OTA layouts; GCC analyzer
+   (`tools/ci/static_analysis.py`) over 64 simulator + 25 firmware sources;
+   optional QEMU (122 checks) and gated hardware suites documented in
+   `docs/DEVELOPMENT.md`, `docs/HARDENING.md` and `firmware/README.md`.

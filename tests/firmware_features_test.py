@@ -57,6 +57,11 @@ def _unlock_to_home(ui: FirmwareUi, pin: str) -> None:
         ui.open_textarea("lock_pin_input")
         ui.type_text(pin)
         ui.tap_obj("unlock_btn", timeout=60.0)
+    st = ui.ui_state()
+    if st.get("screen") != "HOME":
+        # An unlocked board may be left on another app screen by a previous
+        # test (e.g. storage leaves it on Contacts); use the bottom-edge swipe.
+        ui.swipe(160, 470, 160, 300, steps=10, step_ms=10)
     ui.wait_for(lambda: ui.ui_state().get("screen") == "HOME",
                 timeout=10.0, desc="HOME after unlock")
     assert ui.ui_state()["keyboard"] == "0"

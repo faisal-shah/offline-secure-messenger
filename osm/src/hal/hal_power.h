@@ -39,7 +39,6 @@ void hal_power_init(void);
  * unless explicitly enabled for a test. */
 bool hal_power_screen_supported(void);
 void hal_power_set_screen(hal_screen_state_t state);
-hal_screen_state_t hal_power_get_screen(void);
 /* Set the active (fully-on) backlight brightness, clamped to MIN..MAX.
  * Applies immediately when the screen is ON or DIM; OFF stays dark. */
 void hal_power_set_brightness(int percent);

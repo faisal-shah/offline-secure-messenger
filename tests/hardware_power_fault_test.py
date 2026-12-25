@@ -197,8 +197,8 @@ def _pair_ble(ca: TcpClient, ui) -> None:
     ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
                 timeout=8.0, desc="pair prompt")
     ui.tap_obj("pair_approve_btn", timeout=8.0)
-    assert ca._wait_auth(b"OSM:PAIR_OK:", 12.0), ca.last_error
-    assert ca.protocol == 2 and ca.token
+    assert ca._wait_auth(b"OSM:PAIR_OK2:", 12.0), ca.last_error
+    assert ca.token
 
 
 def _real_ota_package(build: str) -> tuple[bytes, bytes]:
@@ -391,7 +391,7 @@ def test_power_cut_mid_composite_ota_preserves_slot():
         ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
                     timeout=8.0, desc="pair prompt")
         ui.tap_obj("pair_approve_btn", timeout=8.0)
-        assert ca._wait_auth(b"OSM:PAIR_OK:", 12.0), ca.last_error
+        assert ca._wait_auth(b"OSM:PAIR_OK2:", 12.0), ca.last_error
         image, blob = _real_ota_package("usb-powercut")
         pending, info = _start_ota(ca, ui, blob, len(image))
         prefix = image[:min(len(image), 6000)]

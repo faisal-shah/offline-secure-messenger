@@ -10,6 +10,8 @@ bool       messages_make_ciphertext(uint32_t contact_id, const char *plaintext,
                                     char *out_b64, size_t out_b64_len);
 void       messages_ciphertext_digest(const char *ciphertext, uint8_t out[16]);
 void       messages_set_ciphertext_hash(message_t *m, const char *ciphertext);
+void       messages_set_ciphertext_digest(message_t *m,
+                                           const uint8_t digest[16]);
 bool       messages_delete_by_id(uint32_t id);
 void       messages_delete_for_contact(uint32_t contact_id);
 uint32_t   messages_count_for_contact(uint32_t contact_id);

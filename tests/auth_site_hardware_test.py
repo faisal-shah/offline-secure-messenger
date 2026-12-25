@@ -50,7 +50,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools" / "auth_test_site"))
 
 import server as auth_server  # noqa: E402
-from fido2_test import cbor_decode, cbor_encode  # noqa: E402
+from fido2_helpers import cbor_decode, cbor_encode  # noqa: E402
 from osm_dev.hw_ui import FirmwareUi  # noqa: E402
 
 SERVER = ROOT / "tools" / "auth_test_site" / "server.py"

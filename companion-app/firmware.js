@@ -13,12 +13,11 @@
  *   0xc0  Ed25519 signature[64] (verified on-device)
  *   0x100 ESP32-S3 application image bytes
  */
-export const FW_HEADER_SIZE = 256;
-export const FW_PREFIX_SIZE = 192;
-export const FW_MAGIC = [0x4f, 0x53, 0x4d, 0x46, 0x57, 0x31, 0x00, 0x00];
+import { b64urlEncode, buildFirmwareFrame } from "./protocol.js";
 
+export const FW_HEADER_SIZE = 256;
+const FW_MAGIC = [0x4f, 0x53, 0x4d, 0x46, 0x57, 0x31, 0x00, 0x00];
 const decoder = new TextDecoder();
-const encoder = new TextEncoder();
 
 function asciiField(view, offset, length, name) {
   const bytes = new Uint8Array(view.buffer, view.byteOffset + offset, length);
@@ -58,11 +57,12 @@ export function parseFirmwareHeader(bytes) {
   const board = asciiField(view, 0x18, 32, "board");
   const version = asciiField(view, 0x38, 32, "version");
   const build = asciiField(view, 0x58, 32, "build");
-  const imageSha512 = data.slice(0x78, 0x78 + 64);
-  const signature = data.slice(0xc0, 0xc0 + 64);
+  /* Views into the caller's package buffer avoid copying multi-MB images. */
+  const imageSha512 = data.subarray(0x78, 0x78 + 64);
+  const signature = data.subarray(0xc0, 0xc0 + 64);
   return {
-    headerBytes: data.slice(0, FW_HEADER_SIZE),
-    imageBytes: data.slice(FW_HEADER_SIZE),
+    headerBytes: data.subarray(0, FW_HEADER_SIZE),
+    imageBytes: data.subarray(FW_HEADER_SIZE),
     headerVersion,
     imageSize,
     secureVersion,
@@ -73,10 +73,6 @@ export function parseFirmwareHeader(bytes) {
     imageSha512,
     signature,
   };
-}
-
-export function bytesToHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function verifyFirmwarePackage(bytes) {
@@ -92,21 +88,55 @@ export async function verifyFirmwarePackage(bytes) {
   return pkg;
 }
 
-export function bytesToBase64Url(bytes) {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
 export function firmwareHeaderB64Url(pkg) {
-  return bytesToBase64Url(pkg.headerBytes);
+  return b64urlEncode(pkg.headerBytes);
 }
 
-export function firmwareChunkB64Url(chunk) {
-  return bytesToBase64Url(chunk);
+/* Stream image frames within the device's advertised window and frame size.
+ * ACK accounting is cumulative durable bytes from the device; waitForAck()
+ * resolves once acked >= expected (or rejects when the session stops). */
+export async function streamFirmwareImage({
+  image, imageSize, maxFrame, windowSize,
+  getAcked, waitForAck, sendFrame,
+  isStopped = () => false, onProgress = null,
+}) {
+  const total = image instanceof Uint8Array ? image.length : 0;
+  const frameLimit = Number(maxFrame) || 0;
+  const windowLimit = Number(windowSize) || 0;
+  if (!total || frameLimit <= 4 || frameLimit > 4096 || windowLimit <= 0 ||
+      total !== imageSize) {
+    throw new Error("Firmware stream parameters are invalid.");
+  }
+  const payloadLimit = frameLimit - 4;
+  const scratch = new Uint8Array(4 + Math.min(payloadLimit, total));
+  let off = 0;
+  let lastPct = -1;
+  while (off < total) {
+    if (isStopped()) return;
+    const acked = Math.min(Math.max(0, Number(getAcked()) || 0), total);
+    if (off >= acked + windowLimit) {
+      /* Wait until the cumulative durable ACK frees at least one byte of
+       * window credit. The device ACKs every 4 KiB or 100 ms. */
+      await waitForAck(off - windowLimit + 1);
+      continue;
+    }
+    if (isStopped()) return;
+    const credit = Math.min(acked + windowLimit, total) - off;
+    const n = Math.min(payloadLimit, total - off, credit);
+    if (n <= 0) continue;
+    const frame = buildFirmwareFrame(off, image.subarray(off, off + n), scratch);
+    await sendFrame(frame);
+    if (isStopped()) return;
+    off += n;
+    const pct = Math.min(100, Math.round((off * 100) / total));
+    if (pct !== lastPct) {
+      lastPct = pct;
+      onProgress?.(pct, off, total);
+    }
+  }
+  /* Wait for the device to write/hash the final bytes so "Verifying" only
+   * appears after the whole image is durable in the inactive slot. */
+  await waitForAck(total);
 }
 
 const CATALOG_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
@@ -118,10 +148,11 @@ export function isValidCatalogFile(file) {
   return !file.split("/").some((segment) => segment === "." || segment === "..");
 }
 
-/* Normalize schema 1 (single build catalog) and schema 2 (stable GitHub
- * Release catalog) manifests into package entries safe for the UI to use. */
+/* Normalize the schema-2 stable-release catalog into package entries safe
+ * for the UI to use. Unknown/unsafe entries are dropped. */
 export function normalizeFirmwareCatalog(data) {
-  if (!data || typeof data !== "object" || !Array.isArray(data.packages)) {
+  if (!data || typeof data !== "object" || data.schema !== 2 ||
+      !Array.isArray(data.packages)) {
     return [];
   }
   const out = [];
@@ -130,18 +161,25 @@ export function normalizeFirmwareCatalog(data) {
     if (typeof raw.file !== "string" || !isValidCatalogFile(raw.file)) continue;
     if (typeof raw.version !== "string" || !raw.version.trim()) continue;
     if (typeof raw.board !== "string" || !raw.board.trim()) continue;
+    if (typeof raw.release !== "string" || !raw.release.trim()) continue;
+    if (raw.profile !== "dev" && raw.profile !== "prod") continue;
+    if (raw.key !== raw.profile) continue;
     if (typeof raw.sha256 !== "string" ||
         !/^[0-9a-fA-F]{64}$/.test(raw.sha256)) continue;
-    if (raw.size != null && !Number.isFinite(Number(raw.size))) continue;
-    const profile = typeof raw.profile === "string" ? raw.profile :
-                    (typeof raw.key === "string" ? raw.key : "dev");
+    const size = Number(raw.size);
+    if (!Number.isSafeInteger(size) || size <= 0) continue;
     out.push({
-      ...raw,
-      profile,
-      key: typeof raw.key === "string" ? raw.key : profile,
-      release: typeof raw.release === "string" ? raw.release :
-               (typeof raw.tag === "string" ? raw.tag : ""),
-      channel: typeof raw.channel === "string" ? raw.channel : "",
+      profile: raw.profile,
+      key: raw.key,
+      release: raw.release,
+      released_at: typeof raw.released_at === "string" ? raw.released_at : "",
+      release_url: typeof raw.release_url === "string" ? raw.release_url : "",
+      board: raw.board,
+      version: raw.version,
+      build: typeof raw.build === "string" ? raw.build : "",
+      file: raw.file,
+      size,
+      sha256: raw.sha256,
     });
   }
   return out;
@@ -152,15 +190,13 @@ export function firmwarePackagesForDevice(packages, board, key) {
   const wantBoard = board || "es3c35p";
   const wantKey = key || "dev";
   return packages.filter((pkg) => pkg.board === wantBoard &&
-                                 (pkg.key || pkg.profile || "dev") === wantKey);
+                                 pkg.key === wantKey);
 }
 
 export function firmwareDeniedMessage(reason) {
   switch (reason) {
     case "locked": return "Unlock the OSM device before updating firmware.";
     case "busy": return "Another firmware update is already in progress on the OSM device.";
-    case "no_sd": return "No microSD card is mounted on the OSM device. Insert a card and try again.";
-    case "no_space": return "The microSD card on the OSM device does not have enough free space.";
     case "board": return "This update package is for a different board model.";
     case "security": return "The OSM device refuses updates with a lower security version.";
     case "size": return "The update image is too large for the OSM device's OTA slot.";
@@ -178,11 +214,6 @@ export function firmwareErrorMessage(code) {
     case "bad_signature": return "Verification failed: the update signature is not valid for this device.";
     case "bad_image": return "The update image is not valid firmware for this device.";
     case "bad_frame": return "The OSM device rejected a firmware data frame (transfer protocol error).";
-    case "bad_chunk": return "The OSM device rejected a data chunk (legacy transfer protocol error).";
-    case "sd_write": return "The OSM device could not write the update to its microSD card.";
-    case "sd": return "The OSM device could not access its microSD card.";
-    case "no_sd": return "No microSD card is mounted on the OSM device.";
-    case "no_space": return "Not enough free space on the OSM device's microSD card.";
     case "ota_failed": return "The OSM device could not install the update (flash write or validation failed).";
     case "timeout": return "The update timed out. Keep the device nearby and try again.";
     case "disconnected": return "The update was cancelled because the connection was lost.";
@@ -192,8 +223,4 @@ export function firmwareErrorMessage(code) {
     case "low_battery": return "The OSM device battery is too low. Connect power before updating.";
     default: return `Firmware update failed on the OSM device (${code || "error"}).`;
   }
-}
-
-export function isFirmwareEnvelope(payload) {
-  return typeof payload === "string" && payload.startsWith("OSM:FW_");
 }

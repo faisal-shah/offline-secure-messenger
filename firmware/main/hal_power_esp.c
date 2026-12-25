@@ -31,11 +31,6 @@ void hal_power_set_screen(hal_screen_state_t state)
     s_state = state;
 }
 
-hal_screen_state_t hal_power_get_screen(void)
-{
-    return s_state;
-}
-
 void hal_power_set_brightness(int percent)
 {
     if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
@@ -152,11 +147,6 @@ void hal_power_set_screen(hal_screen_state_t state)
         osm_board_set_brightness(effective_brightness(state));
     }
     s_state = state;
-}
-
-hal_screen_state_t hal_power_get_screen(void)
-{
-    return s_state;
 }
 
 void hal_power_set_brightness(int percent)

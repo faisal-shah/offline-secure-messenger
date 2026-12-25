@@ -29,10 +29,6 @@ def b64url_decode_bytes(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + pad)
 
 
-def bytes_to_b64url(data: bytes) -> str:
-    return b64url_encode(data)
-
-
 class PairingKey:
     def __init__(self):
         self.private_key = ec.generate_private_key(P256)
@@ -127,25 +123,3 @@ def parse_auth_challenge(payload: str) -> dict:
     if len(b64url_decode_bytes(nonce)) != 16:
         raise ValueError("invalid nonce")
     return {"device_id": device_id, "host_id": host_id, "nonce": nonce}
-
-
-def encrypt_totp_envelope_v2(totp_key: str, host_id: str, device_id: str,
-                             plaintext: bytes | str, nonce: bytes | None = None,
-                             aad_host: str | None = None,
-                             aad_device: str | None = None,
-                             key_totp: str | None = None,
-                             version: int = 2) -> str:
-    key_material = key_totp if key_totp is not None else totp_key
-    if not TOTP_KEY_RE.fullmatch(key_material or ""):
-        raise ValueError("invalid TOTP key")
-    key = hashlib.sha256(
-        f"OSM:TOTP-KEY-V2:{key_material}".encode()
-    ).digest()
-    pts = plaintext.encode() if isinstance(plaintext, str) else plaintext
-    iv = nonce if nonce is not None else os.urandom(12)
-    ah = aad_host if aad_host is not None else host_id
-    ad = aad_device if aad_device is not None else device_id
-    aad = f"OSM:TOTP:{version}:{ah}:{ad}".encode()
-    ct = AESGCM(key).encrypt(iv, pts, aad)
-    return (f"OSM:TOTP:{version}:{host_id}:"
-            f"{b64url_encode(iv)}:{b64url_encode(ct)}")

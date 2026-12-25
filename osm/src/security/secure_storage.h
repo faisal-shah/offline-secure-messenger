@@ -36,6 +36,9 @@ bool secure_storage_write(sec_tier_t tier, const char *name,
 char *secure_storage_read(sec_tier_t tier, const char *name, size_t *out_len);
 bool secure_storage_remove(sec_tier_t tier, const char *name);
 bool secure_storage_exists(sec_tier_t tier, const char *name);
+/* Presence check that does not require an unlocked tier key (fail-closed
+ * boot checks for leftover vault data when a device-tier file is missing). */
+bool secure_storage_raw_exists(const char *name);
 
 /* microSD encrypted files (always VAULT tier / requires unlocked vault).
  * Whole-file reads/writes use the streaming APIs below; sd_exists checks

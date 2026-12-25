@@ -13,8 +13,9 @@
  *   written sequentially to the inactive OTA slot while streaming SHA-512.
  *   The window is advertised in bytes; the host may have at most that many
  *   bytes beyond the last cumulative FW_ACK in flight.  A receive pump in the
- *   app loop drains the ring into flash in bounded slices and ACKs durable
- *   progress so the host stays within the window without per-frame waits.
+ *   app loop drains the ring into flash in <=4 KiB slices (up to 16 KiB per
+ *   tick) and ACKs durable progress so the host stays within the window
+ *   without per-frame waits.
  *
  * Verification/install remains unchanged: verify image SHA-512, Ed25519
  * signature, board/version/descriptor, validate the slot with esp_ota_end,
@@ -26,7 +27,6 @@
 #include "fw_update_pubkey.h"
 #include "crypto.h"
 #include "tweetnacl.h"
-#include "hal/hal_sd.h"
 #include "hal/hal_ota.h"
 #include "hal/hal_time.h"
 #include "hal/hal_log.h"
@@ -55,7 +55,6 @@
 #define FW_MIN_IMAGE_SIZE 512u
 #define FW_IMAGE_HEAD_SIZE 288u /* ESP image header + app descriptor */
 #define FW_BATTERY_CHECK_MS 2000u
-#define FW_LEGACY_STAGING_BASENAME "osm_fw.part"
 
 /* Binary data-plane protocol. */
 #define FW_STREAM_PROTO 2u
@@ -63,6 +62,7 @@
 #define FW_RX_WINDOW_MAX 32768u
 #define FW_ACK_STEP_BYTES 4096u
 #define FW_ACK_INTERVAL_MS 100u
+#define FW_WRITE_SLICE_BYTES 4096u
 #define FW_PUMP_BYTES_PER_TICK 16384u
 #define FW_PREPARE_DEFER_MS 40u
 
@@ -534,6 +534,7 @@ static void pump_received(uint32_t now)
         size_t take = pending;
         if (take > contiguous) take = contiguous;
         if (take > budget) take = budget;
+        if (take > FW_WRITE_SLICE_BYTES) take = FW_WRITE_SLICE_BYTES;
         if (!check_battery(now)) return;
         const uint8_t *src = s_fw.ring + pos;
         char err[96] = "";
@@ -903,11 +904,4 @@ void fw_update_init(void)
     s_fw.transfer_timeout_ms = env_timeout_ms("OSM_FW_TRANSFER_TIMEOUT_MS",
                                               s_fw.transfer_timeout_ms);
 #endif
-    /* Clean up a leftover staging file from pre-direct-OTA firmware. */
-    if (hal_sd_is_mounted()) {
-        char path[256];
-        int n = snprintf(path, sizeof(path), "%s/%s", hal_sd_root(),
-                         FW_LEGACY_STAGING_BASENAME);
-        if (n > 0 && (size_t)n < sizeof(path)) remove(path);
-    }
 }

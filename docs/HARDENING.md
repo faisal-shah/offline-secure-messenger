@@ -53,7 +53,7 @@ from the task doing the work; there is no timer/ISR/helper-task blind feeder.
 
 | Operation | Cooperative point |
 |---|---|
-| PIN KDF (`crypto_pbkdf2_sha512_ex`) | `hal_cooperate()` after each 128-iteration HMAC block (~75 ms of pure-C SHA-512 per block on the ESP32-S3) before progress callback |
+| PIN KDF (`crypto_pbkdf2_sha512_ex`) | Precomputes HMAC-SHA512 inner/outer pad states once per password; `hal_cooperate()` after each 128-iteration block before progress callback |
 | OSM2 encrypted read/write (`secure_storage.c`) | `hal_cooperate()` per 4 KB chunk; whole-file and streaming writer/reader APIs cover internal LittleFS and microSD mirror writes/reads with bounded 4 KiB chunk buffers |
 | LittleFS block backend (`hal_storage_flash.c`) | `hal_cooperate()` in `bd_read`/`bd_prog`/`bd_erase`, covering mount, format, reads/writes and renames |
 | Flash erase/verify (`hal_storage_flash.c`) | Partition erase in 64 KB slices with yield between slices; blank/verification scans yield each 256 B block |
@@ -61,6 +61,7 @@ from the task doing the work; there is no timer/ISR/helper-task blind feeder.
 | microSD format (`hal_sd_esp.c`) | `fmt_write()` calls `hal_cooperate()` on every write independently of progress percent, so the post-95% FAT/metadata tail also yields; explicit yield before `f_fdisk` |
 | JSON parse/serialize | `hal_cooperate()` in message/contact/pending-key/outbox/locked-inbox loops and outbox/contact saves |
 | BLE RX drain (`transport_ble_nimble.c`) | At most 24 queued fragments/stream frames processed per 20 ms transport poll; leftover events drain next tick (well above BLE throughput) |
+| HID typing / USB CDC TX (`hal_hid_esp.c`, `usb_composite.c`) | `hal_hid_type_text()` calls `hal_cooperate()` after each key (~16 ms pacing); USB CDC/HID readiness wait loops call `hal_cooperate()` so long field typing or a stalled CDC host cannot trip the 5 s Task WDT |
 | Status/UI tick (`main.c`) | `app_transport_poll()` runs every 20 ms (100 ms screen off); `hal_wdt_feed()` at the tick boundary |
 
 Desktop simulator builds use the no-op HAL, so slip tests and sanitizer runs
@@ -80,7 +81,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 | Unlocked `OSM:MSG` | Decrypt, add message, increment unread, save messages + contacts; `on_ca_message` returns true (transport ACK) only if both saves succeed. On failure RAM retains the message and returns false so the host keeps and retries it; duplicate-ciphertext retries re-attempt persistence and ACK only after success |
 | Pending `OSM:KEY` | Add pending key, save pending keys; return false (no ACK) on failure. Duplicate retry re-saves and refreshes Assign Key before ACKing |
 | Locked `OSM:MSG`/`OSM:KEY` | Add to locked inbox, save device-tier inbox; on failure roll back the in-memory addition and return false so the retry adds once. Duplicate ciphertext on unlock is ignored after durable save |
-| Pairing approval | Persist host record/token (`hosts_save`) before sending `PAIR_OK`; if save fails prompt stays retryable and no token is issued. If sending `PAIR_OK` fails, RAM is rolled back and disk restore is attempted |
+| Pairing approval | Persist host record/token (`hosts_save`) before sending `PAIR_OK2`; if save fails prompt stays retryable and no token is issued. If sending `PAIR_OK2` fails, RAM is rolled back and disk restore is attempted |
 | Host rename / unpair | Rename saves before auth proceeds and reverts on failure. Unpair removes + persists before notifying or clearing sessions; failure restores the exact host array order so session indices remain valid |
 | Outbox ACK / manual drop | Removal is persisted; on save failure outbox reloads from disk so a reboot cannot resend an ACKed envelope or leave RAM/disk divergent |
 | Send message | Local encrypted history saves durably before the envelope is queued/sent; if either history or outbox save fails, the history entry is rolled back and the draft stays in the composer with an error |
@@ -95,10 +96,29 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   newer/available microSD mirror and repairs internal storage; with no valid
   mirror it fails closed. Any corrupt vault file marks `storage_corrupt`,
   clears the in-memory vault/key, refuses unlock and does not overwrite files.
+  The SD mirror's revision line is read from the first authenticated chunk
+  before deciding whether to adopt it; adoption parses/authenticates the full
+  archive once and repairs internal storage only (no SD rewrite/card wear),
+  and a stale SD archive is ignored without decrypting every chunk.
+- Device-tier loaders fail closed without overwriting: unreadable/corrupt
+  `data_device.json` or `data_hosts.json`, or a missing `data_lock.json` while
+  vault files exist, marks `storage_corrupt` and boots locked to the recovery
+  screen; save helpers suppress writes to the corrupt device/host file. A
+  valid empty hosts array (`[ ]` after unpairing all hosts) is accepted.
+  Outbox load/enqueue reject non-envelope characters (visible ASCII without
+  quotes or backslash), and corrupt outbox/TOTP/password/contact/FIDO stores
+  fail closed. Locked inbox corruption keeps the existing fail-closed queue
+  behavior (discarded only after a valid PIN unlock).
+- UI edits that persist fail closed: contact add/rename, unread clearing, key
+  assignment/exchange state, and single/thread message deletion roll back the
+  in-memory change (and reload messages where needed) when the save fails
+  instead of claiming success. Diagnostic task JSON appends are size-checked
+  and always close the object.
 - The lock screen shows a red **Erase and recover** action only when
   `app_recovery_available()` is true (corrupt lock config or vault/storage
-  load failure). It hides PIN entry, requires explicit confirmation in a modal
-  warning that microSD is untouched, then runs `app_recovery_erase()`:
+  load failure, including device-tier corruption). It hides PIN entry,
+  requires explicit confirmation in a modal warning that microSD is untouched,
+  then runs `app_recovery_erase()`:
   transport stop, SD unmount, `hal_storage_erase_all()` (storage + NVS),
   RAM/UI/key wipe and reboot to Setup. Ordinary locked devices never expose
   this path; a normal locked device still requires the PIN.
@@ -168,11 +188,12 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   plus the `osm_board` component; vendored TweetNaCl excluded), with 0
   findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
   injection and stack-depth stress remain unenabled.
-- **Storage capacity/wear:** the 4 MB FH4R2 production layout has ~196 KiB
+- **Storage capacity/wear:** the 4 MB FH4R2 production layout has ~188 KiB
   raw OTA headroom for the `-Os` signed production image (1,314,816 B /
   `0x141000` in a `0x170000` slot) and 1 MiB LittleFS; current dev image is
-  1,598,080 B (`0x186280`), over the optional dev 4 MB slot. LittleFS
-  headroom/reserved-space refusal and SD `.tmp`/`.bak` orphan cleanup are not
+  1,598,704 B (`0x1868f0`), over the optional dev 4 MB slot. Leftover `.tmp`
+  files are ignored/replaced and a stale SD `.bak` is removed after a
+  successful POSIX rename; LittleFS headroom/reserved-space refusal is not
   automated.
 - **Power-cut HIL matrix:** QEMU covers erase failure/recovery and A/B OTA/
   boot confirmation; physical power-cut at every finish/commit/format point
@@ -183,10 +204,69 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`.
 
-- **Simulator/current suites:** protocol v2 + auth test site + USB composite work passed locally: tooling 12, Node 37 (incl. protocol v2, USB CDC framing, Web Serial), bridge 5, built-in 99 checks + 33 screenshots + smoke, touch 51 (incl. protocol v2 and USB CDC multiplexer tests), firmware update 12, fuzz/soak 4, FIDO2 13, E2E 59, Playwright web UI (16 flows incl. mock Web Serial CDC pairing/reconnect/TOTP/OTA + 7 Authenticator/QR scenarios), authsite 3; ASan/UBSan suite passed in 235.4 s (built-in 99, touch/Home 30, 4 critical E2E, firmware update 12, fuzz 4, FIDO2 13). CI runs `tools/ci/static_analysis.py` with GCC `-fanalyzer` over first-party sources (0 findings on 64 simulator + 25 firmware sources).
-- **ESP32-S3 QEMU:** 122/122 checks across three boots in 85.7 s (`RESULT:PASS pass=122 fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN vault, locked inbox, protocol v2 PAIR2/AUTH pair+reconnect and locked denial, raw-flash plaintext scans, full storage/NVS erase, injected erase failures and boot recovery, factory erase, and real A/B OTA copy/commit/confirmation under the panic-enabled Task WDT and cooperative slicing (no false resets). QEMU app binary is 1,021,408 B (`0xf95e0`, ~3% free in its 1 MB factory slot; QEMU uses software mbedTLS crypto and a 12288-B main test stack).
-- **Physical dev board (final dev build `0x186280`, 1,598,080 B, stack protection enabled, no eFuses burned):** signed two-way BLE browser OTA (`OSM_HARDWARE_OTA_TEST=1 ... firmware_ota_test.py`) passed 1/1 in 1356.68 s (22:36; transfers 565.8 s and 562.6 s, ~2.8 KB/s vs ~2.2 KB/s on the earlier base64 chunk path) on a BLE 4.0 CSR adapter, including browser guards, device denial/cancel, bad signature/metadata/image rejection, reset mid-transfer, boot confirmation across resets, reconnect and unpair; USB composite (`OSM_HARDWARE_USB_TEST=1 ... usb_composite_hardware_test.py`) passed 4/4 in 80.22 s with CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth test site (resident + U2F-style), HID keyboard evdev capture (`OSMtest123`), and signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`) in 19.64 s stream / 20.55 s stream+verify/install (76.0 KB/s) with reboot into the inactive slot; power-fault (`OSM_HARDWARE_POWER_FAULT_TEST=1 ... hardware_power_fault_test.py`) passed 6/6 in 264.95 s covering one-shot timeout recovery, cold power-cycle recovery from composite, power cuts mid-BLE/USB OTA preserving running slot/hosts/storage, pairing-prompt loss and TOTP persistence; final diagnostics after OTA cycles reported `heap_free=84,719`, `heap_min=50,152`, `heap_total=339,227`, `psram_free=7,820,288` of `7,891,304`, `crash_count=0`, main/taskLVGL stack-free 6,088/7,132 B. Earlier UI/touch fresh-setup/PBKDF2 (2 passed 74.68 s), feature UI (43.71 s), storage (48.15 s), browser web-app E2E with TOTP provisioning (39.06 s) and recovery/WDT/safe-mode (78.48 s, destructive erase skipped; erase run 37.18 s) were validated on the 0.3.0 dev build (`0x1734a0`, 1,520,800 B). Battery telemetry was read on hardware with a connected cell while USB was attached (GPIO8 ADC/curve/Diagnostics card; 4.124-4.204 V / 92-100% while rising to full, Companion top-bar/Device tab matching), consistent with charging; the owner observed the device running normally on battery after unplugging USB. Voltage telemetry while battery-only still needs a bench measurement because the USB host cannot cut VBUS.
+- **Simulator/current suites:** protocol v2 + auth test site + USB composite
+  work passed locally: tooling 21 (5.0 s), Node 43 (0.3 s), bridge 7 (2.8 s),
+  built-in 100 checks + 33 screenshots (4.6 s), touch 52 (141.4 s), storage 12
+  (87.2 s), firmware update 14 (24.8 s), fuzz/soak 5 (20.1 s), FIDO2 18
+  (20.8 s), E2E 20 (29.3 s), Playwright web UI 17 flows + 7 TOTP/QR flows
+  (13.2 s), authsite 3 (3.1 s); ASan/UBSan suite passed in 276.1 s (built-in
+  100, touch/Home 30, storage 12, 4 critical E2E, firmware update 14, fuzz 5,
+  FIDO2 18). CI runs `tools/ci/static_analysis.py` with GCC `-fanalyzer` over
+  first-party sources (0 findings on 64 simulator + 25 firmware sources).
+- **ESP32-S3 QEMU:** 122/122 checks across three boots in 57.3 s
+  (`RESULT:PASS pass=122 fail=0`) cover real NVS/LittleFS, PSRAM, crypto, PIN
+  vault, locked inbox, protocol v2 PAIR2/AUTH pair+reconnect and locked
+  denial, raw-flash plaintext scans, full storage/NVS erase, injected erase
+  failures and boot recovery, factory erase, and real A/B OTA
+  copy/commit/confirmation under the panic-enabled Task WDT and cooperative
+  slicing (no false resets). QEMU app binary is 1,022,416 B (`0xf99d0`,
+  26,160 B / ~2.5% free in its 1 MB factory slot; QEMU uses software mbedTLS
+  crypto and a 12288-B main test stack).
+- **Physical dev board (final dev build `0x186a60`, 1,600,096 B, stack
+  protection enabled, no eFuses burned):**
+  - Signed two-way BLE browser OTA (`OSM_HARDWARE_OTA_TEST=1 ...
+    firmware_ota_test.py`) passed 1/1 in 421.89 s
+    (7:01; transfers 143.2 s and 145.9 s, ~10.8 KB/s on a BLE 4.0 CSR adapter),
+    including browser guards, device denial/cancel, bad
+    signature/metadata/image rejection, reset mid-transfer, boot confirmation
+    across resets, reconnect and unpair.
+  - USB composite (`OSM_HARDWARE_USB_TEST=1 ...
+    usb_composite_hardware_test.py`) passed 4/4 in 66.02 s with CDC protocol
+    v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth test site
+    (resident + U2F-style), HID keyboard evdev capture (`OSMtest123`), and
+    signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`) in 19.76 s
+    stream / 20.66 s stream+verify/install (75.6 KB/s) with reboot into the
+    inactive slot.
+  - Power-fault (`OSM_HARDWARE_POWER_FAULT_TEST=1 ...
+    hardware_power_fault_test.py`) passed 6/6 in 184.69 s covering one-shot
+    timeout recovery, cold power-cycle recovery from composite, power cuts
+    mid-BLE/USB OTA preserving running slot/hosts/storage, pairing-prompt loss
+    and TOTP persistence.
+  - UI erase/fresh-setup (`OSM_HARDWARE_UI_TEST=1
+    OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py`) passed 2/2 in 62.93 s
+    (PBKDF2 ~4 s setup/unlock, keyboard callout, contact gestures, PIN
+    mismatch/busy progress, lock screen); storage (`OSM_HARDWARE_STORAGE_TEST=1
+    ... firmware_storage_test.py`) passed 1/1 in 22.14 s; features
+    (`OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py`) passed 1/1
+    in 20.52 s; browser web-app E2E with BLE proxy/TOTP provisioning
+    (`OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py`) passed 1/1 in
+    22.61 s; recovery/WDT/safe-mode (`OSM_HARDWARE_RECOVERY_TEST=1 ...
+    firmware_recovery_test.py`) passed 1/1 in 74.37 s (destructive erase
+    skipped) with `reset=Task WDT, crash_count=1`, safe mode after 3 hangs,
+    and Retry preserving lock/storage.
+  - Final diagnostics after OTA cycles: `heap_free=83,823`, `heap_min=49,280`
+    (`heap_total=338,331`,
+    `psram_free=7,829,220` of
+    `7,891,304`), `crash_count=0`, main/taskLVGL stack-free
+    6,044/6,332 B. Battery telemetry was read on hardware with a
+    connected cell while USB was attached (GPIO8 ADC/curve/Diagnostics card;
+    4.124-4.204 V / 92-100% while rising to full, Companion top-bar/Device tab
+    matching), consistent with charging; the owner observed the device running
+    normally on battery after unplugging USB. Voltage telemetry while
+    battery-only still needs a bench measurement because the USB host cannot
+    cut VBUS.
 - **Not executed:** hardware power-cut at every save/format/erase point (mid-OTA over BLE and USB composite, pairing-prompt loss and TOTP persistence are covered by `tests/hardware_power_fault_test.py`), forced-rollback hardware fixture, and production eFuse/Secure Boot/flash-encryption provisioning.
+
 ## 6. Operating and tuning notes
 
 - Keep `CONFIG_ESP_TASK_WDT_PANIC=y` and idle checks on both cores. Do not

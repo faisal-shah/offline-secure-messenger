@@ -58,7 +58,6 @@ Build variants live side by side:
 | `sim` | `osm/build/` | TCP simulator used by tests and the web bridge |
 | `debug` | `osm/build-debug/` | full `-g` debug build for GDB |
 | `asan` | `osm/build-asan/` | AddressSanitizer + UBSan |
-| `ble` | `osm/build-ble/` | BlueZ GATT peripheral instead of TCP |
 | `firmware` | `firmware/build/` | ESP-IDF v5.5.5 dev build (no eFuse burn) |
 
 ### Launch the complete interactive experience
@@ -173,7 +172,7 @@ introspection protocol and widget names).
 | Variable | Effect |
 |---|---|
 | `OSM_SIM_BINARY` | Override simulator binary used by Python test helpers (sanitizer runs) |
-| `OSM_SCREENSHOT_DIR` | Redirect touch/browser test screenshots (default `tests/screenshots/`) |
+| `OSM_SCREENSHOT_DIR` | Redirect touch/browser test screenshots (default `tests/screenshots/` (gitignored)) |
 | `SDL_VIDEODRIVER=dummy` | Headless SDL (tests and `--headless`) |
 | `OSM_AUTO_PAIR=1` | Test-only auto-approve pairing |
 | `OSM_AUTO_UNLOCK_PIN=123456` | Test-only create/unlock vault with PIN |
@@ -193,9 +192,9 @@ introspection protocol and widget names).
 ```bash
 ./dev test                    # default "standard" suite set
 ./dev test --list             # show suites and groups
-./dev test quick              # tooling + node + bridge + built-in (~20 s)
+./dev test quick              # tooling + node + bridge + built-in + FIDO2
 ./dev test ui                 # built-in + touch + browser UI
-./dev test all                # standard + ASan/UBSan + QEMU firmware + BLE
+./dev test all                # standard + ASan/UBSan + QEMU firmware
 ./dev test e2e --keep-going   # run remaining suites even if one fails
 
 # CI static analysis over first-party simulator and firmware C sources
@@ -205,27 +204,28 @@ introspection protocol and widget names).
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | `tests/dev_tool_test.py`: CLI, simulator CLI, session lifecycle, udev rule, firmware helpers, release catalog builder, static web staging |
-| `node` | 17 protocol/transport + 5 firmware-package/catalog + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
-| `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
-| `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 51 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (4) + USB CDC client/multiplexer (4) suites |
-| `firmware_update` | 12 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, approval/mid-transfer low-battery refusal and whole-KB progress) |
-| `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
-| `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
+| `tooling` | 21 tests (`tests/dev_tool_test.py`): CLI, simulator CLI, session lifecycle, udev rule, firmware helpers/flash, `.osmfw` tools, release catalog builder, static web staging and static-analysis helpers |
+| `node` | 43 tests: 28 protocol/transport + 7 firmware-package/catalog + 8 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
+| `bridge` | 7 local bridge HTTP API tests (static allowlist, validation, origin/host checks, session cap, overflow) |
+| `builtin` | 100 built-in simulator checks + 33 screenshots, size/set persistence validation |
+| `touch` | 52 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
+| `storage` | 12 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/locked-inbox fail-closed behavior, JSON escaping/Unicode/control roundtrips |
+| `firmware_update` | 14 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal and whole-KB progress) |
+| `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
+| `e2e` | 20 consolidated TCP protocol / adversarial / lock / SD integration tests |
+| `fido2` | 18 FIDO2/U2F protocol, crypto, CTAPHID/BLE framing and touch-prompt tests (`tests/fido2_test.py`) |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) |
 | `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
-| `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset + firmware update + fuzz |
+| `asan` | ASan/UBSan build: built-in + touch/Home + storage + critical SD/lock/validation E2E subset + firmware update + fuzz + FIDO2 |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
-| `ble` | GATT integration test (skips gracefully without adapter/peripheral) |
 
-Groups: `quick`, `ui`, `standard` (tooling/node/bridge/builtin/touch/
-firmware_update/fuzz/fido2/e2e/webui/authsite), `all` (standard + asan + qemu +
-ble).
+Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
+`standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
+fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
 Each run writes logs and screenshots under
 `/tmp/osm-dev-$UID/test-runs/<timestamp>/` (symlinked as `latest/`) so tests do
-not dirty tracked `tests/screenshots/`. Build directories are updated
+not dirty the local `tests/screenshots/` directory. Build directories are updated
 incrementally unless `--no-build` is passed. Sanitizer runs use the
 `osm/build-asan/` binary and disable leak checking for SDL/LVGL process
 teardown (`ASAN_OPTIONS=detect_leaks=0`) while keeping UBSan fatal.
@@ -238,7 +238,7 @@ pull requests and `workflow_dispatch`:
 - `web`: stages the ten static app files (including `totp.js` and vendored
   `vendor/jsQR.js`/license) + runs Node protocol/firmware/TOTP/QR tests and
   bridge API tests.
-- `simulator`: runs `./dev test quick firmware_update fuzz`, then
+- `simulator`: runs `./dev test quick storage firmware_update fuzz`, then
   `python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build`
   (GCC `-fanalyzer` over the first-party simulator C sources).
 - `firmware`: builds ESP-IDF v5.5.5 dev firmware, runs
@@ -601,15 +601,16 @@ device denial and web cancellation; device-side bad signature, package/image
 metadata mismatch and invalid ESP image rejection over real BLE; a reset
 mid-transfer leaving the running slot selected; and full signed updates across both A/B slots
 (`ota_1` → `ota_0` → `ota_1` in the final run) through the web app, including automatic reboot,
-boot confirmation surviving a further `CMD:RESET`, and HELLO reconnection with
+boot confirmation surviving a further `CMD:RESET`, and authenticated reconnection with
 the stored host token. It leaves hosts removed and the board unlocked. The
 firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, the final 1,598,080 B dev image completed
-the two signed transfers in 565.8 s and 562.6 s (1356.68 s / 22:36 for the
-whole two-way test, ~2.8 KB/s vs ~2.2 KB/s for the earlier base64 chunk path);
-a modern DLE/2M adapter should be substantially faster. The board must
+4.0 CSR adapter used for bench tests, the final 1,600,096 B dev image completed
+the two signed transfers in 143.2 s and 145.9 s
+(421.89 s / 7:01 for the whole two-way
+test, ~10.8 KB/s); a modern DLE/2M adapter should be substantially
+faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
 
@@ -671,13 +672,13 @@ Connected. Test both a fresh browser profile and re-pairing in the same tab /
 persistent profile after unpairing on the device (Chromium keeps delivering
 notifications to the first TX characteristic wrapper across reconnects; the app
 routes them to the active link). If pairing times out, the device logs
-`Pairing failed: PAIR_OK not delivered` and keeps the prompt retryable instead
+`Pairing failed: PAIR_OK2 not delivered` and keeps the prompt retryable instead
 of persisting a host the browser never received a token for. Contacts still
 Pending sent` contacts keep their user-facing stage (`Key queued (not sent)` /
 `Sending key...` / `Waiting for key reply`), are re-emitted on
 pairing/reconnect/unlock and can be resent from the Key Exchange screen; the
 web app processes consecutive notifications
-in order so `OSM:KEY` follows `PAIR_OK` into the queue.
+in order so `OSM:KEY` follows `PAIR_OK2` into the queue.
 
 ### JTAG debugging with GDB
 
@@ -730,10 +731,10 @@ with `firmware/sdkconfig.prod`. The command only builds; it never burns fuses.
 The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
 (1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
-~196 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
-ES3C35P slots. The merged dev image is 1,598,080 B (`0x186280`, 24% free in
-the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,021,408 B
-(`0xf95e0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+~188 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
+ES3C35P slots. The merged dev image is 1,600,096 B (`0x186a60`, 24% free in
+the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,022,416 B
+(`0xf99d0`, ~2% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,
@@ -787,14 +788,14 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
 - **Phase 1 (fresh flash):** Setup screen, device ID, PSRAM/LittleFS/task
   diagnostics, RNG, X25519 encrypt/decrypt/tamper rejection, PIN vault creation,
   contact validation/storage, message encryption/revisioned save, pending key,
-  device-side pairing approval, HELLO token re-auth, DIAG JSON, rename
+  device-side pairing approval, challenge-response re-auth, DIAG JSON, rename
   broadcast, `OSM:TIME` clock/timezone sync, fragmented `OSM:MSG` transmit plus
   host ACK clearing the outbox, pre-staging a locked-inbox envelope in NVS, and
   streaming/copying the running factory image into `ota_0` through the real
   ESP-IDF OTA HAL with boot-slot commit (46 phase-1 checks).
 - **Phase 2 (after reboot):** boots committed `ota_0`, PIN persisted, device
   boots locked, vault absent from RAM, device-tier name/host persisted, NVS
-  clock/timezone restored, authenticated HELLO while locked, locked pairing
+  clock/timezone restored, challenge authentication while locked, locked pairing
   denied, diagnostics/clock sync while locked, ciphertext buffered in the
   encrypted locked inbox, wrong PIN rejected, correct PIN unlocks and processes
   the inbox, original messages/contacts/pending key/host survive, raw

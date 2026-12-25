@@ -70,8 +70,3 @@ void hal_wdt_feed(void)
 {
     feed_if_subscribed();
 }
-
-bool hal_wdt_current_subscribed(void)
-{
-    return esp_task_wdt_status(NULL) == ESP_OK;
-}

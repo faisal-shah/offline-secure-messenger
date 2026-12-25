@@ -133,8 +133,6 @@ bool transport_send_message(transport_t *t, int client_idx,
                             const uint8_t *data, size_t len);
 
 /* Send a message to all connected clients */
-void transport_broadcast_message(transport_t *t, uint16_t char_uuid,
-                                 const uint8_t *data, size_t len);
 
 /* Get number of connected clients */
 int transport_connected_count(const transport_t *t);

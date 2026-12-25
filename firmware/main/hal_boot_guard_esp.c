@@ -49,7 +49,6 @@ bool hal_boot_guard_begin(void)
     s_state.threshold = HAL_BOOT_GUARD_THRESHOLD;
 
     bool abnormal = reset_is_abnormal(esp_reset_reason());
-    s_state.abnormal_reset = abnormal;
 
     uint32_t stored = 0;
     nvs_handle_t h;
@@ -85,7 +84,6 @@ void hal_boot_guard_mark_stable(void)
     if (s_state.count == 0) return;
     if (guard_store_count(0)) {
         s_state.count = 0;
-        s_state.abnormal_reset = false;
     }
 }
 
@@ -93,5 +91,4 @@ void hal_boot_guard_clear(void)
 {
     (void)guard_store_count(0);
     s_state.count = 0;
-    s_state.abnormal_reset = false;
 }

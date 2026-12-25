@@ -30,8 +30,6 @@
 #define HOST_ID_LEN     40
 #define HOST_TOKEN_LEN  33
 #define HOST_TOTP_KEY_LEN 65
-#define HOST_PROTO_LEGACY 1
-#define HOST_PROTO_V2     2
 #define AUTH_CHALLENGE_TIMEOUT_MS 10000u
 #define MAX_LOCKED_INBOX 32
 #define MAX_LOCKED_ENVELOPE_LEN 2300
@@ -118,9 +116,8 @@ typedef struct {
 typedef struct {
     char   host_id[HOST_ID_LEN];     /* globally unique host UUID */
     char   host_name[MAX_NAME_LEN];  /* user-visible browser/computer name */
-    char   token[HOST_TOKEN_LEN];    /* 32-hex host auth key (never sent v2) */
+    char   token[HOST_TOKEN_LEN];    /* 32-hex host auth key (never sent) */
     char   totp_key[HOST_TOTP_KEY_LEN]; /* 64-hex independent TOTP key */
-    uint8_t proto;                   /* HOST_PROTO_LEGACY or HOST_PROTO_V2 */
     time_t paired_at;
 } paired_host_t;
 
@@ -342,14 +339,10 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_KEY        "OSM:KEY:"
 #define MSG_PREFIX_MSG        "OSM:MSG:"
 #define MSG_PREFIX_TIME       "OSM:TIME:"
-#define MSG_PREFIX_PAIR       "OSM:PAIR:"
 #define MSG_PREFIX_PAIR2      "OSM:PAIR2:"
-#define MSG_PREFIX_HELLO      "OSM:HELLO:"
-#define MSG_PREFIX_PAIR_OK    "OSM:PAIR_OK:"
 #define MSG_PREFIX_PAIR_OK2   "OSM:PAIR_OK2:"
 #define MSG_PREFIX_PAIR_DENIED "OSM:PAIR_DENIED:"
 #define MSG_PREFIX_PAIR_FULL  "OSM:PAIR_FULL:"
-#define MSG_PREFIX_HELLO_OK   "OSM:HELLO_OK:"
 #define MSG_PREFIX_HELLO_OK2  "OSM:HELLO_OK2:"
 #define MSG_PREFIX_HELLO_ERR  "OSM:HELLO_ERR:"
 #define MSG_PREFIX_AUTH_REQ   "OSM:AUTH_REQ:"
@@ -366,12 +359,6 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_DIAG       "OSM:DIAG:"
 #define MSG_PREFIX_FW_BEGIN   "OSM:FW_BEGIN:"
 #define MSG_PREFIX_FW_ABORT   "OSM:FW_ABORT"
-#define MSG_PREFIX_FW_READY   "OSM:FW_READY:"
-#define MSG_PREFIX_FW_ACK     "OSM:FW_ACK:"
-#define MSG_PREFIX_FW_STATUS  "OSM:FW_STATUS:"
-#define MSG_PREFIX_FW_DENIED  "OSM:FW_DENIED:"
-#define MSG_PREFIX_FW_ERROR   "OSM:FW_ERROR:"
-#define MSG_PREFIX_FW_INSTALLED "OSM:FW_INSTALLED:"
 void app_delete_contact(uint32_t id);
 bool app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
 bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);

@@ -39,6 +39,16 @@ void messages_set_ciphertext_hash(message_t *m, const char *ciphertext)
     messages_ciphertext_digest(ciphertext, m->ct_hash);
 }
 
+void messages_set_ciphertext_digest(message_t *m, const uint8_t digest[16])
+{
+    if (!m) return;
+    if (!digest) {
+        memset(m->ct_hash, 0, sizeof(m->ct_hash));
+        return;
+    }
+    memcpy(m->ct_hash, digest, sizeof(m->ct_hash));
+}
+
 static int hex_nibble(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -236,43 +246,33 @@ static bool messages_stream_open_parse(bool on_sd, const char *name,
     return ok;
 }
 
-/* Peek the SD archive header/rev, validate the document frame and
- * authenticate all remaining chunks without materializing the file. */
-static bool messages_sd_probe(uint32_t *rev_out)
+/* Peek only the SD archive's first decrypted chunk/header line for its
+ * revision; the full archive is authenticated/parsed only when adopted. */
+static bool messages_sd_read_header(uint32_t *rev_out)
 {
     secure_storage_reader_t *r = secure_storage_reader_open_sd(MESSAGES_SD_FILE, NULL);
     if (!r) return false;
-    const size_t cap = MESSAGES_LINE_MAX;
-    char *line = malloc(cap);
-    if (!line) { secure_storage_reader_close(r); return false; }
+    char line[128];
     secure_storage_line_reader_t lr;
     secure_storage_line_reader_init(&lr, r);
     size_t len = 0;
-    int rr = secure_storage_line_reader_next(&lr, line, cap, &len);
+    int rr = secure_storage_line_reader_next(&lr, line, sizeof(line), &len);
     bool ok = false;
     if (rr == 1) {
         const char *p = line;
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '{' && strstr(line, "\"messages\":")) {
             *rev_out = messages_revision_of(line);
-            bool scan_ok = true;
-            bool saw_close = false;
-            for (;;) {
-                rr = secure_storage_line_reader_next(&lr, line, cap, &len);
-                if (rr == 0) break;
-                if (rr < 0) { scan_ok = false; break; }
-                if (strstr(line, "]}")) saw_close = true;
-            }
-            if (scan_ok && saw_close)
-                ok = secure_storage_reader_finish(r);
+            ok = true;
         }
     }
-    crypto_wipe(line, cap);
-    free(line);
+    crypto_wipe(line, sizeof(line));
     secure_storage_line_reader_wipe(&lr);
     secure_storage_reader_close(r);
     return ok;
 }
+
+static bool messages_save_impl(bool write_sd);
 
 bool messages_load(void)
 {
@@ -307,7 +307,7 @@ bool messages_load(void)
 
     bool sd_invalid = false;
     uint32_t sd_rev = 0;
-    if (!messages_sd_probe(&sd_rev)) {
+    if (!messages_sd_read_header(&sd_rev)) {
         sd_invalid = true;
         hal_log("SD", internal_valid
                 ? "Messages archive failed integrity check; using internal mirror"
@@ -348,7 +348,7 @@ bool messages_load(void)
         return true;
     }
     if (adopted_sd) {
-        if (!messages_save())
+        if (!messages_save_impl(false))
             hal_log("Messages", "Could not repair internal copy from SD mirror");
         else
             hal_log("Messages", "Synced SD history to internal storage");
@@ -427,6 +427,11 @@ static bool messages_emit_json(uint32_t rev, json_stream_write_fn write,
 
 bool messages_save(void)
 {
+    return messages_save_impl(true);
+}
+
+static bool messages_save_impl(bool write_sd)
+{
     if (!secure_storage_vault_ready()) return false;
     uint32_t rev = g_app.message_revision + 1;
     if (rev == 0) rev = 1;
@@ -441,7 +446,7 @@ bool messages_save(void)
     secure_storage_writer_t *wi =
         secure_storage_writer_open(SEC_TIER_VAULT, MESSAGES_FILE, total);
     int internal_err = wi ? 0 : secure_storage_last_error();
-    bool sd = hal_sd_is_mounted();
+    bool sd = write_sd && hal_sd_is_mounted();
     secure_storage_writer_t *ws = sd
         ? secure_storage_writer_open_sd(MESSAGES_SD_FILE, total) : NULL;
     if (!wi) {

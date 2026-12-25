@@ -162,13 +162,26 @@ uint32_t secure_storage_chunk_count(size_t len)
 /* ---- Backend helpers ---- */
 static struct lfs *lfs(void) { return hal_storage_get(); }
 
+static void sd_remove_backup(const char *full)
+{
+    size_t n = strlen(full) + 5;
+    char *bak = malloc(n);
+    if (!bak) return;
+    snprintf(bak, n, "%s.bak", full);
+    remove(bak);
+    free(bak);
+}
+
 static bool sd_commit_file(const char *full_tmp, const char *full)
 {
     /* POSIX rename atomically replaces; FATFS returns FR_EXIST for an
      * existing destination. Move the old file to .bak first and restore it
      * if installing the new mirror fails, so the last good copy is never
      * unlinked before the replacement is in place. */
-    if (rename(full_tmp, full) == 0) return true;
+    if (rename(full_tmp, full) == 0) {
+        sd_remove_backup(full);
+        return true;
+    }
     size_t n = strlen(full) + 5;
     char *bak = malloc(n);
     if (!bak) {
@@ -203,7 +216,6 @@ static bool sd_path(const char *name, char *out, size_t out_len)
 
 static void make_header(uint8_t header[SEC_HEADER_SIZE], const uint8_t salt[16])
 {
-    memset(header, 0, SEC_HEADER_SIZE);
     memcpy(header, SEC_MAGIC, 4);
     put_u32(header + 4, SEC_VERSION);
     memcpy(header + 8, salt, 16);
@@ -269,8 +281,13 @@ bool secure_storage_remove(sec_tier_t tier, const char *name)
 bool secure_storage_exists(sec_tier_t tier, const char *name)
 {
     if (!tier_key(tier) || !name) return false;
+    return secure_storage_raw_exists(name);
+}
+
+bool secure_storage_raw_exists(const char *name)
+{
     struct lfs *fs = lfs();
-    if (!fs) return false;
+    if (!fs || !name) return false;
     struct lfs_info info;
     return lfs_stat(fs, name, &info) >= 0;
 }
@@ -338,6 +355,8 @@ static bool writer_flush_chunk(secure_storage_writer_t *w)
 {
     if (!w || w->failed) return false;
     if (w->chunk_idx >= w->chunks) { w->failed = true; return false; }
+    /* Zero the padding tail (and any unwritten bytes) before sealing; the
+     * whole 4 KiB plaintext chunk is authenticated. */
     memset(w->plain + 4 + w->fill, 0, SEC_CHUNK_DATA - w->fill);
     put_u32(w->plain, w->total);
     uint8_t nonce[24];
@@ -454,10 +473,8 @@ bool secure_storage_writer_write(secure_storage_writer_t *w,
     }
     const uint8_t *p = (const uint8_t *)data;
     while (!w->failed && len > 0) {
-        if (w->fill == 0) {
-            memset(w->plain, 0, SEC_CHUNK_SIZE);
+        if (w->fill == 0)
             put_u32(w->plain, w->total);
-        }
         size_t space = SEC_CHUNK_DATA - w->fill;
         size_t take = len < space ? len : space;
         memcpy(w->plain + 4 + w->fill, p, take);

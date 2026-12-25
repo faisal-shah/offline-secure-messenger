@@ -93,6 +93,10 @@ typedef struct {
 } svc_conn_t;
 
 static svc_conn_t s_conns[BLE_SVC_MAX_CONNS];
+/* Protects s_conns and HID/FIDO link state shared between the NimBLE host
+ * task (GAP/GATT callbacks) and the LVGL/app task (poll/HID/FIDO). NimBLE
+ * API calls are made outside the critical section. */
+static portMUX_TYPE s_svc_mux = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t s_fido_q;
 static uint16_t s_fido_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_fido_link_lost;
@@ -129,67 +133,95 @@ static char s_dis_fw[48];
 
 static int conn_index(uint16_t handle)
 {
-    for (int i = 0; i < BLE_SVC_MAX_CONNS; i++)
-        if (s_conns[i].used && s_conns[i].conn_handle == handle) return i;
-    return -1;
+    int found = -1;
+    taskENTER_CRITICAL(&s_svc_mux);
+    for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+        if (s_conns[i].used && s_conns[i].conn_handle == handle) {
+            found = i;
+            break;
+        }
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    return found;
 }
 
 static int conn_ensure(uint16_t handle)
 {
-    int i = conn_index(handle);
-    if (i >= 0) return i;
-    for (i = 0; i < BLE_SVC_MAX_CONNS; i++) {
-        if (!s_conns[i].used) {
-            memset(&s_conns[i], 0, sizeof(s_conns[i]));
-            s_conns[i].used = true;
-            s_conns[i].conn_handle = handle;
-            return i;
+    int found = -1;
+    taskENTER_CRITICAL(&s_svc_mux);
+    for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+        if (s_conns[i].used && s_conns[i].conn_handle == handle) {
+            found = i;
+            break;
         }
     }
-    return -1;
+    if (found < 0) {
+        for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+            if (!s_conns[i].used) {
+                memset(&s_conns[i], 0, sizeof(s_conns[i]));
+                s_conns[i].used = true;
+                s_conns[i].conn_handle = handle;
+                found = i;
+                break;
+            }
+        }
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    return found;
 }
 
-static void conn_refresh_security(svc_conn_t *c)
+static void conn_refresh_security(int i)
 {
-    if (!c) return;
-    struct ble_gap_conn_desc desc;
-    if (ble_gap_conn_find(c->conn_handle, &desc) == 0) {
-        c->encrypted = desc.sec_state.encrypted != 0;
-        c->bonded = desc.sec_state.bonded != 0;
-    } else {
-        c->encrypted = false;
-        c->bonded = false;
+    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+    bool used = false;
+    taskENTER_CRITICAL(&s_svc_mux);
+    if (i >= 0 && i < BLE_SVC_MAX_CONNS && s_conns[i].used) {
+        used = true;
+        handle = s_conns[i].conn_handle;
     }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    if (!used) return;
+    struct ble_gap_conn_desc desc;
+    bool enc = false, bonded = false;
+    if (ble_gap_conn_find(handle, &desc) == 0) {
+        enc = desc.sec_state.encrypted != 0;
+        bonded = desc.sec_state.bonded != 0;
+    }
+    taskENTER_CRITICAL(&s_svc_mux);
+    if (s_conns[i].used && s_conns[i].conn_handle == handle) {
+        s_conns[i].encrypted = enc;
+        s_conns[i].bonded = bonded;
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
 }
 
 static int hid_active_conn(uint16_t *out_handle, bool *use_boot)
 {
     for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+        conn_refresh_security(i);
+        bool found = false;
+        bool boot = false;
+        uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+        taskENTER_CRITICAL(&s_svc_mux);
         svc_conn_t *c = &s_conns[i];
-        if (!c->used) continue;
-        conn_refresh_security(c);
-        if (!c->encrypted || !c->bonded) continue;
-        bool boot = (s_hid_protocol_mode == 0);
-        /* Prefer the active protocol-mode input characteristic, but accept a
-         * host that subscribed only the other one. */
-        if (boot && c->boot_in_sub) {
-            *out_handle = c->conn_handle;
-            *use_boot = true;
-            return 0;
+        if (c->used && c->encrypted && c->bonded) {
+            bool proto_boot = (s_hid_protocol_mode == 0);
+            /* Prefer the active protocol-mode input characteristic, but
+             * accept a host that subscribed only the other one. */
+            if (proto_boot && c->boot_in_sub) {
+                found = true; boot = true; handle = c->conn_handle;
+            } else if (!proto_boot && c->report_in_sub) {
+                found = true; boot = false; handle = c->conn_handle;
+            } else if (c->report_in_sub) {
+                found = true; boot = false; handle = c->conn_handle;
+            } else if (c->boot_in_sub) {
+                found = true; boot = true; handle = c->conn_handle;
+            }
         }
-        if (!boot && c->report_in_sub) {
-            *out_handle = c->conn_handle;
-            *use_boot = false;
-            return 0;
-        }
-        if (c->report_in_sub) {
-            *out_handle = c->conn_handle;
-            *use_boot = false;
-            return 0;
-        }
-        if (c->boot_in_sub) {
-            *out_handle = c->conn_handle;
-            *use_boot = true;
+        taskEXIT_CRITICAL(&s_svc_mux);
+        if (found) {
+            *out_handle = handle;
+            *use_boot = boot;
             return 0;
         }
     }
@@ -212,16 +244,28 @@ static int hid_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             rc = os_mbuf_append(ctxt->om, s_hid_report_map,
                                 sizeof(s_hid_report_map));
         } else if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_proto_mode.u) == 0) {
-            rc = os_mbuf_append(ctxt->om, &s_hid_protocol_mode, 1);
+            uint8_t v;
+            taskENTER_CRITICAL(&s_svc_mux);
+            v = s_hid_protocol_mode;
+            taskEXIT_CRITICAL(&s_svc_mux);
+            rc = os_mbuf_append(ctxt->om, &v, 1);
         } else if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_boot_in.u) == 0) {
             uint8_t report[8] = {0};
             rc = os_mbuf_append(ctxt->om, report, sizeof(report));
         } else if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_boot_out.u) == 0) {
-            rc = os_mbuf_append(ctxt->om, &s_hid_leds, 1);
+            uint8_t v;
+            taskENTER_CRITICAL(&s_svc_mux);
+            v = s_hid_leds;
+            taskEXIT_CRITICAL(&s_svc_mux);
+            rc = os_mbuf_append(ctxt->om, &v, 1);
         } else if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_report.u) == 0) {
-            if (ctxt->chr->val_handle == &s_hid_report_out_handle)
-                rc = os_mbuf_append(ctxt->om, &s_hid_leds, 1);
-            else {
+            if (ctxt->chr->val_handle == &s_hid_report_out_handle) {
+                uint8_t v;
+                taskENTER_CRITICAL(&s_svc_mux);
+                v = s_hid_leds;
+                taskEXIT_CRITICAL(&s_svc_mux);
+                rc = os_mbuf_append(ctxt->om, &v, 1);
+            } else {
                 uint8_t report[8] = {0};
                 rc = os_mbuf_append(ctxt->om, report, sizeof(report));
             }
@@ -235,7 +279,9 @@ static int hid_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             uint8_t v = 0;
             if (ble_hs_mbuf_to_flat(ctxt->om, &v, 1, NULL) != 0 || v > 1)
                 return BLE_ATT_ERR_UNLIKELY;
+            taskENTER_CRITICAL(&s_svc_mux);
             s_hid_protocol_mode = v;
+            taskEXIT_CRITICAL(&s_svc_mux);
             return 0;
         }
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_ctrl_pt.u) == 0) {
@@ -251,7 +297,9 @@ static int hid_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             uint8_t v = 0;
             if (ble_hs_mbuf_to_flat(ctxt->om, &v, 1, NULL) != 0)
                 return BLE_ATT_ERR_UNLIKELY;
+            taskENTER_CRITICAL(&s_svc_mux);
             s_hid_leds = v;
+            taskEXIT_CRITICAL(&s_svc_mux);
             return 0;
         }
         return BLE_ATT_ERR_UNLIKELY;
@@ -291,13 +339,16 @@ static int fido_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_fido_cp.u) == 0) {
-            svc_conn_t *c = NULL;
             int ci = conn_ensure(conn_handle);
-            if (ci >= 0) c = &s_conns[ci];
-            if (!c) return BLE_ATT_ERR_INSUFFICIENT_RES;
-            conn_refresh_security(c);
-            if (!c->encrypted || !c->bonded)
-                return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+            if (ci < 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
+            conn_refresh_security(ci);
+            bool secure = false;
+            taskENTER_CRITICAL(&s_svc_mux);
+            secure = s_conns[ci].used &&
+                     s_conns[ci].conn_handle == conn_handle &&
+                     s_conns[ci].encrypted && s_conns[ci].bonded;
+            taskEXIT_CRITICAL(&s_svc_mux);
+            if (!secure) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
             uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
             if (len == 0 || len > FIDO_CP_MAX_FRAGMENT || !s_fido_q)
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -310,7 +361,9 @@ static int fido_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                 return BLE_ATT_ERR_UNLIKELY;
             if (xQueueSend(s_fido_q, &evt, 0) != pdTRUE)
                 return BLE_ATT_ERR_INSUFFICIENT_RES;
+            taskENTER_CRITICAL(&s_svc_mux);
             s_fido_conn = conn_handle;
+            taskEXIT_CRITICAL(&s_svc_mux);
             return 0;
         }
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_fido_rev.u) == 0) {
@@ -516,11 +569,13 @@ int ble_services_gatt_add(void)
 
 void ble_services_reset(void)
 {
+    taskENTER_CRITICAL(&s_svc_mux);
     memset(s_conns, 0, sizeof(s_conns));
-    memset(&s_hid_leds, 0, sizeof(s_hid_leds));
+    s_hid_leds = 0;
     s_hid_protocol_mode = 1;
     s_fido_conn = BLE_HS_CONN_HANDLE_NONE;
     s_fido_link_lost = false;
+    taskEXIT_CRITICAL(&s_svc_mux);
     if (s_fido_q) xQueueReset(s_fido_q);
 }
 
@@ -532,23 +587,27 @@ void ble_services_on_gap_event(const struct ble_gap_event *event)
         if (event->connect.status != 0) break;
         uint16_t handle = event->connect.conn_handle;
         int i = conn_ensure(handle);
-        if (i >= 0) conn_refresh_security(&s_conns[i]);
+        if (i >= 0) conn_refresh_security(i);
         break;
     }
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t handle = event->disconnect.conn.conn_handle;
-        int i = conn_index(handle);
-        if (i >= 0) memset(&s_conns[i], 0, sizeof(s_conns[i]));
+        taskENTER_CRITICAL(&s_svc_mux);
+        for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+            if (s_conns[i].used && s_conns[i].conn_handle == handle)
+                memset(&s_conns[i], 0, sizeof(s_conns[i]));
+        }
         if (s_fido_conn == handle) {
             s_fido_conn = BLE_HS_CONN_HANDLE_NONE;
             s_fido_link_lost = true;
         }
+        taskEXIT_CRITICAL(&s_svc_mux);
         break;
     }
     case BLE_GAP_EVENT_ENC_CHANGE: {
         uint16_t handle = event->enc_change.conn_handle;
         int i = conn_ensure(handle);
-        if (i >= 0) conn_refresh_security(&s_conns[i]);
+        if (i >= 0) conn_refresh_security(i);
         break;
     }
     case BLE_GAP_EVENT_SUBSCRIBE: {
@@ -556,12 +615,16 @@ void ble_services_on_gap_event(const struct ble_gap_event *event)
         uint16_t attr = event->subscribe.attr_handle;
         int i = conn_ensure(handle);
         if (i < 0) break;
-        svc_conn_t *c = &s_conns[i];
-        conn_refresh_security(c);
+        conn_refresh_security(i);
         bool cur = event->subscribe.cur_notify != 0;
-        if (attr == s_hid_boot_in_handle) c->boot_in_sub = cur;
-        else if (attr == s_hid_report_in_handle) c->report_in_sub = cur;
-        else if (attr == s_fido_status_handle) c->fido_status_sub = cur;
+        taskENTER_CRITICAL(&s_svc_mux);
+        svc_conn_t *c = &s_conns[i];
+        if (c->used && c->conn_handle == handle) {
+            if (attr == s_hid_boot_in_handle) c->boot_in_sub = cur;
+            else if (attr == s_hid_report_in_handle) c->report_in_sub = cur;
+            else if (attr == s_fido_status_handle) c->fido_status_sub = cur;
+        }
+        taskEXIT_CRITICAL(&s_svc_mux);
         break;
     }
     default:
@@ -571,19 +634,29 @@ void ble_services_on_gap_event(const struct ble_gap_event *event)
 
 void ble_services_poll(void)
 {
+    bool link_lost = false;
+    taskENTER_CRITICAL(&s_svc_mux);
     if (s_fido_link_lost) {
         s_fido_link_lost = false;
-        fido_ble_reset();
+        link_lost = true;
     }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    if (link_lost) fido_ble_reset();
     if (!s_fido_q) return;
     fido_rx_evt_t evt;
     for (int drained = 0; drained < 16; drained++) {
         if (xQueueReceive(s_fido_q, &evt, 0) != pdTRUE) break;
         int i = conn_index(evt.conn_handle);
         if (i < 0) continue;
-        conn_refresh_security(&s_conns[i]);
-        if (!s_conns[i].encrypted || !s_conns[i].bonded) continue;
-        s_fido_conn = evt.conn_handle;
+        conn_refresh_security(i);
+        bool secure = false;
+        taskENTER_CRITICAL(&s_svc_mux);
+        secure = s_conns[i].used &&
+                 s_conns[i].conn_handle == evt.conn_handle &&
+                 s_conns[i].encrypted && s_conns[i].bonded;
+        if (secure) s_fido_conn = evt.conn_handle;
+        taskEXIT_CRITICAL(&s_svc_mux);
+        if (!secure) continue;
         fido_ble_on_fragment(evt.data, evt.len);
         hal_cooperate();
     }
@@ -609,21 +682,28 @@ bool ble_hid_send_report(const uint8_t report[8])
     return rc == 0;
 }
 
-void ble_hid_clear_state(void)
-{
-    memset(&s_hid_leds, 0, sizeof(s_hid_leds));
-}
-
 bool ble_hid_caps_lock(void)
 {
-    return (s_hid_leds & 0x02u) != 0;
+    uint8_t leds;
+    taskENTER_CRITICAL(&s_svc_mux);
+    leds = s_hid_leds;
+    taskEXIT_CRITICAL(&s_svc_mux);
+    return (leds & 0x02u) != 0;
 }
 
 bool ble_fido_send_frag(const uint8_t *frag, size_t len)
 {
     if (!frag || len == 0 || len > FIDO_CP_MAX_FRAGMENT) return false;
-    int i = s_fido_conn != BLE_HS_CONN_HANDLE_NONE
-        ? conn_index(s_fido_conn) : -1;
+    int i = -1;
+    taskENTER_CRITICAL(&s_svc_mux);
+    if (s_fido_conn != BLE_HS_CONN_HANDLE_NONE) {
+        for (int k = 0; k < BLE_SVC_MAX_CONNS; k++) {
+            if (s_conns[k].used && s_conns[k].conn_handle == s_fido_conn) {
+                i = k;
+                break;
+            }
+        }
+    }
     if (i < 0) {
         for (int k = 0; k < BLE_SVC_MAX_CONNS; k++) {
             if (s_conns[k].used && s_conns[k].fido_status_sub) {
@@ -632,25 +712,37 @@ bool ble_fido_send_frag(const uint8_t *frag, size_t len)
             }
         }
     }
+    taskEXIT_CRITICAL(&s_svc_mux);
     if (i < 0) return false;
+    conn_refresh_security(i);
+    bool ok = false;
+    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+    taskENTER_CRITICAL(&s_svc_mux);
     svc_conn_t *c = &s_conns[i];
-    conn_refresh_security(c);
-    if (!c->encrypted || !c->bonded || !c->fido_status_sub) return false;
-    s_fido_conn = c->conn_handle;
+    if (c->used && c->encrypted && c->bonded && c->fido_status_sub) {
+        handle = c->conn_handle;
+        s_fido_conn = handle;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    if (!ok) return false;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(frag, (uint16_t)len);
     if (!om) return false;
-    int rc = ble_gatts_notify_custom(c->conn_handle, s_fido_status_handle, om);
+    int rc = ble_gatts_notify_custom(handle, s_fido_status_handle, om);
     return rc == 0;
 }
 
 bool ble_fido_available(void)
 {
     for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
-        if (!s_conns[i].used) continue;
-        conn_refresh_security(&s_conns[i]);
-        if (s_conns[i].encrypted && s_conns[i].bonded &&
-            (s_conns[i].fido_status_sub || s_fido_conn == s_conns[i].conn_handle))
-            return true;
+        conn_refresh_security(i);
+        bool ok = false;
+        taskENTER_CRITICAL(&s_svc_mux);
+        svc_conn_t *c = &s_conns[i];
+        ok = c->used && c->encrypted && c->bonded &&
+             (c->fido_status_sub || s_fido_conn == c->conn_handle);
+        taskEXIT_CRITICAL(&s_svc_mux);
+        if (ok) return true;
     }
     return false;
 }
@@ -659,9 +751,11 @@ bool ble_services_secure_peer_count(uint32_t *out_count)
 {
     uint32_t n = 0;
     for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
-        if (!s_conns[i].used) continue;
-        conn_refresh_security(&s_conns[i]);
-        if (s_conns[i].encrypted && s_conns[i].bonded) n++;
+        conn_refresh_security(i);
+        taskENTER_CRITICAL(&s_svc_mux);
+        if (s_conns[i].used && s_conns[i].encrypted && s_conns[i].bonded)
+            n++;
+        taskEXIT_CRITICAL(&s_svc_mux);
     }
     if (out_count) *out_count = n;
     return n > 0;

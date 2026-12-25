@@ -146,7 +146,7 @@ stateDiagram-v2
     Locked --> Setup: Erase and recover confirmed (corrupt lock/vault/storage; wipe internal storage/NVS)
     Unlocked --> Setup: Erase all data confirmed (wipe storage/NVS, reboot)
     note right of Locked
-        Paired hosts: v2 challenge auth (legacy HELLO only for proto=1), TIME, DIAG, UNPAIR allowed.
+        Paired hosts: v2 challenge auth, TIME, DIAG, UNPAIR allowed.
         MSG/KEY go to encrypted locked inbox (max 32).
         Pairing and firmware updates denied.
         Boot re-arms persisted failure cooldown.
@@ -225,11 +225,13 @@ sequenceDiagram
     Note over H,D: grant=nonce12||AES-256-GCM(totp_key)<br/>key=SHA256("OSM:TOTP-GRANT-V1:"+token+":"+host+":"+device)
 ```
 
-- **BLE:** OSM GATT (`0xFE00`), HOGP (`0x1812`) and FIDO GATT (`0xFFFD`)
-  require a bonded encrypted link; NimBLE enables LE Secure Connections and
-  persistent bonds (`MAX_BONDS=8`, CCCD storage, Just Works or passkey as the
-  OS supports). HOGP/FIDO and OSM clients share a 4-connection slot budget;
-  the USB CDC client is slot 4.
+- **BLE:** HOGP (`0x1812`) and FIDO GATT (`0xFFFD`) require a bonded
+  encrypted link; OSM GATT (`0xFE00`) accepts unbonded links and relies on
+  protocol v2 ECDH/AES-GCM pairing, HMAC reconnect auth and end-to-end message
+  encryption. NimBLE enables LE Secure Connections and persistent bonds
+  (`MAX_BONDS=8`, CCCD storage, Just Works or passkey as the OS supports).
+  HOGP/FIDO and OSM clients share a 4-connection slot budget; the USB CDC
+  client is slot 4.
 - **USB:** the composite CDC-ACM interface carries the transport frames
   `[u32 len BE][u16 uuid BE][payload]` (control RX `0xFE03`, binary firmware
   stream `0xFE06`, TX `0xFE02`), plus HID
@@ -240,12 +242,9 @@ sequenceDiagram
   `.osmfw` verification, physical approval and locked denial.
 - **TOTP provisioning:** `OSM:TOTP:2:<host>:<nonce>:<ciphertext>` uses
   `SHA256("OSM:TOTP-KEY-V2:"||totp_key_hex64)` and AAD
-  `OSM:TOTP:2:<host>:<device>`; v1 token-derived envelopes are accepted only
-  for legacy `proto=1` host records until upgraded.
-- **Legacy migration:** `data_hosts.json` records without `proto:2`/TOTP key
-  load as `proto=1`; legacy clear-token `OSM:PAIR` is denied, legacy `HELLO`
-  and token `UNPAIR` remain only for those records, and the first v2 auth
-  generates/persists a random TOTP key and upgrades to `proto=2`.
+  `OSM:TOTP:2:<host>:<device>`.
+- **Host records:** `data_hosts.json` requires valid id, name, token and
+  independent TOTP key fields; incomplete or malformed records are skipped.
 - **Residual risks:** first pairing uses Just Works on hosts without a
   passkey/display UI, so an active MITM during the initial pairing ceremony is
   not prevented; BLE link bonding protects subsequent links, while USB
@@ -315,9 +314,9 @@ sends `FW_ERROR:aborted`; a binary frame sent outside a receiving session gets
 `FW_READY`. `FW_DENIED:unsupported`/`busy`/`board`/`security`/`size`/`format`/
 `locked` cover header and policy failures before a prompt opens.
 `FW_STATUS:verifying` is sent at the start of verification, and
-`FW_STATUS:installing:100` after checks pass before finish/commit. Legacy
-`OSM:FW_CHUNK` envelopes are rejected by current firmware (`unknown`); the new
-Companion App retains the legacy sender only for updating older firmware.
+`FW_STATUS:installing:100` after checks pass before finish/commit. The
+Companion App streams image bytes only over `0xFE06`; unrecognized firmware
+text commands return `FW_ERROR:unknown`.
 
 During an active transfer the device requests a 7.5-15 ms BLE connection
 interval and LE 2M PHY (best-effort: BLE 4.0 centrals stay on 1M/use the faster

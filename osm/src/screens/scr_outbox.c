@@ -108,7 +108,7 @@ static void describe_entry(const outbox_entry_t *e,
     else
         snprintf(title, title_len, "%s", kind);
 
-    char host[48] = "";
+    char host[80] = "";
     if (e->host_id[0]) {
         paired_host_t *h = hosts_find_by_id(e->host_id);
         if (h) snprintf(host, sizeof(host), "%s", h->host_name);

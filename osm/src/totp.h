@@ -97,21 +97,14 @@ uint32_t totp_remaining_seconds(uint64_t timestamp, uint16_t period);
 
 /* Authenticated provisioning payload crypto (AES-256-GCM, WebCrypto
  * compatible ciphertext||tag layout).
- * v1 (legacy hosts): key = SHA-256("OSM:TOTP-KEY-V1:" || pairing token),
- *    AAD = "OSM:TOTP:1:" || host_id || ":" || device_id.
- * v2 (current hosts): key = SHA-256("OSM:TOTP-KEY-V2:" || totp_key hex),
- *    AAD = "OSM:TOTP:2:" || host_id || ":" || device_id; totp_key is a random
- *    32-byte hex secret distributed separately from the auth token. */
-bool totp_provision_key(const char *token, uint8_t key[32]);
-bool totp_provision_key_v2(const char *totp_key, uint8_t key[32]);
-bool totp_provision_decrypt(const char *token, const char *host_id,
+ * key = SHA-256("OSM:TOTP-KEY-V2:" || totp_key hex),
+ * AAD = "OSM:TOTP:2:" || host_id || ":" || device_id; totp_key is a random
+ * 32-byte hex secret distributed separately from the auth token. */
+bool totp_provision_key(const char *totp_key, uint8_t key[32]);
+bool totp_provision_decrypt(const char *totp_key, const char *host_id,
                             const char *device_id, const char *nonce_b64url,
                             const char *ciphertext_b64url, char *plaintext,
                             size_t plaintext_cap, size_t *out_len);
-bool totp_provision_decrypt_v2(const char *totp_key, const char *host_id,
-                               const char *device_id, const char *nonce_b64url,
-                               const char *ciphertext_b64url, char *plaintext,
-                               size_t plaintext_cap, size_t *out_len);
 
 /* Parse the decrypted canonical provisioning JSON object. */
 totp_err_t totp_parse_provision_json(const char *buf, size_t len,

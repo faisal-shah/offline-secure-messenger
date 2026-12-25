@@ -6,6 +6,7 @@
  * Text is restricted to printable US-layout ASCII; non-ASCII returns
  * HAL_HID_ERR_UNSUPPORTED without emitting partial output. */
 #include "hal/hal_hid.h"
+#include "hal/hal_coop.h"
 #include "hal/hal_time.h"
 #include "sdkconfig.h"
 
@@ -175,6 +176,9 @@ hal_hid_result_t hal_hid_type_text(const char *text)
             (void)backend_send(release);
             return HAL_HID_ERR_IO;
         }
+        /* Each key takes ~16 ms; feed/yield periodically so long field values
+         * stay under the 5 s Task WDT and other work runs. */
+        hal_cooperate();
     }
     return HAL_HID_OK;
 }

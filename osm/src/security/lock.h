@@ -43,7 +43,6 @@ void lock_wipe_sensitive(void);
 bool lock_discard_config(void);
 
 /* Change PIN while unlocked (old PIN verified first). */
-lock_result_t lock_change_pin(const char *old_pin, const char *new_pin);
 
 int  lock_auto_lock_minutes(void);
 bool lock_set_auto_lock_minutes(int minutes);

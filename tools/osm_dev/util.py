@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 
 class ToolError(RuntimeError):
@@ -67,10 +67,6 @@ def error(text: str) -> None:
     print(f"{_paint('✗', Color.RED)} {text}", file=sys.stderr)
 
 
-def section(title: str) -> None:
-    print(f"\n{_paint(title, Color.BOLD)}")
-
-
 def detail(text: str) -> None:
     print(f"  {dim(text)}")
 
@@ -91,7 +87,6 @@ def run_command(
     check: bool = True,
     capture: bool = False,
     timeout: float | None = None,
-    input_text: str | None = None,
     echo: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     args = [str(c) for c in cmd]
@@ -103,7 +98,6 @@ def run_command(
             cwd=str(cwd) if cwd is not None else None,
             env=env,
             text=True,
-            input=input_text,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.STDOUT if capture else None,
             timeout=timeout,
@@ -119,18 +113,6 @@ def run_command(
             f"Command failed (exit {result.returncode}): {print_cmd(args)}"
         )
     return result
-
-
-def capture_command(
-    cmd: Sequence[str | os.PathLike[str]],
-    *,
-    cwd: Path | str | None = None,
-    env: dict[str, str] | None = None,
-    timeout: float | None = 30,
-) -> str:
-    return run_command(
-        cmd, cwd=cwd, env=env, check=True, capture=True, timeout=timeout
-    ).stdout.strip()
 
 
 def local_sdl_pkgconfig() -> Path | None:
@@ -319,11 +301,29 @@ def terminate_process_group(pid: int, pgid: int | None = None, timeout: float = 
 
 
 def tail_file(path: Path, lines: int = 20) -> str:
+    if lines <= 0:
+        try:
+            content = path.read_text(errors="replace")
+        except OSError:
+            return ""
+        return "\n".join(content.splitlines()[-lines:])
     try:
-        content = path.read_text(errors="replace")
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            pos = handle.tell()
+            data = b""
+            newlines = 0
+            while pos > 0 and newlines <= lines:
+                step = min(8192, pos)
+                pos -= step
+                handle.seek(pos)
+                chunk = handle.read(step)
+                data = chunk + data
+                newlines += chunk.count(b"\n")
     except OSError:
         return ""
-    return "\n".join(content.splitlines()[-lines:])
+    text = data.decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-lines:])
 
 
 def parse_version(text: str) -> tuple[int, ...]:
@@ -331,7 +331,3 @@ def parse_version(text: str) -> tuple[int, ...]:
     if not match:
         return ()
     return tuple(int(g) for g in match.groups(default="0"))
-
-
-def strip_ansi(text: str) -> str:
-    return re.sub(r"\x1b\[[0-9;]*m", "", text)

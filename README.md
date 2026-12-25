@@ -36,9 +36,10 @@ and web-app captures with annotated architecture slides and voice-over.
   digit PIN. Locking wipes vault plaintext and keys from RAM.
 - **Multi-host and multi-device pairing:** each OSM supports up to 8 paired
   hosts with device-approved pairing, per-host routing and protocol v2
-  security; the Companion App can manage multiple OSM devices. BLE links
-  require bonded/encrypted connections (LE Secure Connections, Just Works or
-  passkey as supported by the host); USB pairing runs over the physical cable.
+  security; the Companion App can manage multiple OSM devices. BLE HOGP
+  keyboard and FIDO services require bonded/encrypted connections (LE Secure
+  Connections, Just Works or passkey as supported by the host); OSM GATT and
+  USB pairing protect secrets with protocol v2 at the application layer.
   Protocol v2 encrypts the pairing token/TOTP key to the browser's ephemeral
   P-256 key, authenticates reconnects with an HMAC challenge and grants an
   independent TOTP key on every auth.
@@ -71,9 +72,10 @@ and web-app captures with annotated architecture slides and voice-over.
   are enabled in firmware builds. Inbound messages/keys are acknowledged only
   after durable saves; corrupt vault files fail closed without overwrite (a
   corrupt locked inbox refuses overwrite while locked and is discarded after
-  PIN unlock); an explicit **Erase and recover** action on the lock screen
-  handles corrupt lock/storage; interrupted format/factory erase recover
-  through NVS markers.
+  PIN unlock; corrupt device/host files or a missing lock config with vault
+  data also fail closed to recovery without overwriting existing files); an
+  explicit **Erase and recover** action on the lock screen handles corrupt
+  lock/storage; interrupted format/factory erase recover through NVS markers.
 - **Low-battery safety and crash recovery:** a reported battery at/below 15%
   shows a red gauge and Diagnostics warning, blocks signed firmware-update
   approval (`low_battery`), aborts an active transfer before further writes if
@@ -125,10 +127,10 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
   touchscreen. Protocol v2 uses ephemeral P-256 ECDH to encrypt the pairing
   response (`token` plus an independent TOTP key) to the browser, challenge-
   response HMAC-SHA256 reconnect authentication with 10-second nonces, and
-  encrypted TOTP key grants. Legacy clear-token pairing is denied; pre-v2 host
-  records are supported only for migration and upgraded on first v2 auth. Up
-  to 8 hosts can be paired; locked devices reject new pairings and deny
-  firmware updates. BLE GATT/HOGP/FIDO requires a bonded encrypted link.
+  encrypted TOTP key grants. Only protocol v2 is accepted. Up to 8 hosts can
+  be paired; locked devices reject new pairings and deny firmware updates. BLE
+  HOGP keyboard and FIDO services require a bonded encrypted link; OSM GATT
+  uses protocol v2 application-layer encryption and authentication.
 - **PIN vault:** the 6-12 digit numeric PIN is processed with
   PBKDF2-HMAC-SHA512 (12,000 iterations and a per-vault salt) and combined with
   the device root secret to wrap a random 32-byte vault key. Stored files and
@@ -450,8 +452,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  (about 2.8 KB/s, ~9.4 minutes for the 1.6 MB dev image), within the
-  15-minute total transfer budget. The receive path also aborts
+  (~10.8 KB/s, 2.4 min for the 1.6 MB dev image),
+  within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
   [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
 - **Errors:** denial and error messages shown in the Companion App identify

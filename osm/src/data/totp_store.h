@@ -25,7 +25,6 @@ typedef struct {
 void totp_clear(void);
 bool totp_load(void);
 bool totp_save(void);
-uint32_t totp_count(void);
 totp_entry_t *totp_find(uint32_t id);
 totp_entry_t *totp_find_duplicate(const char *issuer, const char *account,
                                   const uint8_t *secret, size_t secret_len,

@@ -27,7 +27,8 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tools" / "ci"))
 
 from osm_dev.util import (  # noqa: E402
-    pick_free_port, port_open, proc_alive, tcp_listening,
+    ToolError, pick_free_port, port_open, proc_alive, tail_file,
+    tcp_listening,
 )
 
 
@@ -133,6 +134,103 @@ def test_tcp_listening_checks_listen_state_without_connecting():
     finally:
         listener.close()
     assert not tcp_listening(port)
+
+
+def test_tail_file_reads_only_requested_tail(tmp_path):
+    path = tmp_path / "large.log"
+    lines = [f"line {i:05d}" for i in range(12000)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert tail_file(path, 3) == "\n".join(lines[-3:])
+    assert tail_file(path, 1) == lines[-1]
+    assert tail_file(path, 12000) == "\n".join(lines)
+    assert tail_file(path, 12001) == "\n".join(lines)
+    assert tail_file(path, 0) == "\n".join(lines)
+    assert tail_file(path, -2) == "\n".join(lines[2:])
+    assert tail_file(tmp_path / "missing.log", 5) == ""
+    crlf = tmp_path / "crlf.log"
+    crlf.write_bytes(b"one\r\ntwo\r\nthree\r\n")
+    assert tail_file(crlf, 2) == "two\nthree"
+    utf8 = tmp_path / "utf8.log"
+    utf8.write_text("a\n\u00e9\n\U0001f600\n", encoding="utf-8")
+    assert tail_file(utf8, 2) == "\u00e9\n\U0001f600"
+
+
+def test_run_single_reset_removes_simulator_state(tmp_path, monkeypatch):
+    from osm_dev import session
+
+    binary = REPO / "osm" / "build" / "secure_communicator"
+    monkeypatch.setattr(session, "ensure_sim", lambda *args, **kwargs: binary)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(session.subprocess, "run", fake_run)
+    (tmp_path / "osm_data.img").write_bytes(b"data")
+    (tmp_path / "device_root.bin").write_bytes(b"root")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.dat").write_text("keep")
+    (tmp_path / "sdcard").symlink_to(outside, target_is_directory=True)
+    (tmp_path / "screenshots").mkdir()
+    (tmp_path / "screenshots" / "a.bmp").write_bytes(b"bmp")
+    (tmp_path / "keep.txt").write_text("keep")
+
+    rc = session.run_single(
+        port=19377, data_dir=str(tmp_path), reset=True,
+        no_build=True, headless=True,
+    )
+    assert rc == 0
+    for name in (
+        "osm_data.img", "device_root.bin", "sdcard", "screenshots",
+    ):
+        assert not (tmp_path / name).exists(), name
+        assert not (tmp_path / name).is_symlink(), name
+    assert (tmp_path / "keep.txt").read_text() == "keep"
+    assert (outside / "keep.dat").is_file()
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert cmd == [str(binary), "--port", "19377"]
+    assert kwargs["cwd"] == str(tmp_path)
+    assert kwargs["env"]["SDL_VIDEODRIVER"] == "dummy"
+
+
+def test_resolve_suites_groups_dedupe_and_unknown():
+    from osm_dev.test_runner import (
+        SUITE_DESCRIPTIONS, SUITE_GROUPS, resolve_suites,
+    )
+
+    for group, members in SUITE_GROUPS.items():
+        assert members
+        for member in members:
+            assert member in SUITE_DESCRIPTIONS or member in SUITE_GROUPS, (
+                group, member
+            )
+    assert resolve_suites([]) == resolve_suites(["standard"])
+    assert resolve_suites(["quick"]) == [
+        "tooling", "node", "bridge", "builtin", "fido2",
+    ]
+    assert resolve_suites(["node", "quick", "node", "builtin"]) == [
+        "node", "tooling", "bridge", "builtin", "fido2",
+    ]
+    resolved_all = resolve_suites(["all"])
+    assert len(resolved_all) == len(set(resolved_all))
+    for name in resolve_suites(["standard"]) + ["asan", "qemu"]:
+        assert name in resolved_all
+    with pytest.raises(ToolError, match="Unknown test suite 'bogus'"):
+        resolve_suites(["bogus"])
+    with pytest.raises(ToolError, match="Choose from:"):
+        resolve_suites(["standard", "bogus"])
+
+
+def test_cli_rejects_mutually_exclusive_firmware_profiles(capsys):
+    from osm_dev.cli import _build_parser
+
+    with pytest.raises(SystemExit) as exc:
+        _build_parser().parse_args(["firmware", "build", "--prod", "--qemu"])
+    assert exc.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
 
 
 def test_udev_rule_looks_valid():
@@ -393,46 +491,111 @@ def test_pack_firmware_checks_image_and_trust_table(tmp_path):
 def test_firmware_helper_defaults(tmp_path):
     from osm_dev import firmware
 
+    fw_root = tmp_path / "firmware"
+    fw_root.mkdir()
+    for name in (
+        "sdkconfig.defaults",
+        "sdkconfig.qemu.defaults",
+        "sdkconfig.production.defaults",
+    ):
+        (fw_root / name).write_text("")
+
+    qemu_sdkconfig, qemu_defaults = firmware._defaults_paths(
+        "qemu", None, firmware_dir=fw_root
+    )
+    assert qemu_sdkconfig == fw_root / "sdkconfig.qemu"
+    assert "sdkconfig.qemu.defaults" in qemu_defaults
+    dev_sdkconfig, dev_defaults = firmware._defaults_paths(
+        "dev", None, firmware_dir=fw_root
+    )
+    assert dev_sdkconfig == fw_root / "sdkconfig"
+    assert dev_defaults == str(fw_root / "sdkconfig.defaults")
+
+    with pytest.raises(ToolError):
+        firmware._defaults_paths("prod", None, firmware_dir=fw_root)
+    key = tmp_path / "key.pem"
+    key.write_text("test")
+    prod_sdkconfig, prod_defaults = firmware._defaults_paths(
+        "prod", key, firmware_dir=fw_root
+    )
+    assert prod_sdkconfig == fw_root / "sdkconfig.prod"
+    assert "sdkconfig.production.defaults" in prod_defaults
+    overlay = fw_root / "sdkconfig.prod.signing"
+    assert overlay.is_file()
+    assert overlay.read_text() == (
+        f'CONFIG_SECURE_BOOT_SIGNING_KEY="{key.resolve()}"\n'
+    )
+    assert str(overlay) in prod_defaults
+
+    prod_cfg = (REPO / "firmware" / "sdkconfig.production.defaults").read_text()
+    for required in (
+            "CONFIG_SECURE_BOOT=y",
+            "CONFIG_SECURE_BOOT_V2_ENABLED=y",
+            "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y",
+            "CONFIG_SECURE_DISABLE_ROM_DL_MODE=y",
+            "CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y",
+            "CONFIG_APP_REPRODUCIBLE_BUILD=y",
+            "CONFIG_OSM_REQUIRE_EFUSE_ROOT=y",
+            "CONFIG_ESP_CONSOLE_NONE=y",
+            "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+            "CONFIG_LOG_DEFAULT_LEVEL_NONE=y"):
+        assert required in prod_cfg, required
+    assert "# CONFIG_OSM_DEBUG_UI is not set" in prod_cfg
+    dev_cfg = (REPO / "firmware" / "sdkconfig.defaults").read_text()
+    assert "CONFIG_ESP_TASK_WDT_PANIC=y" in dev_cfg
+    assert "CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y" in dev_cfg
+
+
+def test_flash_firmware_uses_single_build_flash_invocation(tmp_path, monkeypatch):
+    from osm_dev import firmware
+
+    build_dir = tmp_path / "firmware" / "build"
+    build_dir.mkdir(parents=True)
+    (build_dir / "osm_firmware.bin").write_bytes(b"bin")
+    (build_dir / "osm_firmware.elf").write_bytes(b"elf")
+    sdkconfig = build_dir / "sdkconfig"
+    sdkconfig.write_text("")
+    port = tmp_path / "ttyACM0"
+    port.write_text("")
+    monkeypatch.setattr(firmware, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(firmware, "_require_port", lambda arg: port)
+    monkeypatch.setattr(firmware, "_check_port_access", lambda p: None)
+    monkeypatch.setattr(
+        firmware, "_prepare_firmware_build",
+        lambda *args, **kwargs: (build_dir, ["-B", str(build_dir)], sdkconfig),
+    )
+    calls = []
+
+    def fake_run_in_idf(argv, **kwargs):
+        calls.append((argv, kwargs.get("cwd")))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(firmware, "run_in_idf", fake_run_in_idf)
+    assert firmware.flash_firmware(port_arg=str(port), build=True) == 0
+    assert len(calls) == 1
+    argv, cwd = calls[0]
+    assert argv == [
+        "idf.py", "-B", str(build_dir), "build", "flash", "-p", str(port),
+    ]
+    assert cwd == firmware.FIRMWARE_DIR
+
+    calls.clear()
+    assert firmware.flash_firmware(port_arg=str(port), build=False) == 0
+    assert calls == [(
+        ["idf.py", "-B", "build", "-p", str(port), "flash"],
+        firmware.FIRMWARE_DIR,
+    )]
+
+
+def test_firmware_idf_probe():
+    from osm_dev import firmware
+
     if firmware.find_idf() is None:
         pytest.skip("ESP-IDF not installed on this machine")
     assert firmware.find_idf() is not None
     probe = firmware.idf_probe()
     assert probe and probe.get("OPENOCD"), "OpenOCD expected in ESP-IDF tools"
     assert probe.get("GDB"), "Xtensa GDB expected in ESP-IDF tools"
-    qemu_sdkconfig, qemu_defaults = firmware._defaults_paths("qemu", tmp_path, None)
-    assert qemu_sdkconfig.name == "sdkconfig.qemu"
-    assert "sdkconfig.qemu.defaults" in qemu_defaults
-    with pytest.raises(Exception):
-        firmware._defaults_paths("prod", tmp_path, None)
-    key = tmp_path / "key.pem"
-    key.write_text("test")
-    prod_sdkconfig, prod_defaults = firmware._defaults_paths("prod", tmp_path, key)
-    try:
-        assert prod_sdkconfig.name == "sdkconfig.prod"
-        assert "sdkconfig.production.defaults" in prod_defaults
-        assert str(key.resolve()) in " ".join(
-            Path(p).read_text() for p in prod_defaults.split(";")
-            if p.endswith(".signing")
-        )
-        prod_cfg = (REPO / "firmware" / "sdkconfig.production.defaults").read_text()
-        for required in (
-                "CONFIG_SECURE_BOOT=y",
-                "CONFIG_SECURE_BOOT_V2_ENABLED=y",
-                "CONFIG_SECURE_FLASH_ENCRYPTION_MODE_RELEASE=y",
-                "CONFIG_SECURE_DISABLE_ROM_DL_MODE=y",
-                "CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y",
-                "CONFIG_APP_REPRODUCIBLE_BUILD=y",
-                "CONFIG_OSM_REQUIRE_EFUSE_ROOT=y",
-                "CONFIG_ESP_CONSOLE_NONE=y",
-                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
-                "CONFIG_LOG_DEFAULT_LEVEL_NONE=y"):
-            assert required in prod_cfg, required
-        assert "# CONFIG_OSM_DEBUG_UI is not set" in prod_cfg
-        dev_cfg = (REPO / "firmware" / "sdkconfig.defaults").read_text()
-        assert "CONFIG_ESP_TASK_WDT_PANIC=y" in dev_cfg
-        assert "CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y" in dev_cfg
-    finally:
-        (REPO / "firmware" / "sdkconfig.prod.signing").unlink(missing_ok=True)
 
 
 def test_session_start_status_logs_and_stop(tmp_path):
@@ -485,14 +648,11 @@ def test_session_start_status_logs_and_stop(tmp_path):
     assert "No active OSM dev session" in res.stdout
 
 
-def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path):
+def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path, capsys):
+    import stage_web
+
     out = tmp_path / "site"
-    res = subprocess.run(
-        [sys.executable, str(REPO / "tools" / "ci" / "stage_web.py"),
-         "--out", str(out)],
-        cwd=REPO, text=True, capture_output=True, timeout=30,
-    )
-    assert res.returncode == 0, res.stdout + res.stderr
+    assert stage_web.main(["--out", str(out)]) == 0
     for name in (
         "index.html", "styles.css", "app.js", "protocol.js",
         "transports.js", "firmware.js", "totp.js",
@@ -505,12 +665,214 @@ def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path):
     app = (out / "app.js").read_text()
     assert './totp.js' in app
     # Refuses to stage into the repository itself.
-    res_bad = subprocess.run(
-        [sys.executable, str(REPO / "tools" / "ci" / "stage_web.py"),
-         "--out", str(REPO)],
-        cwd=REPO, text=True, capture_output=True, timeout=30,
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        stage_web.main(["--out", str(REPO)])
+    assert exc.value.code == 2
+    assert "refusing to stage into protected directory" in capsys.readouterr().err
+
+
+def test_stage_firmware_rewrites_and_stages_outputs(tmp_path):
+    import stage_firmware as sf
+    from firmware_assets import (
+        IMAGE_ASSETS, image_path_map, staged_elf_file, staged_release_files,
     )
-    assert res_bad.returncode != 0
+
+    mapping = image_path_map("dev")
+    assert mapping == {
+        "osm_firmware.bin": "osm_firmware-dev.bin",
+        "bootloader/bootloader.bin": "bootloader-dev.bin",
+        "partition_table/partition-table.bin": "partition-table-dev.bin",
+        "ota_data_initial.bin": "ota_data_initial-dev.bin",
+    }
+    assert sf.rewrite_path("osm_firmware.bin", mapping) == "osm_firmware-dev.bin"
+    assert sf.rewrite_path(
+        "/tmp/build/bootloader/bootloader.bin", mapping
+    ) == "bootloader-dev.bin"
+    with pytest.raises(ValueError, match="unexpected firmware image path"):
+        sf.rewrite_path("unknown.bin", mapping)
+    ambiguous = {
+        "a/same.bin": "a-out.bin",
+        "b/same.bin": "b-out.bin",
+    }
+    assert sf.rewrite_path("a/same.bin", ambiguous) == "a-out.bin"
+    with pytest.raises(ValueError, match="unexpected firmware image path"):
+        sf.rewrite_path("c/same.bin", ambiguous)
+
+    flash_args = (
+        "--flash_mode dio\n"
+        "--flash_freq 80m\n"
+        "--flash_size 8MB\n"
+        "\n"
+        "0x0 bootloader/bootloader.bin\n"
+        "0x8000 partition_table/partition-table.bin\n"
+        "0x10000 osm_firmware.bin\n"
+        "0x20000 ota_data_initial.bin\n"
+    )
+    rewritten = sf.rewrite_flash_args(flash_args, mapping)
+    assert rewritten == (
+        "--flash_mode dio\n"
+        "--flash_freq 80m\n"
+        "--flash_size 8MB\n"
+        "\n"
+        "0x0 bootloader-dev.bin\n"
+        "0x8000 partition-table-dev.bin\n"
+        "0x10000 osm_firmware-dev.bin\n"
+        "0x20000 ota_data_initial-dev.bin\n"
+    )
+    with pytest.raises(ValueError, match="unexpected flash_args line"):
+        sf.rewrite_flash_args("not-an-offset path.bin\n", mapping)
+    with pytest.raises(ValueError, match="flash_args is missing images"):
+        sf.rewrite_flash_args("0x10000 osm_firmware.bin\n", mapping)
+
+    flasher_args = {
+        "flash_files": {
+            "0x0": "bootloader/bootloader.bin",
+            "0x8000": "partition_table/partition-table.bin",
+            "0x10000": "osm_firmware.bin",
+            "0x20000": "ota_data_initial.bin",
+        },
+        "bootloader": {"file": "bootloader/bootloader.bin", "offset": "0x0"},
+        "app": {"file": "osm_firmware.bin", "offset": "0x10000"},
+        "partition-table": {
+            "file": "partition_table/partition-table.bin",
+            "offset": "0x8000",
+        },
+        "otadata": {"file": "ota_data_initial.bin", "offset": "0x20000"},
+        "extra": {"keep": True},
+    }
+    rewritten_json = sf.rewrite_flasher_args(
+        json.dumps(flasher_args), mapping
+    )
+    data = json.loads(rewritten_json)
+    assert data["flash_files"] == {
+        "0x0": "bootloader-dev.bin",
+        "0x8000": "partition-table-dev.bin",
+        "0x10000": "osm_firmware-dev.bin",
+        "0x20000": "ota_data_initial-dev.bin",
+    }
+    assert data["bootloader"]["file"] == "bootloader-dev.bin"
+    assert data["app"]["file"] == "osm_firmware-dev.bin"
+    assert data["partition-table"]["file"] == "partition-table-dev.bin"
+    assert data["otadata"]["file"] == "ota_data_initial-dev.bin"
+    assert data["extra"] == {"keep": True}
+    assert rewritten_json.endswith("\n")
+    with pytest.raises(ValueError, match="has no flash_files map"):
+        sf.rewrite_flasher_args("{}", mapping)
+
+    build_dir = tmp_path / "build"
+    for src, _ in IMAGE_ASSETS:
+        target = build_dir / src
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"image:" + src.encode())
+    (build_dir / "osm_firmware.elf").write_bytes(b"\x7fELF-data")
+    (build_dir / "flash_args").write_text(flash_args, encoding="utf-8")
+    (build_dir / "flasher_args.json").write_text(
+        json.dumps(flasher_args), encoding="utf-8"
+    )
+    out = tmp_path / "staged"
+    assert sf.main([
+        "--profile", "dev", "--build-dir", str(build_dir),
+        "--out", str(out), "--elf",
+    ]) == 0
+    for name in (*staged_release_files("dev"), staged_elf_file("dev")):
+        assert (out / name).is_file(), name
+    assert "0x10000 osm_firmware-dev.bin" in (
+        out / "flash_args-dev.txt"
+    ).read_text()
+    assert (out / "osm_firmware-dev.bin").read_bytes() == b"image:osm_firmware.bin"
+
+    with pytest.raises(SystemExit) as exc:
+        sf.main([
+            "--profile", "dev", "--build-dir", str(tmp_path / "missing"),
+            "--out", str(tmp_path / "should-not-exist"),
+        ])
+    assert exc.value.code == 2
+
+
+def test_static_analysis_command_and_source_selection():
+    import static_analysis as sa
+
+    src = REPO / "osm" / "src" / "app.c"
+    entry = {
+        "directory": str(REPO / "osm" / "build"),
+        "file": str(src),
+        "command": (
+            "cc -Iinclude -DDEBUG=1 -o CMakeFiles/app.dir/app.c.o -c -MD "
+            f"-MF deps.d -MT app.c -include prelude.h {src} -Wall"
+        ),
+    }
+    cmd = sa.analyzer_command(entry)
+    assert cmd[0] == "cc"
+    assert "-Iinclude" in cmd and "-DDEBUG=1" in cmd and "-Wall" in cmd
+    for removed in (
+        "-o", "-c", "-MD", "-MF", "-MT", "-include",
+        "CMakeFiles/app.dir/app.c.o", "deps.d", "prelude.h",
+    ):
+        assert removed not in cmd, removed
+    assert cmd[-5:] == [
+        "-fsyntax-only",
+        "-fanalyzer",
+        "-Wno-analyzer-too-complex",
+        "-fdiagnostics-color=never",
+        str(src.resolve()),
+    ]
+    assert cmd.count(str(src.resolve())) == 1
+
+    assert sa.is_first_party(REPO / "osm" / "src" / "app.c", "simulator")
+    assert sa.is_first_party(
+        REPO / "osm" / "src" / "data" / "device.c", "simulator"
+    )
+    assert not sa.is_first_party(
+        REPO / "osm" / "src" / "tweetnacl.c", "simulator"
+    )
+    assert not sa.is_first_party(
+        REPO / "osm" / "lvgl" / "src" / "lvgl.c", "simulator"
+    )
+    assert not sa.is_first_party(
+        REPO / "firmware" / "main" / "main.c", "simulator"
+    )
+    assert not sa.is_first_party(
+        REPO / "osm" / "src" / "app.h", "simulator"
+    )
+    assert sa.is_first_party(REPO / "firmware" / "main" / "main.c", "firmware")
+    assert sa.is_first_party(
+        REPO / "firmware" / "components" / "osm_board" / "board.c",
+        "firmware",
+    )
+    assert not sa.is_first_party(
+        REPO / "firmware" / "managed_components" / "x" / "y.c", "firmware"
+    )
+    assert not sa.is_first_party(
+        REPO / "firmware" / "components" / "x" / "tweetnacl.c", "firmware"
+    )
+    assert not sa.is_first_party(
+        REPO / "osm" / "src" / "app.c", "firmware"
+    )
+
+
+def test_usb_mode_validation_helpers(capsys):
+    from osm_dev import usb_mode
+
+    assert usb_mode._parse_kv(
+        "CMD:USB_STATE:active=1,one_shot=0,timeout_s=300,armed=1",
+        "CMD:USB_STATE:",
+    ) == {
+        "active": "1",
+        "one_shot": "0",
+        "timeout_s": "300",
+        "armed": "1",
+    }
+    with pytest.raises(RuntimeError, match="unexpected response"):
+        usb_mode._parse_kv("CMD:OTHER:active=1", "CMD:USB_STATE:")
+    for seconds in (usb_mode.MIN_SECONDS - 1, usb_mode.MAX_SECONDS + 1):
+        with pytest.raises(ValueError, match="seconds must be in"):
+            usb_mode.arm_one_shot(None, seconds)
+    assert usb_mode.main(["arm"]) == 2
+    assert "without --yes" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        usb_mode.main(["not-a-command"])
+    assert exc.value.code == 2
 
 
 def test_release_catalog_builds_only_stable_releases(tmp_path):
@@ -621,3 +983,93 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
     empty = brc.build_catalog_from_releases([], out, lambda url, token: b"")
     assert empty["releases"] == [] and empty["packages"] == []
     assert not (out / "releases" / "v0.2.1").exists()
+
+    # Manifest schema and package metadata are fully populated.
+    assert set(manifest) == {"schema", "channel", "releases", "packages"}
+    assert manifest["releases"][0] == {
+        "tag": "v0.2.1",
+        "published_at": "2026-12-24T00:00:00Z",
+        "url": "https://github.com/o/r/releases/tag/v0.2.1",
+        "channel": "stable",
+    }
+    for pkg in pkgs:
+        assert set(pkg) == {
+            "profile", "key", "channel", "release", "released_at",
+            "release_url", "prerelease", "board", "version", "build",
+            "secure_version", "image_size", "file", "size", "sha256",
+        }
+        assert pkg["profile"] == pkg["key"]
+        assert pkg["channel"] == "stable" and pkg["prerelease"] is False
+        assert pkg["board"] == "es3c35p" and pkg["secure_version"] == 1
+        assert pkg["file"] == (
+            f"releases/{pkg['release']}/osm_firmware-{pkg['profile']}.osmfw"
+        )
+
+    # Header validation fails closed for every malformed field.
+    assert brc.parse_header(pkg_020_dev) == {
+        "board": "es3c35p",
+        "version": "0.2.0",
+        "build": "olddev",
+        "secure_version": 1,
+        "image_size": 1024,
+        "image_sha512": "00" * 64,
+    }
+    with pytest.raises(ValueError, match="truncated header"):
+        brc.parse_header(b"OSMFW1" + b"\x00" * 100)
+
+    def mutate(offset, data, length=None):
+        blob = bytearray(pkg_020_dev)
+        if length is None:
+            blob[offset:offset + len(data)] = data
+        else:
+            blob[offset:offset + length] = data
+        return bytes(blob)
+
+    bad_headers = [
+        (mutate(0, b"BROKEN00", 8), "invalid .osmfw header"),
+        (mutate(8, struct.pack("<I", 2)), "invalid .osmfw header"),
+        (mutate(20, struct.pack("<I", 1)), "invalid .osmfw header"),
+        (mutate(184, b"\x01" * 8, 8), "invalid .osmfw header"),
+        (mutate(24, b"\x00" * 32, 32), "invalid board field"),
+        (mutate(56, b"\x01" + b"\x00" * 31, 32), "invalid version field"),
+        (mutate(88, b"x" * 32, 32), "invalid build field"),
+        (pkg_020_dev[:-1], "file size does not match header"),
+        (pkg_020_dev + b"\x00", "file size does not match header"),
+    ]
+    for blob, message in bad_headers:
+        with pytest.raises(ValueError, match=message):
+            brc.parse_header(blob)
+
+    sums_map = brc.parse_sha256sums(
+        f"{'A' * 64}  osm_firmware-dev.osmfw\n"
+        f"{'b' * 64} *bootloader-dev.bin\n"
+        "\n"
+    )
+    assert sums_map == {
+        "osm_firmware-dev.osmfw": "a" * 64,
+        "bootloader-dev.bin": "b" * 64,
+    }
+    for bad_sums in (
+        "abc  osm_firmware-dev.osmfw\n",
+        f"{'a' * 63}  osm_firmware-dev.osmfw\n",
+        f"{'a' * 64}  ../escape.osmfw\n",
+        f"{'a' * 64}  dir/file.osmfw\n",
+        f"{'a' * 64}\n",
+    ):
+        with pytest.raises(ValueError):
+            brc.parse_sha256sums(bad_sums)
+
+    # At most 20 newest stable releases are selected, newest first.
+    many = [
+        {
+            "tag_name": f"v1.0.{i}",
+            "draft": False,
+            "prerelease": False,
+            "published_at": f"2026-01-{i + 1:02d}T00:00:00Z",
+        }
+        for i in range(25)
+    ]
+    selected = brc.select_stable_releases(many)
+    assert [item["tag_name"] for item in selected] == [
+        f"v1.0.{i}" for i in range(24, 4, -1)
+    ]

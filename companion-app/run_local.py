@@ -29,6 +29,20 @@ SIM_PORT_START = 19200
 SIM_PORT_END = 19209
 CHAR_UUID_RX = 0xFE03
 CHAR_UUID_FW = 0xFE06
+# Keep in sync with tools/ci/stage_web.py WEB_FILES.
+STATIC_FILES = (
+    "index.html",
+    "styles.css",
+    "app.js",
+    "protocol.js",
+    "transports.js",
+    "firmware.js",
+    "totp.js",
+    "vendor/jsQR.js",
+    "vendor/JSQR_LICENSE.txt",
+    "vendor/README.md",
+)
+STATIC_FILE_SET = frozenset(STATIC_FILES)
 
 _sessions = {}
 _sessions_lock = threading.Lock()
@@ -275,12 +289,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if not math.isfinite(timeout):
                 timeout = 8.0
             timeout = max(0.0, min(timeout, 15.0))
-            result = session.poll(after, timeout)
-            if len(result) == 3:
-                events, closed, overflow = result
-            else:
-                events, closed = result
-                overflow = False
+            events, closed, overflow = session.poll(after, timeout)
             self._send_json(200, {"events": events, "closed": closed,
                                   "overflow": overflow})
             return
@@ -367,28 +376,28 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def _serve_static(self, path):
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
-        full = os.path.realpath(os.path.join(ROOT, rel))
-        if not full.startswith(os.path.realpath(ROOT) + os.sep):
-            self.send_error(403)
-            return
-        if not os.path.isfile(full):
+        if rel not in STATIC_FILE_SET:
             self.send_error(404)
             return
-        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
-            ctype += "; charset=utf-8"
+        full = os.path.join(ROOT, rel)
         try:
             with open(full, "rb") as f:
                 body = f.read()
         except OSError:
             self.send_error(404)
             return
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def main():

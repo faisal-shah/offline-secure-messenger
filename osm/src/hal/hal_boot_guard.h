@@ -18,7 +18,6 @@
 
 typedef struct {
     bool     safe_mode;
-    bool     abnormal_reset;
     uint32_t count;
     uint32_t threshold;
 } hal_boot_guard_state_t;

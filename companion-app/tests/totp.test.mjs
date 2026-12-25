@@ -226,8 +226,8 @@ test("protocol parses TOTP ACK/error envelopes safely", () => {
   assert.equal(parseEnvelope("OSM:TOTP_ERR:Bad-Code!").type, "invalid");
 });
 
-test("authenticated provisioning envelope encrypts and binds host/device", async () => {
-  const token = "0123456789abcdef0123456789abcdef";
+test("TOTP v2 provisioning envelope encrypts and binds host/device", async () => {
+  const totpKey = "ab".repeat(32);
   const hostId = "host-1234";
   const deviceId = "OSM-AABBCCDDEEFF";
   const entry = parseTotpInput({
@@ -242,13 +242,13 @@ test("authenticated provisioning envelope encrypts and binds host/device", async
 
   const nonce = new Uint8Array(12).fill(7);
   const envelope = await buildTotpProvisionEnvelope({
-    token, hostId, deviceId, entry, nonce,
+    totpKey, hostId, deviceId, entry, nonce,
   });
-  assert.match(envelope, /^OSM:TOTP:1:host-1234:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
+  assert.match(envelope, /^OSM:TOTP:2:host-1234:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
   assert.equal(envelope.includes("JBSWY3DPEHPK3PXP"), false);
   assert.ok(envelope.length <= 2047);
   const decrypted = await decryptTotpProvisionEnvelope(envelope, {
-    token, hostId, deviceId,
+    totpKey, hostId, deviceId,
   });
   assert.equal(decrypted.v, 1);
   assert.equal(decrypted.title, "ACME Co: alice@example.com");
@@ -259,32 +259,53 @@ test("authenticated provisioning envelope encrypts and binds host/device", async
   assert.equal(decrypted.digits, 6);
   assert.equal(decrypted.period, 30);
 
-  const wrongToken = "f".repeat(32);
-  await assert.rejects(
-    () => decryptTotpProvisionEnvelope(envelope, { token: wrongToken, hostId, deviceId }),
-    /Could not decrypt/);
+  // The independent TOTP key is the only decryption input; wrong keys,
+  // different device IDs (AAD) and tampered ciphertext all fail closed.
   await assert.rejects(
     () => decryptTotpProvisionEnvelope(envelope, {
-      token, hostId, deviceId: "OSM-111122223333",
-    }), /host ID mismatch|Could not decrypt/);
-  // Tamper one ciphertext character -> authentication failure.
+      totpKey: "cd".repeat(32), hostId, deviceId,
+    }), /Could not decrypt/);
+  await assert.rejects(
+    () => decryptTotpProvisionEnvelope(envelope, {
+      totpKey, hostId, deviceId: "OSM-111122223333",
+    }), /Could not decrypt/);
+  await assert.rejects(
+    () => decryptTotpProvisionEnvelope(envelope, {
+      totpKey, hostId: "other-host", deviceId,
+    }), /host ID mismatch/);
   const parts = envelope.split(":");
   const ct = parts[4];
   const flipped = (ct[5] === "A" ? "B" : "A");
   parts[4] = ct.slice(0, 5) + flipped + ct.slice(6);
   await assert.rejects(
-    () => decryptTotpProvisionEnvelope(parts.join(":"), { token, hostId, deviceId }),
-    /Could not decrypt/);
+    () => decryptTotpProvisionEnvelope(parts.join(":"), {
+      totpKey, hostId, deviceId,
+    }), /Could not decrypt/);
   await assert.rejects(
-    () => buildTotpProvisionEnvelope({ token: "short", hostId, deviceId, entry }),
-    /Invalid host pairing token/);
-  await assert.rejects(
-    () => buildTotpProvisionEnvelope({ token, hostId: "bad:id", deviceId, entry }),
-    /Invalid host ID/);
+    () => decryptTotpProvisionEnvelope(
+      envelope.replace("OSM:TOTP:2:", "OSM:TOTP:3:"), {
+        totpKey, hostId, deviceId,
+      }), /Malformed TOTP provisioning envelope/);
   await assert.rejects(
     () => buildTotpProvisionEnvelope({
-      token, hostId, deviceId, entry: { ...entry, title: "" },
+      totpKey: "short", hostId, deviceId, entry,
+    }), /Invalid TOTP key/);
+  await assert.rejects(
+    () => buildTotpProvisionEnvelope({
+      totpKey, hostId: "bad:id", deviceId, entry,
+    }), /Invalid host ID/);
+  await assert.rejects(
+    () => buildTotpProvisionEnvelope({
+      totpKey, hostId, deviceId: "bad:id", entry,
+    }), /Invalid device ID/);
+  await assert.rejects(
+    () => buildTotpProvisionEnvelope({
+      totpKey, hostId, deviceId, entry: { ...entry, title: "" },
     }), /Title must be/);
+  await assert.rejects(
+    () => buildTotpProvisionEnvelope({
+      totpKey, hostId, deviceId, entry, nonce: new Uint8Array(8),
+    }), /nonce must be 12 bytes/);
 });
 
 /* Minimal 8-bit non-interlaced PNG reader for the committed QR fixtures. */
@@ -387,7 +408,7 @@ test("vendored jsQR decodes generated QR PNG fixtures", () => {
 });
 
 
-test("TOTP provisioning v2 uses independent keys and domain-separated AAD", async () => {
+test("TOTP provisioning uses deterministic AES-GCM for identical key/nonce", async () => {
   const totpKey = "ab".repeat(32);
   const hostId = "host-1234";
   const deviceId = "OSM-AABBCCDDEEFF";
@@ -396,31 +417,12 @@ test("TOTP provisioning v2 uses independent keys and domain-separated AAD", asyn
       "?secret=JBSWY3DPEHPK3PXP&issuer=ACME%20Co",
   }).entry;
   const nonce = new Uint8Array(12).fill(9);
-  const envelope = await buildTotpProvisionEnvelope({
-    totpKey, token: "0123456789abcdef0123456789abcdef",
-    hostId, deviceId, entry, nonce,
+  const first = await buildTotpProvisionEnvelope({
+    totpKey, hostId, deviceId, entry, nonce,
   });
-  assert.match(envelope, /^OSM:TOTP:2:host-1234:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
-  const decrypted = await decryptTotpProvisionEnvelope(envelope, {
-    totpKey, hostId, deviceId,
+  const second = await buildTotpProvisionEnvelope({
+    totpKey, hostId, deviceId, entry, nonce,
   });
-  assert.equal(decrypted.secret, "JBSWY3DPEHPK3PXP");
-  await assert.rejects(
-    () => decryptTotpProvisionEnvelope(envelope, {
-      totpKey: "cd".repeat(32), hostId, deviceId,
-    }), /Could not decrypt/);
-  await assert.rejects(
-    () => buildTotpProvisionEnvelope({
-      totpKey: "short", hostId, deviceId, entry,
-    }), /Invalid TOTP key/);
-  // Legacy v1 envelopes remain decryptable with the legacy token key.
-  const legacy = await buildTotpProvisionEnvelope({
-    token: "0123456789abcdef0123456789abcdef",
-    hostId, deviceId, entry, nonce,
-  });
-  assert.match(legacy, /^OSM:TOTP:1:/);
-  const legacyOut = await decryptTotpProvisionEnvelope(legacy, {
-    token: "0123456789abcdef0123456789abcdef", hostId, deviceId,
-  });
-  assert.equal(legacyOut.secret, "JBSWY3DPEHPK3PXP");
+  assert.equal(first, second);
+  assert.match(first, /^OSM:TOTP:2:host-1234:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
 });

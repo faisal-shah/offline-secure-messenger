@@ -1,7 +1,7 @@
 /* Transport links (Web Bluetooth + local simulator bridge) and the shared
  * fragmentation/ACK connection wrapper. */
 import {
-  RX_CHAR_UUID, SERVICE_UUID, TX_CHAR_UUID, INFO_CHAR_UUID,
+  RX_CHAR_UUID, SERVICE_UUID, TX_CHAR_UUID,
   Reassembler, buildAckFragment, bytesToHex, fragmentMessage, sha512Short,
   utf8Decode, utf8Encode,
 } from "./protocol.js";
@@ -9,13 +9,13 @@ import {
 export const FW_CHAR_UUID = "0000fe06-0000-1000-8000-00805f9b34fb";
 export const USB_CDC_FW_CHAR_UUID = 0xFE06;
 
-export function bytesToBase64(bytes) {
+function bytesToBase64(bytes) {
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary);
 }
 
-export function base64ToBytes(b64) {
+function base64ToBytes(b64) {
   const binary = atob(b64);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
@@ -47,11 +47,16 @@ export class OsmConnection {
     return run;
   }
 
-  async sendEnvelope(text) {
+  async sendEnvelope(text, { msgId: precomputedMsgId = null } = {}) {
     if (this.closed || this.disconnected) throw new Error("Connection is closed");
     const bytes = utf8Encode(text);
     if (bytes.length === 0) throw new Error("Empty envelope");
-    const msgId = bytesToHex(await sha512Short(bytes));
+    /* Outbox entries already persisted the SHA-512/8 ID used to match the
+     * device ACK; reuse it instead of hashing the same envelope again. */
+    let msgId = precomputedMsgId;
+    if (typeof msgId !== "string" || !/^[0-9a-f]{16}$/.test(msgId)) {
+      msgId = bytesToHex(await sha512Short(bytes));
+    }
     const fragments = fragmentMessage(bytes);
     /* Serialize the whole message as one queue task so ACKs or another send
      * cannot interleave fragments mid-reassembly. */
@@ -60,10 +65,6 @@ export class OsmConnection {
       for (const frag of fragments) await this.link.writeFragment(frag);
     });
     return msgId;
-  }
-
-  async sendRequest(text) {
-    return this.sendEnvelope(text);
   }
 
   /* Send one raw binary firmware-stream frame on the dedicated data-plane
@@ -92,7 +93,7 @@ export class OsmConnection {
       /* Process complete messages strictly in arrival order. Hashing/ACKing
        * each message independently can resolve out of order (WebCrypto digest
        * and the serialized ACK write), which would deliver OSM:KEY before
-       * PAIR_OK during pairing and let the handshake discard it after ACKing. */
+       * PAIR_OK2 during pairing and let the handshake discard it after ACKing. */
       this.inboundChain = this.inboundChain.then(async () => {
         let id = null;
         try {
@@ -194,24 +195,15 @@ export class WebBluetoothLink {
     this._assertOpen();
     this.rx = rx;
     this.tx = tx;
-    /* Dedicated binary firmware-stream characteristic; optional so the same
-     * link still talks to older firmware for legacy control/update paths. */
+    /* Dedicated binary firmware-stream characteristic, required by current
+     * firmware and the only image transfer path. */
     try {
       this.fw = await service.getCharacteristic(FW_CHAR_UUID);
     } catch (err) {
       if (this.closed) throw err;
-      this.fw = null;
+      throw new Error("Firmware stream characteristic is unavailable.");
     }
-    try {
-      const info = await service.getCharacteristic(INFO_CHAR_UUID);
-      this._assertOpen();
-      const value = await info.readValue();
-      this._assertOpen();
-      this.infoName = utf8Decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-    } catch (err) {
-      if (this.closed) throw err;
-      this.infoName = "";
-    }
+    this._assertOpen();
     const hub = this._hub;
     let receiver = null;
     if (!hub.firstTx) {
@@ -239,20 +231,12 @@ export class WebBluetoothLink {
 
   async writeFragment(bytes) {
     if (!this.rx) throw new Error("RX characteristic not available");
-    if (typeof this.rx.writeValueWithoutResponse === "function") {
-      await this.rx.writeValueWithoutResponse(bytes);
-    } else {
-      await this.rx.writeValue(bytes);
-    }
+    await this.rx.writeValueWithoutResponse(bytes);
   }
 
   async writeBulk(bytes) {
-    if (!this.fw) throw new Error("Firmware stream characteristic not available");
-    if (typeof this.fw.writeValueWithoutResponse === "function") {
-      await this.fw.writeValueWithoutResponse(bytes);
-    } else {
-      await this.fw.writeValue(bytes);
-    }
+    if (!this.fw) throw new Error("Firmware stream characteristic is unavailable.");
+    await this.fw.writeValueWithoutResponse(bytes);
   }
 
   disconnect() {
@@ -415,41 +399,63 @@ export const USB_CDC_TX_CHAR_UUID = 0xFE02;
 
 /* CDC framing matches the firmware OSM transport frames:
  *   [4-byte big-endian payload length][2-byte big-endian char UUID][payload]
- * A USB bulk transfer may split or coalesce frames, so the decoder keeps a
- * byte buffer and emits complete payload fragments in arrival order. */
+ * A USB bulk transfer may split or coalesce frames. Incoming bytes are
+ * appended once per push and frames are consumed through a read cursor so a
+ * chunk containing many frames does not re-copy the remaining tail per frame. */
 export class UsbCdcFrameDecoder {
   constructor({ onFragment, onError } = {}) {
     this.onFragment = onFragment;
     this.onError = onError;
     this.buffer = new Uint8Array(0);
+    this.start = 0;
+    this.end = 0;
     this.failed = false;
   }
 
   push(chunk) {
     if (this.failed || !chunk || chunk.length === 0) return;
-    const merged = new Uint8Array(this.buffer.length + chunk.length);
-    merged.set(this.buffer, 0);
-    merged.set(chunk, this.buffer.length);
-    this.buffer = merged;
-    while (this.buffer.length >= USB_CDC_HEADER_BYTES) {
+    const unread = this.end - this.start;
+    const needed = unread + chunk.length;
+    if (needed > this.buffer.length) {
+      const next = new Uint8Array(Math.max(needed, this.buffer.length * 2, 64));
+      if (unread) next.set(this.buffer.subarray(this.start, this.end), 0);
+      this.buffer = next;
+    } else if (unread && this.start !== 0) {
+      this.buffer.copyWithin(0, this.start, this.end);
+    }
+    this.start = 0;
+    this.end = unread;
+    this.buffer.set(chunk, this.end);
+    this.end += chunk.length;
+
+    while (this.end - this.start >= USB_CDC_HEADER_BYTES) {
+      const at = this.start;
       const view = new DataView(
-        this.buffer.buffer, this.buffer.byteOffset, USB_CDC_HEADER_BYTES);
+        this.buffer.buffer, this.buffer.byteOffset + at, USB_CDC_HEADER_BYTES);
       const len = view.getUint32(0, false);
       const uuid = view.getUint16(4, false);
       if (len === 0 || len > USB_CDC_MAX_FRAME) {
         this.failed = true;
         this.buffer = new Uint8Array(0);
+        this.start = 0;
+        this.end = 0;
         this.onError?.(new Error("Invalid USB CDC frame length"));
         return;
       }
-      if (this.buffer.length < USB_CDC_HEADER_BYTES + len) return;
+      if (this.end - at < USB_CDC_HEADER_BYTES + len) break;
       const payload = this.buffer.slice(
-        USB_CDC_HEADER_BYTES, USB_CDC_HEADER_BYTES + len);
-      this.buffer = this.buffer.slice(USB_CDC_HEADER_BYTES + len);
+        at + USB_CDC_HEADER_BYTES, at + USB_CDC_HEADER_BYTES + len);
+      /* Consume the frame before invoking the callback so a throw cannot
+       * replay it on the next push. */
+      this.start = at + USB_CDC_HEADER_BYTES + len;
       // Firmware emits transport fragments on TX (0xFE02); ignore a frame
       // addressed to another characteristic rather than feeding it to the
       // fragment reassembler.
       if (uuid === USB_CDC_TX_CHAR_UUID) this.onFragment?.(payload);
+    }
+    if (this.start === this.end) {
+      this.start = 0;
+      this.end = 0;
     }
   }
 }

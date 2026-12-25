@@ -145,7 +145,7 @@ def test_home_launcher_tiles_swipe_and_lock():
         _wait_screen(o, "HOME")
         o.screenshot("home_03_after_unlock")
 
-        # Legacy Settings button path from Contacts still opens Passwords and
+        # Settings button path from Contacts still opens Passwords and
         # returns to Device & Hosts (from there Back returns Contacts).
         o.tap_obj("home_app_contacts")
         _wait_screen(o, "CONTACTS")

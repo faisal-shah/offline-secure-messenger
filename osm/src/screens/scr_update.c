@@ -165,6 +165,7 @@ void scr_update_show_prompt(const char *host, const char *version,
                             const char *build, const char *size_text,
                             const char *board)
 {
+    if (!overlay) scr_update_create();
     if (!overlay) return;
     hide_all();
     lv_label_set_text(title_lbl, "Firmware Update");
@@ -195,6 +196,7 @@ void scr_update_show_prompt(const char *host, const char *version,
 
 void scr_update_show_progress(const char *stage, const char *detail, int pct)
 {
+    if (!overlay) scr_update_create();
     if (!overlay) return;
     hide_all();
     lv_label_set_text(title_lbl, "Firmware Update");
@@ -227,6 +229,7 @@ void scr_update_set_progress(const char *stage, const char *detail, int pct)
 
 void scr_update_show_error(const char *message)
 {
+    if (!overlay) scr_update_create();
     if (!overlay) return;
     hide_all();
     lv_label_set_text(title_lbl, "Update Failed");
@@ -242,6 +245,7 @@ void scr_update_show_error(const char *message)
 
 void scr_update_show_installed(const char *detail)
 {
+    if (!overlay) scr_update_create();
     if (!overlay) return;
     hide_all();
     lv_label_set_text(title_lbl, "Update Installed");

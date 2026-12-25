@@ -23,11 +23,6 @@ void totp_clear(void)
     g_app.next_totp_id = 1;
 }
 
-uint32_t totp_count(void)
-{
-    return g_app.totp_count;
-}
-
 /* ---- Serialization ---- */
 
 static size_t escaped_len(const char *s)

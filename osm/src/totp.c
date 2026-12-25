@@ -13,8 +13,7 @@
 #include <mbedtls/md.h>
 #include <mbedtls/sha256.h>
 
-#define TOTP_KEY_PREFIX "OSM:TOTP-KEY-V1:"
-#define TOTP_KEY_PREFIX_V2 "OSM:TOTP-KEY-V2:"
+#define TOTP_KEY_PREFIX "OSM:TOTP-KEY-V2:"
 #define TOTP_MAX_CLEAN_B32 512
 
 const char *totp_err_str(totp_err_t err)
@@ -617,28 +616,10 @@ uint32_t totp_remaining_seconds(uint64_t timestamp, uint16_t period)
 
 /* ---- Provisioning payload crypto ---- */
 
-bool totp_provision_key(const char *token, uint8_t key[32])
-{
-    if (!token || !key || strlen(token) != 32) return false;
-    static const char prefix[] = TOTP_KEY_PREFIX;
-    unsigned char material[sizeof(prefix) - 1 + 32];
-    memcpy(material, prefix, sizeof(prefix) - 1);
-    memcpy(material + sizeof(prefix) - 1, token, 32);
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    bool ok = mbedtls_sha256(material, sizeof(material), key, 0) == 0;
-#else
-    mbedtls_sha256(material, sizeof(material), key, 0);
-    bool ok = true;
-#endif
-    crypto_wipe(material, sizeof(material));
-    if (!ok) crypto_wipe(key, 32);
-    return ok;
-}
-
-bool totp_provision_key_v2(const char *totp_key, uint8_t key[32])
+bool totp_provision_key(const char *totp_key, uint8_t key[32])
 {
     if (!totp_key || !key || strlen(totp_key) != 64) return false;
-    static const char prefix[] = TOTP_KEY_PREFIX_V2;
+    static const char prefix[] = TOTP_KEY_PREFIX;
     unsigned char material[sizeof(prefix) - 1 + 64];
     memcpy(material, prefix, sizeof(prefix) - 1);
     memcpy(material + sizeof(prefix) - 1, totp_key, 64);
@@ -653,7 +634,7 @@ bool totp_provision_key_v2(const char *totp_key, uint8_t key[32])
     return ok;
 }
 
-static bool provision_decrypt_common(const uint8_t key[32], unsigned version,
+static bool provision_decrypt_common(const uint8_t key[32],
                                      const char *host_id, const char *device_id,
                                      const char *nonce_b64url,
                                      const char *ciphertext_b64url,
@@ -676,7 +657,7 @@ static bool provision_decrypt_common(const uint8_t key[32], unsigned version,
     if (pt_len + 1 > plaintext_cap) return false;
 
     char aad[192];
-    int alen = snprintf(aad, sizeof(aad), "OSM:TOTP:%u:%s:%s", version,
+    int alen = snprintf(aad, sizeof(aad), "OSM:TOTP:2:%s:%s",
                         host_id, device_id);
     if (alen <= 0 || (size_t)alen >= sizeof(aad)) return false;
 
@@ -700,29 +681,10 @@ static bool provision_decrypt_common(const uint8_t key[32], unsigned version,
     return true;
 }
 
-bool totp_provision_decrypt(const char *token, const char *host_id,
+bool totp_provision_decrypt(const char *totp_key, const char *host_id,
                             const char *device_id, const char *nonce_b64url,
                             const char *ciphertext_b64url, char *plaintext,
                             size_t plaintext_cap, size_t *out_len)
-{
-    if (out_len) *out_len = 0;
-    if (!token || !host_id || !device_id || !nonce_b64url ||
-        !ciphertext_b64url || !plaintext || plaintext_cap < 2 ||
-        !out_len)
-        return false;
-    uint8_t key[32];
-    if (!totp_provision_key(token, key)) return false;
-    bool ok = provision_decrypt_common(key, 1, host_id, device_id,
-                                       nonce_b64url, ciphertext_b64url,
-                                       plaintext, plaintext_cap, out_len);
-    crypto_wipe(key, sizeof(key));
-    return ok;
-}
-
-bool totp_provision_decrypt_v2(const char *totp_key, const char *host_id,
-                               const char *device_id, const char *nonce_b64url,
-                               const char *ciphertext_b64url, char *plaintext,
-                               size_t plaintext_cap, size_t *out_len)
 {
     if (out_len) *out_len = 0;
     if (!totp_key || !host_id || !device_id || !nonce_b64url ||
@@ -730,8 +692,8 @@ bool totp_provision_decrypt_v2(const char *totp_key, const char *host_id,
         !out_len)
         return false;
     uint8_t key[32];
-    if (!totp_provision_key_v2(totp_key, key)) return false;
-    bool ok = provision_decrypt_common(key, 2, host_id, device_id,
+    if (!totp_provision_key(totp_key, key)) return false;
+    bool ok = provision_decrypt_common(key, host_id, device_id,
                                        nonce_b64url, ciphertext_b64url,
                                        plaintext, plaintext_cap, out_len);
     crypto_wipe(key, sizeof(key));

@@ -121,6 +121,7 @@ void scr_fido_prompt_create(void)
 void scr_fido_prompt_show(const char *action, const char *rp,
                           const char *account)
 {
+    if (!overlay) scr_fido_prompt_create();
     if (!overlay) return;
     lv_label_set_text(action_lbl, action ? action : "Security key request");
     const char *rp_text = rp ? rp : "";

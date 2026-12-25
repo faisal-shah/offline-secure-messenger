@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Callable
@@ -16,10 +15,8 @@ from .firmware import build_firmware, qemu_test_firmware
 from .util import (
     ToolError,
     build_env,
-    detail,
     dim,
     error,
-    info,
     ok,
     print_cmd,
     state_root,
@@ -30,29 +27,27 @@ SUITE_DESCRIPTIONS = {
     "tooling": "Developer CLI unit + live session lifecycle tests",
     "node": "Companion protocol, transport, TOTP/QR + firmware package unit tests (node --test)",
     "bridge": "Local bridge HTTP API tests",
-    "builtin": "Built-in simulator checks + smoke test + screenshots",
-    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites (51)",
+    "builtin": "Built-in simulator checks + screenshots + persistence validation",
+    "touch": "Touch device UI, Home launcher, recovery + password-manager/TOTP data, protocol v2 and USB CDC adapter suites",
+    "storage": "Storage OSM2 multi-chunk/corruption fail-closed, SD mirror and JSON escaping tests",
     "firmware_update": "Signed firmware update protocol, policy and UI tests",
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
-    "e2e": "TCP protocol / adversarial / lock / SD integration (59)",
+    "e2e": "TCP protocol / adversarial / lock / SD integration",
     "webui": "Playwright browser UI flows (BLE/simulator/Web Serial CDC pairing, messages, firmware, authenticator) against live simulators",
     "authsite": "Local password/TOTP/WebAuthn test site browser flows (Playwright virtual authenticator)",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
     "qemu": "ESP32-S3 firmware under QEMU: boot, A/B OTA, storage, erase, lock, protocol",
-    "ble": "BLE GATT integration test (skips without an OSM peripheral)",
 }
 
 SUITE_GROUPS = {
     "quick": ["tooling", "node", "bridge", "builtin", "fido2"],
     "ui": ["builtin", "touch", "webui"],
-    "standard": ["tooling", "node", "bridge", "builtin", "touch",
+    "standard": ["tooling", "node", "bridge", "builtin", "touch", "storage",
                  "firmware_update", "fuzz", "fido2", "e2e", "webui",
                  "authsite"],
-    "all": ["standard", "asan", "qemu", "ble"],
+    "all": ["standard", "asan", "qemu"],
 }
-
-SIM_SUITES = {"tooling", "builtin", "touch", "e2e", "webui"}
 
 ASAN_E2E_TESTS = [
     "tests/e2e_test.py::test_sd_encrypted_mirror_and_fallback",
@@ -93,7 +88,7 @@ def list_suites() -> None:
     print("\nGroups:")
     for name, members in SUITE_GROUPS.items():
         print(f"  {name:<9} {', '.join(members)}")
-    print("\nDefault: standard (use 'all' for sanitizers + QEMU + BLE)")
+    print("\nDefault: standard (use 'all' for sanitizers + QEMU)")
 
 
 class Runner:
@@ -222,31 +217,50 @@ class Runner:
         if failed != 0 or passed == 0:
             raise ToolError(f"Built-in tests failed: {passed} passed, {failed} failed")
         shots = workdir / "screenshots"
-        bmp_count = len(list(shots.glob("*.bmp"))) if shots.is_dir() else 0
-        if bmp_count < 33:
-            raise ToolError(f"Built-in tests produced only {bmp_count} screenshots (expected 33)")
+        expected = {
+            "01_contacts_empty.bmp", "02_contacts_empty.bmp",
+            "03_contact_alice_pending.bmp", "04_key_exchange_pending.bmp",
+            "05_key_exchange_complete.bmp", "06_contacts_established.bmp",
+            "07_conversation_screen.bmp", "08_message_sent.bmp",
+            "09_inbox_after_send.bmp", "10_conversation_sent.bmp",
+            "11_conversation_received.bmp", "12_inbox_unread.bmp",
+            "13_contacts_bob_pending.bmp", "14_contacts_bob_established.bmp",
+            "15_contacts_with_contacts.bmp", "16_inbox_both_contacts.bmp",
+            "17_contacts_after_reload.bmp", "18_final_conversation.bmp",
+            "19_interactive_key_exchange.bmp",
+            "20_interactive_contacts_after_back.bmp",
+            "21_interactive_established.bmp",
+            "22_interactive_conversation_sent.bmp",
+            "23_interactive_inbox.bmp", "24_interactive_conversation.bmp",
+            "25_interactive_contacts_final.bmp",
+            "26_interactive_two_contacts.bmp",
+            "27_interactive_inbox_unread.bmp",
+            "28_interactive_contacts_unread.bmp",
+            "29_persistence_contacts_reload.bmp",
+            "30_msg_deleted.bmp", "31_thread_deleted.bmp",
+            "32_contact_deleted.bmp", "33_setup_screen.bmp",
+        }
+        produced = {p.name for p in shots.glob("*.bmp")} if shots.is_dir() else set()
+        missing = sorted(expected - produced)
+        if missing:
+            raise ToolError(f"Missing screenshots: {', '.join(missing)}")
+        small = [p.name for p in shots.glob("*.bmp")
+                 if p.stat().st_size < 50000]
+        if small:
+            raise ToolError(f"Screenshots too small: {', '.join(small)}")
+        data_img = workdir / "osm_data.img"
+        if not data_img.is_file() or data_img.stat().st_size < 65536:
+            raise ToolError("Persistent LittleFS image osm_data.img missing/too small")
         dest = self.artifacts / f"{log_name}-screenshots"
         if dest.exists():
             shutil.rmtree(dest)
-        if shots.is_dir():
-            shutil.copytree(shots, dest)
-        ok(f"Built-in: {passed} passed, {failed} failed, {bmp_count} screenshots")
+        shutil.copytree(shots, dest)
+        ok(f"Built-in: {passed} passed, {failed} failed, {len(produced)} screenshots")
 
     def suite_builtin(self) -> None:
         binary = self.ensure_sim()
         workdir = REPO_ROOT / "osm" / "build"
         self._run_builtin_test(binary, workdir, "builtin", self.base_env())
-        # Smoke test validates outputs and persistence on the same build dir.
-        self._clean_sim_runtime(workdir)
-        self.run_checked(
-            "smoke",
-            ["python3", str(REPO_ROOT / "osm" / "tests" / "smoke_test.py")],
-            cwd=workdir,
-            env=self.base_env(),
-        )
-        smoke_log = self.artifacts / "smoke.log"
-        if "SMOKE TEST PASSED" not in smoke_log.read_text(errors="replace"):
-            raise ToolError("Smoke test did not report SMOKE TEST PASSED")
 
     def suite_touch(self) -> None:
         self.ensure_sim()
@@ -266,6 +280,17 @@ class Runner:
              "tests/usb_cdc_client_test.py", "-q"],
             cwd=REPO_ROOT,
             env=env,
+        )
+
+    def suite_storage(self) -> None:
+        self.ensure_sim()
+        self.run_checked(
+            "storage",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--with", "cryptography", "--with", "pillow",
+             "--no-project", "pytest", "tests/storage_data_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(),
         )
 
     def suite_firmware_update(self) -> None:
@@ -399,6 +424,14 @@ class Runner:
             env=self.base_env(sanitize_env),
         )
         self.run_checked(
+            "asan-storage",
+            ["uv", "run", "--with", "pytest", "--with", "pynacl",
+             "--with", "cryptography", "--with", "pillow", "--no-project",
+             "pytest", "tests/storage_data_test.py", "-q"],
+            cwd=REPO_ROOT,
+            env=self.base_env(sanitize_env),
+        )
+        self.run_checked(
             "asan-fido2",
             ["uv", "run", "--with", "pytest", "--with", "cryptography",
              "--with", "pillow", "--no-project",
@@ -416,16 +449,6 @@ class Runner:
         finally:
             if log.is_file():
                 shutil.copy2(log, self.artifacts / "qemu.log")
-
-    def suite_ble(self) -> None:
-        self.run_checked(
-            "ble",
-            ["uv", "run", "--with", "pytest", "--with", "bleak",
-             "--with", "pytest-asyncio", "--no-project",
-             "pytest", "tests/ble_integration_test.py", "-q"],
-            cwd=REPO_ROOT,
-            env=self.base_env(),
-        )
 
     def dispatch(self, suite: str) -> None:
         method: Callable[[], None] = getattr(self, f"suite_{suite}")

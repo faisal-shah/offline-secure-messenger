@@ -38,11 +38,17 @@ from pathlib import Path
 
 from nacl.signing import SigningKey, VerifyKey
 
-MAGIC = b"OSMFW1\x00\x00"
-HEADER_SIZE = 256
-PREFIX_SIZE = 192
-HDR_FMT = "<8sIIII32s32s32s64s8s"
-assert struct.calcsize(HDR_FMT) == PREFIX_SIZE
+try:
+    from .osmfw_header import (
+        HDR_FMT, HEADER_SIZE, MAGIC, PREFIX_SIZE,
+        decode_field as _decode_field, unpack_prefix,
+    )
+except ImportError:
+    from osmfw_header import (
+        HDR_FMT, HEADER_SIZE, MAGIC, PREFIX_SIZE,
+        decode_field as _decode_field, unpack_prefix,
+    )
+
 DEV_KEY_FILE = Path(__file__).with_name("dev_fw_signing_key.hex")
 SECURITY_VERSION_FILE = Path(__file__).resolve().parents[2] / "SECURITY_VERSION"
 
@@ -56,16 +62,6 @@ def _read_security_version() -> int:
     if value < 1:
         raise ValueError("SECURITY_VERSION must be >= 1")
     return value
-
-
-def _decode_field(raw: bytes, name: str) -> str:
-    nul = raw.find(b"\x00")
-    if nul <= 0 or raw[nul:] != b"\x00" * (32 - nul):
-        raise ValueError(f"invalid {name} field (must be 1-31 NUL-padded ASCII bytes)")
-    text = raw[:nul]
-    if any(b < 0x20 or b > 0x7e for b in text):
-        raise ValueError(f"invalid {name} field (non-printable byte)")
-    return text.decode("ascii")
 
 
 def _ascii_field(value: str, field: str, max_len: int = 31) -> bytes:
@@ -170,7 +166,7 @@ def parse_header(blob: bytes) -> dict:
     if len(blob) < HEADER_SIZE:
         raise ValueError("truncated header")
     (magic, ver, image_size, secure_version, flags, board, version,
-     build, image_sha512, reserved) = struct.unpack(HDR_FMT, blob[:PREFIX_SIZE])
+     build, image_sha512, reserved) = unpack_prefix(blob)
     sig = blob[PREFIX_SIZE:HEADER_SIZE]
     if magic != MAGIC:
         raise ValueError("bad magic (not an .osmfw package)")

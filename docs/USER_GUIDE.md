@@ -143,10 +143,9 @@ Rules and edge cases:
 - Reconnecting uses `AUTH_REQ`/challenge/HMAC response; stale, expired
   (10 s), replayed or wrong-token responses are rejected as unpaired.
   Re-pairing from the same host prompts on the device again and rotates both
-  the token and TOTP key. Pre-v2 device host records remain accepted through
-  legacy `HELLO` only for migration and are upgraded on the first v2 auth.
+  the token and TOTP key.
 - Host names can be renamed from the Companion App with an authenticated
-  `HOST_NAME` update (legacy firmware renames via `HELLO` on connect).
+  `HOST_NAME` update.
 - Unpairing works from either side:
   - **On the device:** **Device & Hosts → Hosts**, tap the red trash icon on
     the host row, then confirm **Unpair `<name>`?**. The host is notified and
@@ -286,9 +285,8 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   Locking wipes TOTP secrets from RAM and factory erase deletes the store;
   codes are shown on-screen like passwords, so guard against shoulder-surfing.
   See `docs/TOTP_AUTHENTICATOR_EXPLORATION.md` for formats, protocol/security
-  design and gaps (v2 provisioning payloads use the independent TOTP key;
-  `OSM:TOTP:1` token-derived envelopes remain only for legacy `proto=1` host
-  records during migration).
+  design and gaps (`OSM:TOTP:2` provisioning payloads use the independent
+  per-host TOTP key).
 
 ### Security Key app
 
@@ -360,8 +358,7 @@ The card is optional at all times; the device runs normally without one.
   (`/sdcard/osm_messages.dat`, under the vault key). Internal LittleFS history
   is always kept as the source of truth. No identity private key, host token
   or plaintext is written to the card. Firmware updates do not use the card
-  (streaming directly to the inactive OTA slot; startup removes any stale
-  legacy `osm_fw.part`).
+  (streaming directly to the inactive OTA slot).
 - On **Device & Hosts → Device → microSD Card**:
   - **Mount/Remount** mounts an existing FAT card and syncs current history
     to the encrypted mirror.
@@ -430,8 +427,7 @@ until reset.
   code image. The parsed entry previews name, issuer, account, algorithm,
   digits, period and a masked secret. **Send to OSM device** requires a paired
   connected device; the secret is AES-256-GCM encrypted with the independent
-  per-host TOTP key and sent as `OSM:TOTP:2:...` (legacy `OSM:TOTP:1` is
-  accepted only for pre-v2 host records during migration). The device replies `OSM:TOTP_OK:<id>` or
+  per-host TOTP key and sent as `OSM:TOTP:2:...`. The device replies `OSM:TOTP_OK:<id>` or
   a clear error (locked device, unauthenticated, invalid entry, full,
   storage); unlock the OSM and retry after a locked denial. The secret is not
   saved in browser storage.
@@ -513,8 +509,8 @@ During an update the device requests a faster BLE connection interval
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY and
-take roughly 9.4 minutes for the ~1.6 MB dev image (~2.8 KB/s), still within
-the 15-minute limit. Progress and percentages stay visible on both the OSM screen and the
+take about 2.4 minutes for the ~1.6 MB dev image (~10.8 KB/s),
+still within the 15-minute limit. Progress and percentages stay visible on both the OSM screen and the
 Companion App; keep the device powered and nearby until **Update installed**
 appears.
 
@@ -541,10 +537,6 @@ appears.
 | `FW_ERROR:not_receiving` | Stream frame sent while no approved transfer is open |
 | `FW_ERROR:unknown` | Unknown/unrecognized firmware command |
 
-Older companion builds may still display legacy `no_sd`, `no_space` or
-`sd_write` messages from prior firmware; current firmware streams directly to
-the inactive slot and does not return those codes.
-
 Production key handling, bridge-release rotation and eFuse provisioning are
 in [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md). Never burn
 eFuses on a development board.
@@ -559,9 +551,8 @@ eFuses on a development board.
   outbox and pending keys from RAM, clears input fields and hides modals, and
   shows only the lock screen: clock/date, waiting-ciphertext count, numeric
   PIN field and error/cooldown message.
-- Already-paired hosts can still authenticate (v2 challenge/HMAC or legacy
-  `OSM:HELLO` for pre-v2 records), sync the clock (`OSM:TIME`) and request
-  diagnostics (`OSM:DIAG_REQ`) while locked.
+- Already-paired hosts can still authenticate (v2 challenge/HMAC), sync the
+  clock (`OSM:TIME`) and request diagnostics (`OSM:DIAG_REQ`) while locked.
 - Incoming `OSM:MSG`/`OSM:KEY` envelopes from paired hosts are stored as
   ciphertext in the encrypted device-tier locked inbox (up to 32 entries) and
   processed after unlock. No plaintext is decrypted or logged.

@@ -66,10 +66,10 @@ import osm_dev.fw_pack as fw  # noqa: E402
 from fw_update_test import (  # noqa: E402
     begin_update, parse_fw_ready, poll_until, send_stream_image,
 )
-from usb_hardware_test import (  # noqa: E402
+from usb_hid_helpers import (  # noqa: E402
     HidrawFido, _KEYCODES, _find_keyboard_event_nodes, _select_fido_node,
 )
-from fido2_test import cbor_decode, cbor_encode  # noqa: E402
+from fido2_helpers import cbor_decode, cbor_encode  # noqa: E402
 from auth_site_hardware_test import SiteClient  # noqa: E402
 import server as auth_server  # noqa: E402
 
@@ -100,7 +100,7 @@ def _ensure_host(ca: UsbCdcClient, ui: RemoteDebugUi) -> None:
     if ca.token:
         if ca.sock is None:
             assert ca.connect(timeout=10, pair=True), ca.last_error
-        assert ca.protocol == 2 and ca.token and len(ca.token) == 32
+        assert ca.token and len(ca.token) == 32
         return
     if ca.sock is None:
         assert ca.open(), ca.last_error
@@ -108,8 +108,7 @@ def _ensure_host(ca: UsbCdcClient, ui: RemoteDebugUi) -> None:
     ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
                 timeout=8.0, desc="pair prompt")
     ui.tap_obj("pair_approve_btn", timeout=8.0)
-    assert ca._wait_auth(b"OSM:PAIR_OK:", 12.0), ca.last_error
-    assert ca.protocol == 2
+    assert ca._wait_auth(b"OSM:PAIR_OK2:", 12.0), ca.last_error
     assert ca.token and len(ca.token) == 32
     assert ca.totp_key and len(ca.totp_key) == 64
 
@@ -234,7 +233,7 @@ def test_cdc_protocol_v2_pairing_auth_totp_and_debug_mux(composite):
     host_id, device_id = ca.host_id, ca.device_id
     ca.disconnect()
     assert ca.connect(timeout=10, pair=True), ca.last_error
-    assert ca.protocol == 2 and ca.host_id == host_id
+    assert ca.host_id == host_id
     assert ca.device_id == device_id and ca.token and ca.totp_key
     ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
     msgs = ca.poll_until(

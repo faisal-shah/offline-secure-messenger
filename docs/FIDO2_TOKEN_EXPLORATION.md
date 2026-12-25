@@ -135,14 +135,48 @@ R <resident 0|1> <sign_count> <created_at> <rp_id_b64url> <rp_name_b64url> <user
 
 ## 4. Validation performed
 
-- `./dev test standard --no-build`: tooling 12, Node 29, bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 43, firmware_update 10, fuzz/soak 4, **fido2 13**, E2E 59, Playwright web UI (12 browser flows + 6 Authenticator/QR scenarios) — all passed.
-- `./dev test asan`: passed in 238.9 s (built-in 99, touch/Home 30 in 92.45 s, 4 critical E2E in 52.39 s, firmware update 10, fuzz 4, fido2 13 in 24.14 s) under ASan/UBSan.
-- `tools/ci/static_analysis.py`: GCC `-fanalyzer` over 63 first-party simulator C sources and 25 firmware C sources, 0 findings.
-- Current firmware builds: dev 1,588,848 B (`0x183e70`, 24% free in a 2 MB ES3C35P slot), QEMU 1,014,176 B (`0xf79d0`, ~3% free in its 1 MB factory slot), signed production 1,314,816 B (`0x141000`, -Os, ~196 KiB headroom in `0x170000`). QEMU firmware suite (updated to protocol v2 pairing/auth) passed 122/122 across three boots. Current standard suite (Node 36, touch 49 incl. protocol v2, FIDO2 13, E2E 59, webui incl. Web Serial CDC mock) passed. Bench board BLE phase validated raw HOGP reports over BlueZ UHID and BLE FIDO GATT PING/U2F_VERSION/GetInfo/MakeCredential/GetAssertion/Reset with on-device approval; USB-OTG composite hardware was activated on the bench and FIDO HID INIT/PING/CTAP2 GetInfo/U2F_VERSION passed over hidraw while locked. USB HID MakeCredential/GetAssertion user-presence prompts and the fixed USJ-recovery path still need physical re-test (see `USB_OTG_COMPOSITE.md`).
-- Physical dev board (final 0.3.0 dev image, no fuses burned, PIN `123456`): UI erase/fresh-setup 2/2 passed in 74.68 s; feature UI 1/1 passed in 43.71 s (Home launcher tiles/edge swipe/back targets, Security Key status screen, Password Manager CRUD + no-keyboard HID feedback, TOTP local add/delete across lock/unlock); storage/persistence 1/1 passed in 48.15 s; Companion web-app E2E over BLE 1/1 passed in 39.06 s (pairing on real touchscreen, diagnostics, encrypted Authenticator provisioning + live on-device TOTP code verified, message decrypt/ACK, web unpair, locked pairing denial); recovery/watchdog 1/1 passed in 78.48 s (destructive erase skipped).
-- FIDO2 coverage now includes: explicit deny `0x27` vs user-presence timeout `0x2F` for MakeCredential/GetAssertion/Reset (U2F timeout `6985`); GetNextAssertion channel/transport origin binding (second HID channel and BLE rejected with `0x30`); HID/BLE `CANCEL` during multi-packet reassembly; `CTAPHID_INIT` allowed while a request waits for UP; lock mid-reassembly/UP resets channels and reassembly, unlock requires a fresh `INIT`, pending lock cancels cleanly; duplicate CBOR map keys, invalid UTF-8 text, bidi/format controls rejected; long valid RP ID shown in full; U2F Case-1/2/extended VERSION encodings; store length bounds/trailing data/UTF-8/RP-hash consistency checks; failed Reset save reload fails closed; canonical CBOR response re-encode, ES256/U2F signatures with Python `cryptography`, encrypted-at-rest scans, corrupt-store fail-closed and touch prompt/count refresh/wipe checks.
-
-Current validation: `./dev test standard` passed (Node 36, touch 49, FIDO2 13, E2E 59, webui incl. Web Serial CDC mock, dev/QEMU/prod firmware builds and QEMU 122/122 protocol-v2 checks). Bench hardware over BLE FIDO GATT was validated on the dev board (PING, U2F_VERSION, CTAP2 GetInfo, fragmented MakeCredential/GetAssertion/Reset with on-device approval via the debug console). Not yet validated: physical USB-OTG FIDO HID with a host/WebAuthn client (tracked in `USB_OTG_COMPOSITE.md`), real OS/browser WebAuthn over BLE/USB, ESP32-S3 P-256 latency/power, production-fuse builds or fault/power-cut injection on the FIDO store. The test-only debug approval command used for bench BLE validation is dev-only and absent from production.
+- `./dev test standard`: passed tooling 21, Node 43, bridge 7, builtin 100
+  checks + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5,
+  **fido2 18**, E2E 20, Playwright web UI (17 browser flows + 7 TOTP/QR
+  scenarios), authsite 3.
+- `./dev test asan`: passed in 276.1 s (built-in 100, touch/Home 30, storage 12,
+  4 critical E2E, firmware_update 14, fuzz 5, fido2 18) under ASan/UBSan.
+- `tools/ci/static_analysis.py`: GCC `-fanalyzer` over 64 first-party simulator
+  C sources and 25 firmware C sources, 0 findings.
+- Firmware builds: dev 1,600,096 B (`0x186a60`, 24% free in a 2 MB ES3C35P
+  slot), QEMU 1,022,416 B (`0xf99d0`, 2.5% / 26,160 B free in its 1 MB factory
+  slot), signed production 1,314,816 B (`0x141000`, `-Os`, 192,512 B / ~188 KiB
+  headroom in `0x170000`). `./dev test qemu` passed 122/122 in 57.3 s.
+- Physical dev board (final dev build `0x186a60`, no fuses burned): UI
+  erase/fresh-setup 2/2 in 62.93 s; storage 1/1 in 22.14 s; features 1/1 in
+  20.52 s (Security Key status screen, Password Manager/TOTP CRUD); web-app
+  E2E over BLE 1/1 in 22.61 s; recovery/WDT 1/1 in 74.37 s (destructive erase
+  skipped); USB composite 4/4 in 66.02 s including FIDO HID
+  MakeCredential/GetAssertion/Reset for discoverable FIDO2 and
+  non-discoverable U2F-style credentials with user-presence prompts, HID
+  keyboard evdev capture and signed USB OTA; hub power-fault 6/6 in 184.69 s;
+  signed BLE OTA 1/1 (see `HARDENING.md`).
+- FIDO2 coverage now includes: explicit deny `0x27` vs user-presence timeout
+  `0x2F` for MakeCredential/GetAssertion/Reset (U2F timeout `6985`);
+  GetNextAssertion channel/transport origin binding (second HID channel and BLE
+  rejected with `0x30`); HID/BLE `CANCEL` during multi-packet reassembly;
+  `CTAPHID_INIT` allowed while a request waits for UP; lock mid-reassembly/UP
+  resets channels and reassembly, unlock requires a fresh `INIT`, pending lock
+  cancels cleanly; duplicate CBOR map keys, invalid UTF-8 text, bidi/format
+  controls rejected; long valid RP ID shown in full; U2F Case-1/2/extended
+  VERSION encodings; store length bounds/trailing data/UTF-8/RP-hash
+  consistency checks; failed Reset save reload fails closed; canonical CBOR
+  response re-encode, ES256/U2F signatures with Python `cryptography`,
+  encrypted-at-rest scans, corrupt-store fail-closed and touch prompt/count
+  refresh/wipe checks.
+- Not yet validated: physical OS/browser WebAuthn (Chrome/Windows Hello etc.)
+  over BLE/USB, real-host composite acceptance beyond the Linux hidraw/auth-site
+  suite, ESP32-S3 P-256 latency/power, production-fuse builds or fault/power-cut
+  injection on the FIDO store. BLE FIDO/HOGP bench validation with on-device
+  approval uses the dev debug console (`OSM_HARDWARE_AUTH_SITE_TEST=1` /
+  `OSM_HARDWARE_BLE_HID_TEST=1`); those tests are not part of this session's
+  final run log, while the USB composite FIDO suite was rerun 4/4 on the final
+  image.
 ## 5. Security limitations and known gaps
 
 - **No secure element / tamper resistance.** Private keys exist in RAM while unlocked and in encrypted flash; software ECDSA is vulnerable to firmware compromise, side-channel/EM/fault attacks and invasive probing. Production OSM hardening (Secure Boot v2, flash encryption, `HMAC_UP` root, anti-rollback, ROM download lockdown) still leaves this ceiling. No FIPS/Common Criteria/FIDO certification; AAGUID is a placeholder.

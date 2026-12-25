@@ -25,7 +25,6 @@ void ble_services_poll(void);
 /* HID keyboard backend (used by hal_hid_esp.c). */
 bool ble_hid_ready(void);
 bool ble_hid_send_report(const uint8_t report[8]);
-void ble_hid_clear_state(void);
 bool ble_hid_caps_lock(void);
 
 /* FIDO BLE transport receive callback from ble_fido_send_frag -> notifications. */

@@ -117,10 +117,6 @@ void crypto_generate_keypair(crypto_identity_t *id)
     id->valid = true;
 }
 
-/* Max work buffer for encrypt/decrypt (1024 text + crypto_box overhead) */
-#define CRYPTO_MAX_PADDED  (1024 + 64)  /* ~1088, covers ZEROBYTES padding */
-#define CRYPTO_MAX_RAW     (CRYPTO_MAX_PADDED + CRYPTO_NONCE_BYTES)
-
 /* ---- Encrypt ---- */
 bool crypto_encrypt(const char *plaintext,
                     const uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES],
@@ -130,14 +126,14 @@ bool crypto_encrypt(const char *plaintext,
     if (!plaintext || !peer_pubkey || !my_privkey || !out_b64 || out_b64_len == 0)
         return false;
     size_t pt_len = strlen(plaintext);
-    if (pt_len > CRYPTO_MAX_PADDED - crypto_box_ZEROBYTES) return false;
+    if (pt_len > CRYPTO_MAX_PADDED_SIZE - crypto_box_ZEROBYTES) return false;
     size_t padded_len = pt_len + crypto_box_ZEROBYTES;
 
-    if (padded_len > CRYPTO_MAX_PADDED) return false;
+    if (padded_len > CRYPTO_MAX_PADDED_SIZE) return false;
 
     /* Stack-allocated work buffers */
-    uint8_t m[CRYPTO_MAX_PADDED];
-    uint8_t c[CRYPTO_MAX_PADDED];
+    uint8_t m[CRYPTO_MAX_PADDED_SIZE];
+    uint8_t c[CRYPTO_MAX_PADDED_SIZE];
     memset(m, 0, padded_len);
     memset(c, 0, padded_len);
 
@@ -157,7 +153,7 @@ bool crypto_encrypt(const char *plaintext,
     /* Output: [nonce (24)][ciphertext without BOXZEROBYTES padding] */
     size_t ct_payload = padded_len - crypto_box_BOXZEROBYTES;
     size_t raw_len = CRYPTO_NONCE_BYTES + ct_payload;
-    uint8_t raw[CRYPTO_MAX_RAW];
+    uint8_t raw[CRYPTO_MAX_CIPHER_RAW_SIZE];
 
     memcpy(raw, nonce, CRYPTO_NONCE_BYTES);
     memcpy(raw + CRYPTO_NONCE_BYTES, c + crypto_box_BOXZEROBYTES, ct_payload);
@@ -172,21 +168,15 @@ bool crypto_encrypt(const char *plaintext,
 }
 
 /* ---- Decrypt ---- */
-bool crypto_decrypt(const char *cipher_b64,
-                    const uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES],
-                    const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
-                    char *plaintext, size_t pt_len)
+bool crypto_decrypt_raw(const uint8_t *raw, size_t raw_len,
+                        const uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES],
+                        const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
+                        char *plaintext, size_t pt_len)
 {
-    if (!cipher_b64 || !peer_pubkey || !my_privkey || !plaintext || pt_len == 0)
+    if (!raw || !peer_pubkey || !my_privkey || !plaintext || pt_len == 0)
         return false;
-
-    /* Decode base64 into a bounded fixed buffer (rejects malformed input). */
-    uint8_t raw[CRYPTO_MAX_RAW];
-    size_t raw_len = 0;
-    if (!crypto_b64_decode(cipher_b64, raw, sizeof(raw), &raw_len) ||
-        raw_len < CRYPTO_NONCE_BYTES + CRYPTO_MAC_BYTES ||
-        raw_len > sizeof(raw)) {
-        crypto_wipe(raw, sizeof(raw));
+    if (raw_len < CRYPTO_NONCE_BYTES + CRYPTO_MAC_BYTES ||
+        raw_len > CRYPTO_MAX_CIPHER_RAW_SIZE) {
         crypto_wipe(plaintext, pt_len);
         return false;
     }
@@ -197,20 +187,15 @@ bool crypto_decrypt(const char *cipher_b64,
 
     size_t ct_payload = raw_len - CRYPTO_NONCE_BYTES;
     size_t padded_len = ct_payload + crypto_box_BOXZEROBYTES;
-
-    if (padded_len > CRYPTO_MAX_PADDED) {
-        crypto_wipe(raw, raw_len);
+    if (padded_len > CRYPTO_MAX_PADDED_SIZE) {
         crypto_wipe(plaintext, pt_len);
         return false;
     }
 
-    uint8_t c[CRYPTO_MAX_PADDED];
-    uint8_t m[CRYPTO_MAX_PADDED];
-    memset(c, 0, padded_len);
-    memset(m, 0, padded_len);
-
+    uint8_t c[CRYPTO_MAX_PADDED_SIZE];
+    uint8_t m[CRYPTO_MAX_PADDED_SIZE];
+    memset(c, 0, crypto_box_BOXZEROBYTES);
     memcpy(c + crypto_box_BOXZEROBYTES, raw + CRYPTO_NONCE_BYTES, ct_payload);
-    crypto_wipe(raw, raw_len);
 
     /* Decrypt and authenticate */
     if (crypto_box_open(m, c, padded_len, nonce, peer_pubkey, my_privkey) != 0) {
@@ -235,6 +220,29 @@ bool crypto_decrypt(const char *cipher_b64,
     crypto_wipe(c, padded_len);
     crypto_wipe(m, padded_len);
     return true;
+}
+
+bool crypto_decrypt(const char *cipher_b64,
+                    const uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES],
+                    const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
+                    char *plaintext, size_t pt_len)
+{
+    if (!cipher_b64 || !peer_pubkey || !my_privkey || !plaintext || pt_len == 0)
+        return false;
+
+    /* Decode base64 into a bounded fixed buffer (rejects malformed input). */
+    uint8_t raw[CRYPTO_MAX_CIPHER_RAW_SIZE];
+    size_t raw_len = 0;
+    if (!crypto_b64_decode(cipher_b64, raw, sizeof(raw), &raw_len) ||
+        raw_len < CRYPTO_NONCE_BYTES + CRYPTO_MAC_BYTES) {
+        crypto_wipe(raw, sizeof(raw));
+        crypto_wipe(plaintext, pt_len);
+        return false;
+    }
+    bool ok = crypto_decrypt_raw(raw, raw_len, peer_pubkey, my_privkey,
+                                 plaintext, pt_len);
+    crypto_wipe(raw, sizeof(raw));
+    return ok;
 }
 
 /* ---- URL-safe Base64 (no padding) ---- */
@@ -321,17 +329,20 @@ bool crypto_sealedbox_seal(const uint8_t *msg, size_t msg_len,
 {
     if ((!msg && msg_len) || !key || !nonce || !out || msg_len > 65536) return false;
     size_t padded = msg_len + 32;
-    uint8_t *mpad = calloc(1, padded);
-    uint8_t *cpad = malloc(padded);
-    if (!mpad || !cpad) { free(mpad); free(cpad); return false; }
+    /* One allocation holds both work buffers (mpad then cpad); only the
+     * required zero prefix is cleared since secretbox overwrites cpad. */
+    uint8_t *buf = malloc(padded * 2);
+    if (!buf) return false;
+    uint8_t *mpad = buf;
+    uint8_t *cpad = buf + padded;
+    memset(mpad, 0, 32);
     if (msg_len) memcpy(mpad + 32, msg, msg_len);
     bool ok = crypto_secretbox(cpad, mpad, (unsigned long long)padded,
                                nonce, key) == 0;
     if (ok) memcpy(out, cpad + 16, msg_len + 16);
+    /* Plaintext only resides in mpad; cpad is the public sealed output. */
     crypto_wipe(mpad, padded);
-    crypto_wipe(cpad, padded);
-    free(mpad);
-    free(cpad);
+    free(buf);
     return ok;
 }
 
@@ -343,54 +354,63 @@ bool crypto_sealedbox_open(const uint8_t *cipher, size_t cipher_len,
         cipher_len < 16 || cipher_len > 65536 + 16) return false;
     size_t msg_len = cipher_len - 16;
     size_t padded = msg_len + 32;
-    uint8_t *cpad = calloc(1, padded);
-    uint8_t *mpad = malloc(padded);
-    if (!mpad || !cpad) { free(mpad); free(cpad); return false; }
+    uint8_t *buf = malloc(padded * 2);
+    if (!buf) return false;
+    uint8_t *cpad = buf;
+    uint8_t *mpad = buf + padded;
+    /* secretbox_open expects a zero BOXZEROBYTES prefix on the ciphertext
+     * buffer; the rest is overwritten by the input copy. */
+    memset(cpad, 0, 16);
     memcpy(cpad + 16, cipher, cipher_len);
     bool ok = crypto_secretbox_open(mpad, cpad, (unsigned long long)padded,
                                     nonce, key) == 0;
     if (ok) memcpy(out, mpad + 32, msg_len);
+    /* Wipe recovered plaintext (or the output scratch) before releasing. */
     crypto_wipe(mpad, padded);
-    crypto_wipe(cpad, padded);
-    free(mpad);
-    free(cpad);
+    free(buf);
     return ok;
 }
 
 /* ---- PBKDF2-HMAC-SHA512 ---- */
-static void hmac_sha512(const uint8_t *key, size_t key_len,
-                        const uint8_t *msg, size_t msg_len,
-                        uint8_t out[64])
+typedef struct {
+    crypto_sha512_ctx_t inner;
+    crypto_sha512_ctx_t outer;
+} hmac_sha512_state_t;
+
+static void hmac_sha512_init(hmac_sha512_state_t *st,
+                             const uint8_t *key, size_t key_len)
 {
     uint8_t kpad[128];
+    uint8_t pad[128];
     memset(kpad, 0, sizeof(kpad));
-    if (key_len > 128) {
+    if (key_len > sizeof(kpad)) {
         crypto_hash_sha512(kpad, key, (unsigned long long)key_len);
-    } else {
+    } else if (key_len > 0) {
         memcpy(kpad, key, key_len);
     }
-    uint8_t inner_in[128 + 128]; /* inner message is <= 128 bytes in PBKDF2 */
-    uint8_t inner_hash[64];
-    uint8_t ipad[128], opad[128];
-    for (int i = 0; i < 128; i++) {
-        ipad[i] = kpad[i] ^ 0x36;
-        opad[i] = kpad[i] ^ 0x5c;
-    }
-    /* Inner hash: ipad || msg (msg length max 64+4 or 64 for U) */
-    if (msg_len > 128) return;
-    memcpy(inner_in, ipad, 128);
-    memcpy(inner_in + 128, msg, msg_len);
-    crypto_hash_sha512(inner_hash, inner_in,
-                       (unsigned long long)(128 + msg_len));
-    uint8_t outer_in[192];
-    memcpy(outer_in, opad, 128);
-    memcpy(outer_in + 128, inner_hash, 64);
-    crypto_hash_sha512(out, outer_in, sizeof(outer_in));
+    for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x36;
+    memset(st, 0, sizeof(*st));
+    crypto_sha512_init(&st->inner);
+    crypto_sha512_update(&st->inner, pad, sizeof(pad));
+    for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x5c;
+    crypto_sha512_init(&st->outer);
+    crypto_sha512_update(&st->outer, pad, sizeof(pad));
     crypto_wipe(kpad, sizeof(kpad));
-    crypto_wipe(ipad, sizeof(ipad));
-    crypto_wipe(opad, sizeof(opad));
-    crypto_wipe(inner_in, sizeof(inner_in));
-    crypto_wipe(outer_in, sizeof(outer_in));
+    crypto_wipe(pad, sizeof(pad));
+}
+
+static void hmac_sha512_mac(const hmac_sha512_state_t *st,
+                            const uint8_t *msg, size_t msg_len,
+                            uint8_t out[64])
+{
+    uint8_t inner_hash[64];
+    crypto_sha512_ctx_t ctx = st->inner;
+    crypto_sha512_update(&ctx, msg, msg_len);
+    crypto_sha512_final(&ctx, inner_hash);
+    ctx = st->outer;
+    crypto_sha512_update(&ctx, inner_hash, sizeof(inner_hash));
+    crypto_sha512_final(&ctx, out);
+    crypto_wipe(&ctx, sizeof(ctx));
     crypto_wipe(inner_hash, sizeof(inner_hash));
 }
 
@@ -400,32 +420,37 @@ bool crypto_pbkdf2_sha512_ex(const char *password,
                              crypto_pbkdf2_progress_t progress, void *ctx)
 {
     if (!password || !salt || !out || iterations == 0) return false;
-    uint8_t msg[64 + 4];
     if (salt_len > 64) return false;
+    size_t password_len = strlen(password);
+    uint8_t msg[64 + 4];
     memcpy(msg, salt, salt_len);
     msg[salt_len + 0] = 0;
     msg[salt_len + 1] = 0;
     msg[salt_len + 2] = 0;
     msg[salt_len + 3] = 1;
+    hmac_sha512_state_t hm;
+    hmac_sha512_init(&hm, (const uint8_t *)password, password_len);
     uint8_t u[64], t[64];
-    hmac_sha512((const uint8_t *)password, strlen(password),
-                msg, salt_len + 4, u);
+    hmac_sha512_mac(&hm, msg, salt_len + 4, u);
     memcpy(t, u, 64);
     uint32_t i = 1;
     const uint32_t step = 128;
     while (i < iterations) {
-        uint32_t end = i + step;
-        if (end > iterations) end = iterations;
+        uint32_t remaining = iterations - i;
+        uint32_t count = remaining < step ? remaining : step;
+        uint32_t end = i + count;
         for (; i < end; i++) {
-            hmac_sha512((const uint8_t *)password, strlen(password), u, 64, u);
+            hmac_sha512_mac(&hm, u, sizeof(u), u);
             for (int j = 0; j < 64; j++) t[j] ^= u[j];
         }
-        /* ~75 ms of pure-C SHA-512 per block; feed/yield between blocks so
-         * unlock/setup/chang-PIN cannot starve the idle/task watchdogs. */
+        /* A 128-iteration block takes tens of ms of pure-C SHA-512; feed/yield
+         * between blocks so unlock/setup/chang-PIN cannot starve the
+         * idle/task watchdogs. */
         hal_cooperate();
         if (progress) progress(i, iterations, ctx);
     }
     memcpy(out, t, 32);
+    crypto_wipe(&hm, sizeof(hm));
     crypto_wipe(u, sizeof(u));
     crypto_wipe(t, sizeof(t));
     crypto_wipe(msg, sizeof(msg));

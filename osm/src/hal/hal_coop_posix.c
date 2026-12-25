@@ -6,4 +6,3 @@ void hal_cooperate_force(void) {}
 void hal_wdt_subscribe_current(void) {}
 void hal_wdt_unsubscribe_current(void) {}
 void hal_wdt_feed(void) {}
-bool hal_wdt_current_subscribed(void) { return false; }

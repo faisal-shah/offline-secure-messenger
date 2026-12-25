@@ -6,7 +6,6 @@ import os
 import re
 import select
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -23,8 +22,6 @@ from .util import (
     format_bytes,
     info,
     ok,
-    port_open,
-    proc_alive,
     run_command,
     state_root,
     tail_file,
@@ -101,6 +98,20 @@ def _idf_base_env(idf: IdfEnv) -> dict[str, str]:
     return env
 
 
+def _idf_shell_command(
+    idf: IdfEnv,
+    body: str,
+    args: list[str] | None = None,
+    *,
+    export_failure: str = '{ echo "ESP-IDF export.sh failed" >&2; exit 1; }',
+) -> list[str]:
+    script = (
+        f'source "$1/export.sh" >/dev/null 2>&1 || {export_failure}; '
+        f"{body}"
+    )
+    return ["bash", "-c", script, "osm-idf", str(idf.idf_path), *(args or [])]
+
+
 def run_in_idf(
     argv: list[str],
     *,
@@ -116,15 +127,10 @@ def run_in_idf(
             "ESP-IDF v5.5.x not found. Expected ~/opt/esp-idf-v5.5.5 "
             "(or set IDF_PATH). Run './dev firmware doctor' for details."
         )
-    script = (
-        'source "$1/export.sh" >/dev/null 2>&1 || '
-        '{ echo "ESP-IDF export.sh failed" >&2; exit 1; }; '
-        "shift; exec \"$@\""
-    )
     env = _idf_base_env(idf)
     env.setdefault("PYTHONUNBUFFERED", "1")
     return run_command(
-        ["bash", "-c", script, "osm-idf", str(idf.idf_path), *argv],
+        _idf_shell_command(idf, 'shift; exec "$@"', argv),
         cwd=cwd or FIRMWARE_DIR,
         env=env,
         check=check,
@@ -146,7 +152,6 @@ def idf_probe(force: bool = False) -> dict[str, str] | None:
         _IDF_PROBE_CACHE = {}
         return None
     script = r'''
-source "$1/export.sh" >/dev/null 2>&1 || { echo "EXPORT=FAIL"; exit 0; }
 echo "IDF_VERSION=$(idf.py --version 2>&1 | tail -1)"
 echo "IDF_PY=$(command -v idf.py || true)"
 echo "GCC=$(command -v xtensa-esp32s3-elf-gcc || true)"
@@ -160,7 +165,11 @@ echo "QEMU_VERSION=$(qemu-system-xtensa --version 2>&1 | head -1 || true)"
     env = _idf_base_env(idf)
     try:
         result = run_command(
-            ["bash", "-c", script, "osm-idf", str(idf.idf_path)],
+            _idf_shell_command(
+                idf,
+                script,
+                export_failure='{ echo "EXPORT=FAIL"; exit 0; }',
+            ),
             env=env,
             capture=True,
             timeout=45,
@@ -283,13 +292,19 @@ def _user_in_group(group_name: str) -> bool:
     return group.gr_gid in os.getgroups() or group.gr_gid == os.getgid()
 
 
-def _defaults_paths(profile: str, build_dir: Path, signing_key: Path | None) -> tuple[Path, str]:
-    base = FIRMWARE_DIR / "sdkconfig.defaults"
+def _defaults_paths(
+    profile: str,
+    signing_key: Path | None,
+    *,
+    firmware_dir: Path | None = None,
+) -> tuple[Path, str]:
+    root = firmware_dir or FIRMWARE_DIR
+    base = root / "sdkconfig.defaults"
     if profile == "dev":
-        return FIRMWARE_DIR / "sdkconfig", str(base)
+        return root / "sdkconfig", str(base)
     if profile == "qemu":
-        defaults = [str(base), str(FIRMWARE_DIR / "sdkconfig.qemu.defaults")]
-        return FIRMWARE_DIR / "sdkconfig.qemu", ";".join(defaults)
+        defaults = [str(base), str(root / "sdkconfig.qemu.defaults")]
+        return root / "sdkconfig.qemu", ";".join(defaults)
     if profile == "prod":
         if signing_key is None:
             raise ToolError(
@@ -301,28 +316,27 @@ def _defaults_paths(profile: str, build_dir: Path, signing_key: Path | None) -> 
             raise ToolError(f"Signing key not found: {key}")
         if any(ch in str(key) for ch in ('"', "\n", "\r")):
             raise ToolError("Signing key path contains unsupported characters")
-        overlay = FIRMWARE_DIR / "sdkconfig.prod.signing"
+        overlay = root / "sdkconfig.prod.signing"
         overlay.write_text(f'CONFIG_SECURE_BOOT_SIGNING_KEY="{key}"\n')
         defaults = [
             str(base),
-            str(FIRMWARE_DIR / "sdkconfig.production.defaults"),
+            str(root / "sdkconfig.production.defaults"),
             str(overlay),
         ]
-        return FIRMWARE_DIR / "sdkconfig.prod", ";".join(defaults)
+        return root / "sdkconfig.prod", ";".join(defaults)
     raise ToolError(f"Unknown firmware profile: {profile}")
 
 
-def build_firmware(
+def _prepare_firmware_build(
+    profile: str,
+    signing_key: str | Path | None,
+    update_keys_file: str | Path | None,
     *,
-    profile: str = "dev",
-    signing_key: str | Path | None = None,
-    update_keys_file: str | Path | None = None,
     clean: bool = False,
     fresh_config: bool = False,
     verbose: bool = False,
-) -> Path:
-    idf = find_idf()
-    if idf is None:
+) -> tuple[Path, list[str], Path]:
+    if find_idf() is None:
         raise ToolError(
             "ESP-IDF v5.5.x not found. Expected ~/opt/esp-idf-v5.5.5 or IDF_PATH. "
             "See docs/DEVELOPMENT.md."
@@ -338,7 +352,7 @@ def build_firmware(
     key_path = Path(signing_key).expanduser() if signing_key else None
     if profile == "prod" and key_path is None and os.environ.get("OSM_PRODUCTION_SIGNING_KEY"):
         key_path = Path(os.environ["OSM_PRODUCTION_SIGNING_KEY"]).expanduser()
-    sdkconfig, defaults = _defaults_paths(profile, build_dir, key_path)
+    sdkconfig, defaults = _defaults_paths(profile, key_path)
 
     update_keys_path: Path | None = None
     if update_keys_file is not None and str(update_keys_file).strip():
@@ -371,7 +385,26 @@ def build_firmware(
     ]
     if verbose:
         detail("idf.py " + " ".join(idf_args) + " build")
+    return build_dir, idf_args, sdkconfig
 
+
+def build_firmware(
+    *,
+    profile: str = "dev",
+    signing_key: str | Path | None = None,
+    update_keys_file: str | Path | None = None,
+    clean: bool = False,
+    fresh_config: bool = False,
+    verbose: bool = False,
+) -> Path:
+    build_dir, idf_args, sdkconfig = _prepare_firmware_build(
+        profile,
+        signing_key,
+        update_keys_file,
+        clean=clean,
+        fresh_config=fresh_config,
+        verbose=verbose,
+    )
     if not sdkconfig.exists():
         info(f"Configuring {profile} firmware target (esp32s3)…")
         run_in_idf(["idf.py", *idf_args, "set-target", "esp32s3"], cwd=FIRMWARE_DIR)
@@ -434,13 +467,24 @@ def flash_firmware(
     port = _require_port(port_arg)
     _check_port_access(port)
     if build:
-        build_firmware(profile="dev")
-    info(f"Flashing develop firmware over USB-Serial/JTAG on {port}…")
-    try:
-        run_in_idf(
-            ["idf.py", "-B", "build", "-p", str(port), "flash"],
-            cwd=FIRMWARE_DIR,
+        build_dir, idf_args, sdkconfig = _prepare_firmware_build(
+            "dev", None, None
         )
+        if not sdkconfig.exists():
+            info("Configuring dev firmware target (esp32s3)…")
+            run_in_idf(
+                ["idf.py", *idf_args, "set-target", "esp32s3"],
+                cwd=FIRMWARE_DIR,
+            )
+        info(f"Building dev firmware in {build_dir.relative_to(REPO_ROOT)}…")
+        info(f"Flashing develop firmware over USB-Serial/JTAG on {port}…")
+        flash_cmd = ["idf.py", *idf_args, "build", "flash", "-p", str(port)]
+    else:
+        build_dir = None
+        info(f"Flashing develop firmware over USB-Serial/JTAG on {port}…")
+        flash_cmd = ["idf.py", "-B", "build", "-p", str(port), "flash"]
+    try:
+        run_in_idf(flash_cmd, cwd=FIRMWARE_DIR)
     except ToolError as exc:
         raise ToolError(
             f"{exc}\n\nTroubleshooting:\n"
@@ -448,6 +492,15 @@ def flash_firmware(
             "  - Confirm the USB-C cable supports data (not charge-only).\n"
             "  - Check permissions: ./dev setup udev && unplug/replug the board."
         ) from exc
+    if build_dir is not None:
+        binary = build_dir / "osm_firmware.bin"
+        elf = build_dir / "osm_firmware.elf"
+        if not binary.is_file():
+            raise ToolError(f"Firmware build finished without {binary}")
+        ok(
+            f"Firmware (dev): {binary.relative_to(REPO_ROOT)} "
+            f"({format_bytes(binary.stat().st_size)}), ELF: {elf.relative_to(REPO_ROOT)}"
+        )
     ok("Flash complete (dev firmware; no eFuse burned).")
     print(
         "  Note: after the first flash over other firmware, physically unplug/replug\n"
@@ -704,6 +757,16 @@ def qemu_build_command(extra: list[str] | None = None) -> tuple[list[str], Path]
     return args, FIRMWARE_DIR / "build-qemu"
 
 
+def _qemu_install_hint() -> str:
+    idf = find_idf()
+    if idf is None:
+        raise ToolError("ESP-IDF v5.5.x not found; install/provision it and re-run.")
+    return (
+        f"  IDF_TOOLS_PATH={idf.tools_path} "
+        f"python {idf.idf_path / 'tools' / 'idf_tools.py'} install qemu-xtensa"
+    )
+
+
 def qemu_firmware(
     *, build: bool = True, extra_args: list[str] | None = None,
     fresh_config: bool = False,
@@ -712,13 +775,9 @@ def qemu_firmware(
         build_firmware(profile="qemu", fresh_config=fresh_config)
     probe = idf_probe()
     if not probe or not probe.get("QEMU"):
-        idf = find_idf()
-        idf_path = idf.idf_path if idf else Path("~/opt/esp-idf-v5.5.5").expanduser()
-        tools_path = idf.tools_path if idf else Path("~/opt/esp-idf-tools").expanduser()
         raise ToolError(
             "ESP32-S3 QEMU not installed (qemu-system-xtensa). Install with:\n"
-            f"  IDF_TOOLS_PATH={tools_path} python {idf_path / 'tools' / 'idf_tools.py'} "
-            "install qemu-xtensa"
+            + _qemu_install_hint()
         )
     cmd, _ = qemu_build_command(extra_args)
     info("Launching ESP32-S3 QEMU firmware test image (Ctrl+C / Ctrl-A x exits)…")
@@ -737,20 +796,16 @@ def qemu_test_firmware(
     probe = idf_probe()
     if not probe or not probe.get("QEMU"):
         raise ToolError(
-            "ESP32-S3 QEMU not installed (qemu-system-xtensa). "
-            "Run 'python ~/opt/esp-idf-v5.5.5/tools/idf_tools.py install qemu-xtensa'."
+            "ESP32-S3 QEMU not installed (qemu-system-xtensa). Install with:\n"
+            + _qemu_install_hint()
         )
     cmd, _ = qemu_build_command()
     log_path = state_root() / "logs" / "firmware-qemu.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     idf = find_idf()
-    assert idf is not None
-    script = (
-        'source "$1/export.sh" >/dev/null 2>&1 || '
-        '{ echo "ESP-IDF export.sh failed" >&2; exit 1; }; '
-        "shift; exec \"$@\""
-    )
-    full_cmd = ["bash", "-c", script, "osm-idf", str(idf.idf_path), *cmd]
+    if idf is None:
+        raise ToolError("ESP-IDF v5.5.x not found; install/provision it and re-run.")
+    full_cmd = _idf_shell_command(idf, 'shift; exec "$@"', cmd)
     env = _idf_base_env(idf)
     env["PYTHONUNBUFFERED"] = "1"
 
@@ -992,8 +1047,6 @@ def firmware_cli(args: Any) -> int:
             return 1
         return 0
     if cmd == "build":
-        if args.prod and args.qemu:
-            raise ToolError("--prod and --qemu select different profiles; pass one")
         profile = "prod" if args.prod else ("qemu" if args.qemu else "dev")
         build_firmware(
             profile=profile,

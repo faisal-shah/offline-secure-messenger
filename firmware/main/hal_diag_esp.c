@@ -37,13 +37,35 @@ static const char *reset_reason_name(esp_reset_reason_t r)
     }
 }
 
+static bool s_boot_meta_cached;
+static char s_reset_reason[32];
+static uint32_t s_app_total;
+static uint32_t s_app_used;
+
+static void cache_boot_metadata(void)
+{
+    if (s_boot_meta_cached) return;
+    snprintf(s_reset_reason, sizeof(s_reset_reason), "%s",
+             reset_reason_name(esp_reset_reason()));
+    const esp_partition_t *part = esp_ota_get_running_partition();
+    if (part) {
+        s_app_total = (uint32_t)part->size;
+        esp_image_metadata_t meta;
+        esp_partition_pos_t pos = { .offset = part->address, .size = part->size };
+        if (esp_image_get_metadata(&pos, &meta) == ESP_OK)
+            s_app_used = (uint32_t)meta.image_len;
+    }
+    s_boot_meta_cached = true;
+}
+
 void hal_diag_get(hal_diag_stats_t *out)
 {
     if (!out) return;
     memset(out, 0, sizeof(*out));
 
+    cache_boot_metadata();
     snprintf(out->reset_reason, sizeof(out->reset_reason), "%s",
-             reset_reason_name(esp_reset_reason()));
+             s_reset_reason);
     out->uptime_s = (uint32_t)(esp_timer_get_time() / 1000000LL);
 
     out->heap_free = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -62,14 +84,8 @@ void hal_diag_get(hal_diag_stats_t *out)
         out->storage_total = total;
     }
 
-    const esp_partition_t *part = esp_ota_get_running_partition();
-    if (part) {
-        out->app_total = (uint32_t)part->size;
-        esp_image_metadata_t meta;
-        esp_partition_pos_t pos = { .offset = part->address, .size = part->size };
-        if (esp_image_get_metadata(&pos, &meta) == ESP_OK)
-            out->app_used = (uint32_t)meta.image_len;
-    }
+    out->app_total = s_app_total;
+    out->app_used = s_app_used;
 
     TaskStatus_t *tasks = malloc(sizeof(TaskStatus_t) * 24);
     if (!tasks) return;
