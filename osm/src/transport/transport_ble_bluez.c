@@ -25,12 +25,14 @@
 #define TX_CHAR_UUID   "0000fe02-0000-1000-8000-00805f9b34fb"
 #define RX_CHAR_UUID   "0000fe03-0000-1000-8000-00805f9b34fb"
 #define INFO_CHAR_UUID "0000fe05-0000-1000-8000-00805f9b34fb"
+#define FW_CHAR_UUID   "0000fe06-0000-1000-8000-00805f9b34fb"
 
 /* D-Bus object paths */
 #define APP_PATH       "/com/osmapp/ble"
 #define SVC_PATH       "/com/osmapp/ble/service0"
 #define TX_PATH        "/com/osmapp/ble/service0/tx"
 #define RX_PATH        "/com/osmapp/ble/service0/rx"
+#define FW_PATH        "/com/osmapp/ble/service0/fw"
 #define INFO_PATH      "/com/osmapp/ble/service0/info"
 #define ADV_PATH       "/com/osmapp/ble/advertisement0"
 
@@ -220,6 +222,19 @@ static DBusMessage *build_managed_objects(DBusMessage *request)
         dbus_message_iter_close_container(&array, &obj_entry);
     }
 
+    /* Firmware stream characteristic (Write Without Response) */
+    {
+        DBusMessageIter obj_entry, iface_dict;
+        const char *path = FW_PATH;
+        const char *flags[] = {"write-without-response"};
+        dbus_message_iter_open_container(&array, DBUS_TYPE_DICT_ENTRY, NULL, &obj_entry);
+        dbus_message_iter_append_basic(&obj_entry, DBUS_TYPE_OBJECT_PATH, &path);
+        dbus_message_iter_open_container(&obj_entry, DBUS_TYPE_ARRAY, "{sa{sv}}", &iface_dict);
+        append_char_properties(&iface_dict, GATT_CHAR_IFACE, FW_CHAR_UUID, SVC_PATH, flags, 1);
+        dbus_message_iter_close_container(&obj_entry, &iface_dict);
+        dbus_message_iter_close_container(&array, &obj_entry);
+    }
+
     /* INFO characteristic (Read) */
     {
         DBusMessageIter obj_entry, iface_dict;
@@ -282,9 +297,10 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
-    /* RX WriteValue — data from CA */
+    /* RX/FW WriteValue — data from CA */
     if (dbus_message_is_method_call(msg, GATT_CHAR_IFACE, "WriteValue")
-        && strcmp(path, RX_PATH) == 0) {
+        && (strcmp(path, RX_PATH) == 0 || strcmp(path, FW_PATH) == 0)) {
+        bool is_fw = strcmp(path, FW_PATH) == 0;
         DBusMessageIter iter;
         if (dbus_message_iter_init(msg, &iter) &&
             dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_ARRAY) {
@@ -297,7 +313,12 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
                 dbus_message_iter_get_fixed_array(&arr, &buf, &count);
                 if (count > 0 && g_transport &&
                     g_transport->clients[0].state == CLIENT_CONNECTED) {
-                    transport_process_fragment(g_transport, 0, CHAR_UUID_RX, buf, (size_t)count);
+                    if (is_fw)
+                        transport_process_stream(g_transport, 0, CHAR_UUID_FW,
+                                                 buf, (size_t)count);
+                    else
+                        transport_process_fragment(g_transport, 0, CHAR_UUID_RX,
+                                                   buf, (size_t)count);
                 }
             }
         }
@@ -333,6 +354,8 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         /* Treat as client connect */
         if (g_transport) {
             g_transport->clients[0].state = CLIENT_CONNECTED;
+            g_transport->clients[0].stream_max_frame = 200;
+            g_transport->clients[0].stream_window = 4096;
             snprintf(g_transport->clients[0].name, 32, "BLE-0");
             if (g_transport->callbacks.on_connect)
                 g_transport->callbacks.on_connect(0);
@@ -425,8 +448,8 @@ bool transport_start(transport_t *t)
     }
 
     /* Register our object paths */
-    const char *paths[] = {APP_PATH, SVC_PATH, TX_PATH, RX_PATH, INFO_PATH, ADV_PATH};
-    for (int i = 0; i < 6; i++) {
+    const char *paths[] = {APP_PATH, SVC_PATH, TX_PATH, RX_PATH, FW_PATH, INFO_PATH, ADV_PATH};
+    for (int i = 0; i < 7; i++) {
         if (!dbus_connection_register_object_path(g_dbus, paths[i], &vtable, t)) {
             fprintf(stderr, "%s Failed to register path %s\n", TAG, paths[i]);
             return false;
@@ -526,8 +549,8 @@ void transport_stop(transport_t *t)
             dbus_error_free(&err);
         }
 
-        const char *paths[] = {APP_PATH, SVC_PATH, TX_PATH, RX_PATH, INFO_PATH, ADV_PATH};
-        for (int i = 0; i < 6; i++) {
+        const char *paths[] = {APP_PATH, SVC_PATH, TX_PATH, RX_PATH, FW_PATH, INFO_PATH, ADV_PATH};
+        for (int i = 0; i < 7; i++) {
             dbus_connection_unregister_object_path(g_dbus, paths[i]);
         }
         dbus_connection_unref(g_dbus);

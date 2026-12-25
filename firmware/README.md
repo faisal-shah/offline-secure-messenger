@@ -173,6 +173,7 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
 | `0000fe03-…` | RX | Write / Write Without Response (host → OSM) |
 | `0000fe04-…` | STATUS | Read (connected client count) |
 | `0000fe05-…` | INFO | Read (current device name) |
+| `0000fe06-…` | FW stream | Write / Write Without Response (binary firmware data plane) |
 
 - Up to 4 concurrent BLE connections (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4`);
   up to 8 paired host records persisted in LittleFS. Advertising interval is
@@ -181,9 +182,11 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   (`ble_gap_update_params`) to reduce radio/CPU wakeups; active firmware
   transfers switch that connection to 7.5-15 ms and prefer LE 2M PHY when the
   central supports it. Older BLE 4.0 centrals (tested with a CSR 4.0 USB
-  adapter) reject 2M PHY and continue on 1M at the faster interval, giving
-  ~2 KB/s for a full signed image; newer centrals can combine fast interval,
-  2M PHY and Data Length Extension for much higher throughput.
+  adapter) reject 2M PHY and continue on 1M at the faster interval; the binary
+  update stream avoids base64 and per-chunk waits, while newer centrals can
+  combine fast interval, 2M PHY and Data Length Extension for much higher
+  throughput. The firmware stream characteristic accepts ATT-MTU-sized writes
+  (up to 244 B at MTU 247, 8 KiB window; 200 B/4 KiB at MTU 203–246).
 - Advertising includes 128-bit service UUID + up to 8-char name; full device
   name in scan response. Advertising continues while free connection slots
   exist (slower when a companion is already connected). INFO returns current
@@ -258,8 +261,12 @@ The same firmware includes a TinyUSB composite device (`esp_tinyusb` /
 `espressif__tinyusb`, VID:PID `303a:8053`) on the shared native USB PHY:
 CDC-ACM OSM protocol, a boot HID keyboard and a 64-byte FIDO HID interface.
 `usb_composite.c` registers a custom descriptor set and callbacks; CDC frames
-use `[u32 len BE][u16 uuid BE][fragment]` and feed the shared transport as
-client slot 4 (4 BLE slots + USB). FIDO OUT reports queue to the app task for
+use `[u32 len BE][u16 uuid BE][payload]` and feed the shared transport as
+client slot 4 (4 BLE slots + USB). Control envelopes use logical UUID `0xFE03`;
+binary firmware frames use `0xFE06` and are passed straight to the update
+engine without generic reassembly. The CDC receive path drains up to 16 KiB per
+app poll (TinyUSB refills its FIFO from the USB task) and advertises 1 KiB
+stream frames / 32 KiB window. FIDO OUT reports queue to the app task for
 `fido_hid_on_report`; keyboard reports use the same ASCII→HID map as BLE via
 `hal_hid_esp.c` (both sinks are written when both are ready).
 
@@ -310,47 +317,55 @@ physical confirmation on its touchscreen.
   Secure Boot v2, release flash encryption, anti-rollback, matching secure
   version, ROM download disable, debug UI off, serial console/log output off
   and stack protection) are enabled.
-- **Protocol:** host sends `OSM:FW_BEGIN:<header_b64url>`; device validates
-  the header (magic/version/flags/board/image size within OTA slot/security
-  version), shows a confirmation prompt with host, version, build, board and
-  size, and replies `OSM:FW_STATUS:prompt`. After the user taps Install it
-  replies `OSM:FW_STATUS:preparing`, opens the inactive OTA slot with
-  `hal_ota_begin()` and replies `OSM:FW_READY:<chunk_max=3000>:<image_size>`.
-  Host sends `OSM:FW_CHUNK:<offset>:<b64url bytes>`; device writes each chunk
-  into the inactive OTA slot with sequential flash writes, streams SHA-512,
-  retains the first 288 image bytes for descriptor checks, updates progress
-  in whole kilobytes (`%u KB of %u KB`, rounded to the nearest KB) and replies
-  `OSM:FW_ACK:<received>`. The device replies
-  `OSM:FW_DENIED:<reason>` for rejections/cancellations (`locked`, `busy`,
-  `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`)
-  and `OSM:FW_ERROR:<code>` for transfer/verification/install failures
-  (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`,
-  `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`,
-  `not_receiving`). Older
-  companion builds still map legacy `no_sd` / `no_space` / `sd_write` errors
-  from prior firmware. `OSM:FW_ABORT` cancels a prompt/transfer; progress
-  messages are `OSM:FW_STATUS:verifying`, `OSM:FW_STATUS:installing:100` and
-  `OSM:FW_INSTALLED:<version>:<build>`. Only the initiating authenticated host
-  can drive a session; other hosts are ignored and same-host concurrent
-  requests get `busy`. Pairing is denied with `PAIR_DENIED:busy` while an
-  update is active; firmware messages while locked are denied with
-  `FW_DENIED:locked`. Prompt timeout 120 s, receive timeout 30 s, absolute
-  transfer deadline 15 min; the 30 s receive timeout still aborts a stalled
-  link, while the longer absolute budget lets a 1.39 MB signed image finish
-  on low-throughput BLE 4.0 links (~10-12 min at the fast 7.5-15 ms interval;
-  modern DLE/2M centrals finish much sooner). During an active transfer the
-  device requests the faster interval and 2M PHY; on failure, cancellation,
-  lock or timeout it restores the low-power interval before aborting the open
-  OTA handle without touching boot selection (locking during the installed
-  reboot timer keeps the scheduled restart). Startup removes any legacy
-  `/sdcard/osm_fw.part` left by older firmware/firmware-update builds.
+- **Protocol:** control stays on the text envelopes; image data uses the
+  dedicated binary `0xFE06` data plane. Host sends
+  `OSM:FW_BEGIN:<header_b64url>`; device validates the header
+  (magic/version/flags/board/image size within OTA slot/security version),
+  shows a confirmation prompt with host, version, build, board and size, and
+  replies `OSM:FW_STATUS:prompt`. After the user taps Install it replies
+  `OSM:FW_STATUS:preparing`, then on the next app tick opens the inactive OTA
+  slot with `hal_ota_begin()` (block-erasing the image-sized inactive region
+  up front), allocates the receive window and replies
+  `OSM:FW_READY:2:<max_frame>:<window>:<image_size>`. Host sends unfragmented
+  binary frames `[u32 LE offset][raw image bytes]` (≤ negotiated `max_frame`)
+  keeping at most `window` bytes in flight beyond the last cumulative durable
+  ACK; the image-sized inactive region is block-erased up front and the app
+  loop pumps the ring into it in 4 KiB writes (≤16 KiB/tick), streams SHA-512,
+  retains the first 288 image bytes, updates
+  whole-KB progress (`%u KB of %u KB`) and sends `OSM:FW_ACK:<processed>`
+  every 4 KiB / 100 ms / at completion. See
+  [`../docs/FIRMWARE_UPDATE.md`](../docs/FIRMWARE_UPDATE.md). The device
+  replies `OSM:FW_DENIED:<reason>` for rejections/cancellations (`locked`,
+  `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`,
+  `cancelled`) and `OSM:FW_ERROR:<code>` for transfer/verification/install
+  failures (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_frame`,
+  `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`,
+  `not_receiving`, `unknown`). Legacy `OSM:FW_CHUNK` text envelopes are
+  rejected by current firmware (`unknown`); the current Companion App retains
+  a legacy sender for older firmware replies and still maps legacy `no_sd` /
+  `no_space` / `sd_write` errors from prior firmware. `OSM:FW_ABORT` cancels
+  a prompt/transfer; progress messages are `OSM:FW_STATUS:verifying`,
+  `OSM:FW_STATUS:installing:100` and `OSM:FW_INSTALLED:<version>:<build>`.
+  Only the initiating authenticated host can drive a session; other hosts are
+  ignored and same-host concurrent requests get `busy`. Pairing is denied with
+  `PAIR_DENIED:busy` while an update is active; firmware messages while
+  locked are denied with `FW_DENIED:locked`. Prompt timeout 120 s, receive
+  timeout 30 s, absolute transfer deadline 15 min; the 30 s receive timeout
+  aborts a stalled link, while the longer absolute budget lets a full signed
+  image finish on low-throughput BLE 4.0 links (modern DLE/2M and USB finish
+  much sooner). During an active transfer the device requests the faster
+  interval and 2M PHY; on failure, cancellation, lock or timeout it restores
+  the low-power interval before aborting the open OTA handle without touching
+  boot selection (locking during the installed reboot timer keeps the
+  scheduled restart). Startup removes any legacy `/sdcard/osm_fw.part` left by
+  older firmware/firmware-update builds.
 - **Verification & install (no microSD required):** after the full image is
   received, the device checks SHA-512 against the header, verifies the Ed25519
   signature against every trusted key in `OSM_FW_UPDATE_KEYS`, checks the ESP
   app descriptor (magic `0xABCD5432`, project `osm_firmware`, version matches
   header, secure version matches — production requires exact equality; dev
   allows descriptor 0 because dev builds burn no anti-rollback fuses), then
-  calls `hal_ota_finish()` (`esp_ota_end`, with sequential erases) and only on
+  calls `hal_ota_finish()` (`esp_ota_end` image validation) and only on
   success `hal_ota_commit()` (`esp_ota_set_boot_partition`). The device reboots
   after 1.5 s; failed hash/signature/descriptor/write/finish/commit never
   changes the active boot slot. The update path does not require a microSD
@@ -379,7 +394,7 @@ physical confirmation on its touchscreen.
   production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
   signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
   unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~196 KiB
-  raw headroom. The merged dev image is 1,597,120 B (`0x185ec0`), over the
+  raw headroom. The merged dev image is 1,598,080 B (`0x186280`), over the
   optional dev 4 MB slot but 24% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
@@ -535,8 +550,8 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   cooperative slicing: `hal_cooperate()` yields one tick at most every ~50 ms
   and resets only the calling subscribed task. Slices cover PBKDF2 per
   128-iteration block, OSM2 read/write per 4 KB chunk, LittleFS block
-  callbacks, 64 KB flash erase/verify slices, per-chunk OTA write/begin/end,
-  SD format writes independent of progress percent, JSON parse/serialize loops
+  callbacks, 64 KB flash erase/verify slices, OTA begin/end validation and
+  write slices, SD format writes independent of progress percent, JSON parse/serialize loops
   and a 24-fragment BLE RX drain cap per 20 ms poll. Desktop builds use
   no-op stubs (`hal_coop_posix.c`).
 - NVS initialization erases only for `ESP_ERR_NVS_NO_FREE_PAGES` /
@@ -619,7 +634,7 @@ offset, no `TZ` dependency.
   right group. Battery <=35% turns the gauge and percent amber; <=15% turns
   them red, shows the low-battery warning note in Diagnostics, blocks
   firmware-update approval (`FW_ERROR:low_battery`), re-checks during receive
-  (every <=2 s before chunk writes; aborts with the same error if the reported
+  (every <=2 s before further stream writes; aborts with the same error if the reported
   battery drops to <=15%) and blocks normal factory erase when a battery is
   reported (missing battery does not block; recovery erase stays available).
 - Pending-sent key exchange wording: Contacts/Key Exchange show **Key queued
@@ -643,11 +658,11 @@ offset, no `TZ` dependency.
 
 ### Memory
 
-- `g_app` (481,520 B including the 32-entry locked inbox; each `message_t`
+- `g_app` (481,568 B including the 32-entry locked inbox; each `message_t`
   stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest) in PSRAM
   with `EXT_RAM_BSS_ATTR`
   (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`). Static `.ext_ram.bss`
-  measures 497,256 B; on a 2 MB PSRAM layout this leaves 1,599,896 B before
+  measures 497,304 B; on a 2 MB PSRAM layout this leaves 1,599,848 B before
   LVGL/runtime heap allocations. Message history, outbox, locked inbox and
   password stores stream through 4 KiB OSM2 chunks and buffered JSON output/
   line readers: worst-case message save uses ~19 KB of transient heap (two
@@ -658,20 +673,20 @@ offset, no `TZ` dependency.
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
   stacks and per-SD-card FatFs/VFS state. Measured on the ES3C35P dev board
-  after unlock (stack protection enabled) this leaves ~95.9 KiB (~98,179 B)
-  internal heap free and ~62.6 KiB (~64,064 B) minimum free, with ~6.88 MiB
-  of ~7.08 MiB PSRAM heap free; runtime `hal_sd_format()`/remount and SD
-  archive writes were verified on real hardware. The internal pool is
-  ~346 KB (~338 KiB) after static RAM/task/heap setup; tasks use roughly 50
-  KiB, NimBLE buffers
-  and LVGL/driver allocations use the rest, so ~96 KiB free and ~63 KiB minimum
+  after OTA cycles (stack protection enabled) this leaves 84,719 B (~82.7 KiB)
+  internal heap free and 50,152 B (~49.0 KiB) minimum free, with 7,820,288 B
+  (~7.46 MiB) of 7,891,304 B (~7.53 MiB) PSRAM heap free; runtime
+  `hal_sd_format()`/remount and SD archive writes were verified on real
+  hardware. The internal pool is 339,227 B (~331 KiB) after static
+  RAM/task/heap setup; tasks use roughly 50 KiB, NimBLE buffers and
+  LVGL/driver allocations use the rest, so ~83 KiB free and ~49 KiB minimum
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
-  Home launcher): **1,597,120 B app binary (`0x185ec0`, 24% free in each 2 MB
-  ES3C35P OTA slot)**; QEMU profile app 1,014,176 B (`0xf79d0`, ~3% free in
+  Home launcher): **1,598,080 B app binary (`0x186280`, 24% free in each 2 MB
+  ES3C35P OTA slot)**; QEMU profile app 1,021,408 B (`0xf95e0`, ~3% free in
   its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
   console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`, building a signed
@@ -679,7 +694,7 @@ offset, no `TZ` dependency.
   plus the 4 KiB signature sector; 37% free in a 2 MB slot and ~196 KiB raw
   headroom in a 4 MB layout `0x170000` slot). Production signed bootloader is
   `0xc000` (16 KiB free below the `0x10000` partition table). Shared static
-  PSRAM `.ext_ram.bss` remains ~944 KB (`g_app`), leaving the measured internal
+  PSRAM `.ext_ram.bss` is 497,304 B (`g_app` 481,568 B), leaving the measured internal
   heap margins below plus the 2 KB USB CDC RX buffer and TinyUSB task stack.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
@@ -834,13 +849,13 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,597,120 B (`0x185ec0`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,598,080 B (`0x186280`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + FIDO/NimBLE BSS) = **497,256 B**
-  (`g_app` 481,520 B), leaving **1,599,896 B (~1.53 MiB)** PSRAM before UI/
+- Static `.ext_ram.bss` (`g_app` + FIDO/NimBLE BSS) = **497,304 B**
+  (`g_app` 481,568 B), leaving **1,599,848 B (~1.53 MiB)** PSRAM before UI/
   runtime heap allocations on a 2 MB PSRAM layout.
 - Largest transient heap use: streaming `messages_save()` with two 4 KiB
   OSM2 writers (internal + SD mirror) ≈ **19 KB**; `messages_load()` worst
@@ -869,7 +884,7 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   signature overhead. With `-Os`, the signed production app is `0x141000`
   (1,314,816 B), leaving ~196 KiB raw slot headroom; Secure Boot v2 pads to
   64 KiB before appending the 4 KiB signature sector. The merged dev app is
-  1,597,120 B (`0x185ec0`, over the optional dev 4 MB slot). Re-check build
+  1,598,080 B (`0x186280`, over the optional dev 4 MB slot). Re-check build
   size before adding features or committing a custom PCB batch; update both
   4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
 
@@ -1020,14 +1035,16 @@ remaining:
     on Pages). Confirm the prompt shows host/version/build/board, deny/cancel
     works, malformed/wrong-key/tampered packages fail with the expected UI error
     without committing the inactive slot, approved updates show `preparing`,
-    chunks progress and `FW_INSTALLED`, reboot into the opposite slot
+    binary stream progress and `FW_INSTALLED`, reboot into the opposite slot
     (`CMD:DIAG` `fw_slot`), and keep working (boot rollback confirmation).
     `tests/firmware_ota_test.py` automates the physical-board browser → BLE
     path: browser hash/board guards, device denial/cancel, bad-signature,
     descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
     signed updates in both A/B directions, boot-confirmation resets and
-    token-authenticated reconnection. On a BLE 4.0 adapter expect roughly
-    10-12 min per full image; the device logs `BLE fast conn params`, requests
+    token-authenticated reconnection. On a BLE 4.0 adapter the final
+    1,598,080 B dev image took 565.8 s and 562.6 s per transfer (~2.8 KB/s;
+    1356.68 s for the full two-way browser test); the device logs `BLE fast
+    conn params`, requests
     LE 2M PHY (`BLE fast PHY request ...`; old centrals report unsupported and
     stay on 1M), and logs `BLE low-power conn params` after failures. On a
     production sample verify a device-signed production `.osmfw` installs, a

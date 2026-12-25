@@ -117,6 +117,8 @@ void qemu_transport_test_connect(transport_t *t, int slot)
 {
     if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
     t->clients[slot].state = CLIENT_CONNECTED;
+    t->clients[slot].stream_max_frame = 1024;
+    t->clients[slot].stream_window = 32768;
     snprintf(t->clients[slot].name, sizeof(t->clients[slot].name),
              "QEMU-%d", slot);
     t->clients[slot].rx_active = false;
@@ -143,6 +145,14 @@ void qemu_transport_test_inject(transport_t *t, int slot, const char *envelope)
         t->callbacks.on_message(slot, CHAR_UUID_RX,
                                 (const uint8_t *)envelope, strlen(envelope));
     }
+}
+
+void qemu_transport_test_inject_stream(transport_t *t, int slot,
+                                        const uint8_t *data, size_t len)
+{
+    if (!t || !data || len == 0 || slot < 0 ||
+        slot >= TRANSPORT_MAX_CLIENTS) return;
+    transport_process_stream(t, slot, CHAR_UUID_FW, data, len);
 }
 
 void qemu_transport_test_ack(transport_t *t, int slot, const char *envelope)

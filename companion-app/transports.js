@@ -6,6 +6,9 @@ import {
   utf8Decode, utf8Encode,
 } from "./protocol.js";
 
+export const FW_CHAR_UUID = "0000fe06-0000-1000-8000-00805f9b34fb";
+export const USB_CDC_FW_CHAR_UUID = 0xFE06;
+
 export function bytesToBase64(bytes) {
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -61,6 +64,19 @@ export class OsmConnection {
 
   async sendRequest(text) {
     return this.sendEnvelope(text);
+  }
+
+  /* Send one raw binary firmware-stream frame on the dedicated data-plane
+   * characteristic/UUID. Frames are already bounded by the device's advertised
+   * max_frame and flow control is negotiated at the firmware-update layer. */
+  async sendStream(bytes) {
+    if (this.closed || this.disconnected) throw new Error("Connection is closed");
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0)
+      throw new Error("Empty firmware stream frame");
+    return this._queueTask(() => {
+      if (this.closed || this.disconnected) throw new Error("Connection is closed");
+      return this.link.writeBulk(bytes);
+    });
   }
 
   _handleFragment(fragment) {
@@ -178,6 +194,14 @@ export class WebBluetoothLink {
     this._assertOpen();
     this.rx = rx;
     this.tx = tx;
+    /* Dedicated binary firmware-stream characteristic; optional so the same
+     * link still talks to older firmware for legacy control/update paths. */
+    try {
+      this.fw = await service.getCharacteristic(FW_CHAR_UUID);
+    } catch (err) {
+      if (this.closed) throw err;
+      this.fw = null;
+    }
     try {
       const info = await service.getCharacteristic(INFO_CHAR_UUID);
       this._assertOpen();
@@ -219,6 +243,15 @@ export class WebBluetoothLink {
       await this.rx.writeValueWithoutResponse(bytes);
     } else {
       await this.rx.writeValue(bytes);
+    }
+  }
+
+  async writeBulk(bytes) {
+    if (!this.fw) throw new Error("Firmware stream characteristic not available");
+    if (typeof this.fw.writeValueWithoutResponse === "function") {
+      await this.fw.writeValueWithoutResponse(bytes);
+    } else {
+      await this.fw.writeValue(bytes);
     }
   }
 
@@ -320,19 +353,27 @@ export class LocalBridgeLink {
     }
   }
 
-  async writeFragment(bytes) {
+  async _writeUuid(bytes, uuid) {
     if (!this.session) throw new Error("Bridge session is not connected");
     const res = await fetch(
       `./api/session/${encodeURIComponent(this.session)}/send`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: bytesToBase64(bytes) }),
+        body: JSON.stringify({ data: bytesToBase64(bytes), uuid }),
       });
     if (!res.ok) throw new Error("Simulator bridge write failed");
     /* Drain the tiny {"ok":true} body. Leaving fetch response streams
      * unread in a long upload accumulates native memory in Chromium. */
     await res.arrayBuffer();
+  }
+
+  async writeFragment(bytes) {
+    return this._writeUuid(bytes, USB_CDC_RX_CHAR_UUID);
+  }
+
+  async writeBulk(bytes) {
+    return this._writeUuid(bytes, USB_CDC_FW_CHAR_UUID);
   }
 
   disconnect({ beacon = false } = {}) {
@@ -528,11 +569,19 @@ export class WebSerialLink {
     return this._shutdownPromise;
   }
 
-  async writeFragment(bytes) {
+  async _writeFrame(uuid, bytes) {
     if (this.closed || !this.writer)
       throw new Error("USB serial connection is closed");
-    const frame = encodeUsbCdcFrame(USB_CDC_RX_CHAR_UUID, bytes);
+    const frame = encodeUsbCdcFrame(uuid, bytes);
     await this.writer.write(frame);
+  }
+
+  async writeFragment(bytes) {
+    return this._writeFrame(USB_CDC_RX_CHAR_UUID, bytes);
+  }
+
+  async writeBulk(bytes) {
+    return this._writeFrame(USB_CDC_FW_CHAR_UUID, bytes);
   }
 
   disconnect() {

@@ -40,6 +40,9 @@ sys.path.insert(0, os.path.join(REPO, "tools"))
 from osm_touch_helpers import (  # noqa: E402
     CHAR_UUID_RX, OsmProc, TcpClient, start_ready,
 )
+from fw_update_test import (  # noqa: E402
+    parse_fw_ready, send_stream_image, wait_for_stream_ack,
+)
 import osm_dev.fw_pack as fw  # noqa: E402
 
 DEV_SEED = fw._read_key_text(fw.DEV_KEY_FILE.read_text())
@@ -98,16 +101,6 @@ def wait_text(o, name, needle, timeout=5.0):
 
 def b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
-
-
-def send_chunks(ca, pending, image, chunk_size=3000):
-    for off in range(0, len(image), chunk_size):
-        chunk = image[off:off + chunk_size]
-        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:{off}:{b64(chunk)}".encode())
-        end = off + len(chunk)
-        poll_until(ca, pending,
-                   lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
-                   timeout=8.0, desc=f"chunk ACK at {end}")
 
 
 # ---------------------------------------------------------------------------
@@ -291,19 +284,26 @@ def test_device_firmware_protocol_fuzz():
             assert o.find("update_card") is None, f"prompt left open {i}"
             assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
 
-        # Chunk envelopes while idle get not_receiving, not a crash.
-        for chunk, expected in (
-                (b"OSM:FW_CHUNK", b"OSM:FW_ERROR:unknown"),
-                (b"OSM:FW_CHUNK:", b"OSM:FW_ERROR:not_receiving"),
-                (b"OSM:FW_CHUNK:0:AAAA", b"OSM:FW_ERROR:not_receiving"),
-                (b"OSM:FW_CHUNK:99999999999999999999:AAAA",
-                 b"OSM:FW_ERROR:not_receiving"),
-        ):
-            ca.send_message(CHAR_UUID_RX, chunk)
+        # Binary stream frames while idle get not_receiving, not a crash.
+        for frame in (struct.pack("<I", 0) + b"AAAA",
+                      struct.pack("<I", 1234) + b"BBBBBB"):
+            ca.send_stream(frame)
             resp = poll_until(ca, pending,
                               lambda d: d.startswith(b"OSM:FW_ERROR:"),
-                              desc=f"idle chunk {chunk!r}")
-            assert resp == expected, (chunk, resp, expected)
+                              desc=f"idle stream frame {frame[:8]!r}")
+            assert resp == b"OSM:FW_ERROR:not_receiving", resp
+        # Legacy text chunks are no longer accepted by current firmware.
+        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
+        resp = poll_until(ca, pending,
+                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                          desc="legacy text chunk rejected")
+        assert resp == b"OSM:FW_ERROR:unknown", resp
+        # A malformed stream frame from an unauthenticated client is ignored.
+        rogue = TcpClient(o.port, "RogueStream")
+        assert rogue.connect(pair=False, timeout=5)
+        rogue.send_stream(struct.pack("<I", 0) + b"AAAA")
+        assert rogue.poll(0.2) == []
+        rogue.disconnect()
 
         # Pair a second host before the update so we can verify it cannot
         # interfere with an in-progress prompt.
@@ -318,10 +318,10 @@ def test_device_firmware_protocol_fuzz():
                           lambda d: d == b"OSM:FW_STATUS:prompt",
                           desc="valid prompt") == b"OSM:FW_STATUS:prompt"
         assert o.find("update_card") is not None
-        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
+        ca.send_stream_frame(0, b"AAAA")
         assert poll_until(ca, pending,
                           lambda d: d == b"OSM:FW_ERROR:not_receiving",
-                          desc="pre-approval chunk") == b"OSM:FW_ERROR:not_receiving"
+                          desc="pre-approval frame") == b"OSM:FW_ERROR:not_receiving"
         # The same host retrying sees busy; a different paired host is
         # ignored and cannot hijack or cancel the pending prompt.
         ca.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" +
@@ -331,7 +331,7 @@ def test_device_firmware_protocol_fuzz():
                           timeout=3.0, desc="busy denial") == b"OSM:FW_DENIED:busy"
         ca2.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" +
                          fw.header_b64url(blob).encode())
-        ca2.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
+        ca2.send_stream_frame(0, b"AAAA")
         ca2.send_message(CHAR_UUID_RX, b"OSM:FW_ABORT")
         assert ca2.poll(0.3) == []
         assert o.find("update_card") is not None
@@ -343,19 +343,15 @@ def test_device_firmware_protocol_fuzz():
         assert o.find("update_card") is None
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
 
-        # Malformed chunks during an approved transfer each fail closed and
-        # clean up; then a valid transfer still succeeds.
-        malformed_chunks = [
-            b"OSM:FW_CHUNK:",
-            b"OSM:FW_CHUNK:abc:AAAA",
-            b"OSM:FW_CHUNK:5:AAAA",
-            b"OSM:FW_CHUNK:99999999999999999999:AAAA",
-            b"OSM:FW_CHUNK:-1:AAAA",
-            b"OSM:FW_CHUNK:0:",
-            b"OSM:FW_CHUNK:0:!!!!",
-            b"OSM:FW_CHUNK:0:" + b64(b"\x00" * 3010).encode(),
+        # Malformed binary stream frames during an approved transfer each
+        # fail closed and clean up; then a valid transfer still succeeds.
+        malformed_frames = [
+            struct.pack("<I", 0),                       # no image bytes
+            struct.pack("<I", 5) + b"AAAA",             # wrong offset
+            struct.pack("<I", 0xFFFFFFFF) + b"AAAA",    # out of range
+            struct.pack("<I", 0) + b"A" * 1021,         # > max_frame
         ]
-        for idx, chunk in enumerate(malformed_chunks):
+        for idx, frame in enumerate(malformed_frames):
             ca.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" +
                             fw.header_b64url(blob).encode())
             poll_until(ca, pending, lambda d: d == b"OSM:FW_STATUS:prompt",
@@ -363,11 +359,14 @@ def test_device_firmware_protocol_fuzz():
             o.tap_obj("update_install_btn")
             poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
                        desc=f"ready {idx}")
-            ca.send_message(CHAR_UUID_RX, chunk)
+            try:
+                ca.send_stream(frame)
+            except OSError:
+                pass
             err = poll_until(ca, pending,
                              lambda d: d.startswith(b"OSM:FW_ERROR:"),
-                             desc=f"bad chunk {idx} {chunk[:40]!r}")
-            assert err.startswith(b"OSM:FW_ERROR:"), err
+                             desc=f"bad frame {idx} {frame[:12]!r}")
+            assert err == b"OSM:FW_ERROR:bad_frame", err
             assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
             wait_text(o, "update_title", "Update Failed")
             o.tap_obj("update_close_btn")
@@ -393,8 +392,8 @@ def test_device_firmware_protocol_fuzz():
         o.tap_obj("update_install_btn")
         ready = poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
                            desc="recovery ready")
-        chunk_max = int(ready.decode().split(":")[2])
-        send_chunks(ca, pending, image, chunk_max)
+        info = parse_fw_ready(ready)
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         installed = poll_until(
             ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
             timeout=10.0, desc="recovery installed")

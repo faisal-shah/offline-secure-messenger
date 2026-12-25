@@ -76,7 +76,7 @@ and web-app captures with annotated architecture slides and voice-over.
   through NVS markers.
 - **Low-battery safety and crash recovery:** a reported battery at/below 15%
   shows a red gauge and Diagnostics warning, blocks signed firmware-update
-  approval (`low_battery`), aborts an active transfer before further chunks if
+  approval (`low_battery`), aborts an active transfer before further writes if
   voltage drops, and blocks normal factory erase; recovery erase stays
   available. Three consecutive abnormal resets (panic/WDT) enter a minimal
   **Safe mode** screen with Retry or confirmed internal erase (microSD/eFuse
@@ -429,9 +429,9 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   listed. Resolve any blockers shown (device
   locked, board mismatch, OTA unsupported, update in progress), tap **Install firmware
   update**, verify the host/version/build/board/size prompt on the OSM and tap
-  **Install**; both screens show progress in whole kilobytes during the slow
-  BLE transfer. The device streams chunks directly into the inactive A/B OTA
-  slot while hashing. It verifies image SHA-512, the Ed25519 signature, board,
+  **Install**; both screens show progress in whole kilobytes while the
+  device streams binary frames directly into the inactive A/B OTA slot and
+  hashes them. It verifies image SHA-512, the Ed25519 signature, board,
   version, security version and the ESP application descriptor, validates the
   written image with `esp_ota_end`, selects the slot only after validation and
   reboots after 1.5 s.
@@ -447,13 +447,16 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 - **BLE transfer behavior:** during an active transfer the device requests a
   faster BLE connection interval (7.5-15 ms) and requests LE 2M PHY when the
   central supports it, returning to the 80-120 ms low-power interval after
-  failure, cancellation or lock. BLE 4.0 centrals stay on 1M PHY and
-  transfer at about 2 KB/s (roughly 10-12 minutes for a full image, within the
-  15-minute total transfer budget). The receive path also aborts after 30 s of
-  inactivity or chunk-wait timeout; the approval prompt times out after 120 s.
+  failure, cancellation or lock. The binary stream uses up to 244-byte
+  ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
+  over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
+  (about 2.8 KB/s, ~9.4 minutes for the 1.6 MB dev image), within the
+  15-minute total transfer budget. The receive path also aborts
+  after 30 s of inactivity; the approval prompt times out after 120 s. See
+  [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
 - **Errors:** denial and error messages shown in the Companion App identify
   the cause (locked device, busy update, board mismatch, security version,
-  size, format, unsupported slot, bad hash/signature/image/chunk, locked
+  size, format, unsupported slot, bad hash/signature/image/frame, locked
   during transfer, timeout/disconnect/abort). The current firmware remains
   bootable after any failure. Details and the complete error table are in
   [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
@@ -490,6 +493,7 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 |---|---|
 | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Complete device and Companion App usage, pairing, messaging, Outbox, microSD, firmware updates, lock/theft behavior, defaults and troubleshooting |
 | [`docs/OWNERSHIP.md`](docs/OWNERSHIP.md) | Self-owned builds, custom update keys, key rotation, provisioning workflow and eFuse ownership limits |
+| [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md) | Dedicated binary firmware data plane, control protocol, windowed flow control, transport limits and compatibility |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System, runtime, security key hierarchy, lock states, update flow, outbox routing, screens and Companion App architecture |
 | [`docs/PRODUCTION_PROVISIONING.md`](docs/PRODUCTION_PROVISIONING.md) | Production eFuse root, Secure Boot v2, flash encryption, anti-rollback, ROM/JTAG lockdown and factory acceptance checks |
 | [`docs/HARDENING.md`](docs/HARDENING.md) | Task/interrupt watchdog configuration, cooperative slicing, durable-save ordering, corrupt-storage fail-closed behavior, recovery erase and residual reliability gaps |
@@ -556,10 +560,13 @@ Other gated hardware suites are `tests/firmware_ui_test.py`
 side effects. The local password/TOTP/WebAuthn test site is described in
 [`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md).
 
-Firmware notes relevant to the update path: BLE link adaptation requests
-7.5-15 ms intervals and LE 2M PHY during signed transfers and restores the
-low-power interval on completion/failure; `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48`
-provides notification buffer headroom. Production provisioning is documented
+Firmware notes relevant to the update path: updates use a dedicated binary
+data plane (`0xFE06`, `[u32 LE offset][raw bytes]`) with a windowed ring buffer
+and cumulative durable ACKs; BLE link adaptation requests 7.5-15 ms intervals
+and LE 2M PHY during signed transfers and restores the low-power interval on
+completion/failure; `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` provides
+notification buffer headroom; the inactive image region is block-erased up
+front before streaming. Production provisioning is documented
 but not performed on this development board; builds compile and sign without
 burning fuses.
 

@@ -92,6 +92,17 @@ void transport_process_fragment(transport_t *t, int client_idx,
     }
 }
 
+void transport_process_stream(transport_t *t, int client_idx,
+                              uint16_t char_uuid,
+                              const uint8_t *data, size_t len)
+{
+    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return;
+    if (!data || len == 0) return;
+    if (t->clients[client_idx].state != CLIENT_CONNECTED) return;
+    if (t->callbacks.on_stream)
+        t->callbacks.on_stream(client_idx, char_uuid, data, len);
+}
+
 bool transport_send_message(transport_t *t, int client_idx,
                             uint16_t char_uuid,
                             const uint8_t *data, size_t len)

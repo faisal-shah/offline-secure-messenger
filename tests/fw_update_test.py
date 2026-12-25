@@ -8,15 +8,14 @@
 """Firmware-update protocol/security/UI integration tests (desktop simulator).
 
 Uses real Ed25519-signed .osmfw packages built with tools/osm_dev/fw_pack.py.
-The desktop OTA HAL streams chunks to fw_slot_image.bin.tmp and commits them
+The desktop OTA HAL streams bytes to fw_slot_image.bin.tmp and commits them
 atomically to fw_slot_image.bin instead of rebooting, so the complete
-handshake, confirmation prompt, chunked transfer into the inactive slot,
-signature verification, progress UI, error handling, rollback/abort and
-cleanup are exercised against the real app/transport code.
+handshake, confirmation prompt, binary windowed stream transfer into the
+inactive slot, signature verification, progress UI, error handling,
+rollback/abort and cleanup are exercised against the real app/transport code.
 """
 from __future__ import annotations
 
-import base64
 import os
 import shutil
 import struct
@@ -91,15 +90,82 @@ def begin_update(ca, blob):
     ca.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" + fw.header_b64url(blob).encode())
 
 
-def send_chunks(ca, pending, image, chunk_size=3000):
-    for off in range(0, len(image), chunk_size):
-        chunk = image[off:off + chunk_size]
-        b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
-        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:{off}:{b64}".encode())
-        end = off + len(chunk)
-        poll_until(ca, pending,
-                   lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
-                   timeout=8.0, desc=f"chunk ACK at {end}")
+def parse_fw_ready(data):
+    parts = data.decode().split(":")
+    if len(parts) == 6 and parts[:3] == ["OSM", "FW_READY", "2"]:
+        max_frame, window, image_size = map(int, parts[3:])
+        assert max_frame > 4 and window > 0 and image_size > 0, data
+        return {"protocol": 2, "max_frame": max_frame,
+                "window": window, "image_size": image_size}
+    if len(parts) == 4 and parts[:2] == ["OSM", "FW_READY"]:
+        chunk_max, image_size = map(int, parts[2:])
+        return {"protocol": 1, "chunk_max": chunk_max,
+                "image_size": image_size}
+    raise AssertionError(f"malformed FW_READY: {data!r}")
+
+
+def wait_for_stream_ack(ca, pending, last_ack, target, timeout=12.0):
+    """Wait until cumulative FW_ACK >= target, preserving unrelated messages."""
+    deadline = time.time() + timeout
+    while True:
+        kept = []
+        error = None
+        for item in pending:
+            _, data = item
+            if data.startswith(b"OSM:FW_ACK:"):
+                last_ack = max(last_ack, int(data.split(b":")[-1]))
+            else:
+                if data.startswith((b"OSM:FW_ERROR:", b"OSM:FW_DENIED:")):
+                    error = data
+                kept.append(item)
+        pending[:] = kept
+        if last_ack >= target:
+            return last_ack
+        if error is not None:
+            raise AssertionError(
+                f"firmware update rejected during stream: {error!r}")
+        if time.time() >= deadline:
+            raise AssertionError(
+                f"timeout waiting for stream ACK >= {target}; "
+                f"last={last_ack}; pending={[d[:80] for _, d in pending]}")
+        pending.extend(ca.poll(0.05))
+
+
+def send_stream_data(ca, pending, data, start_offset=0, acked=0,
+                     max_frame=1024, window=32768, frame_sizes=None,
+                     wait_final=True, timeout=15.0):
+    """Pipelined host for the binary stream: keep up to window bytes in
+    flight, send frames of max_frame-4 bytes (or irregular sizes), and wait
+    for cumulative durable ACKs when credit runs out."""
+    assert max_frame > 4 and window > 0
+    end = start_offset + len(data)
+    off = start_offset
+    idx = 0
+    while off < end or (wait_final and acked < end):
+        while off < end and off < acked + window:
+            cap = min(max_frame - 4, end - off, acked + window - off)
+            if frame_sizes:
+                cap = min(cap, int(frame_sizes[idx % len(frame_sizes)]))
+            n = max(1, cap)
+            ca.send_stream_frame(off, data[off - start_offset:off - start_offset + n])
+            off += n
+            idx += 1
+        if off >= end:
+            if not wait_final or acked >= end:
+                break
+            target = end
+        else:
+            target = off - window + 1
+        acked = wait_for_stream_ack(ca, pending, acked, target, timeout=timeout)
+    return acked
+
+
+def send_stream_image(ca, pending, image, max_frame, window,
+                      frame_sizes=None, timeout=15.0):
+    return send_stream_data(ca, pending, image, start_offset=0, acked=0,
+                            max_frame=max_frame, window=window,
+                            frame_sizes=frame_sizes, wait_final=True,
+                            timeout=timeout)
 
 
 def start_update_prompt(ca, pending, blob):
@@ -143,11 +209,11 @@ def test_fw_update_full_flow_prompt_progress_and_install():
         warning = (o.text("update_warning") or "")
         assert "inactive" in warning.lower() and "microSD" not in warning
 
-        # Chunks before the user approves are rejected without aborting prompt.
-        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
+        # Binary stream frames before approval are rejected without aborting.
+        ca.send_stream_frame(0, b"AAAA")
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:not_receiving"),
-                         desc="chunk rejected before approval")
+                         desc="stream frame rejected before approval")
         assert err.startswith(b"OSM:FW_ERROR:")
         assert o.find("update_card") is not None
 
@@ -155,10 +221,12 @@ def test_fw_update_full_flow_prompt_progress_and_install():
         ready = poll_until(ca, pending,
                            lambda d: d.startswith(b"OSM:FW_READY:"),
                            desc="FW_READY")
-        parts = ready.decode().split(":")
-        chunk_max = int(parts[2])
-        assert chunk_max == 3000 and int(parts[3]) == len(image)
-        send_chunks(ca, pending, image, chunk_max)
+        assert ready.startswith(b"OSM:FW_READY:2:"), ready
+        info = parse_fw_ready(ready)
+        assert info["protocol"] == 2
+        assert info["max_frame"] > 4 and info["window"] >= info["max_frame"]
+        assert info["image_size"] == len(image)
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         installed = poll_until(
             ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
             timeout=10.0, desc="FW_INSTALLED")
@@ -171,39 +239,112 @@ def test_fw_update_full_flow_prompt_progress_and_install():
         assert open(slot, "rb").read() == image
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
 
-        # A second update with irregular chunk sizes (including 1-byte and
-        # sub-header chunks) must hash/verify/copy the exact same image.
+        # A second update with irregular frame sizes (including 1-byte and
+        # sub-header synthetic frames) must hash/verify/copy the exact image.
         o.tap_obj("update_close_btn")
         assert o.find("update_card") is None
         blob2, image2, _ = make_package(
-            version="0.2.2", build="odd-chunks",
+            version="0.2.2", build="odd-frames",
             image=make_image(version="0.2.2", size=5000))
         start_update_prompt(ca, pending, blob2)
         o.tap_obj("update_install_btn")
         ready2 = poll_until(ca, pending,
                             lambda d: d.startswith(b"OSM:FW_READY:"),
                             desc="second FW_READY")
-        chunk_max2 = int(ready2.decode().split(":")[2])
-        assert int(ready2.decode().split(":")[3]) == len(image2)
+        info2 = parse_fw_ready(ready2)
+        assert info2["protocol"] == 2 and info2["image_size"] == len(image2)
         pattern = [1, 7, 288, 17, 1234, 43, 2900, 2]
-        off = 0
-        step = 0
-        while off < len(image2):
-            n = min(pattern[step % len(pattern)], chunk_max2, len(image2) - off)
-            chunk = image2[off:off + n]
-            ca.send_message(CHAR_UUID_RX,
-                            f"OSM:FW_CHUNK:{off}:{base64.urlsafe_b64encode(chunk).rstrip(b'=').decode()}".encode())
-            end = off + n
-            poll_until(ca, pending,
-                       lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
-                       timeout=8.0, desc=f"odd chunk ACK {end}")
-            off = end
-            step += 1
+        send_stream_image(ca, pending, image2, info2["max_frame"],
+                          info2["window"], frame_sizes=pattern)
         installed2 = poll_until(
             ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
             timeout=10.0, desc="second FW_INSTALLED")
-        assert installed2 == b"OSM:FW_INSTALLED:0.2.2:odd-chunks"
+        assert installed2 == b"OSM:FW_INSTALLED:0.2.2:odd-frames"
         assert open(slot, "rb").read() == image2
+    finally:
+        cleanup(o, ca, work)
+
+
+def test_fw_update_stream_pipelines_within_window_and_isolates_clients():
+    work = tempfile.mkdtemp(prefix="osm_fw_pipe_")
+    o = ca = ca2 = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        ca2 = TcpClient(o.port, "Other")
+        assert ca2.connect(pair=True, timeout=5)
+        image = bytearray(96 * 1024)
+        image[0] = 0xE9
+        struct.pack_into("<I", image, 32, 0xABCD5432)
+        image[48:53] = b"0.2.1"
+        image[80:92] = b"osm_firmware"
+        blob, image_bytes, _ = make_package(version="0.2.1", build="pipeline",
+                                            image=bytes(image))
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="pipeline FW_READY"))
+        max_data = info["max_frame"] - 4
+        window = info["window"]
+        assert window >= max_data * 4
+        # A second authenticated host's binary frame must not touch the
+        # active receiver or inject a byte into the image stream.
+        ca2.send_stream_frame(0, b"X" * 1000)
+        # Fill the entire advertised window without waiting for any ACK.
+        sent = 0
+        frames = 0
+        while sent < min(window, len(image_bytes)):
+            n = min(max_data, len(image_bytes) - sent, window - sent)
+            ca.send_stream_frame(sent, image_bytes[sent:sent + n])
+            sent += n
+            frames += 1
+        assert frames >= 4
+        assert ca2.poll(0.2) == []
+        acked = wait_for_stream_ack(ca, pending, 0, 1, timeout=6.0)
+        assert acked > 0
+        # Flow control resumes as durable ACKs free window credit.
+        send_stream_data(ca, pending, image_bytes[sent:], start_offset=sent,
+                         acked=acked, max_frame=info["max_frame"],
+                         window=window)
+        installed = poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+            timeout=10.0, desc="pipeline install")
+        assert installed == b"OSM:FW_INSTALLED:0.2.1:pipeline"
+        slot = os.path.join(work, "fw_slot_image.bin")
+        assert open(slot, "rb").read() == image_bytes
+    finally:
+        cleanup(o, ca, work)
+        if ca2:
+            ca2.disconnect()
+
+
+def test_fw_update_stream_rejects_gap_and_bad_length():
+    work = tempfile.mkdtemp(prefix="osm_fw_gap_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1", build="gap")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="gap FW_READY"))
+        # Valid prefix then a gap at offset 2000 instead of 1000.
+        ca.send_stream_frame(0, image[:1000])
+        ca.send_stream_frame(2000, image[2000:3000])
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="gap rejected")
+        assert err == b"OSM:FW_ERROR:bad_frame", err
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        o.tap_obj("update_close_btn")
     finally:
         cleanup(o, ca, work)
 
@@ -228,12 +369,14 @@ def test_fw_update_deny_cancel_and_retry():
         # A fresh request works after denial.
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="second FW_READY")
-        # Wrong chunk offset aborts and cleans up the staging file.
-        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:5:AAAA")
+        ready = poll_until(ca, pending,
+                           lambda d: d.startswith(b"OSM:FW_READY:"),
+                           desc="second FW_READY")
+        parse_fw_ready(ready)
+        # Wrong stream offset aborts and cleans up the staging file.
+        ca.send_stream_frame(5, b"AAAA")
         poll_until(ca, pending,
-                   lambda d: d == b"OSM:FW_ERROR:bad_chunk",
+                   lambda d: d == b"OSM:FW_ERROR:bad_frame",
                    desc="bad offset error")
         wait_text(o, "update_title", "Update Failed")
         wait_text(o, "update_detail", "rejected")
@@ -246,9 +389,12 @@ def test_fw_update_deny_cancel_and_retry():
         # Retry succeeds after dismissing the error.
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="third FW_READY")
-        send_chunks(ca, pending, image)
+        ready3 = poll_until(ca, pending,
+                            lambda d: d.startswith(b"OSM:FW_READY:"),
+                            desc="third FW_READY")
+        info3 = parse_fw_ready(ready3)
+        send_stream_image(ca, pending, image, info3["max_frame"],
+                          info3["window"])
         poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
                    desc="installed after retry")
         assert os.path.isfile(os.path.join(work, "fw_slot_image.bin"))
@@ -270,9 +416,10 @@ def test_fw_update_rejects_bad_signature_and_tamper():
         blob, image, _ = make_package(version="0.2.1", seed=other_seed)
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="ready for wrong-key package")
-        send_chunks(ca, pending, image)
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="ready for wrong-key package"))
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
                          desc="bad signature error")
@@ -288,9 +435,10 @@ def test_fw_update_rejects_bad_signature_and_tamper():
         tampered[-1] ^= 0x01
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="ready for tampered package")
-        send_chunks(ca, pending, bytes(tampered))
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="ready for tampered package"))
+        send_stream_image(ca, pending, bytes(tampered), info["max_frame"], info["window"])
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
                          desc="hash mismatch error")
@@ -303,9 +451,10 @@ def test_fw_update_rejects_bad_signature_and_tamper():
                                       image=make_image(version="0.2.1"))
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="ready for version mismatch")
-        send_chunks(ca, pending, image)
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="ready for version mismatch"))
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
                          desc="bad image error")
@@ -319,9 +468,10 @@ def test_fw_update_rejects_bad_signature_and_tamper():
         blob, image, _ = make_package(version="0.2.1", image=bytes(sec_img))
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="ready for secure_version mismatch")
-        send_chunks(ca, pending, image)
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="ready for secure_version mismatch"))
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
                          desc="secure_version mismatch error")
@@ -393,19 +543,19 @@ def test_fw_update_aborts_mid_transfer_on_low_battery(monkeypatch):
                                                        size=12000))
         start_update_prompt(ca, pending, blob)
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="FW_READY for mid-transfer battery test")
-        chunk = image[:3000]
-        b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
-        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:0:{b64}".encode())
-        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:3000",
-                   desc="first chunk ACK")
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="FW_READY for mid-transfer battery test"))
+        for i in range(3):
+            ca.send_stream_frame(i * 1000, image[i * 1000:(i + 1) * 1000])
+        acked = wait_for_stream_ack(ca, pending, 0, 3000)
+        assert acked >= 3000
         assert os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
         assert "CMD:OK:sim_battery:10" in o.cmd("CMD:SIM_BATTERY:10")
         time.sleep(2.1)
-        chunk2 = image[3000:6000]
-        b64_2 = base64.urlsafe_b64encode(chunk2).rstrip(b"=").decode()
-        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:3000:{b64_2}".encode())
+        for i in range(3):
+            ca.send_stream_frame(3000 + i * 1000,
+                                 image[3000 + i * 1000:3000 + (i + 1) * 1000])
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
                          timeout=6.0, desc="mid-transfer low-battery error")
@@ -433,24 +583,17 @@ def test_fw_update_progress_uses_whole_kilobytes():
         meta = o.text("update_meta") or ""
         assert "10 KB" in meta, meta
         o.tap_obj("update_install_btn")
-        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
-                   desc="FW_READY for KB progress")
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="FW_READY for KB progress"))
         wait_text(o, "update_detail", "0 KB of 10 KB")
-        chunk = image[:3000]
-        b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
-        ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:0:{b64}".encode())
-        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:3000",
-                   desc="first chunk ACK")
+        for i in range(3):
+            ca.send_stream_frame(i * 1000, image[i * 1000:(i + 1) * 1000])
         wait_text(o, "update_detail", "3 KB of 10 KB", timeout=3.0)
         assert "MB" not in (o.text("update_detail") or "")
-        for off in range(3000, len(image), 3000):
-            chunk = image[off:off + 3000]
-            b64 = base64.urlsafe_b64encode(chunk).rstrip(b"=").decode()
-            ca.send_message(CHAR_UUID_RX, f"OSM:FW_CHUNK:{off}:{b64}".encode())
-            end = off + len(chunk)
-            poll_until(ca, pending,
-                       lambda d, end=end: d == f"OSM:FW_ACK:{end}".encode(),
-                       desc=f"chunk ACK at {end}")
+        send_stream_data(ca, pending, image[3000:], start_offset=3000,
+                         acked=0, max_frame=info["max_frame"],
+                         window=info["window"])
         poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
                    desc="KB progress install")
     finally:
@@ -503,8 +646,8 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
         ready = poll_until(ca, pending,
                            lambda d: d.startswith(b"OSM:FW_READY:"),
                            desc="ready without microSD")
-        chunk_max = int(ready.decode().split(":")[2])
-        send_chunks(ca, pending, image, chunk_max)
+        info = parse_fw_ready(ready)
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         installed = poll_until(
             ca, pending, lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
             timeout=10.0, desc="installed without microSD")
@@ -551,14 +694,11 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
         o.tap_obj("update_install_btn")
         poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
                    desc="ready before timeout")
-        env = (b"OSM:FW_CHUNK:0:" +
-               base64.urlsafe_b64encode(image[:1000]).rstrip(b"="))
-        ca.send_message(CHAR_UUID_RX, env)
-        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:1000",
-                   desc="partial ack")
+        ca.send_stream_frame(0, image[:1000])
+        wait_for_stream_ack(ca, pending, 0, 1000)
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
-                         timeout=3.0, desc="chunk timeout")
+                         timeout=3.0, desc="stream timeout")
         assert err == b"OSM:FW_ERROR:timeout", err
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
@@ -582,11 +722,8 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
         o.tap_obj("update_install_btn")
         poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
                    desc="ready before transfer deadline")
-        env = (b"OSM:FW_CHUNK:0:" +
-               base64.urlsafe_b64encode(image[:1000]).rstrip(b"="))
-        ca.send_message(CHAR_UUID_RX, env)
-        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:1000",
-                   desc="partial ack before transfer deadline")
+        ca.send_stream_frame(0, image[:1000])
+        wait_for_stream_ack(ca, pending, 0, 1000)
         err = poll_until(ca, pending,
                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
                          timeout=3.0, desc="absolute transfer timeout")
@@ -613,11 +750,8 @@ def test_fw_update_no_sd_and_timeouts_and_disconnect(monkeypatch):
         o.tap_obj("update_install_btn")
         poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
                    desc="ready before drop")
-        env = (b"OSM:FW_CHUNK:0:" +
-               base64.urlsafe_b64encode(image[:1000]).rstrip(b"="))
-        ca.send_message(CHAR_UUID_RX, env)
-        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:1000",
-                   desc="partial ack before drop")
+        ca.send_stream_frame(0, image[:1000])
+        wait_for_stream_ack(ca, pending, 0, 1000)
         ca.disconnect()
         wait_text(o, "update_detail", "connection lost", timeout=4.0)
         assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
@@ -670,7 +804,8 @@ def test_fw_update_commit_failure_keeps_previous_slot(monkeypatch):
         ready = poll_until(ca, pending,
                            lambda d: d.startswith(b"OSM:FW_READY:"),
                            desc="ready before commit failure")
-        send_chunks(ca, pending, image, int(ready.decode().split(":")[2]))
+        info = parse_fw_ready(ready)
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         _expect_ota_failure(o, ca, pending, "commit failure")
         assert open(slot, "rb").read() == old_image
         assert not os.path.exists(slot + ".tmp")
@@ -702,14 +837,11 @@ def test_fw_update_failure_injection_leaves_slot_untouched(monkeypatch):
         o.tap_obj("update_install_btn")
         poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
                    desc="ready before write failure")
-        first = image[:3000]
-        ca.send_message(CHAR_UUID_RX,
-                        f"OSM:FW_CHUNK:0:{base64.urlsafe_b64encode(first).rstrip(b'=').decode()}".encode())
-        poll_until(ca, pending, lambda d: d == b"OSM:FW_ACK:3000",
-                   desc="first chunk ack before write failure")
-        second = image[3000:]
-        ca.send_message(CHAR_UUID_RX,
-                        f"OSM:FW_CHUNK:3000:{base64.urlsafe_b64encode(second).rstrip(b'=').decode()}".encode())
+        for i in range(3):
+            ca.send_stream_frame(i * 1000, image[i * 1000:(i + 1) * 1000])
+        wait_for_stream_ack(ca, pending, 0, 3000)
+        for off in range(3000, len(image), 1000):
+            ca.send_stream_frame(off, image[off:off + 1000])
         _expect_ota_failure(o, ca, pending, "write failure")
         wait_text(o, "update_detail", "flash")
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
@@ -727,7 +859,8 @@ def test_fw_update_failure_injection_leaves_slot_untouched(monkeypatch):
         ready = poll_until(ca, pending,
                            lambda d: d.startswith(b"OSM:FW_READY:"),
                            desc="ready before finish failure")
-        send_chunks(ca, pending, image, int(ready.decode().split(":")[2]))
+        info = parse_fw_ready(ready)
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         _expect_ota_failure(o, ca, pending, "finish failure")
         wait_text(o, "update_detail", "validate")
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
@@ -745,7 +878,8 @@ def test_fw_update_failure_injection_leaves_slot_untouched(monkeypatch):
         ready = poll_until(ca, pending,
                            lambda d: d.startswith(b"OSM:FW_READY:"),
                            desc="ready before commit failure")
-        send_chunks(ca, pending, image, int(ready.decode().split(":")[2]))
+        info = parse_fw_ready(ready)
+        send_stream_image(ca, pending, image, info["max_frame"], info["window"])
         _expect_ota_failure(o, ca, pending, "commit failure")
         wait_text(o, "update_detail", "select")
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))

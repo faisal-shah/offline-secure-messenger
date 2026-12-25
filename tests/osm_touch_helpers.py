@@ -50,6 +50,7 @@ FRAG_FLAG_END = 0x02
 FRAG_FLAG_ACK = 0x04
 CHAR_UUID_TX = 0xFE02
 CHAR_UUID_RX = 0xFE03
+CHAR_UUID_FW = 0xFE06
 MTU = 200
 ACK_ID_LEN = 8
 
@@ -303,6 +304,15 @@ class TcpClient:
         frag = struct.pack("<BH", FRAG_FLAG_ACK, 0) + msg_id[:ACK_ID_LEN]
         frame = struct.pack("!IH", len(frag), CHAR_UUID_RX) + frag
         self._send_raw(frame)
+
+    def send_stream(self, frame: bytes):
+        """Send one unfragmented binary firmware-stream frame on 0xFE06."""
+        if not isinstance(frame, (bytes, bytearray)) or not frame:
+            raise ValueError("empty firmware stream frame")
+        self._send_raw(struct.pack("!IH", len(frame), CHAR_UUID_FW) + bytes(frame))
+
+    def send_stream_frame(self, offset: int, data: bytes):
+        self.send_stream(struct.pack("<I", offset) + bytes(data))
 
     def _send_raw(self, data):
         if not self.sock:

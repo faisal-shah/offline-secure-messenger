@@ -488,9 +488,10 @@ keys; use **Choose file** rather than the public catalog for those builds (see
    connecting power. A missing battery does not block updates.
 5. The device shows progress stages: **Preparing** the inactive slot,
    **Receiving update...** with whole-kilobyte received/total progress
-   (e.g. `1126 KB of 1367 KB`) and chunk ACKs, **Verifying update...**, then
-   **Installing update...** and **Update installed**. The Companion App shows
-   the same whole-KB progress while sending.
+   (e.g. `1126 KB of 1367 KB`) and cumulative durable ACKs for the binary
+   firmware stream, **Verifying update...**, then **Installing update...** and
+   **Update installed**. The Companion App shows the same whole-KB progress
+   while sending.
 6. The device verifies image SHA-512, Ed25519 signature (against its trusted
    key table), board, version, security version and ESP app descriptor while
    streaming bytes directly into the inactive A/B OTA slot. It validates the
@@ -502,8 +503,8 @@ keys; use **Choose file** rather than the public catalog for those builds (see
    `SECURITY_VERSION`; packages with a lower security version are rejected.
 
 If the user denies, connection drops, the prompt/receive timeout fires
-(120 s prompt, 30 s chunk wait, 15 min total transfer limit) or any
-chunk/flash/verification step fails, the open inactive-slot write is aborted
+(120 s prompt, 30 s receive-inactivity wait, 15 min total transfer limit) or
+any stream/frame/flash/verification step fails, the open inactive-slot write is aborted
 and the current firmware remains selected. Invalid or test packages can consume flash write cycles in the
 inactive slot only; the running slot is never modified.
 
@@ -512,8 +513,8 @@ During an update the device requests a faster BLE connection interval
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY and
-take roughly 10-12 minutes for a ~1.3 MB image, still within the 15-minute
-limit. Progress and percentages stay visible on both the OSM screen and the
+take roughly 9.4 minutes for the ~1.6 MB dev image (~2.8 KB/s), still within
+the 15-minute limit. Progress and percentages stay visible on both the OSM screen and the
 Companion App; keep the device powered and nearby until **Update installed**
 appears.
 
@@ -532,12 +533,12 @@ appears.
 | `FW_ERROR:hash_mismatch` | Received image does not match the signed hash |
 | `FW_ERROR:bad_signature` | Signature is not valid for any trusted update key |
 | `FW_ERROR:bad_image` | Not an ESP app image, descriptor mismatch, or incomplete |
-| `FW_ERROR:bad_chunk` | Offset/base64/length/chunk ordering rejected |
+| `FW_ERROR:bad_frame` | Binary stream frame length/offset/window ordering rejected |
 | `FW_ERROR:ota_failed` | Flash begin/write/finish/commit failure on the device |
 | `FW_ERROR:low_battery` | Reported battery at/below 15% at approval or during transfer; connect power and retry |
 | `FW_ERROR:locked` | Device locked during a prompt/transfer; update aborted |
-| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 15-minute total transfer limit or 30 s chunk wait); current firmware stays bootable |
-| `FW_ERROR:not_receiving` | Chunk sent while no approved transfer is open |
+| `FW_ERROR:timeout` / `disconnected` / `aborted` | Transfer interrupted (including the 15-minute total transfer limit or 30 s receive-inactivity wait); current firmware stays bootable |
+| `FW_ERROR:not_receiving` | Stream frame sent while no approved transfer is open |
 | `FW_ERROR:unknown` | Unknown/unrecognized firmware command |
 
 Older companion builds may still display legacy `no_sd`, `no_space` or
@@ -644,7 +645,7 @@ eFuses on a development board.
 | Contacts / messages | Up to 32 contacts / 256 messages |
 | Outbox / locked inbox | Up to 32 queued envelopes / 32 encrypted locked inbox entries |
 | Firmware package | 256-byte header + raw app image, <= OTA slot size (2 MB dev slots, 4 MB layout slots `0x170000`) |
-| Update timing | 120 s prompt timeout, 30 s receive timeout, 15 min absolute transfer budget, 3000-byte chunks, 1.5 s reboot delay |
+| Update timing | 120 s prompt timeout, 30 s receive timeout, 15 min absolute transfer budget, binary stream (BLE up to 244 B/8 KiB window, USB/TCP 1 KiB/32 KiB window), 1.5 s reboot delay |
 | microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup; erased only via microSD menu/Format card |
 | Erase all data | Settings RESET section action (unlocked + vault ready, no update active); erases internal storage/NVS, restarts to Setup; leaves microSD and one-way eFuse keys |
 | Dev signing key | Checked-in development key only; production rejects dev-signed packages |

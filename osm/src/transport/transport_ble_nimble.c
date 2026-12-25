@@ -50,6 +50,9 @@ static const ble_uuid128_t s_tx_uuid = BLE_UUID128_INIT(
 static const ble_uuid128_t s_rx_uuid = BLE_UUID128_INIT(
     0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
     0x00, 0x10, 0x00, 0x00, 0x03, 0xfe, 0x00, 0x00);
+static const ble_uuid128_t s_fw_uuid = BLE_UUID128_INIT(
+    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
+    0x00, 0x10, 0x00, 0x00, 0x06, 0xfe, 0x00, 0x00);
 static const ble_uuid128_t s_status_uuid = BLE_UUID128_INIT(
     0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80,
     0x00, 0x10, 0x00, 0x00, 0x04, 0xfe, 0x00, 0x00);
@@ -59,10 +62,13 @@ static const ble_uuid128_t s_info_uuid = BLE_UUID128_INIT(
 
 /* Minimum ATT MTU for our 200-byte protocol fragments + 3-byte notification opcode/handle */
 #define BLE_REQUIRED_MTU (TRANSPORT_MTU + 3)
+/* Largest ATT write payload at our preferred 247-byte MTU. */
+#define BLE_WRITE_MAX 244
 
 #define BLE_EVT_CONNECT    1
 #define BLE_EVT_DISCONNECT 2
 #define BLE_EVT_RX         3
+#define BLE_EVT_STREAM     4
 
 /* State events use a separate small queue so connect/disconnect are never
  * lost behind a flood of RX writes (dropped RX only affects one message and
@@ -81,7 +87,7 @@ typedef struct {
     uint16_t conn_handle;
     uint32_t generation;
     uint16_t len;
-    uint8_t  data[TRANSPORT_MTU];
+    uint8_t  data[BLE_WRITE_MAX];
 } ble_evt_t;
 
 typedef struct {
@@ -100,6 +106,7 @@ static QueueHandle_t s_state_q;
 static ble_slot_t s_slots[TRANSPORT_BLE_MAX_CLIENTS];
 static uint16_t s_client_handle[TRANSPORT_BLE_MAX_CLIENTS];
 static uint32_t s_client_generation[TRANSPORT_BLE_MAX_CLIENTS];
+static uint16_t s_fw_val_handle;
 static uint32_t s_next_generation = 1;
 static volatile bool s_state_dirty;
 static uint8_t s_own_addr_type;
@@ -164,16 +171,16 @@ static void queue_state_evt(uint8_t type, int slot, uint16_t conn_handle,
     }
 }
 
-static void queue_rx_evt(int slot, uint16_t conn_handle,
-                         uint32_t generation,
-                         const uint8_t *data, size_t len)
+static void queue_data_evt(uint8_t type, int slot, uint16_t conn_handle,
+                           uint32_t generation,
+                           const uint8_t *data, size_t len)
 {
     if (!s_evt_q || slot < 0 || slot >= TRANSPORT_BLE_MAX_CLIENTS ||
-        !data || len == 0 || len > TRANSPORT_MTU)
+        !data || len == 0 || len > BLE_WRITE_MAX)
         return;
     ble_evt_t evt;
     memset(&evt, 0, sizeof(evt));
-    evt.type = BLE_EVT_RX;
+    evt.type = type;
     evt.slot = (uint8_t)slot;
     evt.conn_handle = conn_handle;
     evt.generation = generation;
@@ -529,7 +536,9 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        if (ble_uuid_cmp(ctxt->chr->uuid, &s_rx_uuid.u) != 0)
+        bool is_rx = ble_uuid_cmp(ctxt->chr->uuid, &s_rx_uuid.u) == 0;
+        bool is_fw = ble_uuid_cmp(ctxt->chr->uuid, &s_fw_uuid.u) == 0;
+        if (!is_rx && !is_fw)
             return BLE_ATT_ERR_UNLIKELY;
 
         int slot = slot_ensure(conn_handle);
@@ -538,13 +547,15 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
 
         uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
         if (len == 0) return 0;
-        if (len > TRANSPORT_MTU) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        uint16_t max_len = is_fw ? BLE_WRITE_MAX : TRANSPORT_MTU;
+        if (len > max_len) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         force_notify_connected(slot);
 
-        uint8_t payload[TRANSPORT_MTU];
+        uint8_t payload[BLE_WRITE_MAX];
         if (ble_hs_mbuf_to_flat(ctxt->om, payload, sizeof(payload), NULL) != 0)
             return BLE_ATT_ERR_UNLIKELY;
-        queue_rx_evt(slot, conn_handle, s_slots[slot].generation, payload, len);
+        queue_data_evt(is_fw ? BLE_EVT_STREAM : BLE_EVT_RX, slot, conn_handle,
+                       s_slots[slot].generation, payload, len);
         return 0;
     }
 
@@ -565,6 +576,11 @@ static const struct ble_gatt_svc_def s_svcs[] = {
                 .uuid = &s_rx_uuid.u,
                 .access_cb = gatt_access_cb,
                 .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE,
+            }, {
+                .uuid = &s_fw_uuid.u,
+                .access_cb = gatt_access_cb,
+                .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE,
+                .val_handle = &s_fw_val_handle,
             }, {
                 .uuid = &s_status_uuid.u,
                 .access_cb = gatt_access_cb,
@@ -784,6 +800,13 @@ static void apply_state_evt(transport_t *t, const ble_state_evt_t *evt)
         s_client_handle[slot] = evt->conn_handle;
         s_client_generation[slot] = evt->generation;
         t->clients[slot].state = CLIENT_CONNECTED;
+        size_t mtu = s_slots[slot].mtu;
+        size_t max_frame = mtu > 3 ? mtu - 3 : TRANSPORT_MTU;
+        if (max_frame > BLE_WRITE_MAX) max_frame = BLE_WRITE_MAX;
+        if (max_frame < TRANSPORT_MTU) max_frame = TRANSPORT_MTU;
+        t->clients[slot].stream_max_frame = max_frame;
+        t->clients[slot].stream_window =
+            max_frame >= BLE_WRITE_MAX ? 8192u : 4096u;
         snprintf(t->clients[slot].name, sizeof(t->clients[slot].name),
                  "BLE-%d", slot);
         if (t->callbacks.on_connect) t->callbacks.on_connect(slot);
@@ -799,6 +822,8 @@ static void apply_state_evt(transport_t *t, const ble_state_evt_t *evt)
         t->clients[slot].state = CLIENT_DISCONNECTED;
         t->clients[slot].rx_active = false;
         t->clients[slot].rx_len = 0;
+        t->clients[slot].stream_max_frame = 0;
+        t->clients[slot].stream_window = 0;
         s_client_handle[slot] = BLE_HS_CONN_HANDLE_NONE;
         s_client_generation[slot] = 0;
     }
@@ -850,12 +875,16 @@ void transport_poll(transport_t *t)
         if (xQueueReceive(s_evt_q, &evt, 0) != pdTRUE) break;
         int slot = evt.slot;
         if (slot < 0 || slot >= TRANSPORT_BLE_MAX_CLIENTS) continue;
-        if (evt.type != BLE_EVT_RX) continue;
+        if (evt.type != BLE_EVT_RX && evt.type != BLE_EVT_STREAM) continue;
         if (t->clients[slot].state != CLIENT_CONNECTED) continue;
         if (s_client_handle[slot] != evt.conn_handle ||
             s_client_generation[slot] != evt.generation) continue;
-        transport_process_fragment(t, slot, CHAR_UUID_RX,
-                                   evt.data, evt.len);
+        if (evt.type == BLE_EVT_STREAM)
+            transport_process_stream(t, slot, CHAR_UUID_FW,
+                                     evt.data, evt.len);
+        else
+            transport_process_fragment(t, slot, CHAR_UUID_RX,
+                                       evt.data, evt.len);
         hal_cooperate();
     }
     usb_osm_poll(t, TRANSPORT_USB_CLIENT_IDX);

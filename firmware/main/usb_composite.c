@@ -137,6 +137,8 @@ static QueueHandle_t s_fido_q;
 
 /* OSM CDC framing/reassembly state (single USB client slot). */
 #define USB_RX_BUF_SIZE 2048
+#define USB_CDC_FRAME_MAX 1024
+#define USB_POLL_BYTE_BUDGET 16384u
 static bool s_osm_connected;
 static uint8_t s_osm_rx[USB_RX_BUF_SIZE];
 static size_t s_osm_rx_len;
@@ -372,17 +374,71 @@ static void usb_osm_parse(transport_t *t, int slot)
                            (uint32_t)s_osm_rx[3];
         uint16_t uuid = (uint16_t)(((uint16_t)s_osm_rx[4] << 8) |
                                    (uint16_t)s_osm_rx[5]);
-        if (msg_len == 0 || msg_len > 1024) {
+        if (msg_len == 0 || msg_len > USB_CDC_FRAME_MAX) {
             s_osm_rx_len = 0;
             return;
         }
         if (s_osm_rx_len < 6 + msg_len) return;
-        transport_process_fragment(t, slot, uuid, s_osm_rx + 6, msg_len);
+        if (uuid == CHAR_UUID_FW)
+            transport_process_stream(t, slot, uuid, s_osm_rx + 6, msg_len);
+        else
+            transport_process_fragment(t, slot, uuid, s_osm_rx + 6, msg_len);
         size_t used = 6 + msg_len;
         if (s_osm_rx_len > used)
             memmove(s_osm_rx, s_osm_rx + used, s_osm_rx_len - used);
         s_osm_rx_len -= used;
         hal_cooperate();
+    }
+}
+
+static void usb_osm_feed(transport_t *t, int slot,
+                         const uint8_t *buf, size_t got)
+{
+    size_t pos = 0;
+    while (pos < got && s_osm_connected) {
+#if CONFIG_OSM_DEBUG_UI
+        /* At a frame boundary, printable ASCII starts a debug line;
+         * valid binary protocol frames always start with length 0x00. */
+        if (s_osm_rx_len == 0 &&
+            (s_dbg_len > 0 || s_dbg_overflow ||
+             (buf[pos] >= 0x20 && buf[pos] < 0x7f))) {
+            char c = (char)buf[pos++];
+            if (c == '\r') continue;
+            if (c == '\n') {
+                usb_dbg_finish_line();
+                continue;
+            }
+            if (s_dbg_len + 1 < sizeof(s_dbg_line))
+                s_dbg_line[s_dbg_len++] = c;
+            else
+                s_dbg_overflow = true;
+            continue;
+        }
+#endif
+        if (s_osm_rx_len < 4) {
+            size_t take = 4 - s_osm_rx_len;
+            if (take > got - pos) take = got - pos;
+            memcpy(s_osm_rx + s_osm_rx_len, buf + pos, take);
+            s_osm_rx_len += take;
+            pos += take;
+            if (s_osm_rx_len < 4) continue;
+        }
+        uint32_t msg_len = ((uint32_t)s_osm_rx[0] << 24) |
+                           ((uint32_t)s_osm_rx[1] << 16) |
+                           ((uint32_t)s_osm_rx[2] << 8) |
+                           (uint32_t)s_osm_rx[3];
+        if (msg_len == 0 || msg_len > USB_CDC_FRAME_MAX) {
+            s_osm_rx_len = 0;
+            continue;
+        }
+        size_t total = 6 + (size_t)msg_len;
+        size_t take = total - s_osm_rx_len;
+        if (take > got - pos) take = got - pos;
+        memcpy(s_osm_rx + s_osm_rx_len, buf + pos, take);
+        s_osm_rx_len += take;
+        pos += take;
+        if (s_osm_rx_len == total)
+            usb_osm_parse(t, slot);
     }
 }
 
@@ -395,6 +451,8 @@ void usb_osm_poll(transport_t *t, int slot)
         if (connected) {
             memset(&t->clients[slot], 0, sizeof(t->clients[slot]));
             t->clients[slot].state = CLIENT_CONNECTED;
+            t->clients[slot].stream_max_frame = 1024;
+            t->clients[slot].stream_window = 32768;
             snprintf(t->clients[slot].name, sizeof(t->clients[slot].name),
                      "USB-%d", slot);
             s_osm_connected = true;
@@ -407,60 +465,23 @@ void usb_osm_poll(transport_t *t, int slot)
         usb_mode_note_activity();
     }
     if (!connected) return;
-    for (int rounds = 0; rounds < 8; rounds++) {
+    /* CDC RX is drained in a bounded burst rather than one small slice per
+     * timer tick. 16 KiB per poll keeps the 32 KiB firmware stream window
+     * full while yielding between app ticks; TinyUSB preempts on core 1 and
+     * refills its FIFO as this loop consumes it. */
+    uint32_t budget = USB_POLL_BYTE_BUDGET;
+    while (budget > 0 && s_osm_connected) {
         uint32_t avail = tud_cdc_available();
         if (avail == 0) break;
-        uint8_t tmp[128];
-        uint32_t want = avail > sizeof(tmp) ? (uint32_t)sizeof(tmp) : avail;
+        uint8_t tmp[512];
+        uint32_t want = avail;
+        if (want > sizeof(tmp)) want = (uint32_t)sizeof(tmp);
+        if (want > budget) want = budget;
         uint32_t got = tud_cdc_read(tmp, want);
         if (got == 0) break;
         usb_mode_note_activity();
-        size_t pos = 0;
-        while (pos < got && s_osm_connected) {
-#if CONFIG_OSM_DEBUG_UI
-            /* At a frame boundary, printable ASCII starts a debug line;
-             * valid binary protocol frames always start with length 0x00. */
-            if (s_osm_rx_len == 0 &&
-                (s_dbg_len > 0 || s_dbg_overflow ||
-                 (tmp[pos] >= 0x20 && tmp[pos] < 0x7f))) {
-                char c = (char)tmp[pos++];
-                if (c == '\r') continue;
-                if (c == '\n') {
-                    usb_dbg_finish_line();
-                    continue;
-                }
-                if (s_dbg_len + 1 < sizeof(s_dbg_line))
-                    s_dbg_line[s_dbg_len++] = c;
-                else
-                    s_dbg_overflow = true;
-                continue;
-            }
-#endif
-            if (s_osm_rx_len < 4) {
-                size_t take = 4 - s_osm_rx_len;
-                if (take > got - pos) take = got - pos;
-                memcpy(s_osm_rx + s_osm_rx_len, tmp + pos, take);
-                s_osm_rx_len += take;
-                pos += take;
-                if (s_osm_rx_len < 4) continue;
-            }
-            uint32_t msg_len = ((uint32_t)s_osm_rx[0] << 24) |
-                               ((uint32_t)s_osm_rx[1] << 16) |
-                               ((uint32_t)s_osm_rx[2] << 8) |
-                               (uint32_t)s_osm_rx[3];
-            if (msg_len == 0 || msg_len > 1024) {
-                s_osm_rx_len = 0;
-                continue;
-            }
-            size_t total = 6 + (size_t)msg_len;
-            size_t take = total - s_osm_rx_len;
-            if (take > got - pos) take = got - pos;
-            memcpy(s_osm_rx + s_osm_rx_len, tmp + pos, take);
-            s_osm_rx_len += take;
-            pos += take;
-            if (s_osm_rx_len == total)
-                usb_osm_parse(t, slot);
-        }
+        budget -= got;
+        usb_osm_feed(t, slot, tmp, got);
     }
 }
 

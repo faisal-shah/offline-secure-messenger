@@ -74,7 +74,8 @@ flowchart TD
   security version, flags, board, version, build, image SHA-512, signature)
   over the raw app image. The device requires physical approval on the
   touchscreen, streams bytes directly into the inactive A/B OTA slot via
-  `esp_ota_*` sequential writes while hashing (no microSD card required),
+  `esp_ota_*` direct writes into the pre-erased inactive slot while hashing
+  (no microSD card required),
   verifies image hash + Ed25519 signature against the trusted-key table + ESP
   app descriptor (project `osm_firmware`, matching version and exact secure
   version), validates with `esp_ota_end`, selects the slot with
@@ -319,7 +320,7 @@ app `0x141000` with `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and
 `0x10000`, OTA data at `0x17000`, app at `0x20000`). The signed production app
 is 1,314,816 B (`0x141000`; 1,310,720 B / `0x140000` unsigned plus 4 KiB
 signature), fits the 4 MB layout's `0x170000` OTA slot with ~196 KiB raw
-headroom; the current dev image is 1,597,120 B (`0x185ec0`, over the optional
+headroom; the current dev image is 1,598,080 B (`0x186280`, over the optional
 dev 4 MB slot, 24% free in the 2 MB ES3C35P slot); re-check size before new
 features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
@@ -471,8 +472,9 @@ Run these checks on a sample from each production batch (and record results):
    `secure_version` lower than the device is rejected (`security`), and a power
    cut/disconnect during receive or before commit leaves the previous firmware
    bootable. During the transfer the device requests a 7.5-15 ms BLE interval
-   and LE 2M PHY when supported, falling back to 1M/2 KB/s on BLE 4.0 adapters
-   within the 15-minute transfer budget. Try downgrading via physical/flash
+   and LE 2M PHY when supported, falling back to 1M PHY on BLE 4.0 adapters
+  within the 15-minute transfer budget; the binary stream uses MTU-sized
+  frames and an 8 KiB window (USB/TCP 1 KiB frames/32 KiB window). Try downgrading via physical/flash
    tooling on a test unit: the bootloader/eFuse anti-rollback must refuse.
    Verify a bridge release accepts both old- and new-key packages, then a
    cleanup release rejects old-key packages.
@@ -605,7 +607,7 @@ physical unit.
 - **Battery/charger telemetry:** the ES3C35P has voltage-only battery sense on
   GPIO8/ADC1_CH7 and no charger-status or charge-control signal. A reported
   battery at/below 15% shows a warning, blocks OTA approval, re-checks during
-  receive and aborts before further chunks if low, and blocks normal factory
+  receive and aborts before further writes if low, and blocks normal factory
   erase (recovery erase remains available); this is a conservative
   voltage-derived gate, not a fuel gauge or graceful shutdown. The owner
   observed the device running on battery after USB unplug; voltage-only

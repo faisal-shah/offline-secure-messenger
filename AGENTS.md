@@ -111,13 +111,13 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `osm/src/` | Shared C11 app/UI/crypto/data/transport compiled by both simulator and firmware: `main.c` (desktop main + stdin `CMD:` protocol), `app.c/.h` (state, routing, transport poll, lock/erase flow, diagnostics JSON), `crypto.c/.h` + `tweetnacl.*`, `fw_update.c/.h`, `fw_update_pubkey.h`, `version.c/.h`. |
 | `osm/src/screens/` | LVGL 9 screens/widgets: `scr_home` (Apps launcher tiles, live clock, unread badge, bottom-edge swipe return), `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls; Password Manager and Authenticator entries on Device tab), `scr_passwords` (encrypted entry list), `scr_pm_entry` (entry view/edit + HID send), `scr_totp` (TOTP list with live codes/countdown + add modal), `scr_totp_entry` (live code view/edit rename/delete), `scr_fido` (Security Key status/credential counts), `scr_fido_prompt` (top-layer UP prompt), `scr_setup`, `scr_lock`, `scr_safe`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar, tap guard + bottom-edge Home swipe). App screens are created on demand by `app_navigate_to()` and the previous screen is wiped/destroyed on the next LVGL timer tick (`scr_*_destroy()` resets static widget pointers; status bars unregister on delete); top-layer pairing/update/FIDO prompts stay global. |
 | `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON), `totp_store.c` (vault-tier `data_totp.json` entries, fail-closed JSON); `totp.c` (RFC 6238/4226 TOTP, Base32, otpauth URI parser, AES-GCM provisioning crypto via mbedTLS); `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption with streaming writer/reader and line reader), `json_stream.c/.h` (buffered JSON fragment emitter shared by streaming stores). |
-| `osm/src/transport/` | `transport.h` (5 client slots: 4 BLE + 1 USB CDC), `transport_common.c` (fragmentation/ACK/broadcast/routing), `transport_tcp.c`, `transport_ble_bluez.c`, plus firmware-only `transport_ble_nimble.c`. |
+| `osm/src/transport/` | `transport.h` (5 client slots: 4 BLE + 1 USB CDC), `transport_common.c` (fragmentation/ACK/broadcast/routing + raw stream dispatch), `transport_tcp.c`, `transport_ble_bluez.c`, plus firmware-only `transport_ble_nimble.c` (`0xFE06` binary firmware stream characteristic, MTU-sized writes, 4/8 KiB window). |
 | `osm/src/hal/` | Platform HAL headers and desktop implementations (`hal_storage_filebd.c`, `hal_secret_posix.c`, `hal_sd_posix.c`, `hal_power_posix.c`, `hal_ota_posix.c`, `hal_time_posix.c`+`hal_time_util.c`, `hal_battery_posix.c`, `hal_diag_posix.c`, `hal_id_posix.c`, `hal_rng_posix.c`, `hal_log_posix.c`, `hal_coop_posix.c`, `hal_hid.h` + `hal_hid_sim.c` fake keyboard sink). Cooperative slicing/Task WDT interface in `hal_coop.h`; firmware implementation `firmware/main/hal_coop_esp.c`; firmware HID routing `firmware/main/hal_hid_esp.c` (BLE HOGP + USB HID). `security/proto_crypto.c/.h` implements shared P-256 ECDH, HMAC-SHA256 and AES-256-GCM for protocol v2. |
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`, `osm/tests/smoke_test.py`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h`, `usb_mode.c/.h`, `usb_composite.c/.h`, `ble_services.c/.h`, `fido_transport_esp.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `idf_component.yml`, `CMakeLists.txt`); `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults`; `partitions*.csv`; `firmware/README.md`. |
 | `companion-app/` | Static no-build web app: `index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js` (Web Bluetooth, Web Serial CDC, local bridge), `firmware.js`, `totp.js`; vendored `vendor/jsQR.js` (jsQR 1.4.0, Apache-2.0 + license/README); `run_local.py` (127.0.0.1 static server + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `totp.test.mjs`, `bridge_api_test.py`, `ui_test.py` incl. mock Web Serial CDC pairing/TOTP/OTA, `totp_ui_test.py`, `make_qr_fixtures.py`, generated `fixtures/*.png`). Persistent state key `localStorage["osm.companion.v1"]`. |
-| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `protocol_v2_test.py` + `proto_v2_helpers.py` (encrypted pairing/auth/legacy migration), `usb_cdc_client.py` + `usb_cdc_client_test.py`, `ui_touch_test.py` (28 touch UI suites incl. safe-mode Retry/confirmed erase), `ui_home_test.py` (2 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` (13 FIDO2/U2F protocol/crypto/framing/UI tests), `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (password manager UI/HID/encryption/fail-closed/erase/lock-wipe, 6 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (authenticator UI/RFC vectors/protocol/encrypted storage/fail-closed/erase/lock-wipe, 7 tests), `fw_update_test.py` (10), `fuzz_soak_test.py` (4), `dev_tool_test.py` (12), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py`, `usb_hardware_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
-| `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/protocol v2/update/outbox/web/CI diagrams), `USB_OTG_COMPOSITE.md` (USB composite CDC/HID/FIDO, one-shot activation/recovery, Web Serial, host harnesses), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md`, `OWNERSHIP.md`, `HARDENING.md`, `DECISIONS.md`, `SECURITY_ROADMAP.md`, `PASSWORD_MANAGER_EXPLORATION.md`, `FIDO2_TOKEN_EXPLORATION.md`, `TOTP_AUTHENTICATOR_EXPLORATION.md`; `docs/media/`. |
+| `tests/` | `e2e_test.py` (59 TCP protocol/adversarial/lock/SD tests), `protocol_v2_test.py` + `proto_v2_helpers.py` (encrypted pairing/auth/legacy migration), `usb_cdc_client.py` + `usb_cdc_client_test.py`, `ui_touch_test.py` (28 touch UI suites incl. safe-mode Retry/confirmed erase), `ui_home_test.py` (2 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` (13 FIDO2/U2F protocol/crypto/framing/UI tests), `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (password manager UI/HID/encryption/fail-closed/erase/lock-wipe, 6 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (authenticator UI/RFC vectors/protocol/encrypted storage/fail-closed/erase/lock-wipe, 7 tests), `fw_update_test.py` (12), `fuzz_soak_test.py` (4), `dev_tool_test.py` (12), `osm_touch_helpers.py`, `ble_integration_test.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py`, `usb_hardware_test.py`; `launch_test_session.sh`; screenshots in `tests/screenshots/`. |
+| `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/protocol v2/update/outbox/web/CI diagrams), `FIRMWARE_UPDATE.md` (dedicated binary firmware data plane, windowed flow control, transport limits), `USB_OTG_COMPOSITE.md` (USB composite CDC/HID/FIDO, one-shot activation/recovery, Web Serial, host harnesses), `USER_GUIDE.md` (end-user behavior/limits), `PRODUCTION_PROVISIONING.md`, `OWNERSHIP.md`, `HARDENING.md`, `DECISIONS.md`, `SECURITY_ROADMAP.md`, `PASSWORD_MANAGER_EXPLORATION.md`, `FIDO2_TOKEN_EXPLORATION.md`, `TOTP_AUTHENTICATOR_EXPLORATION.md`; `docs/media/`. |
 | Root metadata | `VERSION` (`0.4.0`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
 ## Current State and Scope
@@ -145,11 +145,11 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
     ones ignore it. Other transports (`transport_tcp.c`,
     `transport_ble_bluez.c`, `transport_qemu.c`) implement
     `transport_set_fast_link` as a no-op.
-  - Transfer timing: prompt timeout 120 s, chunk receive inactivity timeout
+  - Transfer timing: prompt timeout 120 s, receive-inactivity timeout
     30 s, absolute transfer deadline 15 min (`FW_TRANSFER_TIMEOUT_MS = 900000`),
-    installed reboot delay 1.5 s. On a BLE 4.0 CSR adapter the full ~1.39 MB
-    dev image takes roughly 10-12 min (~2 KB/s) at the 7.5-15 ms interval;
-    DLE/2M-capable centrals are much faster.
+    installed reboot delay 1.5 s. On a BLE 4.0 CSR adapter the full
+    1,598,080 B dev image takes about 9.4 min (~2.8 KB/s) at the 7.5-15 ms
+    interval; DLE/2M-capable centrals are much faster.
   - NimBLE `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` in
     `firmware/sdkconfig.defaults` (upstream default 12) prevents burst
     diagnostics/update notifications from exhausting mbufs (each 200-byte
@@ -164,18 +164,20 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   SHA-512/board guards; device prompt metadata, denial and web cancellation;
   device-side `bad_signature`, `bad_image` (package/descriptor mismatch) and
   `ota_failed` (invalid ESP image); reset mid-transfer leaving the old running
-  slot; full signed `ota_0->ota_1->ota_0` transfers; boot confirmation across
+  slot; full signed transfers across both A/B slots; boot confirmation across
   an extra reset; HELLO reconnect with the stored host token; and web-app
-  unpair. On BLE 4.0 it is slow (~20-25 min total: two full signed transfers
+  unpair. On BLE 4.0 it is slow (~23 min total: two full signed transfers
   plus negative/reset cases), starts by clearing hosts/resetting to a clean
   update state, and leaves the board unlocked with hosts removed. The bench
-  board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench runs
-  pass: the 0.2.2 dev image (application 1,404,112 B, package 1,404,368 B)
-  completed the full two-way test in 1477.90 s (24:37) with whole-KB progress
-  and transfers of 633.6 s and 637.8 s; the final 0.3.0 dev build (`0x1734a0`,
-  1,520,800 B) passed hardware UI erase/fresh-setup, feature UI, storage,
-  Companion web-app E2E (including TOTP provisioning) and recovery suites (see
-  Bench/test state). A pass still requires a completed fresh run log.
+  board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench run:
+  the final 1,598,080 B dev image (`0x186280`) completed the full two-way test
+  in 1356.68 s (22:36) with whole-KB progress and transfers of 565.8 s and
+  562.6 s (~2.8 KB/s on BLE 4.0); the same build passed USB composite 4/4 in
+  80.22 s (USB OTA 19.64 s stream / 20.55 s full, 76.0 KB/s) and power-fault
+  6/6 in 264.95 s. Earlier 0.3.0 dev build (`0x1734a0`, 1,520,800 B) passed
+  hardware UI erase/fresh-setup, feature UI, storage, Companion web-app E2E
+  and recovery suites (see Bench/test state). A pass still requires a
+  completed fresh run log.
 - **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
   `-fanalyzer` with each build's compile flags over the 64 first-party
   simulator C sources (`--scope simulator`, vendored TweetNaCl excluded) and
@@ -255,9 +257,16 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   with hosts removed; `firmware_recovery_test.py` non-destructive run leaves
   it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
   Setup and requires re-provisioning with the UI erase flow. Latest recorded
-  runs on pre-v2 0.3.0 dev image (`0x1734a0`, 1,520,800 B); current dev
-  image (`0x183e70`, 1,588,848 B) standard suite tooling 12/Node 36/touch
-  49/E2E 59/webui passed and QEMU 122/122: `firmware_ui_test` 2 passed 74.68 s (`ERASE=1`), `firmware_features_test` 1 passed 43.71 s, `firmware_storage_test` 1 passed 48.15 s, `firmware_webapp_test` 1 passed 39.06 s (incl. TOTP BLE provisioning/live code/delete), `firmware_recovery_test` 1 passed 78.48 s (destructive erase skipped); QEMU 122/122; ASan suite 238.9 s. Earlier full recovery erase 37.18 s and two-way BLE OTA 1477.90 s were validated on 0.2.2 dev image 1,404,112 B.
+  runs: the final 1,598,080 B dev build (`0x186280`) passed the standard
+  suite (tooling 12, Node 37, bridge 5, builtin 99 + 33 screenshots, touch 51,
+  firmware_update 12, fuzz 4, FIDO2 13, E2E 59, webui 16 + 7, authsite 3),
+  ASan/UBSan 235.4 s, QEMU 122/122 in 85.7 s, USB composite 4/4 in 80.22 s,
+  power-fault 6/6 in 264.95 s, and two-way BLE OTA 1/1 in 1356.68 s. Earlier
+  pre-v2 0.3.0 dev image (`0x1734a0`, 1,520,800 B): `firmware_ui_test`
+  2 passed 74.68 s (`ERASE=1`), `firmware_features_test` 43.71 s,
+  `firmware_storage_test` 48.15 s, `firmware_webapp_test` 39.06 s,
+  `firmware_recovery_test` 78.48 s (destructive erase skipped; earlier full
+  recovery erase 37.18 s).
 
 ## Environment Variables
 
@@ -361,6 +370,7 @@ sequenceDiagram
 | `0000fe03-…` | RX | Write / Write Without Response | host → OSM | Inbound envelopes + ACKs |
 | `0000fe04-…` | STATUS | Read | OSM → host | Connected client count (1 byte) |
 | `0000fe05-…` | INFO | Read | host ← OSM | Device name string |
+| `0000fe06-…` | FW stream | Write / Write Without Response | host → OSM | Binary firmware data plane (≤244 B at MTU 247, unfragmented) |
 
 Full 128-bit UUIDs use the Bluetooth SIG base:
 `0000XXXX-0000-1000-8000-00805f9b34fb`.
@@ -376,7 +386,10 @@ Fragments fit a 200-byte MTU (wire format little-endian):
 Flags: `START=0x01`, `END=0x02`, `ACK=0x04`. ACK msg_id = first 8 bytes of
 SHA-512 of the reassembled payload. Max reassembled message 4096 bytes.
 The web app and bridge implement the same framing/ACK logic (`protocol.js`,
-`transports.js`).
+`transports.js`). The dedicated `0xFE06` firmware data plane bypasses this
+transport reassembly: each write is `[u32 LE image_offset][raw image bytes]`
+and is dispatched as a raw stream frame (up to the transport's advertised
+`max_frame`; BLE 244 B/8 KiB window at MTU 247, USB/TCP 1024 B/32 KiB).
 
 ### Envelopes & Host Auth
 
@@ -389,9 +402,10 @@ The web app and bridge implement the same framing/ACK logic (`protocol.js`,
 | `OSM:HELLO_OK:<device_id>:<name_b64>:<fw>:<build>` | OSM → host | Authenticated |
 | `OSM:UNPAIR:<host_id>:<token>` / `OSM:UNPAIRED:<host_id>:<reason>` | host ↔ OSM | Host unpair / removal notification or bad-token rejection (reasons `ok`, `removed`, `unknown`) |
 | `OSM:DEV_NAME:<name_b64url>` | OSM → all hosts | Device rename broadcast |
-| `OSM:FW_BEGIN:<header_b64url>` / `OSM:FW_CHUNK:<offset>:<b64url>` / `OSM:FW_ABORT` | host → OSM | Signed firmware update request (256-byte header), image chunk (<=3000 B), cancel |
-| `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:<chunk_max>:<size>` / `OSM:FW_ACK:<received>` | OSM → host | Prompt/verifying/installing progress, chunk flow control, bytes received; device detail shows whole-KB received/total (`1367 KB`) |
-| `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_chunk`,`ota_failed`,`low_battery`,`timeout`,`disconnected`,`aborted`,`not_receiving`,`unknown`; legacy `no_sd`/`no_space`/`sd_write` still mapped by companion for older firmware) |
+| `OSM:FW_BEGIN:<header_b64url>` / `OSM:FW_ABORT` | host → OSM | Signed firmware update request (256-byte header), cancel |
+| `0xFE06` binary frame `[u32 LE offset][raw bytes]` | host → OSM | Firmware image stream (≤ advertised max_frame/window); no base64/text; legacy `OSM:FW_CHUNK` returns `unknown` |
+| `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:2:<max_frame>:<window>:<size>` / `OSM:FW_ACK:<processed>` | OSM → host | Prompt/verifying/installing progress, binary stream caps/window, cumulative durable bytes written+hashed; device detail shows whole-KB received/total (`1367 KB`) |
+| `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_frame`,`ota_failed`,`low_battery`,`timeout`,`disconnected`,`aborted`,`not_receiving`,`unknown`; legacy firmware `bad_chunk`/`no_sd`/`no_space`/`sd_write` still mapped by companion for older firmware) |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → OSM | Clock sync (requires auth) |
 | `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics request / snapshot (requires auth) |
 | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | OSM → host | Message with recipient contact name |
@@ -543,11 +557,11 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `OSM_SD_DISABLE=1` disables). FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`; a persistent 2 KiB
   internal DMA bounce buffer and `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`
-  leave ~95.9 KiB (~98,179 B) internal heap free after unlock (~62.6 KiB /
-  ~64,064 B minimum) so runtime remount/format and SD writes work; PSRAM has
-  ~6.88 MiB free of ~7.08 MiB. Stack protection plus the low-battery,
+  leave 84,719 B (~82.7 KiB) internal heap free after OTA cycles (50,152 B /
+  ~49.0 KiB minimum) so runtime remount/format and SD writes work; PSRAM has
+  7,820,288 B (~7.46 MiB) free of 7,891,304 B (~7.53 MiB). Stack protection plus the low-battery,
   NimBLE-liveness, crash-guard, safe-mode and feature code produce the
-  current dev 1,597,120 B (`0x185ec0`) app / `-Os` production 1,314,816 B
+  current dev 1,598,080 B (`0x186280`) app / `-Os` production 1,314,816 B
   (`0x141000`). `messages_save()`
   always writes the internal vault copy first and also streams
   `osm_messages.dat` under `K_vault`; if the SD archive is valid and newer at
@@ -1000,12 +1014,15 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   enable bridge-release key rotation without header changes), ESP app
   descriptor checks (magic `0xABCD5432`, project `osm_firmware`, version match,
   secure_version match — exact in production, dev allows descriptor 0),
-  `hal_ota_finish()`/`hal_ota_commit()` (`esp_ota_end` sequential-write
-  validation then `esp_ota_set_boot_partition`). Startup removes legacy
+  `hal_ota_finish()`/`hal_ota_commit()` (`esp_ota_end` image validation then
+  `esp_ota_set_boot_partition`; `hal_ota_begin()` pre-erases the image-sized
+  inactive region with block erases). Startup removes legacy
   `/sdcard/osm_fw.part` staging files.
-- Protocol: `FW_BEGIN` -> prompt -> `FW_STATUS:preparing` -> `FW_READY` ->
-  `FW_CHUNK`/`FW_ACK` (written to inactive slot) -> `FW_STATUS:verifying` ->
-  `FW_STATUS:installing:100` -> `FW_INSTALLED` -> reboot; errors
+- Protocol: `FW_BEGIN` -> prompt -> `FW_STATUS:preparing` -> `FW_READY:2:<max_frame>:<window>:<size>`
+  -> binary `0xFE06` frames `[u32 LE offset][bytes]` within `window` ->
+  cumulative `FW_ACK:<processed>` after durable flash/hash (4 KiB/100 ms) ->
+  `FW_STATUS:verifying` -> `FW_STATUS:installing:100` -> `FW_INSTALLED` ->
+  reboot; errors
   `FW_DENIED`/`FW_ERROR`; only the initiating authed host can drive a session,
   other hosts ignored, `PAIR_DENIED:busy` while active, firmware messages
   denied while locked. Prompt timeout 120 s, receive 30 s (desktop env
@@ -1016,18 +1033,23 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   and fails with `FW_ERROR:low_battery` when a reported battery is <=15%
   (`APP_BATTERY_FLASH_MIN_PCT`), before enabling the BLE fast link after
   `hal_ota_begin()`; while receiving, the same check runs at most every 2 s
-  (`FW_BATTERY_CHECK_MS`) before writing each chunk and aborts cleanly if the
+  (`FW_BATTERY_CHECK_MS`) before each write and aborts cleanly if the
   battery drops. `fail_update()`/`clear_session()` restore low-power link.
-  On a BLE 4.0 CSR adapter a full 1.39 MB image takes ~10-12 min (~2 KB/s) at
-  7.5-15 ms; DLE/2M centrals are much faster. Hardware verification:
+  The binary stream uses BLE ATT-MTU-sized frames (2M/MTU 247 → 244 B,
+  8 KiB window; lower MTU → 200 B, 4 KiB), USB/TCP 1 KiB frames and 32 KiB
+  window; the app loop pumps up to 16 KiB/tick in 4 KiB writes and sends
+  cumulative ACKs.
+  USB CDC drains up to 16 KiB/poll (TinyUSB refills asynchronously); details in
+  `docs/FIRMWARE_UPDATE.md`. Hardware verification:
   `tests/firmware_ota_test.py` (gated `OSM_HARDWARE_OTA_TEST=1`; browser hash/
   board guards, prompt deny/cancel, bad-signature/bad-image/ota_failed over
-  BLE, reset mid-transfer, full A/B updates `ota_0`->`ota_1`->`ota_0`, boot
-  confirmation resets, HELLO reconnect, unpair; ~20-25 min total on BLE 4.0,
+  BLE, reset mid-transfer, full A/B updates across both slots, boot
+  confirmation resets, HELLO reconnect, unpair; ~23 min total on BLE 4.0,
   leaves board unlocked with hosts removed; details in
   [Hardware tests](#hardware-tests-real-es3c35p-board)).
-- Firmware HAL `firmware/main/hal_ota_esp.c` streams inactive OTA slot with
-  `esp_ota_begin(OTA_WITH_SEQUENTIAL_WRITES)`/`esp_ota_write`/`esp_ota_end` and
+- Firmware HAL `firmware/main/hal_ota_esp.c` opens the inactive OTA slot with
+  `esp_ota_begin(part, image_size, ...)` (block-erases the image-sized region
+  up front), streams with `esp_ota_write`/`esp_ota_end` and commits with
   `esp_ota_set_boot_partition`; refuses update while running image is
   `ESP_OTA_IMG_PENDING_VERIFY`. `app_init()` calls `hal_ota_boot_complete()`
   (`esp_ota_mark_app_valid_cancel_rollback()`) only when `!g_app.storage_error`
@@ -1092,7 +1114,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   volatile `crypto_wipe()`; duplicate `OSM:MSG` ciphertexts are ignored
   against stored messages via the persisted 128-bit SHA-512 digest
   (replay/outbox resend protection survives reloads).
-- Tests: `tests/fw_update_test.py` (10; includes irregular chunk splits, commit preservation, transfer deadline, approval/mid-transfer low-battery refusal and whole-KB progress),
+- Tests: `tests/fw_update_test.py` (12; includes binary window pipelining/client isolation, irregular frame sizes, frame-gap rejection, commit preservation, transfer deadline, approval/mid-transfer low-battery refusal and whole-KB progress),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
   `companion-app/tests/firmware.test.mjs` (5), `tests/ui_touch_test.py` (28;
@@ -1204,7 +1226,7 @@ production and QEMU defaults. See `docs/DEVELOPMENT.md`.
 `tools/osm_dev/ble_tcp_proxy.py` + `tests/firmware_webapp_test.py` drive the
 static companion web app in Chromium against real hardware over BLE;
 `tests/firmware_ota_test.py` additionally drives the signed BLE OTA flow
-against the board's real A/B slots (`OSM_HARDWARE_OTA_TEST=1`, ~20-25 min
+against the board's real A/B slots (`OSM_HARDWARE_OTA_TEST=1`, ~23 min
 total on BLE 4.0, leaves the board unlocked with hosts removed);
 `tests/firmware_recovery_test.py` (`OSM_HARDWARE_RECOVERY_TEST=1`) exercises
 deliberate Task WDT hang resets, crash counter, safe mode and Retry on
@@ -1226,7 +1248,7 @@ Preferred unified runner (isolated artifacts, no repo churn):
 ```bash
 ./dev test                  # standard: tooling,node,bridge,builtin,touch,firmware_update,fuzz,e2e,webui
 ./dev test quick            # tooling,node,bridge,builtin
-./dev test firmware_update  # 10 signed firmware update protocol/policy/UI tests
+./dev test firmware_update  # 12 signed firmware update protocol/policy/UI tests
 ./dev test fuzz             # 4 fuzz/soak/lock-cooldown regressions
 ./dev test asan             # sanitizer build + builtin/touch/critical E2E/fw-update/fuzz
 ./dev test qemu             # ESP-IDF firmware in ESP32-S3 QEMU
@@ -1386,7 +1408,7 @@ OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright --with pynacl 
     --no-project pytest tests/firmware_webapp_test.py -v
 
 # 4. Signed BLE OTA E2E: same browser/BLE path + real A/B slots, debug-console
-#    prompts/resets, boot confirmation; slow (~20-25 min on BLE 4.0)
+#    prompts/resets, boot confirmation; slow (~23 min on BLE 4.0)
 OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 uv run --with pytest --with playwright \
     --with bleak --with pynacl --no-project pytest tests/firmware_ota_test.py -v -s
 OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with pyserial \
@@ -1399,7 +1421,7 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 | `tests/firmware_ui_test.py` | `OSM_HARDWARE_UI_TEST=1`; destructive flow also `OSM_HARDWARE_UI_ERASE=1` | Debug console state/lock/busy queries; with `ERASE=1`: fresh erase + dev build/flash, Setup keygen/PIN mismatch/PIN busy progress, keyboard callout, contact long-press+swipe delete, wrong PIN/unlock busy progress | Query-only: unchanged; `ERASE=1`: locked on `LOCK`, PIN `123456` |
 | `tests/firmware_storage_test.py` | `OSM_HARDWARE_STORAGE_TEST=1` | LittleFS vault writes, `CMD:RESET` twice, boot-locked/vault-absent, unlock restores contact/messages, deletion persists, `corrupt=0`; removes `ResetPeer` | Unlocked on Contacts; `ResetPeer` removed |
 | `tests/firmware_webapp_test.py` | `OSM_HARDWARE_WEBAPP_TEST=1` | Browser pairing approval via debug console, hardware diagnostics in Device tab, queue metadata/clipboard, encrypted message device->web and web->device with ACK, web-app unpair removes host, locked-device pairing denial message | Locked; `WebPeer` removed, hosts removed |
-| `tests/firmware_ota_test.py` | `OSM_HARDWARE_OTA_TEST=1` | Browser SHA-512/board guards; device prompt host/version/board metadata, device denial and web cancel; device-side `bad_signature`, `bad_image` (descriptor mismatch), `ota_failed` (invalid ESP image); reset mid-transfer keeps old slot/pairing; full signed `ota_0`->`ota_1`->`ota_0`; boot confirmation across extra `CMD:RESET`; HELLO reconnect with stored token; web-app unpair | Unlocked; hosts removed; running slot unchanged from initial (A->B->A) |
+| `tests/firmware_ota_test.py` | `OSM_HARDWARE_OTA_TEST=1` | Browser SHA-512/board guards; device prompt host/version/board metadata, device denial and web cancel; device-side `bad_signature`, `bad_image` (descriptor mismatch), `ota_failed` (invalid ESP image); reset mid-transfer keeps old slot/pairing; full signed A/B transfers; boot confirmation across extra `CMD:RESET`; HELLO reconnect with stored token; web-app unpair | Unlocked; hosts removed; running slot unchanged from initial (A->B->A) |
 | `tests/firmware_recovery_test.py` | `OSM_HARDWARE_RECOVERY_TEST=1` | Dev console `CMD:TEST_HANG:10000` blocks subscribed LVGL task -> Task WDT panic/reset; verifies reset reason Task WDT, crash_count increment, 30 s healthy clear, three quick hangs -> safe_mode=1/safe screen, Retry clears counter and preserves storage/lock state; asserts heap_min >=32 KiB and task stack high-water >=256 B | Normal boot (locked/storage preserved); crash_count=0, safe_mode=0 |
 | `tests/firmware_recovery_test.py` destructive erase | `OSM_HARDWARE_RECOVERY_ERASE=1` | Separate gated test: enters safe mode via 3 hangs, taps `safe_erase_confirm_btn`, verifies internal storage/NVS wipe and fresh Setup screen | Destructive: Setup with no PIN/vault; re-run `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1` to leave locked test state |
 
@@ -1409,8 +1431,8 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 (`--name $OSM_BLE_NAME`, default `OSM-F3BC`) and `run_local.py`/Chromium, and
 drives prompts/state via `tools/osm_dev/hw_ui.py`. It starts by removing hosts,
 unlocking if needed, and resetting the board to a clean update-engine state.
-It takes ~20-25 min on a BLE 4.0 CSR adapter (two ~10-12 min full transfers
-plus negative/reset cases); treat only a completed fresh run log showing every
+It takes ~23 min on a BLE 4.0 CSR adapter (two ~9.4 min full transfers plus
+negative/reset cases); treat only a completed fresh run log showing every
 PASS step as a verified pass. The bench board currently uses PIN `123456`.
 
 Direct debug-console helper (same protocol as `hw_ui.py` in tests):
@@ -1668,7 +1690,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `OSM_AUTO_PAIR=1` auto-approves pair requests; `OSM_AUTO_UNLOCK_PIN` creates/
   unlocks vault at boot; `OSM_SD_DISABLE`/`OSM_SD_ROOT` control SD emulation.
   Real UI/firmware always prompts and requires PIN unlock.
-- On firmware `g_app` (~944 KB including locked inbox) is in PSRAM via
+- On firmware `g_app` (481,568 B including locked inbox) is in PSRAM via
   `EXT_RAM_BSS_ATTR`; shared sources use `-Wno-format` because xtensa newlib
   has 32-bit long/64-bit `time_t`. CMD stdin code excluded on MCU.
 - Never burn eFuses on dev boards; production guide covers eFuse HMAC_UP root
@@ -1778,27 +1800,28 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` routes clib/LVGL/FatFs small
   allocations to PSRAM (with `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768` for
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
-  `osm_messages.dat`. Measured runtime after unlock (stock ESP-IDF tasks, no
-  extra PSRAM task stacks; with stack protection) on the ES3C35P dev board:
-  ~95.9 KiB (~98,179 B) free internal heap, ~62.6 KiB (~64,064 B) minimum,
-  ~6.88 MiB free PSRAM (~7.08 MiB allocator pool), of a ~346 KB (~338 KiB)
-  internal heap after static allocations. The internal heap is healthy for this board
-  (tasks/stacks ~50 KiB, NimBLE buffers, LVGL/driver allocations); PSRAM holds
-  bulk data/UI allocations (~6.88 MiB free), not near OOM.
+  `osm_messages.dat`. Measured runtime after OTA cycles (stock ESP-IDF tasks,
+  no extra PSRAM task stacks; with stack protection) on the ES3C35P dev board:
+  84,719 B (~82.7 KiB) free internal heap, 50,152 B (~49.0 KiB) minimum,
+  7,820,288 B (~7.46 MiB) free PSRAM of 7,891,304 B (~7.53 MiB) allocator
+  pool, of a 339,227 B (~331 KiB) internal heap after static allocations. The
+  internal heap is healthy for this board (tasks/stacks ~50 KiB, NimBLE
+  buffers, LVGL/driver allocations); PSRAM holds bulk data/UI allocations,
+  not near OOM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with USB-OTG composite,
   protocol v2 crypto, crash guard/safe mode, password manager, FIDO2/U2F,
   TOTP authenticator, Home launcher and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  dev app binary **1,597,120 B (`0x185ec0`, 24% free in each 2 MB OTA slot)**,
+  dev app binary **1,598,080 B (`0x186280`, 24% free in each 2 MB OTA slot)**,
   larger than the optional FH4R2 4 MB layout's `0x170000` OTA slots (trim or
-  adjust partitions before using that layout); QEMU profile app **1,014,176 B
-  (`0xf79d0`, ~3% free in its 1 MB factory slot)** with software crypto
+  adjust partitions before using that layout); QEMU profile app **1,021,408 B
+  (`0xf95e0`, ~3% free in its 1 MB factory slot)** with software crypto
   accelerators and 12288-B main-task stack for deterministic protocol-v2 tests;
   2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
-  `.ext_ram.bss` ~966,940 B in PSRAM (~944 KiB incl. lock inbox). On the
-  ES3C35P (8 MB PSRAM) the allocator has ~7.08 MiB available and measured
-  ~6.88 MiB free; on the 4 MB FH4R2 layout (2 MB PSRAM) it leaves ~1,130,212 B
-  (~1.08 MiB) heap and worst-case `messages_save` 557,312 B peaks at ~1.53 MB /
-  2 MB (~0.54 MB headroom). Production uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
+  `.ext_ram.bss` is 497,304 B in PSRAM (481,568 B `g_app`, 486 KiB total). On the
+  ES3C35P (8 MB PSRAM) the allocator has 7,891,304 B (~7.53 MiB) and measured
+  7,820,288 B (~7.46 MiB) free; on the 4 MB FH4R2 layout (2 MB PSRAM) it leaves
+  1,599,848 B (~1.53 MiB) before runtime UI/stack allocations, and the
+  worst-case `messages_save` transient is 557,312 B. Production uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
   and `TINYUSB_DEBUG_LEVEL=0` (console/logging/debug UI compiled out) and
   signs a **1,314,816 B (`0x141000`)** app (1,310,720 B / `0x140000` unsigned
   plus 4 KiB signature), leaving ~196 KiB raw headroom in the 4 MB layout's
@@ -1811,10 +1834,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,597,120 B
-  (`0x185ec0`) exceeds the optional dev `0x170000` slot; the `-Os` signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,598,080 B
+  (`0x186280`) exceeds the optional dev `0x170000` slot; the `-Os` signed
   production image is 1,314,816 B (`0x141000`, 1,310,720 B unsigned plus 4 KiB
   signature) and fits `0x170000` with ~196 KiB raw headroom; production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static
-  PSRAM ~966,940 B, worst-case PSRAM peak ~1.53 MB / 2 MB. See
+  PSRAM 497,304 B (`g_app` 481,568 B), worst-case PSRAM peak ~1.53 MB / 2 MB. See
   `firmware/README.md` migration section and `docs/PRODUCTION_PROVISIONING.md`.

@@ -177,7 +177,8 @@ export function firmwareErrorMessage(code) {
     case "hash_mismatch": return "Verification failed: the update image is corrupt (SHA-512 mismatch).";
     case "bad_signature": return "Verification failed: the update signature is not valid for this device.";
     case "bad_image": return "The update image is not valid firmware for this device.";
-    case "bad_chunk": return "The OSM device rejected a data chunk (transfer protocol error).";
+    case "bad_frame": return "The OSM device rejected a firmware data frame (transfer protocol error).";
+    case "bad_chunk": return "The OSM device rejected a data chunk (legacy transfer protocol error).";
     case "sd_write": return "The OSM device could not write the update to its microSD card.";
     case "sd": return "The OSM device could not access its microSD card.";
     case "no_sd": return "No microSD card is mounted on the OSM device.";

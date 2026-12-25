@@ -28,6 +28,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SIM_PORT_START = 19200
 SIM_PORT_END = 19209
 CHAR_UUID_RX = 0xFE03
+CHAR_UUID_FW = 0xFE06
 
 _sessions = {}
 _sessions_lock = threading.Lock()
@@ -87,9 +88,9 @@ class BridgeSession:
             buf.extend(chunk)
         return bytes(buf)
 
-    def send_fragment(self, fragment):
+    def send_fragment(self, fragment, char_uuid=CHAR_UUID_RX):
         self.last_seen = time.monotonic()
-        frame = struct.pack("!IH", len(fragment), CHAR_UUID_RX) + fragment
+        frame = struct.pack("!IH", len(fragment), char_uuid) + fragment
         with self.send_lock:
             if self.closed:
                 raise OSError("session closed")
@@ -340,10 +341,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         data = self._read_json()
                         if not isinstance(data, dict) or not isinstance(data.get("data"), str):
                             raise ValueError("data string required")
+                        uuid = data.get("uuid", CHAR_UUID_RX)
+                        if isinstance(uuid, bool) or not isinstance(uuid, int) or \
+                                uuid not in (CHAR_UUID_RX, CHAR_UUID_FW):
+                            raise ValueError("invalid characteristic UUID")
                         fragment = base64.b64decode(data["data"], validate=True)
-                        if len(fragment) > 512:
+                        limit = 1024 if uuid == CHAR_UUID_FW else 512
+                        if len(fragment) > limit:
                             raise ValueError("fragment too large")
-                        session.send_fragment(fragment)
+                        session.send_fragment(fragment, uuid)
                     except (OSError, ValueError, KeyError, TypeError, binascii.Error, json.JSONDecodeError) as e:
                         self._send_json(400, {"error": str(e)})
                         return

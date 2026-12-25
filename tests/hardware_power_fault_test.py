@@ -54,7 +54,9 @@ from usb_cdc_client import UsbCdcClient  # noqa: E402
 from osm_touch_helpers import TcpClient  # noqa: E402
 from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
 import osm_dev.fw_pack as fw  # noqa: E402
-from fw_update_test import begin_update, poll_until, send_chunks  # noqa: E402
+from fw_update_test import (  # noqa: E402
+    begin_update, parse_fw_ready, poll_until, send_stream_data,
+)
 
 PIN = os.environ.get("OSM_HW_PIN", "123456")
 USB_VID = 0x303A
@@ -229,11 +231,10 @@ def _start_ota(ca, ui, blob: bytes, image_len: int):
         lambda d: d.startswith((b"OSM:FW_READY:", b"OSM:FW_ERROR:",
                                 b"OSM:FW_DENIED:")),
         timeout=15.0, desc="FW_READY")
-    assert ready.startswith(b"OSM:FW_READY:"), ready
-    parts = ready.decode().split(":")
-    chunk_max = int(parts[2])
-    assert int(parts[3]) == image_len
-    return pending, min(chunk_max, 3000)
+    assert ready.startswith(b"OSM:FW_READY:2:"), ready
+    info = parse_fw_ready(ready)
+    assert info["image_size"] == image_len
+    return pending, info
 
 
 def _find_totp_ids(ui) -> set[int]:
@@ -332,8 +333,11 @@ def test_power_cut_mid_ble_ota_preserves_running_slot():
         image, blob = _real_ota_package("ble-powercut")
         with _ble_proxy() as ca:
             _pair_ble(ca, ui)
-            pending, chunk_size = _start_ota(ca, ui, blob, len(image))
-            send_chunks(ca, pending, image[:3 * chunk_size], chunk_size)
+            pending, info = _start_ota(ca, ui, blob, len(image))
+            prefix = image[:min(len(image), 6000)]
+            send_stream_data(ca, pending, prefix, start_offset=0, acked=0,
+                             max_frame=info["max_frame"],
+                             window=info["window"], wait_final=False)
             assert ui.find_rect("update_card") is not None
             hub = find_hub_port()
             hub.power_off()
@@ -389,8 +393,11 @@ def test_power_cut_mid_composite_ota_preserves_slot():
         ui.tap_obj("pair_approve_btn", timeout=8.0)
         assert ca._wait_auth(b"OSM:PAIR_OK:", 12.0), ca.last_error
         image, blob = _real_ota_package("usb-powercut")
-        pending, chunk_size = _start_ota(ca, ui, blob, len(image))
-        send_chunks(ca, pending, image[:2 * chunk_size], chunk_size)
+        pending, info = _start_ota(ca, ui, blob, len(image))
+        prefix = image[:min(len(image), 6000)]
+        send_stream_data(ca, pending, prefix, start_offset=0, acked=0,
+                         max_frame=info["max_frame"],
+                         window=info["window"], wait_final=False)
         assert ui.find_rect("update_card") is not None
         hub = find_hub_port()
         hub.power_off()

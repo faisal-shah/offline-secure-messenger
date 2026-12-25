@@ -1,8 +1,9 @@
 /* OSM Companion — static web app (Web Bluetooth + local simulator bridge). */
 import {
   DIAG_REQUEST, b64urlEncode, buildAuthRequestEnvelope,
-  buildAuthResponseEnvelope, buildHelloEnvelope, buildPair2Envelope,
-  buildTimeSyncEnvelope, buildUnpairEnvelope, bytesToHex, computeAuthMac,
+  buildAuthResponseEnvelope, buildFirmwareFrame, buildHelloEnvelope,
+  buildPair2Envelope, buildTimeSyncEnvelope, buildUnpairEnvelope,
+  bytesToHex, computeAuthMac,
   createPairingKeypair, decryptPairingPayload, decryptTotpGrant,
   formatBytes, formatKilobytes, formatUptime, isValidHostName,
   normalizeOutboundPaste, parseEnvelope, sha512Short, utf8Encode,
@@ -1735,6 +1736,56 @@ function waitForFwAck(update, expected) {
   });
 }
 
+async function uploadFirmwareStream(update) {
+  try {
+    const image = update.pkg.imageBytes;
+    const total = image.length;
+    const maxFrame = Number(update.maxFrame) || 0;
+    const windowSize = Number(update.windowSize) || 0;
+    if (!total || maxFrame <= 4 || maxFrame > 4096 || windowSize <= 0 ||
+        total !== update.pkg.imageSize) {
+      throw new Error("Firmware stream parameters are invalid.");
+    }
+    let off = 0;
+    let lastPct = -1;
+    while (off < total) {
+      if (update.failed || update.completed || updateSession !== update) return;
+      const acked = Math.min(Math.max(0, update.lastAck), total);
+      if (off >= acked + windowSize) {
+        /* Wait until the cumulative durable ACK frees at least one byte of
+         * window credit. The device ACKs every 4 KiB or 100 ms. */
+        await waitForFwAck(update, off - windowSize + 1);
+        continue;
+      }
+      if (update.failed || update.completed || updateSession !== update) return;
+      const credit = Math.min(acked + windowSize, total) - off;
+      const n = Math.min(maxFrame - 4, total - off, credit);
+      if (n <= 0) continue;
+      const frame = buildFirmwareFrame(off, image.subarray(off, off + n));
+      await update.conn.sendStream(frame);
+      if (update.failed || update.completed || updateSession !== update) return;
+      off += n;
+      const pct = Math.min(100, Math.round((off * 100) / total));
+      if (pct !== lastPct) {
+        lastPct = pct;
+        setUpdateProgress(update, pct, "Sending update…",
+          `${formatKilobytes(off)} of ${formatKilobytes(total)} sent.`);
+      }
+    }
+    /* Wait for the device to write/hash the final bytes so "Verifying" only
+     * appears after the whole image is durable in the inactive slot. */
+    await waitForFwAck(update, total);
+    if (!update.failed && !update.completed && updateSession === update) {
+      setUpdateProgress(update, 100, "Verifying update on device…",
+        "Waiting for the OSM device to verify hash, signature and image.");
+    }
+  } catch (e) {
+    if (!update.failed && !update.completed && updateSession === update) {
+      failFirmwareUpdate(update, e?.message || "Firmware transfer failed.");
+    }
+  }
+}
+
 async function uploadFirmwareImage(update) {
   try {
     const image = update.pkg.imageBytes;
@@ -1782,7 +1833,10 @@ function createFirmwareUpdateSession(dev, pkg) {
     cancelBtn: null,
     doneBtn: null,
     phase: "begin",
+    protocol: 0,
     chunkMax: 0,
+    maxFrame: 0,
+    windowSize: 0,
     lastAck: 0,
     ackExpected: -1,
     ackResolve: null,
@@ -1901,10 +1955,18 @@ function handleFirmwareEnvelope(deviceId, msg) {
       return;
     }
     update.phase = "uploading";
-    update.chunkMax = msg.chunkMax;
     setUpdateProgress(update, 0, "Sending update…",
       `${formatKilobytes(0)} of ${formatKilobytes(update.pkg.imageSize)} sent.`);
-    uploadFirmwareImage(update);
+    if (msg.protocol === 2) {
+      update.protocol = 2;
+      update.maxFrame = msg.maxFrame;
+      update.windowSize = msg.windowSize;
+      uploadFirmwareStream(update);
+    } else {
+      update.protocol = 1;
+      update.chunkMax = msg.chunkMax;
+      uploadFirmwareImage(update);
+    }
     return;
   }
   if (msg.type === "fw_ack") {

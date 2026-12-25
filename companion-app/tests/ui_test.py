@@ -122,13 +122,14 @@ def install_mock_serial(ctx, sim_port):
               const len = view.getUint32(0, false);
               if (len === 0 || 6 + len > bytes.length)
                 throw new Error('bad USB frame');
+              const uuid = view.getUint16(4, false);
               const payload = bytes.subarray(6, 6 + len);
               let bin = '';
               for (const b of payload) bin += String.fromCharCode(b);
               const r = await fetch(`/api/session/${this._session}/send`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ data: btoa(bin) }),
+                body: JSON.stringify({ data: btoa(bin), uuid }),
               });
               await r.arrayBuffer();
               if (!r.ok) throw new DOMException('USB write failed', 'NetworkError');

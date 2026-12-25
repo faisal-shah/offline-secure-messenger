@@ -67,6 +67,8 @@ test("firmware error/denial messages cover protocol codes", () => {
   assert.match(firmwareDeniedMessage("no_sd"), /microSD/);
   assert.match(firmwareDeniedMessage("locked"), /Unlock/);
   assert.match(firmwareErrorMessage("bad_signature"), /signature/);
+  assert.match(firmwareErrorMessage("bad_frame"), /frame/);
+  assert.match(firmwareErrorMessage("bad_chunk"), /legacy/);
   assert.match(firmwareErrorMessage("ota_failed"), /install/);
   assert.match(firmwareErrorMessage("low_battery"), /battery is too low/i);
   assert.match(firmwareErrorMessage("weird"), /weird/);

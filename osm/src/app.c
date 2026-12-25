@@ -2319,6 +2319,14 @@ static void __attribute__((noinline)) handle_totp_provision(int client_idx, cons
     if (g_app.current_screen == SCR_TOTP) scr_totp_refresh();
 }
 
+static void on_ca_stream(int client_idx, uint16_t char_uuid,
+                         const uint8_t *data, size_t len)
+{
+    if (char_uuid != CHAR_UUID_FW) return;
+    if (!session_is_authed(client_idx)) return;
+    fw_update_handle_stream(client_idx, data, len);
+}
+
 static bool on_ca_message(int client_idx, uint16_t char_uuid,
                           const uint8_t *data, size_t len)
 {
@@ -2707,6 +2715,7 @@ void app_init(lv_display_t *disp,
         .on_disconnect = on_ca_disconnect,
         .on_message    = on_ca_message,
         .on_ack        = on_ca_ack,
+        .on_stream     = on_ca_stream,
     });
     if (!test_mode) {
         if (transport_start(&g_app.transport))

@@ -7,10 +7,10 @@
 
 #define FW_UPDATE_HEADER_SIZE 256u
 #define FW_UPDATE_PREFIX_SIZE 192u
-#define FW_UPDATE_CHUNK_MAX   3000u
 
 void fw_update_init(void);
 void fw_update_handle_message(int client_idx, const uint8_t *data, size_t len);
+void fw_update_handle_stream(int client_idx, const uint8_t *data, size_t len);
 void fw_update_on_disconnect(int client_idx);
 void fw_update_on_lock(void);
 void fw_update_tick(uint32_t now);
