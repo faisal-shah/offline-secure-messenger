@@ -100,7 +100,6 @@ static uint32_t env_timeout_ms(const char *name, uint32_t fallback)
 #endif
 
 static uint8_t s_chunk_buf[FW_UPDATE_CHUNK_MAX + 16];
-static char s_env_buf[TRANSPORT_MAX_MSG_SIZE + 1u];
 
 static uint32_t rd_u32(const uint8_t *p)
 {
@@ -260,7 +259,7 @@ static bool validate_header(const uint8_t raw[FW_UPDATE_HEADER_SIZE],
 #undef HDR_FAIL
 }
 
-static void handle_begin(int client_idx, const char *b64)
+static void handle_begin(int client_idx, const char *b64, size_t b64_len)
 {
     if (s_fw.state != FW_ST_IDLE) {
         app_send_to_client(client_idx, "OSM:FW_DENIED:busy");
@@ -272,7 +271,8 @@ static void handle_begin(int client_idx, const char *b64)
     }
     uint8_t raw[FW_UPDATE_HEADER_SIZE];
     size_t raw_len = 0;
-    if (!b64 || !crypto_b64url_decode(b64, raw, sizeof(raw), &raw_len) ||
+    if (!b64 || !crypto_b64url_decode_n(b64, b64_len, raw, sizeof(raw),
+                                        &raw_len) ||
         raw_len != sizeof(raw)) {
         app_send_to_client(client_idx, "OSM:FW_DENIED:format");
         return;
@@ -443,7 +443,7 @@ static void handle_receiving_complete(void)
     app_log("Update", "Firmware installed; restarting into new slot");
 }
 
-static void handle_chunk(int client_idx, const char *rest)
+static void handle_chunk(int client_idx, const char *rest, size_t rest_len)
 {
     if (s_fw.state != FW_ST_RECEIVING) {
         if (session_valid(client_idx))
@@ -453,30 +453,33 @@ static void handle_chunk(int client_idx, const char *rest)
     if (client_idx != s_fw.client_idx || !session_valid(s_fw.client_idx)) {
         return;
     }
-    char *colon = strchr(rest, ':');
+    const char *colon = memchr(rest, ':', rest_len);
     if (!colon) {
         fail_update("bad_chunk", "Malformed firmware data chunk.");
         return;
     }
-    *colon = '\0';
+    size_t off_len = (size_t)(colon - rest);
     const char *off_s = rest;
     const char *b64 = colon + 1;
-    if (!off_s[0] || !b64[0]) {
+    size_t b64_len = rest_len - off_len - 1;
+    if (off_len == 0 || b64_len == 0) {
         fail_update("bad_chunk", "Malformed firmware data chunk.");
         return;
     }
     uint64_t off = 0;
-    for (const char *p = off_s; *p; p++) {
-        if (*p < '0' || *p > '9' || off > 0xFFFFFFFFULL) {
+    for (size_t i = 0; i < off_len; i++) {
+        char c = off_s[i];
+        if (c < '0' || c > '9' || off > 0xFFFFFFFFULL) {
             fail_update("bad_chunk", "Malformed firmware data offset.");
             return;
         }
-        off = off * 10u + (uint64_t)(*p - '0');
+        off = off * 10u + (uint64_t)(c - '0');
         if (off > 0xFFFFFFFFULL) break;
     }
     size_t dlen = 0;
     if (off > 0xFFFFFFFFULL || off != s_fw.received ||
-        !crypto_b64url_decode(b64, s_chunk_buf, sizeof(s_chunk_buf), &dlen) ||
+        !crypto_b64url_decode_n(b64, b64_len, s_chunk_buf,
+                                sizeof(s_chunk_buf), &dlen) ||
         dlen == 0 || dlen > FW_UPDATE_CHUNK_MAX ||
         off + dlen > s_fw.image_size) {
         fail_update("bad_chunk", "Firmware data chunk rejected.");
@@ -534,23 +537,30 @@ static void handle_chunk(int client_idx, const char *rest)
         handle_receiving_complete();
 }
 
+static bool fw_prefix(const char *msg, size_t len, const char *prefix,
+                      size_t *out_plen)
+{
+    size_t plen = strlen(prefix);
+    if (out_plen) *out_plen = plen;
+    return len >= plen && memcmp(msg, prefix, plen) == 0;
+}
+
 void fw_update_handle_message(int client_idx, const uint8_t *data, size_t len)
 {
     if (!data || len == 0 || len > TRANSPORT_MAX_MSG_SIZE) return;
-    memcpy(s_env_buf, data, len);
-    s_env_buf[len] = '\0';
-    while (len > 0 && (s_env_buf[len - 1] == '\n' ||
-                       s_env_buf[len - 1] == '\r' ||
-                       s_env_buf[len - 1] == ' ')) {
-        s_env_buf[--len] = '\0';
+    while (len > 0 && (data[len - 1] == '\n' || data[len - 1] == '\r' ||
+                       data[len - 1] == ' ')) {
+        len--;
     }
-    if (strncmp(s_env_buf, MSG_PREFIX_FW_BEGIN, strlen(MSG_PREFIX_FW_BEGIN)) == 0) {
+    const char *msg = (const char *)data;
+    size_t plen = 0;
+    if (fw_prefix(msg, len, MSG_PREFIX_FW_BEGIN, &plen)) {
         if (!session_valid(client_idx)) return;
-        handle_begin(client_idx, s_env_buf + strlen(MSG_PREFIX_FW_BEGIN));
-    } else if (strncmp(s_env_buf, MSG_PREFIX_FW_CHUNK,
-                       strlen(MSG_PREFIX_FW_CHUNK)) == 0) {
-        handle_chunk(client_idx, s_env_buf + strlen(MSG_PREFIX_FW_CHUNK));
-    } else if (strcmp(s_env_buf, MSG_PREFIX_FW_ABORT) == 0) {
+        handle_begin(client_idx, msg + plen, len - plen);
+    } else if (fw_prefix(msg, len, MSG_PREFIX_FW_CHUNK, &plen)) {
+        handle_chunk(client_idx, msg + plen, len - plen);
+    } else if (fw_prefix(msg, len, MSG_PREFIX_FW_ABORT, &plen) &&
+               len == plen) {
         if (s_fw.state == FW_ST_PROMPT &&
             client_idx == s_fw.client_idx) {
             send_client("OSM:FW_DENIED:cancelled");
