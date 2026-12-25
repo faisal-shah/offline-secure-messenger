@@ -158,21 +158,28 @@ def test_totp_provisioning_auth_locked_errors_and_full():
         assert provision_entry(o, ca, first) == "OSM:TOTP_OK:1"
         assert totp_state(o)["entries"] == 1
 
-        # Wrong token, tampered ciphertext/AAD, malformed envelopes.
-        assert provision_entry(o, ca, first, key_token="f" * 32) == \
+        # Wrong key, tampered ciphertext/AAD, legacy v1 rejection on v2 host.
+        assert provision_entry(o, ca, first, key_totp="f" * 64) == \
+            "OSM:TOTP_ERR:bad_crypto"
+        legacy_env = encrypt_totp_envelope(ca.token, ca.host_id, ca.device_id,
+                                           first)
+        assert send_totp_envelope(ca, legacy_env) == \
             "OSM:TOTP_ERR:bad_crypto"
         env = encrypt_totp_envelope(ca.token, ca.host_id, ca.device_id,
-                                    totp_entry(title="Tamper"))
+                                    totp_entry(title="Tamper"),
+                                    totp_key=ca.totp_key)
         parts = env.split(":")
         parts[4] = parts[4][:-1] + ("A" if parts[4][-1] != "A" else "B")
         assert send_totp_envelope(ca, ":".join(parts)) == \
             "OSM:TOTP_ERR:bad_crypto"
         env = encrypt_totp_envelope(ca.token, ca.host_id, ca.device_id,
                                     totp_entry(title="WrongAAD"),
+                                    totp_key=ca.totp_key,
                                     aad_device="OSM-000000000000")
         assert send_totp_envelope(ca, env) == "OSM:TOTP_ERR:bad_crypto"
         env = encrypt_totp_envelope(ca.token, ca.host_id, ca.device_id,
-                                    totp_entry(title="OtherHost"))
+                                    totp_entry(title="OtherHost"),
+                                    totp_key=ca.totp_key)
         assert send_totp_envelope(
             ca, env.replace(f":{ca.host_id}:", ":another-host:", 1)
         ) == "OSM:TOTP_ERR:unauth"
@@ -212,7 +219,8 @@ def test_totp_provisioning_auth_locked_errors_and_full():
             else:
                 pt = payload
             env = encrypt_totp_envelope(ca.token, ca.host_id, ca.device_id,
-                                        first, plaintext=pt)
+                                        first, plaintext=pt,
+                                        totp_key=ca.totp_key)
             assert send_totp_envelope(ca, env) == "OSM:TOTP_ERR:invalid", pt
         assert totp_state(o)["entries"] == 1
 

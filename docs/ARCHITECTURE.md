@@ -25,7 +25,7 @@ flowchart TB
         direction LR
         WUI["UI + app.js<br/>sidebar, Device tabs,<br/>Queue, Send, diagnostics,<br/>update modal"]
         PROTO["protocol.js<br/>envelopes, fragments, ACKs"]
-        TRANS["transports.js<br/>OsmConnection,<br/>WebBluetoothLink,<br/>LocalBridgeLink"]
+        TRANS["transports.js<br/>OsmConnection, WebBluetoothLink,<br/>WebSerialLink (USB CDC), LocalBridgeLink"]
         FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
         TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM provisioning"]
         LS["localStorage<br/>osm.companion.v1"]
@@ -41,7 +41,7 @@ flowchart TB
     OTHER["Recipient OSM device + app"]
     BRIDGE["run_local.py<br/>localhost bridge + static server"]
 
-    HAL <-->|"BLE GATT (real device)"| TRANS
+    HAL <-->|"BLE GATT (FE00) or USB CDC-ACM (303a:8053)"| TRANS
     TRANS <-->|"HTTP 127.0.0.1:8787<br/>(local simulator)"| BRIDGE
     BRIDGE <-->|"TCP 19200-19209"| HAL
     WUI <-->|"copy and paste ciphertext"| CHANNEL
@@ -75,19 +75,24 @@ flowchart TB
         APPTICK --> LED
     end
 
-    RADIO["Transport input<br/>NimBLE BLE radio on device,<br/>TCP / BlueZ on desktop"] -->|"queued events/fragments"| QUEUE["Transport event queue"]
+    RADIO["Transport input<br/>NimBLE BLE radio + TinyUSB CDC<br/>or TCP / BlueZ on desktop"] -->|"queued events/fragments"| QUEUE["Transport event queue"]
     QUEUE --> DRAIN
-    DRAIN -->|"TX notifications / ACKs"| RADIO
+    DRAIN -->|"TX notifications / CDC frames / ACKs"| RADIO
     POLL --> HAL["HAL calls: LittleFS, NVS, microSD,<br/>OTA, power, RTC, battery, RNG"]
-    HAL --> HW["QSPI ST77922 display, I2C ST7123 touch,<br/>SDMMC, eFuse/ADC, USB-Serial/JTAG"]
+    HAL --> HW["QSPI ST77922 display, I2C ST7123 touch,<br/>SDMMC, eFuse/ADC, USB-Serial/JTAG or<br/>USB-OTG composite (CDC + HID keyboard + FIDO HID)"]
     SCREEN --> PM["Power policy<br/>80-160 MHz DFS and light sleep idle;<br/>NO_LIGHT_SLEEP while display on/dim;<br/>USJ guard while USB console attached"]
     LED --> HW
 ```
 
 The shared `osm/src` application and LVGL run in one task on firmware, so app
 state, transport events and UI access are single-threaded. NimBLE callbacks
-queue events for `transport_poll()`, and the desktop simulator uses the same
-app/UI code over TCP or BlueZ with SDL2 display/touch emulation. The display
+and the TinyUSB CDC/FIDO callbacks queue events for `transport_poll()`; transport
+slots 0-3 are BLE clients and slot 4 is the USB CDC client. The desktop
+simulator uses the same app/UI code over TCP or BlueZ with SDL2 display/touch
+emulation. The native USB PHY is shared between USB-Serial/JTAG (dev default)
+and the TinyUSB composite device (dev one-shot NVS flag or production default);
+`usb_mode.c` handles the PHY mux, one-shot timeout recovery and the
+NO_LIGHT_SLEEP lock while USB-OTG is active. The display
 is fully off before light sleep is allowed; the separate USB-Serial/JTAG guard
 keeps the console responsive while a dev board is attached over USB.
 
@@ -137,7 +142,7 @@ stateDiagram-v2
     Locked --> Setup: Erase and recover confirmed (corrupt lock/vault/storage; wipe internal storage/NVS)
     Unlocked --> Setup: Erase all data confirmed (wipe storage/NVS, reboot)
     note right of Locked
-        Paired hosts: HELLO, TIME, DIAG, UNPAIR allowed.
+        Paired hosts: v2 challenge auth (legacy HELLO only for proto=1), TIME, DIAG, UNPAIR allowed.
         MSG/KEY go to encrypted locked inbox (max 32).
         Pairing and firmware updates denied.
         Boot re-arms persisted failure cooldown.
@@ -198,6 +203,50 @@ and untouched; the microSD card and desktop `device_root.bin` are untouched
 (desktop root mirrors the one-way eFuse root). Fresh storage comes up at Setup
 with empty contacts/hosts/outbox; the hardware-derived device ID stays the
 same on firmware (desktop regenerates its random ID).
+
+## 3.1 Transport security and protocol v2
+
+```mermaid
+sequenceDiagram
+    participant H as Companion host
+    participant D as OSM device
+    H->>D: OSM:PAIR2:host_id:name_b64:P256_pub(host)
+    Note over D: touchscreen approval (locked/busy denied)
+    D->>H: OSM:PAIR_OK2:device:name:ver:build:host:P256_pub(dev):nonce12:ct
+    Note over H,D: key=SHA256("OSM:PAIR-KEY-V2:"||ECDH_Z||host_pub||dev_pub)<br/>AES-256-GCM AAD=OSM:PAIR2:1:host_id:device_id<br/>plaintext=token32hex:totp_key64hex
+    H->>D: OSM:AUTH_REQ:host_id:name_b64
+    D->>H: OSM:AUTH_CHALLENGE:device_id:host_id:nonce16 (10 s TTL)
+    H->>D: OSM:AUTH_RESPONSE:host_id:nonce:base64url(HMAC-SHA256(token_bytes,"OSM:AUTH-V1:host:device:nonce"))
+    D->>H: OSM:HELLO_OK2:device:name:ver:build:host:grant
+    Note over H,D: grant=nonce12||AES-256-GCM(totp_key)<br/>key=SHA256("OSM:TOTP-GRANT-V1:"+token+":"+host+":"+device)
+```
+
+- **BLE:** OSM GATT (`0xFE00`), HOGP (`0x1812`) and FIDO GATT (`0xFFFD`)
+  require a bonded encrypted link; NimBLE enables LE Secure Connections and
+  persistent bonds (`MAX_BONDS=8`, CCCD storage, Just Works or passkey as the
+  OS supports). HOGP/FIDO and OSM clients share a 4-connection slot budget;
+  the USB CDC client is slot 4.
+- **USB:** the composite CDC-ACM interface carries the transport frames
+  `[u32 len BE][u16 uuid BE][fragment]` (RX `0xFE03`, TX `0xFE02`), plus HID
+  keyboard (8-byte boot reports) and FIDO HID (64-byte CTAPHID reports). Dev
+  builds default to USB-Serial/JTAG; one-shot composite activation consumes an
+  NVS flag at early boot and auto-recovers on host inactivity timeout or reset.
+  Production builds default to USB-OTG composite and keep the same signed
+  `.osmfw` verification, physical approval and locked denial.
+- **TOTP provisioning:** `OSM:TOTP:2:<host>:<nonce>:<ciphertext>` uses
+  `SHA256("OSM:TOTP-KEY-V2:"||totp_key_hex64)` and AAD
+  `OSM:TOTP:2:<host>:<device>`; v1 token-derived envelopes are accepted only
+  for legacy `proto=1` host records until upgraded.
+- **Legacy migration:** `data_hosts.json` records without `proto:2`/TOTP key
+  load as `proto=1`; legacy clear-token `OSM:PAIR` is denied, legacy `HELLO`
+  and token `UNPAIR` remain only for those records, and the first v2 auth
+  generates/persists a random TOTP key and upgrades to `proto=2`.
+- **Residual risks:** first pairing uses Just Works on hosts without a
+  passkey/display UI, so an active MITM during the initial pairing ceremony is
+  not prevented; BLE link bonding protects subsequent links, while USB
+  composite trusts physical USB access and exposes keyboard/FIDO while the
+  device is unlocked. Protocol v2 protects token/TOTP transfer and reconnect
+  against passive eavesdropping/replay, not a compromised browser or host.
 
 ## 4. Signed firmware update and rollback
 
@@ -404,14 +453,14 @@ flowchart TB
         APP --> PROTO["protocol.js<br/>envelopes, fragments, ACKs"]
         APP --> TRANS["transports.js<br/>OsmConnection,<br/>WebBluetoothLink, LocalBridgeLink"]
         APP --> FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
-        APP --> TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM provisioning"]
+        APP --> TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM v2 provisioning"]
         APP --> LS["localStorage<br/>osm.companion.v1"]
         TRANS --> PROTO
         TRANS --> BT["Web Bluetooth GATT"]
         TRANS --> LB["LocalBridgeLink"]
     end
     RUNLOCAL["run_local.py<br/>static server + localhost bridge<br/>127.0.0.1:8787"]
-    DEV["OSM device<br/>BLE GATT FE00-FE05"]
+    DEV["OSM device<br/>BLE GATT FE00-FE05 + USB CDC-ACM"]
     LB <-->|"HTTP /api/*"| RUNLOCAL
     BT <-->|"BLE GATT"| DEV
     RUNLOCAL <-->|"TCP transport<br/>19200-19209"| SIM["OSM simulator process"]

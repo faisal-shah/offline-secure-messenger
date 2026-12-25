@@ -24,8 +24,10 @@ Plaintext never leaves the OSM device. To reach someone:
 4. The recipient pastes it into their Companion App, which forwards it to their
    OSM device for decryption and storage.
 
-The device and Companion App talk over Bluetooth Low Energy (BLE) or a local
-simulator bridge. No internet connection is required on the OSM device itself.
+The device and Companion App talk over Bluetooth Low Energy (BLE), the
+USB-OTG composite CDC-ACM interface (Web Serial in desktop Chrome/Edge), or a
+local simulator bridge. No internet connection is required on the OSM device
+itself.
 
 ## 2. First boot and setup
 
@@ -116,10 +118,15 @@ their bottom **Contacts | Inbox** tabs.
 ## 4. Pairing with the Companion App
 
 A device can be paired with up to **8 hosts** (browsers/computers/phones).
-Each host has its own persistent ID, editable name and random 32-hex token.
+Each host has its own persistent ID, editable name, random 32-hex auth token
+and independent 64-hex TOTP provisioning key. Pairing uses protocol v2:
+ephemeral P-256 ECDH encrypts the returned secrets to the browser, reconnect
+auth signs a 10-second nonce with HMAC-SHA256, and each auth returns an
+encrypted TOTP key grant.
 
 1. Start the Companion App in a supported browser and connect/pair the
-   device (see Section 8).
+   device (see Section 8). Use **Pair device** for BLE; for USB composite
+   firmware use **Pair USB** (Web Serial, desktop Chrome/Edge).
 2. The device shows a top-layer **Pair new host?** dialog with the host name
    and shortened host ID, regardless of which screen is open.
 3. Verify the name/ID and tap the green **Approve** checkmark. Tap the **Deny**
@@ -133,11 +140,13 @@ Rules and edge cases:
 - Pairing is rejected while the device is **locked** (`OSM:PAIR_DENIED:locked`)
   and while a firmware update is active (`PAIR_DENIED:busy`).
 - A ninth host is refused.
-- Reconnecting uses a `HELLO` token. A stale or wrong token is rejected as
-  unpaired; re-pairing from the same host prompts on the device again and
-  rotates the token.
-- Host names can be renamed from the Companion App; the device updates its
-  stored name on the next authenticated connect.
+- Reconnecting uses `AUTH_REQ`/challenge/HMAC response; stale, expired
+  (10 s), replayed or wrong-token responses are rejected as unpaired.
+  Re-pairing from the same host prompts on the device again and rotates both
+  the token and TOTP key. Pre-v2 device host records remain accepted through
+  legacy `HELLO` only for migration and are upgraded on the first v2 auth.
+- Host names can be renamed from the Companion App with an authenticated
+  `HOST_NAME` update (legacy firmware renames via `HELLO` on connect).
 - Unpairing works from either side:
   - **On the device:** **Device & Hosts → Hosts**, tap the red trash icon on
     the host row, then confirm **Unpair `<name>`?**. The host is notified and
@@ -254,13 +263,13 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   long-press a field row (or its send icon) to type its value as HID keyboard
   input; the status line reports `Sent to keyboard (N chars)` or
   `No keyboard connected`. HID output requires an unlocked vault and a
-  connected keyboard sink; the current firmware has no HID backend and
-  reports `No keyboard connected`, while the desktop simulator uses a test
-  sink. Locking wipes password data and any typed-text record from RAM; the
-  existing factory erase deletes saved entries as part of erasing internal
-  storage. See `docs/PASSWORD_MANAGER_EXPLORATION.md` for the BLE HOGP/USB-HID
-  plan and security limits (no secure element; typed plaintext leaves the
-  encrypted boundary once sent to an operating-system keyboard target).
+  connected keyboard sink: BLE HOGP over a bonded/encrypted link or the USB
+  composite HID keyboard interface (both are sent when both are ready).
+  Locking wipes password data and any typed-text record from RAM; factory
+  erase deletes saved entries as part of erasing internal storage. See
+  `docs/PASSWORD_MANAGER_EXPLORATION.md` for implementation details and
+  security limits (no secure element; typed plaintext leaves the encrypted
+  boundary once sent to an operating-system keyboard target).
 - **Authenticator**: also opens directly from the Home **Authenticator**
   tile. Encrypted vault-tier TOTP entries (`data_totp.json` under `K_vault`).
   The list shows each entry's name, issuer/account (when set), live
@@ -277,22 +286,23 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   Locking wipes TOTP secrets from RAM and factory erase deletes the store;
   codes are shown on-screen like passwords, so guard against shoulder-surfing.
   See `docs/TOTP_AUTHENTICATOR_EXPLORATION.md` for formats, protocol/security
-  design and gaps (no BLE link encryption; provisioning payloads are AES-GCM
-  encrypted with the paired host token).
+  design and gaps (v2 provisioning payloads use the independent TOTP key;
+  `OSM:TOTP:1` token-derived envelopes remain only for legacy `proto=1` host
+  records during migration).
 
 ### Security Key app
 
 Open from the Home **Security Key** tile. The screen shows FIDO2 / U2F
-credential-store status, stored/discoverable credential counts and the
-prototype transport notice (BLE/USB host transports are not enabled in this
-build). When a host sends CTAP2 MakeCredential/GetAssertion/GetNextAssertion/
-Reset or U2F register/authenticate requests, an Approve/Cancel prompt with
-RP ID (full value, smaller font for long IDs; bidi/format control characters
-rejected), account and a 30 s countdown appears over the current screen; lock
-and erase cancel a pending request, hide the prompt, reset prototype
-transport channels/reassembly and wipe FIDO RAM state. See `docs/FIDO2_TOKEN_EXPLORATION.md`
-for protocol coverage, credential storage format, security limits (software
-ES256, no secure element/PIN/UV, placeholder AAGUID) and transport plans.
+credential-store status, stored/discoverable credential counts and host
+transports (BLE FIDO GATT `0xFFFD` and USB composite FIDO HID when connected).
+When a host sends CTAP2 MakeCredential/GetAssertion/GetNextAssertion/Reset or
+U2F register/authenticate requests, an Approve/Cancel prompt with RP ID (full
+value, smaller font for long IDs; bidi/format control characters rejected),
+account and a 30 s countdown appears over the current screen; lock and erase
+cancel a pending request, hide the prompt, reset transport channels/
+reassembly and wipe FIDO RAM state. See `docs/FIDO2_TOKEN_EXPLORATION.md` for
+protocol coverage, credential storage format, security limits (software
+ES256, no secure element/PIN/UV, placeholder AAGUID) and transport notes.
 
 ### Settings tab
 
@@ -379,8 +389,12 @@ GitHub Pages (HTTPS) or locally through the bridge.
 - **Real OSM hardware:** Chrome/Edge desktop or Android with Web Bluetooth,
   served over HTTPS or localhost.
 - **Local simulator:** any Chromium browser via `./companion-app/run_local.py`.
-- Safari/iOS and Firefox lack Web Bluetooth; the app shows a compatibility
-  banner but still works against simulators through the local bridge.
+- **USB composite:** desktop Chrome/Edge with Web Serial (`Pair USB`) on
+  firmware booted into the USB-OTG composite mode (`303a:8053`); see
+  `docs/USB_OTG_COMPOSITE.md` for dev one-shot activation and recovery.
+- Safari/iOS and Firefox lack Web Bluetooth; browsers lacking both Web
+  Bluetooth and Web Serial show the compatibility banner and can still use
+  simulators through the local bridge.
 - No device tokens or keys are sent to any server.
 
 ### Local simulator mode
@@ -415,8 +429,9 @@ until reset.
   digits 6/7/8, period 1–300 s; defaults SHA1/6/30), or pick/drop/paste a QR
   code image. The parsed entry previews name, issuer, account, algorithm,
   digits, period and a masked secret. **Send to OSM device** requires a paired
-  connected device; the secret is AES-256-GCM encrypted with the paired host
-  token and sent as `OSM:TOTP:1:...`. The device replies `OSM:TOTP_OK:<id>` or
+  connected device; the secret is AES-256-GCM encrypted with the independent
+  per-host TOTP key and sent as `OSM:TOTP:2:...` (legacy `OSM:TOTP:1` is
+  accepted only for pre-v2 host records during migration). The device replies `OSM:TOTP_OK:<id>` or
   a clear error (locked device, unauthenticated, invalid entry, full,
   storage); unlock the OSM and retry after a locked denial. The secret is not
   saved in browser storage.
@@ -543,8 +558,9 @@ eFuses on a development board.
   outbox and pending keys from RAM, clears input fields and hides modals, and
   shows only the lock screen: clock/date, waiting-ciphertext count, numeric
   PIN field and error/cooldown message.
-- Already-paired hosts can still authenticate (`OSM:HELLO`), sync the clock
-  (`OSM:TIME`) and request diagnostics (`OSM:DIAG_REQ`) while locked.
+- Already-paired hosts can still authenticate (v2 challenge/HMAC or legacy
+  `OSM:HELLO` for pre-v2 records), sync the clock (`OSM:TIME`) and request
+  diagnostics (`OSM:DIAG_REQ`) while locked.
 - Incoming `OSM:MSG`/`OSM:KEY` envelopes from paired hosts are stored as
   ciphertext in the encrypted device-tier locked inbox (up to 32 entries) and
   processed after unlock. No plaintext is decrypted or logged.

@@ -34,10 +34,11 @@ dependency is missing it prints the exact fix.
 `./dev setup udev` installs `tools/udev/99-osm-esp32s3.rules` to
 `/etc/udev/rules.d/99-osm-esp32s3.rules` and reloads udev. The rule grants
 `plugdev` access and systemd `uaccess` to Espressif VID `303a` PIDs `1001`
-(USB-Serial/JTAG) and `1002` for both the `/dev/ttyACM*` serial port and the
-USB device node used by OpenOCD. Replug the board's USB-C cable after adding
-the rule. `./dev setup udev --dry-run` prints the exact commands if you prefer
-to run them manually.
+(USB-Serial/JTAG) and `1002` for the `/dev/ttyACM*` serial port and USB
+device node used by OpenOCD, plus PID `8053` (USB-OTG composite) for its
+`/dev/ttyACM*`, `/dev/hidraw*` and `/dev/input/event*` nodes. Replug the
+board's USB-C cable after adding the rule. `./dev setup udev --dry-run`
+prints the exact commands if you prefer to run them manually.
 
 ## Simulation workflow
 
@@ -208,17 +209,19 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 5 firmware-package/catalog + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 43 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe suites |
+| `touch` | 50 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (5) + USB CDC client/multiplexer (2) suites |
 | `firmware_update` | 10 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) |
+| `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset + firmware update + fuzz |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
 | `ble` | GATT integration test (skips gracefully without adapter/peripheral) |
 
 Groups: `quick`, `ui`, `standard` (tooling/node/bridge/builtin/touch/
-firmware_update/fuzz/e2e/webui), `all` (standard + asan + qemu + ble).
+firmware_update/fuzz/fido2/e2e/webui/authsite), `all` (standard + asan + qemu +
+ble).
 
 Each run writes logs and screenshots under
 `/tmp/osm-dev-$UID/test-runs/<timestamp>/` (symlinked as `latest/`) so tests do
@@ -280,17 +283,26 @@ python3 tools/ci/build_release_catalog.py --releases-file /tmp/releases.json \
 
 ### What the USB-C port gives you
 
-The ES3C35P's USB-C connector is wired to the ESP32-S3 **native
-USB-Serial/JTAG** controller (GPIO19/20, USB VID `303a`, PID `1001`). That one
-cable provides:
+The ES3C35P's USB-C connector is wired to the ESP32-S3 native USB PHY
+(GPIO19/20), shared by two firmware modes:
 
-- firmware flashing (`esptool`/`idf.py flash`),
-- serial console/monitor (`idf.py monitor`),
-- **JTAG debugging** via OpenOCD's `board/esp32s3-builtin.cfg` using the
-  chip's built-in USB-JTAG adapter — no external JTAG probe is needed.
+- **USB-Serial/JTAG** (`303a:1001`, dev default): firmware flashing
+  (`esptool`/`idf.py flash`), serial console/monitor (`idf.py monitor`), and
+  **JTAG debugging** via OpenOCD's `board/esp32s3-builtin.cfg` using the
+  chip's built-in USB-JTAG adapter.
+- **USB-OTG composite** (`303a:8053`, TinyUSB): CDC-ACM OSM protocol (Web
+  Serial), HID keyboard and FIDO HID. Dev firmware enters it for one boot via
+  a one-shot NVS flag armed from the debug console or
+  `tools/osm_dev/usb_mode.py`; early boot consumes the flag so any reset or
+  the host-inactivity timeout returns to USB-Serial/JTAG. Production builds
+  set `CONFIG_OSM_USB_OTG_DEFAULT_ON=y` and boot composite every time. The
+  composite holds NO_LIGHT_SLEEP while active. See
+  [`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md) for descriptors, framing,
+  recovery and hardware tests.
 
-Development firmware permits JTAG. Production builds intentionally disable JTAG
-and ROM download through eFuse policy, so this applies to dev boards only.
+Development firmware permits JTAG. Production builds intentionally disable
+JTAG/ROM download through eFuse policy, so USB-Serial/JTAG workflow applies to
+dev boards only.
 
 ### Check readiness
 
@@ -307,6 +319,76 @@ and serial port should show `rw`.
 If the board is not enumerating, verify a data-capable USB-C cable and run
 `lsusb | grep -i 303a`; hold **BOOT** (GPIO0), tap **RESET**, release **BOOT**
 to force ROM download mode.
+
+### One-shot USB-OTG composite (dev bench)
+
+```bash
+./dev firmware flash                 # ensure the composite-capable dev build is flashed
+python3 tools/osm_dev/usb_mode.py status
+python3 tools/osm_dev/usb_mode.py arm --seconds 300 --yes
+lsusb | grep 303a                    # expect 303a:8053 OSM Security Key + /dev/ttyACM*
+# NO_LIGHT_SLEEP is held while OTG owns the PHY; timeout/reset returns to USJ
+python3 tools/osm_dev/usb_mode.py cancel            # only while still in USJ mode
+```
+
+Arming writes the one-shot NVS flag and resets the board. The device remains
+reachable on `/dev/ttyACM*` as a CDC serial port for OSM protocol/Web Serial
+tests, and dev builds also expose the `CMD:` debug console multiplexed on that
+CDC stream; the USB-Serial/JTAG console is unavailable during that boot.
+If the host stops USB/CDC/HID activity for the timeout (or the device resets),
+early boot clears the flag and the next boot returns to USB-Serial/JTAG with
+the PHY mux restored to USJ. If the board becomes unreachable, hold BOOT + tap
+RESET for ROM download mode and reflash dev firmware. Never enable
+`CONFIG_OSM_USB_OTG_DEFAULT_ON` on a dev board without a recovery path.
+
+Automated composite hardware suite (arms a one-shot boot itself if the board is
+in USJ mode; covers protocol v2 pairing/auth, TOTP provisioning, FIDO HID
+against the local auth test site, HID keyboard output and real-image signed
+OTA):
+
+```bash
+OSM_HARDWARE_USB_TEST=1 uv run --with pytest --with pyserial --with pynacl \
+    --with cryptography --with pillow --with bleak --with pyusb --no-project \
+    pytest tests/usb_composite_hardware_test.py -q -s
+```
+
+BLE host protocol / auth-site hardware tests and the local web test site are
+documented in [`AUTH_TEST_SITE.md`](AUTH_TEST_SITE.md). Unit test
+`tests/usb_cdc_client_test.py` runs in the standard touch suite.
+
+### Switchable hub power control and power-fault tests
+
+The bench Plugable USBC-HUB7BC exposes two cascaded VIA Labs hub stages per USB
+speed (`2109:2817` USB2, `2109:0817` USB3). Its physical port VBUS is cut only
+when PORT_POWER is cleared on both controllers of the matched hub stage, so
+`tools/osm_dev/usb_power.py` resolves the board's hub/port from sysfs and
+toggles the pair. The board's rail capacitors keep it alive for ~3 s after
+VBUS drops; `cycle` defaults to a 6 s off window for a real power-on reset.
+Install the hub udev rule once (user in `plugdev`):
+
+```bash
+sudo tee /etc/udev/rules.d/99-usb-hub-power.rules >/dev/null <<'EOF'
+SUBSYSTEM=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="2817", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="0817", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=change --subsystem-match=usb
+```
+
+```bash
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py cycle
+OSM_HARDWARE_POWER_FAULT_TEST=1 uv run --with pytest --with pyserial \
+    --with pynacl --with cryptography --with pillow --with bleak --with pyusb \
+    --no-project pytest tests/hardware_power_fault_test.py -q -s
+```
+
+The power-fault suite verifies one-shot inactivity timeout recovery (30 s
+minimum), cold power-cycle recovery from composite mode, cutting power mid-OTA
+over BLE and USB composite (running slot and host records remain intact),
+power loss during a pairing prompt, and TOTP entry persistence across a sudden
+power loss. Only run it with the battery disconnected (or on a board whose
+3.3 V rail drops with VBUS).
 
 ### Build, flash, monitor
 
@@ -343,7 +425,14 @@ While enabled, `firmware/main/debug_ui.c` creates a synthetic LVGL pointer
 input device and reads line-oriented commands from stdin. Commands are queued
 to an LVGL timer so taps, long-presses, swipes and their UI callbacks execute
 on the LVGL task with the same stack and timing path as real touch input.
-Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
+Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines.
+In a one-shot USB-OTG composite boot the same commands are multiplexed on the
+OSM CDC interface (dev builds only): the host sends plain `CMD:...\n` lines and
+receives plain `CMD:...\n` replies, while protocol frames still start with
+their `0x00` length byte. `tests/usb_cdc_client.py` (`CdcMuxSocket`) separates
+the two streams and `tools/osm_dev/hw_ui.py` exposes `RemoteDebugUi` over it,
+so composite-mode unlock, pairing/FIDO/update prompt approval and UI tests run
+automatically without the USB-Serial/JTAG console.
 
 | Command | Effect / response |
 |---|---|
@@ -378,6 +467,8 @@ Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
 | `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...,received=...,size=...,version=...,build=...,error=...`) |
+| `CMD:USB_STATE` | USB mode state (`active`, `one_shot`, `timeout_s`, `armed`) |
+| `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL` | Arm one-shot USB-OTG composite for N seconds then reset / clear a pending flag |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/effective brightness/board/OTA support/slot/update key; forces a fresh battery read) |
 | `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
 | `CMD:TEST_HANG[:ms]` | Dev-only deliberate hang: block the subscribed LVGL task (default 10 s, range 6-60 s) without replies so the 5 s Task WDT panics/resets; used by `tests/firmware_recovery_test.py` to exercise crash counter/safe mode |
@@ -525,6 +616,22 @@ For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
 through `companion-app/run_local.py` and `tests/osm_touch_helpers.py`.
 
+### Local password/TOTP/WebAuthn test site
+
+BLE HOGP keyboard notifications are exercised by
+`OSM_HARDWARE_BLE_HID_TEST=1 uv run --with pytest --with bleak --with pyserial
+--with pillow --with cryptography --no-project pytest
+tests/ble_hid_hardware_test.py -q` (board in USJ mode, Password Manager field
+sent over the real HID Report notify characteristic and decoded from GATT
+notifications).
+
+[`AUTH_TEST_SITE.md`](AUTH_TEST_SITE.md) documents the loopback password +
+TOTP + WebAuthn test harness (`tools/auth_test_site/`, also run by
+`./dev test authsite`) and its hardware tests: BLE FIDO over the real GATT
+service (`OSM_HARDWARE_AUTH_SITE_TEST=1 pytest tests/auth_site_hardware_test.py`)
+and USB composite FIDO/HID/CDC/OTA
+(`OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py`).
+
 ### Hardware watchdog, crash counter and safe-mode test
 
 `tests/firmware_recovery_test.py` is gated by
@@ -619,13 +726,13 @@ partition table at `0x10000`, production Ed25519 update pubkey via
 `OSM_FW_USE_PROD_KEY`, debug UI/serial console/application logging compiled
 out, stack protection per `sdkconfig.defaults`) into `firmware/build-prod/`
 with `firmware/sdkconfig.prod`. The command only builds; it never burns fuses.
-The merged production app is signed (`0x161000`, 1,445,888 B; 1,441,792 B
-`0x160000` unsigned + 4 KiB signature) and fits the 16 MB 2 MB OTA slots and
-the 4 MB `0x170000` slots with 61,440 B raw headroom; `0x161000` is the
-largest 64 KiB-aligned signed image that fits (zero aligned growth left). The
-merged dev image is 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev
-4 MB slot, 27.5% free in the 2 MB ES3C35P slot); QEMU app 997,696 B
-(`0xf3940`, 4.9% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
+USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
+(1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
+~196 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
+ES3C35P slots. The merged dev image is 1,588,848 B (`0x183e70`, 24% free in
+the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,014,176 B
+(`0xf79d0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,

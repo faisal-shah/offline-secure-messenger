@@ -5,6 +5,15 @@
 
 # Refuse to boot/use storage without a factory-burned eFuse HMAC_UP root key.
 CONFIG_OSM_REQUIRE_EFUSE_ROOT=y
+# Production/custom boards use the native USB port as the composite USB-OTG
+# device (CDC-ACM OSM + HID keyboard + FIDO HID) on every boot. The dev-only
+# one-shot USB-Serial/JTAG console is not built into production images.
+CONFIG_OSM_USB_OTG=y
+CONFIG_OSM_USB_OTG_DEFAULT_ON=y
+CONFIG_TINYUSB_DEBUG_LEVEL=0
+# Size optimization keeps the production image (including TinyUSB composite
+# and protocol-v2 crypto) inside the optional 4 MB FH4R2 0x170000 OTA slots.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 # Secure Boot v2 + flash encryption + anti-rollback enlarge the bootloader
 # beyond the default 0x8000 offset (measured 0xa890 unsigned / 0xc000 signed).

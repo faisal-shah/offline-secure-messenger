@@ -12,6 +12,7 @@
 <svg class="svg-defs" aria-hidden="true">
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></symbol>
   <symbol id="i-bt" viewBox="0 0 24 24"><path d="M12 3l5 4-5 5 5 5-5 4V3zM7 8l10 8M17 8L7 16"/></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><path d="M12 3v15M12 3l-3 3M12 3l3 3M8 11a2 2 0 100 4 2 2 0 000-4zM16 13a2 2 0 100 4 2 2 0 000-4zM12 18a2 2 0 100 4 2 2 0 000-4zM12 15l-4-3M12 16l4-2"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/></symbol>
@@ -58,7 +59,7 @@
 <div id="unsupported-banner" class="banner error hidden">
   <svg class="icon"><use href="#i-info"/></svg>
   <div>
-    <strong>Web Bluetooth is not available in this browser.</strong>
+    <strong>Web Bluetooth and Web Serial are not available in this browser.</strong>
     Use Chrome or Edge on desktop or Android over HTTPS. To run against the desktop simulator,
     launch <code>./companion-app/run_local.py</code> from the repository and open the local URL it prints.
   </div>
@@ -71,10 +72,16 @@
         <h2>Devices</h2>
         <p class="muted small">Your paired OSM hardware</p>
       </div>
-      <button id="pair-btn" class="btn primary">
-        <svg class="icon"><use href="#i-bt"/></svg>
-        Pair device
-      </button>
+      <div class="pair-actions">
+        <button id="pair-btn" class="btn primary">
+          <svg class="icon"><use href="#i-bt"/></svg>
+          Pair device
+        </button>
+        <button id="pair-usb-btn" class="btn hidden">
+          <svg class="icon"><use href="#i-usb"/></svg>
+          Pair USB
+        </button>
+      </div>
     </div>
     <div id="device-list" class="device-list"></div>
 

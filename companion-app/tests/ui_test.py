@@ -38,6 +38,7 @@ from osm_touch_helpers import (  # noqa: E402
 )
 from playwright.sync_api import sync_playwright  # noqa: E402
 import osm_dev.fw_pack as fw_pack  # noqa: E402
+from totp_test_helpers import totp_state  # noqa: E402
 
 SHOTS = Path(os.environ.get("OSM_SCREENSHOT_DIR", str(ROOT / "tests" / "screenshots")))
 BRIDGE = ROOT / "companion-app" / "run_local.py"
@@ -77,6 +78,119 @@ def wait_bridge(web_port, want_ports, timeout=8):
             pass
         time.sleep(0.2)
     raise RuntimeError("local bridge did not see simulators")
+
+
+def install_mock_serial(ctx, sim_port):
+    """Expose a Web Serial port backed by the local bridge for sim_port. The
+    mock port applies the real firmware USB-CDC framing on both directions so
+    WebSerialLink and the app's USB pairing/reconnect paths run end to end."""
+    script = """(simPort => {
+      class MockSerialPort {
+        constructor() {
+          this.readable = null;
+          this.writable = null;
+          this._session = null;
+          this._seq = 0;
+          this._closed = true;
+          this._controller = null;
+          this._pollAbort = null;
+        }
+        getInfo() { return { usbVendorId: 0x303A, usbProductId: 0x8053 }; }
+        async open() {
+          const res = await fetch('/api/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ port: simPort }),
+          });
+          if (!res.ok) throw new DOMException('Failed to open serial port', 'NetworkError');
+          const data = await res.json();
+          this._session = data.session;
+          this._seq = 0;
+          this._closed = false;
+          this._controller = null;
+          this.readable = new ReadableStream({
+            start: (c) => { this._controller = c; },
+            cancel: () => { this._closed = true; },
+          });
+          this.writable = new WritableStream({
+            write: async (chunk) => {
+              const bytes = chunk instanceof Uint8Array
+                ? chunk : new Uint8Array(chunk);
+              if (bytes.length < 6) throw new Error('short USB frame');
+              const view = new DataView(bytes.buffer, bytes.byteOffset,
+                                         bytes.byteLength);
+              const len = view.getUint32(0, false);
+              if (len === 0 || 6 + len > bytes.length)
+                throw new Error('bad USB frame');
+              const payload = bytes.subarray(6, 6 + len);
+              let bin = '';
+              for (const b of payload) bin += String.fromCharCode(b);
+              const r = await fetch(`/api/session/${this._session}/send`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ data: btoa(bin) }),
+              });
+              await r.arrayBuffer();
+              if (!r.ok) throw new DOMException('USB write failed', 'NetworkError');
+            },
+            close: () => { this._closed = true; },
+          });
+          this._pollLoop();
+        }
+        async _pollLoop() {
+          const session = this._session;
+          this._pollAbort = new AbortController();
+          while (!this._closed && this._session === session) {
+            let data;
+            try {
+              const res = await fetch(
+                `/api/session/${session}/poll?after=${this._seq}&timeout=8`,
+                { cache: 'no-store', signal: this._pollAbort.signal });
+              if (!res.ok) break;
+              data = await res.json();
+            } catch { break; }
+            for (const evt of data.events || []) {
+              if (typeof evt.seq !== 'number' || evt.seq <= this._seq) continue;
+              this._seq = evt.seq;
+              if (this._closed) return;
+              const bin = atob(evt.data);
+              const payload = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) payload[i] = bin.charCodeAt(i);
+              const frame = new Uint8Array(6 + payload.length);
+              const view = new DataView(frame.buffer);
+              view.setUint32(0, payload.length, false);
+              view.setUint16(4, 0xFE02, false);
+              frame.set(payload, 6);
+              try { this._controller.enqueue(frame); } catch { return; }
+            }
+            if (data.closed || data.overflow) break;
+          }
+        }
+        async close() {
+          this._closed = true;
+          try { this._pollAbort?.abort(); } catch {}
+          try { this._controller?.close(); } catch {}
+          const session = this._session;
+          this._session = null;
+          if (session) {
+            fetch(`/api/session/${session}/disconnect`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            }).then((r) => r.arrayBuffer()).catch(() => {});
+          }
+        }
+      }
+      const port = new MockSerialPort();
+      Object.defineProperty(navigator, 'serial', {
+        configurable: true,
+        value: {
+          requestPort: async () => port,
+          getPorts: async () => [port],
+        },
+      });
+    })(%d);""" % sim_port
+    ctx.add_init_script(script)
 
 
 def main():
@@ -378,6 +492,9 @@ def main():
             assert slot.is_file() and slot.read_bytes() == bytes(fw_img)
             page.locator('.modal-card button:has-text("Done")').click()
             page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            # Simulator stays in the installed state instead of rebooting;
+            # dismiss the device result so a later update can start.
+            sim_a.tap_obj("update_close_btn")
             print("PASS: signed firmware update upload, approve, verify and install")
 
             # Stable release catalog (built from GitHub Releases): list
@@ -565,10 +682,92 @@ def main():
             unlock_via_ui(sim_a)
             print("PASS: locked pairing denial message")
 
+            # Pair, reconnect, provision TOTP and install firmware over a
+            # Web Serial port that speaks the firmware USB CDC framing.
+            ctx_usb = browser.new_context(viewport={"width": 1280, "height": 840})
+            install_mock_serial(ctx_usb, port_a)
+            page_usb = ctx_usb.new_page()
+            page_usb.on("pageerror", lambda e: page_errors.append(str(e)))
+            page_usb.goto(url)
+            page_usb.wait_for_selector("#pair-usb-btn:not(.hidden)", timeout=4000)
+            assert not page_usb.locator("#pair-usb-btn").is_disabled()
+            page_usb.locator("#pair-usb-btn").click()
+            page_usb.wait_for_selector(".modal-overlay .spinner", timeout=3000)
+            sim_a.wait_for(lambda: sim_a.find("pair_approve_btn", name_only=True),
+                           desc="USB pair prompt")
+            sim_a.tap_obj("pair_approve_btn")
+            page_usb.wait_for_selector(".device-item.selected", timeout=5000)
+            page_usb.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            rec = page_usb.evaluate(
+                "JSON.parse(localStorage.getItem('osm.companion.v1')).devices[0]")
+            assert rec["usb"] is True and rec["bridgePort"] is None, rec
+            assert "Web Serial" in page_usb.locator("#pairing-info").inner_text()
+            assert_eq(len(sim_a.state()["hosts"]), 1)
+            screenshot(page_usb, "web_11_usb_connected.png")
+            print("PASS: Web Serial USB CDC pairing with device approval")
+
+            # Reload and reconnect via the granted serial port (no new host).
+            page_usb.reload()
+            page_usb.wait_for_selector(".device-item.selected", timeout=4000)
+            page_usb.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Offline'",
+                timeout=3000)
+            page_usb.locator("#dev-connect-btn").click()
+            page_usb.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            assert_eq(len(sim_a.state()["hosts"]), 1)
+            assert sim_a.state()["hosts"][0]["connected"]
+
+            # TOTP provisioning over the USB CDC v2 encrypted envelope.
+            page_usb.locator("#tab-totp").click()
+            page_usb.locator("#totp-input").fill(
+                "otpauth://totp/USB%20Key:webusb?secret=JBSWY3DPEHPK3PXP"
+                "&issuer=USB%20Key")
+            page_usb.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            page_usb.locator("#totp-send-btn").click()
+            page_usb.wait_for_function(
+                "document.getElementById('totp-status').textContent.includes('Saved on device (entry #1).')",
+                timeout=8000)
+            assert_eq(totp_state(sim_a)["entries"], 1)
+            print("PASS: TOTP provisioning over Web Serial USB CDC")
+
+            # Signed firmware update over the same USB CDC transport.
+            page_usb.locator("#tab-device").click()
+            usb_img = bytearray(4096)
+            usb_img[0] = 0xE9
+            struct.pack_into("<I", usb_img, 32, 0xABCD5432)
+            usb_img[48:53] = b"0.3.1"
+            usb_img[80:92] = b"osm_firmware"
+            usb_blob = fw_pack.build_package(
+                bytes(usb_img), version="0.3.1", build="web-usb",
+                board="es3c35p", seed=seed)
+            usb_file = Path(sim_a_dir) / "update_usb.osmfw"
+            usb_file.write_bytes(usb_blob)
+            page_usb.set_input_files("#fw-file", str(usb_file))
+            page_usb.wait_for_selector("#fw-info:not(.hidden)", timeout=4000)
+            assert "0.3.1" in page_usb.locator("#fw-info").inner_text()
+            page_usb.locator("#fw-install-btn").click()
+            page_usb.wait_for_selector(".modal-overlay", timeout=3000)
+            sim_a.wait_for(lambda: sim_a.find("update_card", name_only=True),
+                           desc="firmware prompt over USB")
+            sim_a.tap_obj("update_install_btn")
+            page_usb.wait_for_selector(".modal-card .fw-step.ok", timeout=12000)
+            assert "Update installed" in page_usb.locator(".modal-card .fw-step").inner_text()
+            assert slot.read_bytes() == bytes(usb_img)
+            page_usb.locator('.modal-card button:has-text("Done")').click()
+            page_usb.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            screenshot(page_usb, "web_11_usb_ota_installed.png")
+            print("PASS: signed firmware update over Web Serial USB CDC")
+            ctx_usb.close()
+
             # Unsupported browser + no bridge displays guidance
             ctx3 = browser.new_context(viewport={"width": 900, "height": 700})
             ctx3.add_init_script(
-                "Object.defineProperty(navigator, 'bluetooth', { value: undefined, configurable: true });")
+                "Object.defineProperty(navigator, 'bluetooth', { value: undefined, configurable: true });"
+                "Object.defineProperty(navigator, 'serial', { value: undefined, configurable: true });")
             ctx3.route("**/api/devices", lambda route: route.abort())
             page3 = ctx3.new_page()
             page3.goto(url)

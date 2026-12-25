@@ -26,11 +26,17 @@ import subprocess
 import sys
 import time
 import os
+import re
 import signal
 import base64
 import calendar
 import glob as globmod
 import uuid
+
+from proto_v2_helpers import (
+    PairingKey, b64url_encode as proto_b64url_encode, compute_auth_mac,
+    decrypt_totp_grant, parse_auth_challenge, parse_hello_ok2,
+)
 
 # Test-only simulator hook: auto-approve pairing requests (the web/UI tests
 # exercise manual approval separately).
@@ -84,6 +90,9 @@ class TcpClient:
         self.name = name
         self.host_id = str(uuid.uuid4())
         self.token: str | None = None
+        self.totp_key: str | None = None
+        self.protocol: int = 0
+        self._pair_key = None
         self.device_id: str | None = None
         self.last_error: str = ""
         self.device_name: str | None = None
@@ -144,12 +153,39 @@ class TcpClient:
 
     def pair_request(self, host_name: str | None = None):
         name = host_name or self.name
+        self._pair_key = PairingKey()
         self.send_message(
             CHAR_UUID_RX,
-            f"OSM:PAIR:{self.host_id}:{b64url_encode(name)}".encode())
+            f"OSM:PAIR2:{self.host_id}:{b64url_encode(name)}:"
+            f"{proto_b64url_encode(self._pair_key.pub_bytes)}".encode())
+
+    def _match_auth_prefix(self, prefix: bytes, data: bytes) -> bool:
+        if data.startswith(prefix):
+            return True
+        if prefix == b"OSM:PAIR_OK:" and data.startswith(b"OSM:PAIR_OK2:"):
+            return True
+        return False
 
     def _parse_auth(self, data: bytes) -> bool:
         text = data.decode(errors="replace")
+        if text.startswith("OSM:PAIR_OK2:"):
+            if not self._pair_key:
+                return False
+            try:
+                info = self._pair_key.decrypt_pair_ok2(text)
+            except Exception:
+                return False
+            if (info["host_id"] != self.host_id or
+                    not re.fullmatch(r"OSM-[0-9A-Fa-f]{12}", info["device_id"])):
+                return False
+            self.device_id = info["device_id"]
+            self.device_name = info["device_name"]
+            self.token = info["token"]
+            self.totp_key = info["totp_key"]
+            self.protocol = 2
+            self.fw_version = info["version"]
+            self.build_id = info["build_id"]
+            return True
         if text.startswith("OSM:PAIR_OK:"):
             parts = text[len("OSM:PAIR_OK:"):].split(":")
             if len(parts) < 4:
@@ -157,9 +193,29 @@ class TcpClient:
             self.device_id = parts[0]
             self.device_name = b64url_decode(parts[1])
             self.token = parts[2]
+            self.protocol = 1
             if len(parts) >= 6:
                 self.fw_version = parts[4]
                 self.build_id = parts[5]
+            return True
+        if text.startswith("OSM:HELLO_OK2:"):
+            try:
+                info = parse_hello_ok2(text)
+            except Exception:
+                return False
+            if (info["host_id"] != self.host_id or not self.token or
+                    info["device_id"] != self.device_id):
+                return False
+            try:
+                self.totp_key = decrypt_totp_grant(
+                    self.token, self.host_id, info["device_id"],
+                    info["grant_b64"])
+            except Exception:
+                return False
+            self.device_name = info["device_name"]
+            self.fw_version = info["version"]
+            self.build_id = info["build_id"]
+            self.protocol = 2
             return True
         if text.startswith("OSM:HELLO_OK:"):
             parts = text[len("OSM:HELLO_OK:"):].split(":")
@@ -167,6 +223,7 @@ class TcpClient:
                 return False
             self.device_id = parts[0]
             self.device_name = b64url_decode(parts[1])
+            self.protocol = 1
             if len(parts) >= 4:
                 self.fw_version = parts[2]
                 self.build_id = parts[3]
@@ -180,12 +237,12 @@ class TcpClient:
         while time.time() < deadline:
             msgs = self._poll_new(timeout=0.1)
             for uuid_, data in msgs:
-                if data.startswith(prefix):
+                if self._match_auth_prefix(prefix, data):
                     if self._parse_auth(data):
                         ok = True
                     continue
                 if data.startswith((b"OSM:PAIR_DENIED:", b"OSM:PAIR_FULL",
-                                    b"OSM:UNPAIRED:")):
+                                    b"OSM:UNPAIRED:", b"OSM:HELLO_ERR:")):
                     self.last_error = data.decode(errors="replace")
                     if extras:
                         self._queued = extras + self._queued
@@ -203,14 +260,65 @@ class TcpClient:
         self.pair_request(host_name=host_name)
         return self._wait_auth(b"OSM:PAIR_OK:", timeout)
 
-    def hello(self, host_name: str | None = None, timeout: float = 3.0) -> bool:
+    def hello(self, host_name: str | None = None, timeout: float = 3.0,
+              legacy: bool = False) -> bool:
         name = host_name or self.name
         if not self.token:
             return False
+        if legacy:
+            self.send_message(
+                CHAR_UUID_RX,
+                f"OSM:HELLO:{self.host_id}:{self.token}:"
+                f"{b64url_encode(name)}".encode())
+            return self._wait_auth(b"OSM:HELLO_OK:", timeout)
         self.send_message(
             CHAR_UUID_RX,
-            f"OSM:HELLO:{self.host_id}:{self.token}:{b64url_encode(name)}".encode())
-        return self._wait_auth(b"OSM:HELLO_OK:", timeout)
+            f"OSM:AUTH_REQ:{self.host_id}:{b64url_encode(name)}".encode())
+        deadline = time.time() + timeout
+        extras = []
+        sent_response = False
+        ok = False
+        while time.time() < deadline and not ok:
+            msgs = self._poll_new(timeout=0.1)
+            for _, data in msgs:
+                text = data.decode(errors="replace")
+                if text.startswith("OSM:AUTH_CHALLENGE:") and not sent_response:
+                    try:
+                        ch = parse_auth_challenge(text)
+                        if (ch["host_id"] != self.host_id or
+                                (self.device_id and
+                                 ch["device_id"] != self.device_id)):
+                            self.last_error = text
+                            ok = None
+                            break
+                        self.device_id = ch["device_id"]
+                        mac = compute_auth_mac(
+                            self.token, self.host_id, self.device_id,
+                            ch["nonce"])
+                    except Exception:
+                        self.last_error = text
+                        ok = None
+                        break
+                    self.send_message(
+                        CHAR_UUID_RX,
+                        f"OSM:AUTH_RESPONSE:{self.host_id}:{ch['nonce']}:"
+                        f"{mac}".encode())
+                    sent_response = True
+                    continue
+                if text.startswith(("OSM:HELLO_OK2:", "OSM:HELLO_OK:")):
+                    if self._parse_auth(data):
+                        ok = True
+                    continue
+                if data.startswith((b"OSM:UNPAIRED:", b"OSM:HELLO_ERR:")):
+                    self.last_error = text
+                    ok = None
+                    break
+                extras.append((_, data))
+            if ok is None or self.sock is None:
+                break
+        if extras:
+            self._queued = extras + self._queued
+        return ok is True
 
     def disconnect(self):
         if self.sock:

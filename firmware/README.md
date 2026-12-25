@@ -24,7 +24,7 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | Backlight | GPIO 41, active HIGH, LEDC PWM 25 kHz |
 | Touch | Sitronix ST7123 (TDDI) at I2C `0x55`, SDA 38 / SCL 39, reset GPIO48, INT 47; factory calibrated, no user calibration mode |
 | Status LED | WS2812 RGB on GPIO 40 (GRB) |
-| USB | Native USB-Serial/JTAG (USB-C), GPIO 19/20 |
+| USB | Native USB-Serial/JTAG (`303a:1001`, dev default) or USB-OTG composite (`303a:8053`, CDC-ACM + HID keyboard + FIDO HID; dev one-shot / production default), GPIO 19/20 |
 | BOOT button | GPIO 0 |
 | Battery sense | GPIO 8 (ADC1_CH7), 100K/100K divider from BAT+ (2:1); firmware shows status-bar icon + percent and Diagnostics percent/voltage or not detected; no charger-status signal is connected on the documented pin map |
 | microSD | 4-bit SDMMC slot 1: CLK GPIO5, CMD GPIO4, D0 GPIO6, D1 GPIO7, D2 GPIO2, D3 GPIO3; FAT volume at `/sdcard` (encrypted message mirror; user-triggered FAT32 format, LFN heap, no auto-format) |
@@ -54,6 +54,8 @@ firmware/
 └── main/
     ├── main.c                  # app_main (dev: NVS/BSP/display/touch/LED; QEMU: headless LVGL + test runner)
     ├── debug_ui.c/.h           # dev-only USB-Serial/JTAG touch/query console (CONFIG_OSM_DEBUG_UI)
+    ├── usb_mode.c/.h           # one-shot/recovering USB-OTG PHY mode, NVS flag, watchdog
+    ├── usb_composite.c/.h      # TinyUSB CDC-ACM/HID keyboard/FIDO descriptors + transport slot 4
     ├── qemu_test.c/.h          # ESP32-S3 QEMU firmware tests (boot, crypto, lock, inbox, persistence)
     ├── transport_qemu.c/.h     # in-memory loopback transport harness for QEMU
     ├── hal_storage_flash.c     # LittleFS on "storage" partition + usage stats
@@ -67,12 +69,14 @@ firmware/
     ├── hal_power_esp.c         # backlight brightness/panel power, amp shutdown GPIO1, screen PM lock (stubbed on QEMU)
     ├── hal_ota_esp.c           # ESP-IDF OTA slot write/validate/select, rollback confirmation
     ├── low_power.c/.h          # dev-only PM counters/self-test/bench diagnostics (CONFIG_OSM_DEBUG_UI)
-    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST + OSM_LP_TEST
+    ├── Kconfig.projbuild       # OSM_REQUIRE_EFUSE_ROOT + OSM_QEMU_TEST + OSM_LP_TEST + OSM USB options
+    ├── idf_component.yml       # managed esp_tinyusb dependency
     └── hal_diag_esp.c          # reset reason, heap/PSRAM, app/storage flash, tasks
 ```
 
 Shared sources compiled into main include `data/device.c`,
 `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
+`security/proto_crypto.c`,
 `fw_update.c`, `version.c`, `hal/hal_time_util.c`, screens `scr_time.c`,
 `scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_outbox.c`,
 `scr_update.c` in
@@ -212,18 +216,30 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   GATT handles on the central can trigger MTU or TX subscribe before NimBLE's
   delayed `BLE_GAP_EVENT_CONNECT`). Slots are allocated on first sight of the
   connection handle; an RX write queues the transport connect event before
-  its fragment so early requests are not dropped. If `PAIR_OK` cannot be sent,
+  its fragment so early requests are not dropped. If `PAIR_OK2` cannot be sent,
   the in-memory host record is rolled back, the pair prompt stays retryable
   with an error hint, and nothing is persisted to LittleFS.
 - Pending key exchange: adding a contact stores its own key and queues
   `OSM:KEY:<name>:<pubkey>` in the encrypted outbox. `PENDING_SENT` contacts
   are re-ensured on pairing/HELLO/unlock and have a **Resend key** action on
   the Key Exchange screen; the web app processes notifications strictly in
-  arrival order (PAIR_OK before a queued key) and dedupes cards by message ID.
-- App-level pairing/auth: new hosts send `OSM:PAIR`, device shows top-layer
-  approval modal; token stored; reconnects use `OSM:HELLO`. Only authenticated
-  hosts can send messages/keys/clock/diag; outbound envelopes route only to
-  active host. While locked, pairing is denied with `OSM:PAIR_DENIED:locked`,
+  arrival order (PAIR_OK2 before a queued key) and dedupes cards by message ID.
+- Security: NimBLE enables LE Secure Connections (`sm_sc=1`, legacy pairing
+  fallback), persistent bonds (`CONFIG_BT_NIMBLE_NVS_PERSIST=y`,
+  `MAX_BONDS=8`, `MAX_CCCDS=24`, SM level 2). OSM GATT, HOGP keyboard
+  (`0x1812`) and FIDO GATT (`0xFFFD`) all require a bonded encrypted link
+  before accepting writes/notifications; hosts without a BlueZ/OS pairing
+  agent cannot use keyboard/FIDO services.
+- Protocol v2: new hosts send `OSM:PAIR2` with an ephemeral P-256 public key;
+  after touchscreen approval the device returns `OSM:PAIR_OK2` with
+  `token:totp_key` AES-256-GCM encrypted under the ECDH-derived key.
+  Reconnects use `OSM:AUTH_REQ` → 10-second nonce challenge →
+  HMAC-SHA256 `OSM:AUTH_RESPONSE` → `OSM:HELLO_OK2` with an encrypted TOTP
+  key grant. Legacy clear-token `OSM:PAIR` is denied; pre-v2 host records
+  load as `proto=1` and accept legacy `OSM:HELLO`/token `UNPAIR` only until
+  the first v2 auth upgrades them. Only authenticated hosts can send
+  messages/keys/clock/diag/TOTP; outbound envelopes route only to the active
+  host. While locked, pairing is denied with `OSM:PAIR_DENIED:locked`,
   `OSM:TIME`/`OSM:DIAG_REQ` still work, and `OSM:MSG`/`OSM:KEY` are buffered
   in the encrypted device-tier locked inbox (max 32) for processing after PIN
   unlock.
@@ -235,6 +251,30 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   pressed widget within a 12 px tap slop. Swipes/drags starting on a button
   do not trigger it; small finger jitter still taps. Contact row
   press/swipe/long-press handlers are unchanged.
+
+### USB-OTG composite transport
+
+The same firmware includes a TinyUSB composite device (`esp_tinyusb` /
+`espressif__tinyusb`, VID:PID `303a:8053`) on the shared native USB PHY:
+CDC-ACM OSM protocol, a boot HID keyboard and a 64-byte FIDO HID interface.
+`usb_composite.c` registers a custom descriptor set and callbacks; CDC frames
+use `[u32 len BE][u16 uuid BE][fragment]` and feed the shared transport as
+client slot 4 (4 BLE slots + USB). FIDO OUT reports queue to the app task for
+`fido_hid_on_report`; keyboard reports use the same ASCII→HID map as BLE via
+`hal_hid_esp.c` (both sinks are written when both are ready).
+
+Dev builds keep USB-Serial/JTAG as the default boot mode. Arming the one-shot
+NVS flag and resetting (`python3 tools/osm_dev/usb_mode.py arm --seconds 300
+--yes`, debug console `CMD:USB_OTG:300`) makes early boot consume the flag,
+mux the internal FSLS PHY to USB-OTG, install TinyUSB and hold a
+NO_LIGHT_SLEEP lock (ESP32-S3 cannot reliably wake light sleep on USB
+resume). One-shot mode auto-reboots to USB-Serial/JTAG on host inactivity
+timeout or reset. Production sets `CONFIG_OSM_USB_OTG_DEFAULT_ON=y`;
+`CONFIG_OSM_USB_OTG` is disabled in QEMU (no USB-OTG model). Dev builds can
+multiplex the line-oriented `CMD:` debug console on the same CDC stream
+(protocol frames start with length byte `0x00`, printable ASCII lines are
+debug commands); production compiles this out. See
+[`../docs/USB_OTG_COMPOSITE.md`](../docs/USB_OTG_COMPOSITE.md).
 
 ### Signed BLE firmware updates
 
@@ -336,12 +376,11 @@ physical confirmation on its touchscreen.
   `0x220000`) with LittleFS still at `0x420000` (existing data survives the
   layout migration). The 4 MB ESP32-S3FH4R2 uses two `0x170000` (1.4375 MiB)
   OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at `0x300000`;
-  measured signed Secure Boot production app is 1,445,888 B (`0x161000`,
-  1,441,792 B `0x160000` unsigned plus 4 KiB signature) and fits the
-  `0x170000` slot with 61,440 B raw headroom; `0x161000` is the maximum
-  64 KiB-aligned signed image that fits (zero aligned growth left). The merged
-  dev image is 1,520,800 B (`0x1734a0`), 13,472 B over the optional dev 4 MB
-  slot but 27.5% free in the 2 MB ES3C35P slot.
+  production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
+  signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
+  unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~196 KiB
+  raw headroom. The merged dev image is 1,588,848 B (`0x183e70`), over the
+  optional dev 4 MB slot but 24% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -391,7 +430,8 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   only after its save succeeds; on failure the RAM state is kept or rolled
   back and the envelope returns no ACK so the host retries. Duplicate
   ciphertext/pending-key retries re-save before ACKing. Pairing persists the
-  host token before sending `PAIR_OK`; unpair removes/persists before
+  host record before sending `PAIR_OK2` (rolling back on delivery failure);
+  unpair removes/persists before
   notifying and restores the exact host array on failure; outbox ACK/drop
   removals reload from disk on save failure; send history persists before
   outbox/send with rollback to the draft on failure; contact delete persists
@@ -530,7 +570,7 @@ offset, no `TZ` dependency.
   Device & Hosts and saved in `data_device.json`; invalid persisted values
   fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
   INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.3.0`), git short hash + `-dirty`
+- `version.c`: version from repo `VERSION` (`0.4.0`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
@@ -627,22 +667,18 @@ offset, no `TZ` dependency.
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
-  direct signed BLE update engine, crash guard/safe mode, password manager,
-  FIDO2 prototype, TOTP authenticator and Home launcher):
-  **1,520,800 B app binary (`0x1734a0`, 27.5% free in each 2 MB OTA slot)**;
-  this dev image is 0x34a0 (13,472 B) larger than the optional 4 MB FH4R2
-  `0x170000` OTA slots (adjust partitions or trim size before using that
-  layout); QEMU profile app 997,696 B (`0xf3940`, fits its 1 MB factory slot
-  with 4.9% free); static `.ext_ram.bss`/PSRAM budget ~966,940 B plus
-  lock/FIDO/TOTP state, plus the 2 KiB DMA buffer; flash image total
-  ~1.45 MiB. The production profile disables application logging and the
-  serial console and compiles out their strings/formatting; the merged signed
-  production image is 1,445,888 B (`0x161000`, 1,441,792 B unsigned
-  `0x160000` plus the 4 KiB signature sector; 31.0% free in a 2 MB slot, fits
-  the 4 MB layout's `0x170000` slot with 61,440 B raw headroom and is the
-  maximum 64 KiB-aligned signed image)
-  usable aligned growth). Production signed bootloader is `0xc000` (16 KiB free
-  below the `0x10000` partition table).
+  USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
+  Home launcher): **1,588,848 B app binary (`0x183e70`, 24% free in each 2 MB
+  ES3C35P OTA slot)**; QEMU profile app 1,014,176 B (`0xf79d0`, ~3% free in
+  its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
+  production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
+  console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`, building a signed
+  image of **1,314,816 B (`0x141000`)** (`1,310,720 B` / `0x140000` unsigned
+  plus the 4 KiB signature sector; 37% free in a 2 MB slot and ~196 KiB raw
+  headroom in a 4 MB layout `0x170000` slot). Production signed bootloader is
+  `0xc000` (16 KiB free below the `0x10000` partition table). Shared static
+  PSRAM `.ext_ram.bss` remains ~944 KB (`g_app`), leaving the measured internal
+  heap margins below plus the 2 KB USB CDC RX buffer and TinyUSB task stack.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -682,7 +718,7 @@ The board's USB-C port is the ESP32-S3 native USB-Serial/JTAG controller
 (GPIO19/20, VID `303a`, PID `1001`). The same cable handles flash/monitor and
 JTAG debugging (`openocd` uses `board/esp32s3-builtin.cfg`); no external JTAG
 adapter is needed. On Linux, `./dev setup udev` installs
-`tools/udev/99-osm-esp32s3.rules` for `/dev/ttyACM*` and USB device access.
+`tools/udev/99-osm-esp32s3.rules` for `/dev/ttyACM*`, `/dev/hidraw*`, `/dev/input/event*` and USB device access on both `303a:1001/1002` and composite `303a:8053`.
 
 - `./dev firmware openocd` runs OpenOCD in the foreground (GDB server on
   `:3333`) for an IDE; `--check` validates tools/rules/board without attaching.
@@ -714,8 +750,11 @@ brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 `POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM`/`CMD:PM:STATS`/`CMD:PM:RAW`
 (PM configuration and profiling), `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`
 (low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
-state) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
-`tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. Use
+state), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
+(one-shot USB-OTG mode) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
+`tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. In a dev
+one-shot USB-OTG composite boot the same `CMD:` lines are multiplexed on the
+OSM CDC serial interface. Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -793,7 +832,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,520,800 B (`0x1734a0`, 13,472 B over the optional dev slot); signed production binary 1,445,888 B (`0x161000`) fits with 61,440 B raw headroom and zero aligned growth |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,588,848 B (`0x183e70`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -816,13 +855,12 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 - The 4 MB layout uses dual OTA slots (`0x170000` each) so the same signed BLE
   update/rollback flow works as on 16 MB boards. Production Secure Boot v2 +
   flash encryption + anti-rollback adds bootloader/partition metadata and
-  signature overhead. The signed production app is `0x161000` (1,445,888 B),
-  leaving 61,440 B raw slot headroom (the merged dev app is 1,520,800 B /
-  `0x1734a0`, 13,472 B over the optional dev slot); because Secure Boot v2 pads to 64 KiB
-  before appending the 4 KiB signature sector, the maximum aligned image that
-  fits `0x170000` is `0x161000` (128 KiB usable growth). Re-check build size
-  before adding features or committing a custom PCB batch; update both 4 MB
-  CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
+  signature overhead. With `-Os`, the signed production app is `0x141000`
+  (1,314,816 B), leaving ~196 KiB raw slot headroom; Secure Boot v2 pads to
+  64 KiB before appending the 4 KiB signature sector. The merged dev app is
+  1,588,848 B (`0x183e70`, over the optional dev 4 MB slot). Re-check build
+  size before adding features or committing a custom PCB batch; update both
+  4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
 
 Custom-PCB constraints for this package:
 
@@ -896,11 +934,24 @@ remaining:
    `crash_count`, 30 s healthy clear, safe mode after 3 hangs and Retry.
    `OSM_HARDWARE_FEATURES_TEST=1 ... pytest tests/firmware_features_test.py`
    covers the Home launcher tiles and bottom-edge Home return swipe, Security
-   Key status screen, Password Manager CRUD with encrypted persistence and the
-   firmware HID stub's `No keyboard connected` feedback, and local
-   Authenticator TOTP add/delete across lock/unlock. The hardware web-app E2E
-   test also provisions a TOTP entry from the Companion App over BLE, verifies
-   the live on-device RFC code and deletes it through the touch UI.
+   Key status screen, Password Manager CRUD with encrypted persistence and
+   `No keyboard connected` feedback when no keyboard sink is connected, and
+   local Authenticator TOTP add/delete across lock/unlock. The hardware
+   web-app E2E test also provisions a TOTP entry from the Companion App over
+   BLE, verifies the live on-device RFC code and deletes it through the touch
+   UI. `OSM_HARDWARE_BLE_HID_TEST=1 pytest tests/ble_hid_hardware_test.py`
+   captures the Password Manager keyboard output over the real BLE HID Report
+   characteristic. For the USB composite build, `OSM_HARDWARE_USB_TEST=1
+   pytest tests/usb_composite_hardware_test.py` arms a one-shot composite boot
+   and exercises protocol v2 pairing/reconnect, TOTP, FIDO HID against the
+   local auth test site, USB HID keyboard output and signed OTA over CDC;
+   `OSM_HARDWARE_POWER_FAULT_TEST=1 pytest tests/hardware_power_fault_test.py`
+   uses the switchable hub port (`tools/osm_dev/usb_power.py`) to verify
+   one-shot timeout recovery, cold composite power-cycle recovery, power cuts
+   mid-OTA (BLE and USB), pairing-prompt power loss and TOTP persistence.
+   `tests/auth_site_hardware_test.py` covers BLE FIDO against the local auth
+   test site; see `../docs/USB_OTG_COMPOSITE.md` and
+   `../docs/AUTH_TEST_SITE.md`.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
    confirm NVS-restored epoch/offset. Confirm the compact battery gauge/percent

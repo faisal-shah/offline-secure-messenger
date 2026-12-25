@@ -25,6 +25,12 @@
 #include "low_power.h"
 #include "fw_update.h"
 #include "version.h"
+#include "hal/hal_hid.h"
+#include "fido/fido.h"
+#include "fido/fido_hid.h"
+#include "fido/fido_ble.h"
+#include "ble_services.h"
+#include "usb_mode.h"
 
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
@@ -40,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef OSM_MCU_BUILD
@@ -116,6 +123,29 @@ static void reply(const char *fmt, ...)
         s_resp_len += ((size_t)n < avail) ? (size_t)n : avail;
         s_resp_buf[s_resp_len] = '\0';
     }
+}
+
+static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
+                            size_t *out_len)
+{
+    if (!src || !out || !out_len) return false;
+    size_t slen = strlen(src);
+    if ((slen & 1u) != 0 || slen / 2 > cap) return false;
+    size_t n = slen / 2;
+    for (size_t i = 0; i < n; i++) {
+        int hi = -1, lo = -1;
+        char a = src[i * 2], b = src[i * 2 + 1];
+        if (a >= '0' && a <= '9') hi = a - '0';
+        else if (a >= 'a' && a <= 'f') hi = a - 'a' + 10;
+        else if (a >= 'A' && a <= 'F') hi = a - 'A' + 10;
+        if (b >= '0' && b <= '9') lo = b - '0';
+        else if (b >= 'a' && b <= 'f') lo = b - 'a' + 10;
+        else if (b >= 'A' && b <= 'F') lo = b - 'A' + 10;
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    *out_len = n;
+    return true;
 }
 
 /* ---- Widget lookup (mirrors the desktop simulator test harness) ---- */
@@ -346,9 +376,10 @@ static void handle_command(char *cmd)
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
-              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,"
+              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,TIME,DIAG,BATTERY,SD,"
               "POWER,PM,PM:STATS,LP:STATS,LP:RESET,LP:TEST,LP:RESULT,"
-              "LP:CLEAR,FW_STATE,PING");
+              "LP:CLEAR,FW_STATE,HID_STATE,HID_TYPE,FIDO_STATE,FIDO_UP,"
+              "FIDO_HID,FIDO_BLE,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -676,6 +707,14 @@ static void handle_command(char *cmd)
                   e->host_id[0] ? e->host_id : "-", e->sent ? 1 : 0,
                   (unsigned)strlen(e->data), e->data);
         }
+    } else if (strcmp(cmd, "TIME") == 0) {
+        time_t now = hal_time_now();
+        struct tm lt;
+        hal_time_localtime(now, &lt);
+        reply("CMD:TIME:%lld:%04d-%02d-%02dT%02d:%02d:%02d:%d",
+              (long long)now, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+              lt.tm_hour, lt.tm_min, lt.tm_sec,
+              hal_time_tz_offset_minutes());
     } else if (strcmp(cmd, "DIAG") == 0) {
         static char json[2200];
         app_battery_refresh();
@@ -784,6 +823,56 @@ static void handle_command(char *cmd)
             else
                 reply("CMD:ERR:lp_test:%s", err[0] ? err : "failed");
         }
+    } else if (strcmp(cmd, "HID_STATE") == 0) {
+        uint32_t peers = 0;
+        ble_services_secure_peer_count(&peers);
+        reply("CMD:HID_STATE:available=%d,sink=%s,caps=%d,secure_peers=%u",
+              hal_hid_available() ? 1 : 0, hal_hid_sink_name(),
+              ble_hid_caps_lock() ? 1 : 0, (unsigned)peers);
+    } else if (strncmp(cmd, "HID_TYPE:", 9) == 0) {
+        hal_hid_result_t res = hal_hid_type_text(cmd + 9);
+        reply("CMD:OK:hid_type:res=%d,sink=%s,ms=%u", (int)res,
+              hal_hid_sink_name(), (unsigned)(hal_get_ms() - started));
+    } else if (strncmp(cmd, "FIDO_HID:", 9) == 0) {
+        uint8_t report[FIDO_HID_PACKET_SIZE];
+        size_t rlen = 0;
+        if (!fido_hex_decode(cmd + 9, report, sizeof(report), &rlen) ||
+            rlen != FIDO_HID_PACKET_SIZE) {
+            reply("CMD:ERR:fido_hid_format");
+        } else {
+            fido_hid_on_report(report);
+            reply("CMD:OK:fido_hid");
+        }
+    } else if (strncmp(cmd, "FIDO_BLE:", 9) == 0) {
+        uint8_t frag[FIDO_BLE_DEFAULT_MAX_FRAG];
+        size_t flen = 0;
+        if (!fido_hex_decode(cmd + 9, frag, sizeof(frag), &flen) ||
+            flen == 0) {
+            reply("CMD:ERR:fido_ble_format");
+        } else {
+            fido_ble_on_fragment(frag, flen);
+            reply("CMD:OK:fido_ble");
+        }
+    } else if (strcmp(cmd, "FIDO_STATE") == 0) {
+        fido_state_t st;
+        fido_get_state(&st);
+        reply("CMD:FIDO_STATE:unlocked=%d,pending=%d,storage_error=%d,"
+              "creds=%u,resident=%u",
+              st.loaded ? 1 : 0, st.pending ? 1 : 0,
+              st.storage_error ? 1 : 0, (unsigned)st.cred_count,
+              (unsigned)st.resident_count);
+    } else if (strncmp(cmd, "FIDO_UP:", 8) == 0) {
+        const char *what = cmd + 8;
+        bool ok = false;
+        if (strcmp(what, "approve") == 0) ok = fido_user_presence_approve();
+        else if (strcmp(what, "deny") == 0) ok = fido_user_presence_deny();
+        else if (strcmp(what, "cancel") == 0) ok = fido_cancel_request();
+        else {
+            reply("CMD:ERR:fido_up_action");
+            goto fido_up_done;
+        }
+        reply(ok ? "CMD:OK:fido_up" : "CMD:ERR:no_fido_prompt");
+fido_up_done: ;
     } else if (strcmp(cmd, "FW_STATE") == 0) {
         char buf[256];
         if (fw_update_debug_state(buf, sizeof(buf)))
@@ -801,6 +890,32 @@ static void handle_command(char *cmd)
         }
         vTaskDelay(pdMS_TO_TICKS(ms));
         reply("CMD:OK:hang_survived");
+    } else if (strcmp(cmd, "USB_STATE") == 0) {
+        reply("CMD:USB_STATE:active=%d,one_shot=%d,timeout_s=%u,armed=%d",
+              usb_mode_is_active() ? 1 : 0,
+              usb_mode_is_one_shot() ? 1 : 0,
+              (unsigned)(usb_mode_timeout_ms() / 1000u),
+              usb_mode_is_armed() ? 1 : 0);
+    } else if (strncmp(cmd, "USB_OTG:", 8) == 0) {
+        const char *arg = cmd + 8;
+        if (strcmp(arg, "CANCEL") == 0) {
+            reply(usb_mode_disarm() ? "CMD:OK:usb_otg_cancelled"
+                                    : "CMD:ERR:usb_otg_cancel");
+        } else {
+            char *end = NULL;
+            unsigned long sec = strtoul(arg, &end, 10);
+            if (!end || *end != '\0' || sec < 30 || sec > 3600) {
+                reply("CMD:ERR:usb_otg_seconds_range_30_3600");
+            } else if (usb_mode_arm_one_shot((uint32_t)sec)) {
+                /* Reply first, then reboot; the flag is consumed at early boot
+                 * and a watchdog returns the board to USB-Serial/JTAG if the
+                 * USB host does not keep the session alive. */
+                reply("CMD:OK:usb_otg_armed:%u", (unsigned)sec);
+                s_reboot_pending = true;
+            } else {
+                reply("CMD:ERR:usb_otg_arm_failed");
+            }
+        }
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         s_reboot_pending = true;
@@ -831,6 +946,31 @@ static void debug_timer_cb(lv_timer_t *timer)
         }
     }
     xSemaphoreGive(s_resp_sem);
+}
+
+bool debug_ui_handle_cdc_line(const char *line, const char **response,
+                              size_t *response_len)
+{
+    if (!line || !response || !response_len) return false;
+    char buf[sizeof(((debug_cmd_t *)0)->line)];
+    size_t n = strlen(line);
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, line, n);
+    buf[n] = '\0';
+    low_power_note_activity();
+    s_resp_len = 0;
+    s_resp_buf[0] = '\0';
+    handle_command(buf);
+    if (s_resp_len == 0) reply("CMD:ERR:empty");
+    if (s_resp_buf[s_resp_len - 1] != '\n') {
+        if (s_resp_len + 1 < sizeof(s_resp_buf)) {
+            s_resp_buf[s_resp_len++] = '\n';
+            s_resp_buf[s_resp_len] = '\0';
+        }
+    }
+    *response = s_resp_buf;
+    *response_len = s_resp_len;
+    return true;
 }
 
 static void debug_serial_task(void *arg)
@@ -922,5 +1062,14 @@ void debug_ui_start(void)
 
 /* Keep the translation unit non-empty if compiled without CONFIG_OSM_DEBUG_UI. */
 typedef int debug_ui_disabled_t;
+
+bool debug_ui_handle_cdc_line(const char *line, const char **response,
+                              size_t *response_len)
+{
+    (void)line;
+    (void)response;
+    (void)response_len;
+    return false;
+}
 
 #endif /* CONFIG_OSM_DEBUG_UI */

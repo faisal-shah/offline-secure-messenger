@@ -18,6 +18,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/totp.c"
     "${OSM_SRC}/security/lock.c"
     "${OSM_SRC}/security/secure_storage.c"
+    "${OSM_SRC}/security/proto_crypto.c"
     "${OSM_SRC}/screens/scr_assign_key.c"
     "${OSM_SRC}/screens/scr_contacts.c"
     "${OSM_SRC}/screens/scr_conversation.c"
@@ -54,11 +55,13 @@ set(OSM_APP_SOURCES
 )
 
 set(OSM_QEMU_SRCS "")
+set(OSM_BLE_SRCS "")
 if(CONFIG_OSM_QEMU_TEST)
     list(APPEND OSM_APP_SOURCES "transport_qemu.c")
     list(APPEND OSM_QEMU_SRCS "qemu_test.c")
 else()
     list(APPEND OSM_APP_SOURCES "${OSM_SRC}/transport/transport_ble_nimble.c")
+    list(APPEND OSM_BLE_SRCS "ble_services.c")
 endif()
 if(CONFIG_OSM_DEBUG_UI)
     list(APPEND OSM_QEMU_SRCS "debug_ui.c" "low_power.c")
@@ -80,6 +83,10 @@ idf_component_register(
          "hal_boot_guard_esp.c"
          "hal_coop_esp.c"
          "hal_hid_esp.c"
+         "usb_mode.c"
+         "usb_composite.c"
+         "fido_transport_esp.c"
+         ${OSM_BLE_SRCS}
          ${OSM_QEMU_SRCS}
          ${OSM_APP_SOURCES}
          "${OSM_LFS}/lfs.c"

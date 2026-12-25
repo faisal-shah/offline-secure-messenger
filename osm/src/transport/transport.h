@@ -13,7 +13,10 @@
  * Hardware: BLE GATT
  */
 
-#define TRANSPORT_MAX_CLIENTS  4
+#define TRANSPORT_BLE_MAX_CLIENTS 4
+/* Slots 0..3 are BLE clients; slot 4 is the optional firmware USB CDC client. */
+#define TRANSPORT_MAX_CLIENTS  5
+#define TRANSPORT_USB_CLIENT_IDX 4
 #define TRANSPORT_MTU          200   /* BLE-realistic MTU for payload */
 #define TRANSPORT_MAX_MSG_SIZE 4096  /* Max reassembled message */
 #define TRANSPORT_DEFAULT_PORT 19200

@@ -3,6 +3,8 @@
 # match the ES3C35P's 8 MB octal PSRAM).
 
 CONFIG_OSM_QEMU_TEST=y
+# QEMU does not emulate the ESP32-S3 USB-OTG peripheral.
+# CONFIG_OSM_USB_OTG is not set
 
 # Single-core FreeRTOS avoids ESP-IDF's cross-core flash/IPC paths, which the
 # QEMU esp32s3 machine does not emulate faithfully.
@@ -33,3 +35,16 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 # so tests exercise real A/B slot switching, boot confirmation, rollback and
 # storage persistence across updates.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_qemu.csv"
+
+# QEMU does not faithfully emulate the ESP32-S3 crypto DMA/interrupt
+# accelerators; use software AES/SHA/MPI so protocol-v2 ECDH/HMAC/AES-GCM
+# pairing/auth flows complete deterministically in tests.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
+# CONFIG_MBEDTLS_HARDWARE_MPI is not set
+# CONFIG_MBEDTLS_HARDWARE_SHA is not set
+# CONFIG_MBEDTLS_HARDWARE_ECC is not set
+
+# The QEMU test harness runs phase checks on the esp_main task (real runtime
+# transport/app callbacks run on the 16 KB LVGL task); give it room for
+# protocol-v2 P-256/HMAC/AES-GCM calls plus test scratch state.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288

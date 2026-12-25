@@ -15,14 +15,18 @@ architecture diagrams: [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 | Feature | Requirement |
 |---|---|
-| Real OSM hardware | Web Bluetooth in Chrome or Edge on desktop or Android, over HTTPS (GitHub Pages or `localhost`) |
+| Real OSM hardware (BLE) | Web Bluetooth in Chrome or Edge on desktop or Android, over HTTPS (GitHub Pages or `localhost`) |
+| Real OSM hardware (USB composite) | Web Serial in Chrome/Edge desktop (`303a:8053` CDC-ACM interface), over HTTPS or `localhost` |
 | Local simulator | Any Chromium browser via `run_local.py`; no Bluetooth adapter required |
 | Clipboard | `navigator.clipboard` (with fallback); HTTPS or localhost |
 | Local persistence | `localStorage` under the key `osm.companion.v1` |
 
 Safari/iOS and Firefox do not implement Web Bluetooth; the app shows a clear
-compatibility banner there. The unified `pair-device` / `pair` flow still asks
-for approval on the OSM hardware, regardless of transport.
+compatibility banner when neither Web Bluetooth, Web Serial nor the local
+bridge is available. Web Serial pairing requires firmware booted into the
+USB-OTG composite mode (dev one-shot or production default; see
+`../docs/USB_OTG_COMPOSITE.md`). Every transport still requires approval on the
+OSM hardware screen.
 
 ## Features
 
@@ -33,9 +37,22 @@ for approval on the OSM hardware, regardless of transport.
   (`host_id` + editable name, shown on the OSM). A device can hold up to 8
   paired hosts; the device screen shows which are connected and which one is
   the active send target.
-- **Pairing handshake:** new hosts send `OSM:PAIR` and are approved or denied
-  on the OSM screen; the device returns a random 32-hex token stored by both
-  sides. Reconnects use `OSM:HELLO` with that token.
+- **Pairing and authentication (protocol v2):** new hosts generate an
+  ephemeral P-256 ECDH keypair and send `OSM:PAIR2`; after on-device approval
+  the device returns `OSM:PAIR_OK2` carrying the random 32-hex host token and
+  an independent 64-hex TOTP key encrypted under the ECDH-derived AES-256-GCM
+  key (AAD bound to host/device IDs). Reconnects send `OSM:AUTH_REQ`, sign the
+  device's 10-second nonce with HMAC-SHA256 using the token, and receive a
+  fresh `OSM:HELLO_OK2` TOTP grant. Legacy `OSM:HELLO`/`OSM:PAIR` is only
+  accepted for pre-v2 device host records while `proto=1`; the browser falls
+  back to legacy HELLO only for stored records without v2 credentials.
+  Unpairing uses the authenticated session without resending the token; host
+  renames use authenticated `OSM:HOST_NAME`.
+- **USB composite pairing:** **Pair USB** uses the Web Serial CDC-ACM
+  interface (OSM protocol v2 over `[u32 len][u16 uuid][fragment]` frames) for
+  pairing, reconnect, TOTP provisioning and signed OTA exactly like BLE; USB
+  HID keyboard and FIDO HID interfaces are separate USB functions on the same
+  cable.
 - **Recipient-tagged queue:** ciphertext received from the OSM (`OSM:MSG` /
   `OSM:KEY`) is shown with the contact it is addressed to and a Copy button
   that copies the canonical envelope (`OSM:MSG:<cipher>` / `OSM:KEY:<key>`).
@@ -62,8 +79,10 @@ for approval on the OSM hardware, regardless of transport.
   no runtime CDN or network dependency. A preview shows name, issuer, account,
   algorithm, digits, period and a masked secret before **Send to OSM device**
   is enabled (requires a paired, connected device). The payload is sent as
-  `OSM:TOTP:1:<host_id>:<nonce>:<ciphertext>` (AES-256-GCM under a key derived
-  from the paired host token, AAD bound to host + device IDs); the device
+  `OSM:TOTP:2:<host_id>:<nonce>:<ciphertext>` (AES-256-GCM under a key derived
+  from the independent per-host TOTP key, AAD bound to host + device IDs; v1
+  token-derived envelopes are accepted only for legacy `proto=1` host records
+  during migration); the device
   replies `OSM:TOTP_OK:<id>` or `OSM:TOTP_ERR:<code>` and the UI shows ACK or
   a clear error (including locked/unauth/bad_crypto/invalid/full/storage).
   Pasted/QR secrets stay in page memory while editing and are never stored in
@@ -190,9 +209,14 @@ overflow, locked device pairing denial (with unlock guidance) and the
 unsupported-browser banner. `totp_ui_test.py` covers Authenticator provisioning
 (preview, QR pick/drop/paste decode, encrypted send, locked denial/retry);
 `totp.test.mjs` covers RFC 4226/6238 vectors, Base32/URI parsing and limits,
-protocol responses, provisioning envelope crypto and decoding the generated QR
-PNG fixtures with vendored `jsQR`; `make_qr_fixtures.py` regenerates the
-committed fixtures. `firmware.test.mjs` covers `.osmfw` header parsing, hash
+protocol responses, v2 key/AAD derivation, provisioning envelope crypto and
+decoding the generated QR PNG fixtures with vendored `jsQR`;
+`make_qr_fixtures.py` regenerates the committed fixtures. `protocol.test.mjs`
+also covers protocol v2 envelopes/crypto, USB CDC framing/decoder and
+`WebSerialLink`; `ui_test.py` exercises the mock Web Serial CDC pairing,
+reconnect, TOTP provisioning and OTA flows; `tests/protocol_v2_test.py`
+covers device-side encrypted pairing, challenge auth/expiry/replay,
+legacy-host migration and v2 TOTP provisioning. `firmware.test.mjs` covers `.osmfw` header parsing, hash
 verification, base64url helpers and error/denial strings.
 
 ## Wire protocol additions
@@ -203,12 +227,18 @@ this app:
 
 | Envelope | Direction | Meaning |
 |---|---|---|
-| `OSM:PAIR:<host_id>:<name_b64url>` | host → device | Request pairing |
-| `OSM:PAIR_OK:<device_id>:<device_name_b64>:<token>:<host_id>:<fw>:<build>` | device → host | Pairing approved |
-| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`, `busy` during an update) / 8-host limit |
-| `OSM:HELLO:<host_id>:<token>:<name_b64url>` | host → device | Authenticated reconnect / host rename |
-| `OSM:HELLO_OK:<device_id>:<device_name_b64>:<fw>:<build>` | device → host | Session authenticated |
-| `OSM:UNPAIR:<host_id>:<token>` | host → device | Host removes pairing |
+| `OSM:PAIR2:<host_id>:<name_b64url>:<host_p256_pub65_b64url>` | host → device | Request pairing (legacy `OSM:PAIR:` denied with `PAIR_DENIED:legacy`) |
+| `OSM:PAIR_OK2:<device_id>:<device_name_b64>:<ver>:<build>:<host_id>:<dev_p256_pub65_b64url>:<nonce12_b64url>:<cipher_b64url>` | device → host | Pairing approved; AES-256-GCM encrypted `token:totp_key` under `SHA256("OSM:PAIR-KEY-V2:"||Z||host_pub||dev_pub)`, AAD `OSM:PAIR2:1:<host_id>:<device_id>` |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`, `busy`, `crypto`, `invalid`, `legacy`) / 8-host limit |
+| `OSM:AUTH_REQ:<host_id>:<name_b64url>` | host → device | Start reconnect authentication |
+| `OSM:AUTH_CHALLENGE:<device_id>:<host_id>:<nonce16_b64url>` | device → host | 10-second random challenge |
+| `OSM:AUTH_RESPONSE:<host_id>:<nonce>:<mac_b64url>` | host → device | `HMAC-SHA256(token_bytes, "OSM:AUTH-V1:<host_id>:<device_id>:<nonce>")` |
+| `OSM:HELLO_OK2:<device_id>:<device_name_b64>:<ver>:<build>:<host_id>:<grant_b64url>` | device → host | Authenticated; sealed 92-byte nonce12+tag TOTP key grant under `SHA256("OSM:TOTP-GRANT-V1:"+token+":"+host_id+":"+device_id)`, AAD `OSM:TOTP-GRANT-V1:<host_id>:<device_id>` |
+| `OSM:HELLO_ERR:<code>` | device → host | Auth/grant failure (`storage`, `crypto`) |
+| `OSM:HELLO:<host_id>:<token>:<name_b64url>` / `OSM:HELLO_OK:` | both ways | Legacy reconnect accepted only while the device host record is `proto=1`; first v2 auth upgrades it and grants a random TOTP key |
+| `OSM:HOST_NAME:<name_b64url>` | host → device | Authenticated host rename update |
+| `OSM:UNPAIR:<host_id>[:<token>]` | host → device | Host removes pairing (authenticated session uses tokenless form; legacy token form only while `proto=1`) |
+| `OSM:TOTP:2:<host_id>:<nonce>:<cipher>` | host → device | Encrypted TOTP provisioning v2 (legacy `OSM:TOTP:1:` only for `proto=1`) |
 | `OSM:UNPAIRED:<host_id>:<reason>` | both ways | Pairing removed or token rejected |
 | `OSM:DEV_NAME:<name_b64url>` | device → hosts | Device renamed |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → device | Set device clock |
@@ -219,7 +249,6 @@ this app:
 | `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Firmware image chunk (<=3000 bytes) |
 | `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
 | `OSM:FW_STATUS:prompt|preparing|verifying|installing:<pct>` | device → host | Update stage/progress (`installing:100` while validating/committing) |
-| `OSM:TOTP:1:<host_id>:<nonce_b64url>:<ct_b64url>` | host → device | Authenticated, AES-256-GCM encrypted TOTP entry provisioning |
 | `OSM:TOTP_OK:<entry_id>` | device → host | Authenticator entry stored (or idempotent duplicate) |
 | `OSM:TOTP_ERR:<code>` | device → host | Provisioning rejected (`unauth`, `locked`, `bad_crypto`, `invalid`, `full`, `storage`) |
 | `OSM:FW_READY:<chunk_max>:<image_size>` | device → host | Prompt approved; device ready for chunks |
@@ -228,8 +257,13 @@ this app:
 | `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`; legacy firmware may send `no_sd`/`no_space`) |
 | `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_chunk`, `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `sd_write`/`no_sd`/`no_space`) |
 
-All messages except `OSM:PAIR` / `OSM:HELLO` / `OSM:UNPAIR` require an
-authenticated host session. Firmware update messages additionally require an
+Pairing/auth control envelopes and the legacy `OSM:UNPAIR` path are handled
+before session authentication; messages that change state (diagnostics, clock,
+host rename, keys/messages, TOTP provisioning, firmware update) require an
+authenticated host session. AUTH challenges expire after 10 seconds and a
+failed response clears the pending session. Legacy `proto=1` host records are
+upgraded to `proto=2` on first successful v2 auth; tokenless unpair is accepted
+on an authenticated session. Firmware update messages additionally require an
 unlocked device and only the initiating host can drive a session. Names and
 update headers/chunks use unpadded base64url so colon-delimited parsing stays
 unambiguous.
