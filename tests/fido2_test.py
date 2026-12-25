@@ -2292,44 +2292,31 @@ def test_pin_save_failure_is_storage_fault_not_blocked():
         assert pin.retries() == (8, False)
 
 
-def test_v1_store_migrates_and_v2_requires_counter_file():
-    work = tempfile.mkdtemp(prefix="osm_fido_v1_migrate_")
+def test_missing_counter_file_fails_closed():
+    work = tempfile.mkdtemp(prefix="osm_fido_missing_counters_")
     sim = FidoSim(work_dir=work)
     try:
         host = HidHost(sim)
-        auth, _ = make_credential(host, sim, rp_id="legacy.example",
-                                  user_id=b"legacy", user_name="legacy",
+        auth, _ = make_credential(host, sim, rp_id="counter.example",
+                                  user_id=b"counter", user_name="counter",
                                   rk=True)
         assert sim.state()["cred_writes"] == 1
-        # Simulate a 0.5.0 vault: v1 credential header, no counter file.
-        lines = sim.command("CMD:TEST_FIDO_LEGACY_STORE",
-                            ("CMD:OK:", "CMD:ERR:"))
-        assert any(l.startswith("CMD:OK:") for l in lines), lines
-        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
-        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
-        st = sim.state()
-        assert st["unlocked"] == 1 and st["creds"] == 1, st
-        assert st["storage_error"] == 0, st
-        creds = sim.creds()
-        assert creds[0]["cred_id"] == auth["cred_id"]
 
-        # Migration seeded the separate counter file and rewrote the store as
-        # v2: assertions still increment monotonically without rewriting creds.
+        # Assertions advance only the separate counter file and its write
+        # count; they must not rewrite the credential snapshot.
         before_assert = sim.state()
-        assert before_assert["cred_writes"] >= 2 and \
-            before_assert["counter_writes"] >= 1, before_assert
         host = HidHost(sim)
         allow = [{"type": "public-key", "id": auth["cred_id"]}]
         status, ga, _ = ctap2_call(
-            host, sim, 0x02, get_assertion_req("legacy.example", allow=allow),
+            host, sim, 0x02, get_assertion_req("counter.example", allow=allow),
             action="approve")
         assert status == 0 and parse_auth_data(ga[2])["sign_count"] == 1
         st = sim.state()
         assert st["cred_writes"] == before_assert["cred_writes"], st
         assert st["counter_writes"] > before_assert["counter_writes"], st
 
-        # A migrated v2 store with credentials fails closed if the mandatory
-        # counter file disappears (prevents counter rollback by deletion).
+        # Once credentials exist the separate counter file is mandatory;
+        # deleting it fails closed to protect monotonic signature counters.
         lines = sim.command("CMD:TEST_FIDO_REMOVE_COUNTERS",
                             ("CMD:OK:", "CMD:ERR:"))
         assert any(l.startswith("CMD:OK:") for l in lines), lines

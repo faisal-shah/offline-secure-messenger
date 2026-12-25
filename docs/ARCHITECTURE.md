@@ -164,9 +164,11 @@ screen lists stored credentials with capacity, confirmed per-row delete
 CTAP2 clientPIN (protocols 1/2), public-key credential management (including
 RP-restricted `cm` tokens, with preview `0x41` limited to legacy getPinToken
 tokens) and the multi-account picker are enforced in the shared FIDO core
-before transport responses are returned. `data_fido.dat` accepts the v1 store
-from v0.5.0 and migrates once to v2; a Reset clears the PIN first and then
-saves the credential store. See `FIDO2_TOKEN_EXPLORATION.md`.
+before transport responses are returned. `data_fido.dat` uses the current
+`OSMFIDO 2` header with a mandatory separate counter file once credentials
+exist (missing or corrupt files fail closed; any other header is rejected as
+corrupt); a Reset clears the PIN first and then saves the credential store.
+See `FIDO2_TOKEN_EXPLORATION.md`.
 
 **Change PIN:** `app_change_device_pin()` (unlocked, vault ready, PIN configured)
 calls `lock_change_pin()`, which validates the new 6-12 digit PIN, rejects
