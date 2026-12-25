@@ -498,6 +498,7 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 | Document | Contents |
 |---|---|
 | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Complete device and Companion App usage, pairing, messaging, Outbox, microSD, firmware updates, lock/theft behavior, defaults and troubleshooting |
+| [`docs/WORK_QUEUE.md`](docs/WORK_QUEUE.md) | Agreed pending user-facing work items with implementation expectations and test requirements |
 | [`docs/OWNERSHIP.md`](docs/OWNERSHIP.md) | Self-owned builds, custom update keys, key rotation, provisioning workflow and eFuse ownership limits |
 | [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md) | Dedicated binary firmware data plane, control protocol, windowed flow control, transport limits and compatibility |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System, runtime, security key hierarchy, lock states, update flow, outbox routing, screens and Companion App architecture |
