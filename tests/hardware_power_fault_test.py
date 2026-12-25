@@ -26,8 +26,12 @@ off for a full power-on reset.
 
 Covers one-shot inactivity recovery, cold power-cycle recovery from composite
 mode, cutting power mid-OTA over BLE and over USB composite (running slot and
-host records remain intact), power loss during a pairing prompt, and TOTP
-entry persistence across a sudden power loss.
+host records remain intact), power loss right after the last image ACK and
+after package commit, PIN-cooldown persistence across a cold power cut, power
+loss during a pairing prompt, and TOTP entry persistence across a sudden power
+loss. With OSM_HARDWARE_POWER_FAULT_ERASE=1 it also cuts power during the
+in-app factory erase and during PIN vault creation (destructive; finishes by
+re-provisioning the board with PIN 123456).
 """
 from __future__ import annotations
 
@@ -56,6 +60,7 @@ from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
 import osm_dev.fw_pack as fw  # noqa: E402
 from fw_update_test import (  # noqa: E402
     begin_update, parse_fw_ready, poll_until, send_stream_data,
+    send_stream_image,
 )
 
 PIN = os.environ.get("OSM_HW_PIN", "123456")
@@ -240,6 +245,62 @@ def _start_ota(ca, ui, blob: bytes, image_len: int):
 def _find_totp_ids(ui) -> set[int]:
     return {i for i in range(1, 33)
             if ui.find_rect(f"totp_entry_row:{i}") is not None}
+
+
+@contextmanager
+def _composite_session():
+    """Arm one-shot composite boot, unlock, pair a test host over CDC."""
+    usj = _ensure_usj()
+    try:
+        _unlock(usj)
+        if usj.lock_state()["hosts"] > 0:
+            _unpair_all(usj)
+        resp = usj.cmd("CMD:USB_OTG:300")
+        assert resp.startswith("CMD:OK:usb_otg_armed:300"), resp
+    finally:
+        usj.close()
+    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    time.sleep(0.5)
+    ca = UsbCdcClient(port, "Power Fault Composite")
+    assert ca.open(), ca.last_error
+    ui = RemoteDebugUi(ca.debug_cmd)
+    assert ui.wait_ready(6.0).startswith("CMD:PONG:")
+    try:
+        if ui.lock_state()["locked"]:
+            _unlock(ui)
+        ca.pair_request()
+        ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
+                    timeout=8.0, desc="pair prompt")
+        ui.tap_obj("pair_approve_btn", timeout=8.0)
+        assert ca._wait_auth(b"OSM:PAIR_OK2:", 12.0), ca.last_error
+        yield ca, ui
+    finally:
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+
+
+def _power_cycle() -> None:
+    hub = find_hub_port()
+    hub.power_off()
+    time.sleep(6.0)
+    hub.power_on()
+
+
+def _assert_restored_vault_after_power_cut(ui, expected_slots) -> dict:
+    d = _diag(ui)
+    assert d["reset"] == "Power-on", d
+    assert d["fw_slot"] in expected_slots, d
+    lk = ui.lock_state()
+    assert lk["locked"] == 1 and lk["pin"] == 1 and lk["corrupt"] == 0, lk
+    assert lk["hosts"] == 1, lk
+    _unlock(ui)
+    _home(ui)
+    assert ui.lock_state()["identity"] == 1
+    _unpair_all(ui)
+    ui.cmd("CMD:LOCK")
+    return d
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -502,6 +563,198 @@ def test_totp_entry_survives_sudden_power_loss():
         ui.wait_for(lambda: ui.ui_state().get("screen") == "TOTP"
                     and ui.find_rect(f"totp_entry_row:{entry_id}") is None,
                     timeout=5.0, desc="TOTP deleted")
+        ui.cmd("CMD:LOCK")
+    finally:
+        ui.close()
+
+
+def test_power_cut_after_transfer_during_verify_or_commit_preserves_data():
+    slot_before = None
+    version = None
+    with _composite_session() as (ca, ui):
+        slot_before = _diag(ui)["fw_slot"]
+        image, blob = _real_ota_package("powercut-verify")
+        version = image[48:80].split(b"\0", 1)[0].decode("ascii")
+        pending, info = _start_ota(ca, ui, blob, len(image))
+        send_stream_image(ca, pending, image, info["max_frame"],
+                          info["window"], timeout=45.0)
+        # The complete image is durably acknowledged; verification/commit
+        # starts in the next device poll. Cut VBUS without waiting for it.
+        _power_cycle()
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        other = "ota_1" if slot_before == "ota_0" else "ota_0"
+        d = _assert_restored_vault_after_power_cut(ui, (slot_before, other))
+        assert d["fw"] == version, d
+        assert ui.find_rect("update_card") is None
+    finally:
+        ui.close()
+
+
+def test_power_cut_after_ota_commit_boots_new_slot():
+    slot_before = None
+    with _composite_session() as (ca, ui):
+        slot_before = _diag(ui)["fw_slot"]
+        image, blob = _real_ota_package("powercut-commit")
+        version = image[48:80].split(b"\0", 1)[0].decode("ascii")
+        pending, info = _start_ota(ca, ui, blob, len(image))
+        send_stream_image(ca, pending, image, info["max_frame"],
+                          info["window"], timeout=45.0)
+        installed = poll_until(
+            ca, pending,
+            lambda d: d.startswith((b"OSM:FW_INSTALLED:", b"OSM:FW_ERROR:")),
+            timeout=30.0, desc="FW_INSTALLED")
+        assert installed == f"OSM:FW_INSTALLED:{version}:powercut-commit".encode(), installed
+        # Cut power inside the 1.5 s delay before the scheduled restart so
+        # the bootloader must boot and confirm the newly selected slot.
+        _power_cycle()
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        other = "ota_1" if slot_before == "ota_0" else "ota_0"
+        d = _assert_restored_vault_after_power_cut(ui, (other,))
+        assert d["fw"] == version, d
+        assert ui.find_rect("update_card") is None
+    finally:
+        ui.close()
+
+
+def test_power_cut_preserves_pin_cooldown():
+    ui = _ensure_usj()
+    try:
+        if ui.lock_state()["locked"]:
+            _unlock(ui)
+        _home(ui)
+        if ui.lock_state()["hosts"] > 0:
+            _unpair_all(ui)
+        ui.cmd("CMD:LOCK")
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "LOCK", timeout=5.0,
+                    desc="LOCK before failures")
+        for _ in range(5):
+            ui.open_textarea("lock_pin_input")
+            ui.type_text("000000")
+            ui.tap_obj("unlock_btn", timeout=30.0)
+            assert ui.ui_state()["screen"] == "LOCK"
+        lk = ui.lock_state()
+        assert lk["failed"] >= 5 and lk["cooldown"] > 0, lk
+        _power_cycle()
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        d = _diag(ui)
+        assert d["reset"] == "Power-on", d
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["failed"] >= 5, lk
+        assert lk["corrupt"] == 0 and lk["cooldown"] > 0, lk
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(PIN)
+        ui.tap_obj("unlock_btn", timeout=30.0)
+        assert ui.ui_state()["screen"] == "LOCK"
+        err = ui.text("lock_error")
+        assert "Too many attempts" in err, err
+        deadline = time.time() + 40.0
+        while time.time() < deadline and ui.lock_state()["cooldown"] > 0:
+            time.sleep(0.5)
+        assert ui.lock_state()["cooldown"] == 0, ui.lock_state()
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(PIN)
+        ui.tap_obj("unlock_btn", timeout=30.0)
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME", timeout=10.0,
+                    desc="HOME after persisted cooldown")
+        lk = ui.lock_state()
+        assert lk["locked"] == 0 and lk["corrupt"] == 0, lk
+        ui.cmd("CMD:LOCK")
+    finally:
+        ui.close()
+
+
+@pytest.mark.skipif(os.environ.get("OSM_HARDWARE_POWER_FAULT_ERASE") != "1",
+                    reason="set OSM_HARDWARE_POWER_FAULT_ERASE=1 for destructive erase/setup power cuts")
+def test_power_cut_during_erase_and_pin_setup_recovers():
+    ui = _ensure_usj()
+    try:
+        if ui.lock_state()["locked"]:
+            _unlock(ui)
+        _home(ui)
+        assert ui.lock_state()["pin"] == 1
+        ui.tap_obj("home_app_settings")
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "HOSTS", timeout=5.0,
+                    desc="HOSTS before erase")
+        ui.tap_obj("hosts_tab_settings")
+        ui.tap_obj("erase_device_btn")
+        assert ui.find_rect("erase_device_confirm_btn") is not None
+        # The confirm callback runs the multi-second erase directly; stay in
+        # the erase window and cut VBUS after the pending marker is staged.
+        ui._send("CMD:TAP_OBJ:erase_device_confirm_btn")
+        time.sleep(1.5)
+        _power_cycle()
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=30.0, max_uptime=30)
+    try:
+        d = _diag(ui)
+        assert d["reset"] == "Power-on", d
+        st = ui.ui_state()
+        lk = ui.lock_state()
+        assert st["screen"] == "SETUP", st
+        assert lk["pin"] == 0 and lk["locked"] == 0 and lk["corrupt"] == 0, lk
+
+        # Start PIN vault creation on the recovered board and cut power while
+        # PBKDF2 is still running, before lock/identity files are committed.
+        ui.tap_obj("generate_keypair_btn", timeout=15.0)
+        assert ui.find_rect("setup_continue_btn")
+        ui.tap_obj("setup_continue_btn")
+        ui.open_textarea("setup_pin_input")
+        ui.type_text(PIN)
+        ui.open_textarea("setup_pin_confirm")
+        ui.type_text(PIN)
+        ui._send("CMD:TAP_OBJ:setup_pin_save_btn")
+        time.sleep(0.10)
+        _power_cycle()
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        d = _diag(ui)
+        assert d["reset"] == "Power-on", d
+        st = ui.ui_state()
+        lk = ui.lock_state()
+        assert st["screen"] == "SETUP", st
+        assert lk["pin"] == 0 and lk["locked"] == 0 and lk["corrupt"] == 0, lk
+
+        # Normal setup + verify unlock completes after both interruptions.
+        ui.tap_obj("generate_keypair_btn", timeout=15.0)
+        assert ui.find_rect("setup_continue_btn")
+        ui.tap_obj("setup_continue_btn")
+        ui.open_textarea("setup_pin_input")
+        ui.type_text(PIN)
+        ui.open_textarea("setup_pin_confirm")
+        ui.type_text(PIN)
+        ui.tap_obj("setup_pin_save_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME", timeout=10.0,
+                    desc="HOME after recovered setup")
+        lk = ui.lock_state()
+        assert lk["pin"] == 1 and lk["identity"] == 1, lk
+        assert lk["locked"] == 0 and lk["corrupt"] == 0, lk
+        ui.cmd("CMD:LOCK")
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "LOCK", timeout=5.0,
+                    desc="LOCK after recovered setup")
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(PIN)
+        ui.tap_obj("unlock_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME", timeout=10.0,
+                    desc="HOME after recovered unlock")
+        lk = ui.lock_state()
+        assert lk["locked"] == 0 and lk["corrupt"] == 0, lk
         ui.cmd("CMD:LOCK")
     finally:
         ui.close()

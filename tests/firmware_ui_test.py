@@ -53,6 +53,8 @@ def test_debug_console_reports_state(ui):
     assert ui.cmd("CMD:BATTERY").startswith("CMD:BATTERY:valid=")
     assert ui.cmd("CMD:SD").startswith("CMD:SD:mounted=")
     assert ui.cmd("CMD:STATE").startswith("CMD:STATE:contacts=")
+    kat = ui.cmd("CMD:PBKDF2_KAT", timeout=15.0)
+    assert "vectors_ok=1" in kat and "bench_ok=1" in kat, kat
     st = ui.ui_state()
     assert st["screen"] in {
         "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
@@ -126,7 +128,8 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         client.type_text("56")
         assert client.text("setup_pin_confirm") == "123456"
 
-        # Vault creation shows cooperative progress through the ~4s PBKDF2.
+        # Vault creation shows cooperative progress through the hardware
+        # SHA-512 PBKDF2 (~0.3 s KDF plus vault config/identity writes).
         client.reset_busy()
         t0 = time.time()
         client.tap_obj("setup_pin_save_btn", timeout=60.0)
@@ -148,7 +151,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert busy["visible"] == 0 and busy["shows"] == 1, busy
         assert busy["has_progress"] == 1 and busy["max_pct"] == 100, busy
         assert busy["label"] == "Creating encrypted vault...", busy
-        assert busy["last_ms"] > 1000 and dt > 1.0, (busy, dt)
+        assert busy["last_ms"] > 300 and dt > 0.4, (busy, dt)
         assert client.find_rect("busy_overlay") is None
 
         # Contact add modal + keyboard callout/slide-to-correct on hardware.
@@ -235,7 +238,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert lk["identity"] == 1 and lk["pin"] == 1, lk
         assert busy["shows"] == 1 and busy["max_pct"] == 100, busy
         assert busy["label"] == "Unlocking device...", busy
-        assert busy["last_ms"] > 1000, busy
+        assert busy["last_ms"] > 500, busy
 
         # Leave the board locked for manual testing with PIN 123456.
         client.tap_obj("settings_btn")

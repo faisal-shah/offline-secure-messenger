@@ -319,6 +319,24 @@ static bool phase1(void)
                                    s_pt, sizeof(s_pt)),
                    "crypto_decrypt rejects tampered ciphertext");
     }
+    {
+        static const uint8_t pbkdf2_expected[32] = {
+            0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a,
+            0x45, 0xf5, 0xc7, 0xc4, 0xe2, 0x15, 0xce, 0xb6,
+            0x6e, 0x01, 0x1a, 0x2e, 0x9f, 0x00, 0x40, 0x71,
+            0x3f, 0x18, 0xae, 0xfd, 0xb8, 0x66, 0xd5, 0x3c,
+        };
+        uint8_t pbkdf2_out[32];
+        const uint8_t pbkdf2_salt[4] = {'s', 'a', 'l', 't'};
+        bool pbkdf2_ok = crypto_pbkdf2_sha512(
+                            "password", pbkdf2_salt, sizeof(pbkdf2_salt),
+                            2, pbkdf2_out) &&
+                        memcmp(pbkdf2_out, pbkdf2_expected,
+                               sizeof(pbkdf2_expected)) == 0;
+        crypto_wipe(pbkdf2_out, sizeof(pbkdf2_out));
+        qemu_check(pbkdf2_ok,
+                   "PBKDF2-HMAC-SHA512 known-answer vector");
+    }
 
     g_app.identity = self;
     /* Drive the same cooperative busy overlay path the Setup modal uses. */

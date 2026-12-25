@@ -112,9 +112,9 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved. On the bench dev board the full suite passed 4/4 in 66.02 s; the
-  1,600,096 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
-  in 19.76 s (20.66 s stream+verify/install, 75.6 KB/s).
+  preserved. On the bench dev board the full suite passed 4/4 in 58.27 s; the
+  1,601,040 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
+  in 20.08 s (20.99 s stream+verify/install, 74.5 KB/s).
 - Linux hidraw/evdev helpers live in `tests/usb_hid_helpers.py`; the
   automated composite suite uses them for FIDO HID and keyboard capture.
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a
@@ -151,9 +151,14 @@ provisioning and signed firmware update.
     `OSM_HARDWARE_POWER_FAULT_TEST=1`) verify one-shot timeout recovery, cold
     power-cycle recovery from composite mode, cutting power mid-OTA over USB
     composite and BLE (running slot, host records and storage remain intact),
-    power loss during a pairing prompt (no phantom host record), and TOTP
-    entry persistence across a sudden power loss. The final dev build passed
-    6/6 in 184.69 s.
+    power cuts after the final image ACK (verify/commit) and after
+    `FW_INSTALLED` (cold boot must confirm the new slot), persisted PIN
+    cooldown across a cold power cut, power loss during a pairing prompt (no
+    phantom host record), and TOTP entry persistence across a sudden power
+    loss. With `OSM_HARDWARE_POWER_FAULT_ERASE=1`, it also cuts power during
+    the in-app factory erase (boot recovery completes the wipe to Setup) and
+    during PBKDF2 vault creation (no partial PIN config), then completes
+    normal Setup and unlock. Hardware results are in `HARDENING.md`.
 - Remaining platform notes: real OS/browser Web Serial host behavior on
   Windows/macOS and live physical-touch testing remain manual; the dev board
   must never burn fuses or hold real data. BLE and USB HID keyboard outputs are

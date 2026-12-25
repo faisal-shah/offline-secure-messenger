@@ -21,7 +21,7 @@ tests/firmware_ui_test.py) and the dev firmware with CONFIG_OSM_DEBUG_UI=y.
 Gated so normal test runs skip it:
 
     OSM_HARDWARE_WEBAPP_TEST=1 \
-    uv run --with pytest --with playwright --with pynacl --with bleak \
+    uv run --with pytest --with playwright --with pynacl --with cryptography --with bleak \
         --no-project pytest tests/firmware_webapp_test.py -v
 
 Environment overrides:

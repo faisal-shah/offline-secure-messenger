@@ -121,16 +121,16 @@ and the flash driver yields between erase blocks.
 ## 5. Hardware validation (dev board, final build)
 
 No eFuses were burned and no production provisioning was performed. Final
-dev build `0x186a60` (1,600,096 B).
+dev build `0x186e10` (1,601,040 B).
 
 | Suite | Result | Measured detail |
 |---|---|---|
-| `OSM_HARDWARE_OTA_TEST=1 pytest tests/firmware_ota_test.py -v -s` | 1/1 in 421.89 s (7:01) | BLE 4.0 CSR adapter, browser -> bridge -> BLE proxy -> dev board: transfers 143.2 s and 145.9 s (~10.8 KB/s); negative/reset/boot-confirmation/reconnect/unpair checks passed. |
-| `OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py -q -s` | 4/4 in 66.02 s | CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth site (resident + U2F-style), HID keyboard evdev capture, and signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`): 19.76 s stream, 20.66 s stream+verify/install (75.6 KB/s). |
-| `OSM_HARDWARE_POWER_FAULT_TEST=1 pytest tests/hardware_power_fault_test.py -q -s` | 6/6 in 184.69 s | One-shot timeout recovery, cold power-cycle from composite, power cuts mid-OTA over BLE and USB preserve the running slot/hosts/storage, pairing-prompt power loss and TOTP persistence. |
-| `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py` | 2/2 in 62.93 s | Fresh erase/flash/setup, PBKDF2 ~4 s progress, contact gestures, PIN mismatch/busy feedback and lock screen. |
-| `OSM_HARDWARE_STORAGE_TEST=1 ... firmware_storage_test.py` | 1/1 in 22.14 s | Reset persistence across locked boot/unlock/delete cycles. |
-| `OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py` | 1/1 in 20.52 s | Home tiles/edge swipe, Security Key status, Password Manager CRUD, TOTP local add/delete. |
-| `OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py` | 1/1 in 22.61 s | Browser pairing approval, TOTP provisioning, message delivery/ACK, unpair and locked pairing denial over BLE. |
-| `OSM_HARDWARE_RECOVERY_TEST=1 ... firmware_recovery_test.py` | 1/1 in 74.37 s (1 destructive test skipped) | Real Task WDT reset, crash counter/30 s clear, safe mode after 3 hangs, Retry preserves lock/storage, heap/stack floors. |
-| Host suites on the final build | Passed | `./dev test standard` (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5, FIDO2 18, E2E 20, webui 17 + 7, authsite 3), `./dev test asan` 276.1 s, `./dev test qemu` 122/122 in 57.3 s, GCC analyzer 64 simulator + 25 firmware sources 0 findings. |
+| `OSM_HARDWARE_OTA_TEST=1 pytest tests/firmware_ota_test.py -v -s` | 1/1 in 405.38 s (6:45) | BLE 4.0 CSR adapter, browser -> bridge -> BLE proxy -> dev board: transfers 143.6 s and 151.5 s (~10.3-10.9 KB/s); negative/reset/boot-confirmation/reconnect/unpair checks passed. |
+| `OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py -q -s` | 4/4 in 58.27 s | CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth site (resident + U2F-style), HID keyboard evdev capture, and signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`): 20.08 s stream, 20.99 s stream+verify/install (74.5 KB/s). |
+| `OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_HARDWARE_POWER_FAULT_ERASE=1 pytest tests/hardware_power_fault_test.py -q -s` | 10/10 in 338.69 s (9 tests without the ERASE gate) | One-shot timeout recovery, cold power-cycle from composite, power cuts mid-OTA over BLE and USB, after final image ACK (verify/commit), after `FW_INSTALLED` before cold boot, persisted PIN cooldown, pairing-prompt loss, TOTP persistence, interrupted in-app factory erase (boot recovery to Setup) and interrupted PIN setup, then normal Setup/unlock. |
+| `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py` | 2/2 in 43.51 s | Hardware PBKDF2 KAT/12,000-iteration bench (287 ms), fresh erase/flash/setup, KDF progress, contact gestures, PIN mismatch/busy feedback and lock screen. |
+| `OSM_HARDWARE_STORAGE_TEST=1 ... firmware_storage_test.py` | 1/1 in 14.61 s | Reset persistence across locked boot/unlock/delete cycles. |
+| `OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py` | 1/1 in 19.19 s | Home tiles/edge swipe, Security Key status, Password Manager CRUD, TOTP local add/delete. |
+| `OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py` | 1/1 in 13.92 s | Browser pairing approval, TOTP provisioning, message delivery/ACK, unpair and locked pairing denial over BLE. |
+| `OSM_HARDWARE_RECOVERY_TEST=1 ... firmware_recovery_test.py` | 1/1 in 69.57 s (1 destructive test skipped) | Real Task WDT reset, crash counter/30 s clear, safe mode after 3 hangs, Retry preserves lock/storage, heap/stack floors; gated `OSM_HARDWARE_RECOVERY_ERASE=1` safe-mode erase passed 1/1 in 33.64 s. |
+| Host suites on the final build | Passed | `./dev test standard` (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5, FIDO2 18, E2E 20, webui 17 + 7, authsite 3; ~5 min 45 s), `./dev test asan` 247.8 s, extended 120-iteration fuzz soak on seeds `0x5eed`/`0xC0FFEE` (~23 s each), `./dev test qemu` 123/123 in 58.2 s, GCC analyzer 64 simulator + 25 firmware sources 0 findings. |

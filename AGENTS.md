@@ -64,7 +64,7 @@ self-owned builds and key/eFuse ownership are covered in `docs/OWNERSHIP.md`.
 ./dev firmware flash-monitor | monitor | size | menuconfig
 ./dev firmware erase --yes             # erase whole flash (app+NVS+LittleFS), no eFuses
 ./dev firmware openocd [--check] | gdb [--tui] [--no-reset] [--no-break] [--elf PATH] [--no-build]
-./dev firmware qemu-test [--no-build] [--fresh-config] [--timeout 180]   # 122 checks across 3 boots
+./dev firmware qemu-test [--no-build] [--fresh-config] [--timeout 180]   # 123 checks across 3 boots
 ./dev firmware qemu [--no-build] [--fresh-config] [--qemu-extra-args ...]
 python3 tools/osm_dev/usb_mode.py arm --seconds 300 --yes   # dev one-shot USB-OTG composite (recovers on timeout/reset)
 
@@ -75,10 +75,10 @@ OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 uv run --with pytest --no-project
     pytest tests/firmware_ui_test.py -v
 OSM_HARDWARE_STORAGE_TEST=1 uv run --with pytest --no-project \
     pytest tests/firmware_storage_test.py -v
-OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright --with pynacl --with bleak \
+OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright --with pynacl --with cryptography --with bleak \
     --no-project pytest tests/firmware_webapp_test.py -v
 OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 uv run --with pytest --with playwright \
-    --with bleak --with pynacl --no-project pytest tests/firmware_ota_test.py -v -s
+    --with bleak --with pynacl --with cryptography --no-project pytest tests/firmware_ota_test.py -v -s
 OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with pyserial \
     --with pynacl --with cryptography --with pillow --with bleak --with pyusb --no-project \
     pytest tests/usb_composite_hardware_test.py -q -s
@@ -151,8 +151,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   - Transfer timing: prompt timeout 120 s, receive-inactivity timeout
     30 s, absolute transfer deadline 15 min (`FW_TRANSFER_TIMEOUT_MS = 900000`),
     installed reboot delay 1.5 s. On a BLE 4.0 CSR adapter the full
-    1,600,096 B dev image takes about 2.4 min
-    (~10.8 KB/s) at the 7.5-15 ms interval; DLE/2M-capable centrals
+    1,601,040 B dev image takes about 2.5 min
+    (~10.3-10.9 KB/s) at the 7.5-15 ms interval; DLE/2M-capable centrals
     are much faster.
   - NimBLE `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` in
     `firmware/sdkconfig.defaults` (upstream default 12) prevents burst
@@ -174,14 +174,16 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   plus negative/reset cases), starts by clearing hosts/resetting to a clean
   update state, and leaves the board unlocked with hosts removed. The bench
   board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench run on
-  the final 1,600,096 B dev image (`0x186a60`): the full two-way test passed
-  1/1 in 421.89 s (7:01; transfers 143.2 s and 145.9 s, ~10.8 KB/s on BLE 4.0)
-  with whole-KB progress; the same build passed USB composite 4/4 in 66.02 s
-  (USB OTA 19.76 s stream / 20.66 s full, 75.6 KB/s), power-fault 6/6 in
-  184.69 s, UI erase/fresh-setup 2/2 in 62.93 s, storage 1/1 in 22.14 s,
-  features 1/1 in 20.52 s, Companion web-app E2E 1/1 in 22.61 s and
-  non-destructive recovery 1/1 in 74.37 s (destructive erase skipped). A pass
-  still requires a completed fresh run log.
+  the final 1,601,040 B dev image (`0x186e10`): the full two-way test passed
+  1/1 in 405.38 s (6:45; transfers 143.6 s and 151.5 s, ~10.3-10.9 KB/s on BLE 4.0)
+  with whole-KB progress; the same build passed USB composite 4/4 in 58.27 s
+  (USB OTA 20.08 s stream / 20.99 s full, 74.5 KB/s), power-fault 10/10 in
+  338.69 s (including the destructive erase/PIN-setup cuts with
+  `OSM_HARDWARE_POWER_FAULT_ERASE=1`), UI erase/fresh-setup 2/2 in 43.51 s,
+  storage 1/1 in 14.61 s, features 1/1 in 19.19 s, Companion web-app E2E 1/1
+  in 13.92 s, non-destructive recovery 1/1 in 69.57 s and destructive
+  safe-mode erase 1/1 in 33.64 s. A pass still requires a completed fresh run
+  log.
 - **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
   `-fanalyzer` with each build's compile flags over the 64 first-party
   simulator C sources (`--scope simulator`, vendored TweetNaCl excluded) and
@@ -260,18 +262,24 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   Contacts; `firmware_webapp_test.py` leaves it locked with the test contact
   removed and test host unpaired; `firmware_ota_test.py` leaves it unlocked
   with hosts removed; `firmware_recovery_test.py` non-destructive run leaves
-  it locked with PIN/data preserved, while the `ERASE=1` run leaves fresh
-  Setup and requires re-provisioning with the UI erase flow. Latest recorded
-  runs on the final 1,600,096 B dev build (`0x186a60`): `./dev test standard`
-  passed (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots, touch
-  52, storage 12, firmware_update 14, fuzz 5, FIDO2 18, E2E 20, webui 17 + 7
-  TOTP/QR flows, authsite 3; ~5 min 54 s); `./dev test asan` 276.1 s; QEMU
-  122/122 in 57.3 s; USB composite hardware 4/4 in 66.02 s (USB OTA 19.76 s
-  stream / 20.66 s full, 75.6 KB/s); power-fault 6/6 in 184.69 s; hardware UI
-  erase/fresh-setup 2/2 in 62.93 s; storage 1/1 in 22.14 s; features 1/1 in
-  20.52 s; webapp E2E over BLE 1/1 in 22.61 s; non-destructive recovery 1/1 in
-  74.37 s (destructive erase skipped); two-way BLE OTA 1/1 in
-  421.89 s. GCC static analysis: 64 simulator + 25 firmware
+  it locked with PIN/data preserved, while the `OSM_HARDWARE_RECOVERY_ERASE=1`
+  run leaves fresh Setup and requires re-provisioning with the UI erase flow.
+  The `hardware_power_fault_test.py` destructive gate ends by completing
+  normal Setup and leaves the board locked with PIN `123456`. BLE bench tests
+  on this CSR/BlueZ host use an OS-bonded link; full-chip or in-app erase
+  removes the board-side bond, so recreate it before BLE hardware tests.
+  Latest recorded runs on the final 1,601,040 B dev build (`0x186e10`):
+  `./dev test standard` passed (tooling 21, Node 43, bridge 7, builtin 100 +
+  33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5, FIDO2 18,
+  E2E 20, webui 17 + 7 TOTP/QR flows, authsite 3; ~5 min 45 s);
+  `./dev test asan` 247.8 s (with `OSM_SOAK_ITERS=120`, seed `0x5eed`); QEMU
+  123/123 in 58.2 s; USB composite hardware 4/4 in 58.27 s (USB OTA 20.08 s
+  stream / 20.99 s full, 74.5 KB/s); power-fault 10/10 in 338.69 s; hardware
+  UI erase/fresh-setup 2/2 in 43.51 s; storage 1/1 in 14.61 s; features 1/1
+  in 19.19 s; webapp E2E over BLE 1/1 in 13.92 s; non-destructive recovery 1/1
+  in 69.57 s; destructive safe-mode erase 1/1 in 33.64 s; two-way BLE OTA 1/1
+  in 405.38 s. Extended 120-iteration fuzz soak passed on seeds `0x5eed` and
+  `0xC0FFEE` (~23 s each). GCC static analysis: 64 simulator + 25 firmware
   sources, 0 findings.
 
 ## Environment Variables
@@ -308,6 +316,10 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `OSM_HARDWARE_OTA_TEST=1` | Gate for `tests/firmware_ota_test.py` (provisioned board; signed A/B OTA + resets over browser/BLE; leaves unlocked with hosts removed). |
 | `OSM_HARDWARE_RECOVERY_TEST=1` | Gate for `tests/firmware_recovery_test.py` (provisioned board; Task WDT hang resets via `CMD:TEST_HANG`, crash counter/30 s clear, safe mode via 3 hangs, Retry; heap/stack margin assertions; leaves normal boot locked with PIN/data preserved). |
 | `OSM_HARDWARE_RECOVERY_ERASE=1` | Additionally run the destructive safe-mode erase test in `tests/firmware_recovery_test.py` (3 hangs → safe mode → confirmed Erase all data → Setup with no PIN/vault); re-provision with UI erase flow afterwards. |
+| `OSM_HARDWARE_USB_TEST=1` | Gate for `tests/usb_composite_hardware_test.py` (provisioned board; one-shot composite CDC protocol v2/TOTP/debug mux, FIDO HID auth-site flows, HID keyboard evdev capture and signed USB OTA; `OSM_USB_PORT` selects the tty). |
+| `OSM_HARDWARE_POWER_FAULT_TEST=1` | Gate for `tests/hardware_power_fault_test.py` (hub-powered power cuts: one-shot timeout recovery, cold composite cycle, mid-BLE/USB OTA, post-final-ACK verify/commit cut, post-commit cut, PIN cooldown persistence, pairing prompt, TOTP persistence; 9 tests). |
+| `OSM_HARDWARE_POWER_FAULT_ERASE=1` | Additionally run the destructive power-cut erase + interrupted PIN-setup recovery test (cuts VBUS during in-app factory erase and PBKDF2 vault creation, then completes normal Setup and unlock; ends provisioned locked with PIN `123456`). |
+| `OSM_HARDWARE_AUTH_SITE_TEST=1` / `OSM_HARDWARE_BLE_HID_TEST=1` | Optional BLE bonded-link hardware tests (`tests/auth_site_hardware_test.py`, `tests/ble_hid_hardware_test.py`); see `docs/AUTH_TEST_SITE.md` and `firmware/README.md`. |
 | `OSM_PORT` | Serial port for hardware tests and `hw_ui.py`; default first `/dev/ttyACM*`. |
 | `OSM_HW_PIN` | Board unlock PIN for hardware tests; default `123456` (current bench board PIN). |
 | `OSM_BLE_NAME` | BLE peripheral name filter for `ble_tcp_proxy.py`, webapp and OTA tests; default `OSM-F3BC`. |
@@ -451,8 +463,11 @@ connection per host (new auth kicks old session). Desktop simulator tests set
   cannot clear it. UI provides setup PIN, unlock, auto-lock cycle and Lock
   now. `crypto_pbkdf2_sha512_ex` precomputes the HMAC-SHA512 inner/outer pad
   states once per password so each iteration hashes only the changing block;
-  the busy progress overlay renders every percent change at most once per
-  100 ms and always reaches 100%.
+  the ESP32-S3 build runs those blocks directly on the SHA accelerator with
+  one hardware lock per 128-iteration batch (~0.29 s for 12,000 iterations),
+  while desktop/QEMU use the same pad reuse through mbedTLS. The busy progress
+  overlay renders every percent change at most once per 100 ms and always
+  reaches 100%; full unlock takes about 1.5 s including vault load.
 - **File format (`OSM2`):** 32-byte header `magic|version u32|random salt 16|
   random 8`, then sealed 4096-byte plaintext chunks (`4112 B` each). Chunk
   plaintext = `total_len u32 LE || payload (up to 4092 B) || zeros`; nonce =
@@ -578,11 +593,11 @@ connection per host (new auth kicks old session). Desktop simulator tests set
   `OSM_SD_DISABLE=1` disables). FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`; a persistent 2 KiB
   internal DMA bounce buffer and `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`
-  leave 83,823 B (~81.9 KiB) internal heap free after OTA cycles (49,280 B /
-  ~48.1 KiB minimum) so runtime remount/format and SD writes work; PSRAM has
-  7,829,220 B (~7.47 MiB) free of 7,891,304 B (~7.53 MiB). Stack protection plus the low-battery,
+  leave 84,003 B (~82.0 KiB) internal heap free in the final snapshot (51,616 B /
+  ~50.4 KiB minimum) so runtime remount/format and SD writes work; PSRAM has
+  7,836,244 B (~7.47 MiB) free of 7,891,304 B (~7.53 MiB). Stack protection plus the low-battery,
   NimBLE-liveness, crash-guard, safe-mode and feature code produce the
-  current dev 1,600,096 B (`0x186a60`) app / `-Os` production 1,314,816 B
+  current dev 1,601,040 B (`0x186e10`) app / `-Os` production 1,314,816 B
   (`0x141000`). `messages_save()`
   always writes the internal vault copy first and also streams
   `osm_messages.dat` under `K_vault`; if the SD archive is valid and newer at
@@ -999,8 +1014,8 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   "-m 8M"` (matches 8 MB PSRAM; idf's default 32 MB exhausts flash MMU
   mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
   `PHASE1_PASS`, `PHASE2_PASS`, `PHASE3_PASS` and cumulative `RESULT:PASS`
-  (122 checks across three boots via RTC_NOINIT phase/count state). Phase 1
-  (46 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
+  (123 checks across three boots via RTC_NOINIT phase/count state). Phase 1
+  (47 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
   contacts/messages/revision/pending key, pairing approval, HELLO reauth, DIAG
   JSON, rename, `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox,
   NVS staging, and streaming/copying the running factory image into `ota_0`
@@ -1237,7 +1252,9 @@ storage/battery/SD summary), `CMD:DIAG` (heap/PSRAM/reset reason JSON),
 `CMD:BATTERY`, `CMD:SD`, `CMD:POWER` (query state/level/configured brightness/
 timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 `POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM:STATS`/`PM:RAW`,
-`CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`, `CMD:FW_STATE` and dev-only
+`CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`, `CMD:FW_STATE`,
+`CMD:PBKDF2_KAT` (PBKDF2-HMAC-SHA512 known-answer vectors plus timed
+12,000-iteration KDF) and dev-only
 `CMD:TEST_HANG[:ms]` (deliberately blocks the subscribed LVGL task for the
 Task WDT reset/crash-counter/safe-mode hardware test) on the
 USB-Serial/JTAG console for hardware UI automation, low-power bench and
@@ -1421,13 +1438,13 @@ OSM_HARDWARE_STORAGE_TEST=1 uv run --with pytest --no-project \
 
 # 3. Companion web-app E2E: Chromium -> run_local.py bridge -> BLE/TCP proxy ->
 #    real board BLE (creates/removes WebPeer; leaves board locked, host unpaired)
-OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright --with pynacl --with bleak \
+OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright --with pynacl --with cryptography --with bleak \
     --no-project pytest tests/firmware_webapp_test.py -v
 
 # 4. Signed BLE OTA E2E: same browser/BLE path + real A/B slots, debug-console
 #    prompts/resets, boot confirmation; slow (~7 min on BLE 4.0)
 OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 uv run --with pytest --with playwright \
-    --with bleak --with pynacl --no-project pytest tests/firmware_ota_test.py -v -s
+    --with bleak --with pynacl --with cryptography --no-project pytest tests/firmware_ota_test.py -v -s
 OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with pyserial \
     --with pynacl --with cryptography --with pillow --with bleak --with pyusb --no-project \
     pytest tests/usb_composite_hardware_test.py -q -s
@@ -1441,6 +1458,8 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 | `tests/firmware_ota_test.py` | `OSM_HARDWARE_OTA_TEST=1` | Browser SHA-512/board guards; device prompt host/version/board metadata, device denial and web cancel; device-side `bad_signature`, `bad_image` (descriptor mismatch), `ota_failed` (invalid ESP image); reset mid-transfer keeps old slot/pairing; full signed A/B transfers; boot confirmation across extra `CMD:RESET`; HELLO reconnect with stored token; web-app unpair | Unlocked; hosts removed; running slot unchanged from initial (A->B->A) |
 | `tests/firmware_recovery_test.py` | `OSM_HARDWARE_RECOVERY_TEST=1` | Dev console `CMD:TEST_HANG:10000` blocks subscribed LVGL task -> Task WDT panic/reset; verifies reset reason Task WDT, crash_count increment, 30 s healthy clear, three quick hangs -> safe_mode=1/safe screen, Retry clears counter and preserves storage/lock state; asserts heap_min >=32 KiB and task stack high-water >=256 B | Normal boot (locked/storage preserved); crash_count=0, safe_mode=0 |
 | `tests/firmware_recovery_test.py` destructive erase | `OSM_HARDWARE_RECOVERY_ERASE=1` | Separate gated test: enters safe mode via 3 hangs, taps `safe_erase_confirm_btn`, verifies internal storage/NVS wipe and fresh Setup screen | Destructive: Setup with no PIN/vault; re-run `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1` to leave locked test state |
+| `tests/hardware_power_fault_test.py` | `OSM_HARDWARE_POWER_FAULT_TEST=1` | Hub VBUS cuts: one-shot timeout recovery, cold power-cycle from composite, power cuts mid-BLE/USB OTA, after final image ACK (verify/commit), after `FW_INSTALLED` before cold boot, persisted PIN cooldown across power loss, pairing prompt, TOTP persistence | Normal: locked, PIN/data preserved, hosts removed; OTA cuts may switch the active slot |
+| `tests/hardware_power_fault_test.py` destructive | `OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_HARDWARE_POWER_FAULT_ERASE=1` | Power cut during in-app factory erase (boot recovery completes wipe to Setup) and during PIN vault PBKDF2 (no partial config), then normal Setup + unlock | Provisioned locked with PIN `123456`, hosts removed |
 
 `firmware_ota_test.py` uses `OSM_FW_IMAGE` (default
 `firmware/build/osm_firmware.bin`, current dev build), builds real Ed25519
@@ -1449,7 +1468,7 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 drives prompts/state via `tools/osm_dev/hw_ui.py`. It starts by removing hosts,
 unlocking if needed, and resetting the board to a clean update-engine state.
 It takes about 7 min on a BLE 4.0 CSR adapter
-(143.2 s + 145.9 s full transfers plus negative/reset
+(143.6 s + 151.5 s full transfers plus negative/reset
 cases); treat only a completed fresh run log showing every PASS step as a
 verified pass. The bench board currently uses PIN `123456`.
 
@@ -1814,10 +1833,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` routes clib/LVGL/FatFs small
   allocations to PSRAM (with `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768` for
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
-  `osm_messages.dat`. Measured runtime after OTA cycles (stock ESP-IDF tasks,
+  `osm_messages.dat`. Measured runtime on the final dev build (stock ESP-IDF tasks,
   no extra PSRAM task stacks; with stack protection) on the ES3C35P dev board:
-  83,823 B (~81.9 KiB) free internal heap, 49,280 B (~48.1 KiB) minimum,
-  7,829,220 B (~7.47 MiB) free PSRAM of 7,891,304 B (~7.53 MiB) allocator
+  84,003 B (~82.0 KiB) free internal heap, 51,616 B (~50.4 KiB) minimum,
+  7,836,244 B (~7.47 MiB) free PSRAM of 7,891,304 B (~7.53 MiB) allocator
   pool, of a 339,227 B (~331 KiB) internal heap after static allocations. The
   internal heap is healthy for this board (tasks/stacks ~50 KiB, NimBLE
   buffers, LVGL/driver allocations); PSRAM holds bulk data/UI allocations,
@@ -1825,15 +1844,15 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - Firmware build sizes (IDF 5.5.5, dev defaults with USB-OTG composite,
   protocol v2 crypto, crash guard/safe mode, password manager, FIDO2/U2F,
   TOTP authenticator, Home launcher and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  dev app binary **1,600,096 B (`0x186a60`, 24% free in each 2 MB OTA slot)**,
+  dev app binary **1,601,040 B (`0x186e10`, 24% free in each 2 MB OTA slot)**,
   larger than the optional FH4R2 4 MB layout's `0x170000` OTA slots (trim or
-  adjust partitions before using that layout); QEMU profile app **1,022,416 B
-  (`0xf99d0`, ~2% free in its 1 MB factory slot)** with software crypto
+  adjust partitions before using that layout); QEMU profile app **1,022,640 B
+  (`0xf9ab0`, ~2.5% free in its 1 MB factory slot)** with software crypto
   accelerators and 12288-B main-task stack for deterministic protocol-v2 tests;
   2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` is 497,304 B in PSRAM (481,568 B `g_app`, 486 KiB total). On the
   ES3C35P (8 MB PSRAM) the allocator has 7,891,304 B (~7.53 MiB) and measured
-  7,829,220 B (~7.47 MiB) free; on the 4 MB FH4R2 layout (2 MB PSRAM) it leaves
+  7,836,244 B (~7.47 MiB) free; on the 4 MB FH4R2 layout (2 MB PSRAM) it leaves
   1,599,848 B (~1.53 MiB) before runtime UI/stack allocations, and the
   worst-case `messages_save` transient is 557,312 B. Production uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
   and `TINYUSB_DEBUG_LEVEL=0` (console/logging/debug UI compiled out) and
@@ -1848,8 +1867,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,600,096 B
-  (`0x186a60`) exceeds the optional dev `0x170000` slot; the `-Os` signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,601,040 B
+  (`0x186e10`) exceeds the optional dev `0x170000` slot; the `-Os` signed
   production image is 1,314,816 B (`0x141000`, 1,310,720 B unsigned plus 4 KiB
   signature) and fits `0x170000` with ~188 KiB raw headroom; production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static

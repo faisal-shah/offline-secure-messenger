@@ -139,22 +139,22 @@ R <resident 0|1> <sign_count> <created_at> <rp_id_b64url> <rp_name_b64url> <user
   checks + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5,
   **fido2 18**, E2E 20, Playwright web UI (17 browser flows + 7 TOTP/QR
   scenarios), authsite 3.
-- `./dev test asan`: passed in 276.1 s (built-in 100, touch/Home 30, storage 12,
+- `./dev test asan`: passed in 247.8 s (built-in 100, touch/Home 30, storage 12,
   4 critical E2E, firmware_update 14, fuzz 5, fido2 18) under ASan/UBSan.
 - `tools/ci/static_analysis.py`: GCC `-fanalyzer` over 64 first-party simulator
   C sources and 25 firmware C sources, 0 findings.
-- Firmware builds: dev 1,600,096 B (`0x186a60`, 24% free in a 2 MB ES3C35P
-  slot), QEMU 1,022,416 B (`0xf99d0`, 2.5% / 26,160 B free in its 1 MB factory
+- Firmware builds: dev 1,601,040 B (`0x186e10`, 24% free in a 2 MB ES3C35P
+  slot), QEMU 1,022,640 B (`0xf9ab0`, 2.5% / 25,936 B free in its 1 MB factory
   slot), signed production 1,314,816 B (`0x141000`, `-Os`, 192,512 B / ~188 KiB
-  headroom in `0x170000`). `./dev test qemu` passed 122/122 in 57.3 s.
-- Physical dev board (final dev build `0x186a60`, no fuses burned): UI
-  erase/fresh-setup 2/2 in 62.93 s; storage 1/1 in 22.14 s; features 1/1 in
-  20.52 s (Security Key status screen, Password Manager/TOTP CRUD); web-app
-  E2E over BLE 1/1 in 22.61 s; recovery/WDT 1/1 in 74.37 s (destructive erase
-  skipped); USB composite 4/4 in 66.02 s including FIDO HID
+  headroom in `0x170000`). `./dev test qemu` passed 123/123 in 58.2 s.
+- Physical dev board (final dev build `0x186e10`, no fuses burned): UI
+  erase/fresh-setup 2/2 in 43.51 s; storage 1/1 in 14.61 s; features 1/1 in
+  19.19 s (Security Key status screen, Password Manager/TOTP CRUD); web-app
+  E2E over BLE 1/1 in 13.92 s; recovery/WDT 1/1 in 69.57 s;
+  destructive safe-mode erase 1/1 in 33.64 s; USB composite 4/4 in 58.27 s including FIDO HID
   MakeCredential/GetAssertion/Reset for discoverable FIDO2 and
   non-discoverable U2F-style credentials with user-presence prompts, HID
-  keyboard evdev capture and signed USB OTA; hub power-fault 6/6 in 184.69 s;
+  keyboard evdev capture and signed USB OTA; hub power-fault 10/10 in 338.69 s;
   signed BLE OTA 1/1 (see `HARDENING.md`).
 - FIDO2 coverage now includes: explicit deny `0x27` vs user-presence timeout
   `0x2F` for MakeCredential/GetAssertion/Reset (U2F timeout `6985`);
