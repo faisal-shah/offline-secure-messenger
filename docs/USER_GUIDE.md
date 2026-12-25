@@ -793,7 +793,7 @@ eFuses on a development board.
 | Pending keys | Up to 8 |
 | Password Manager / Authenticator | Up to 16 entries each; near-full/full warnings in list and add flows |
 | Capacity visibility | Device and Diagnostics count all stores, warn within the last ~10% (min 1 slot) or at full, and show cleanup guidance |
-| Firmware package | 256-byte header + raw app image, <= OTA slot size of the default 16 MB ES3C35P layout (two 2 MB slots for dev and production builds, `0x200000` each). The optional 4 MB FH4R2 layout's `0x170000` slots are too small for current dev (1,639,424 B) and signed production (1,511,424 B) images without trimming or partition changes |
+| Firmware package | 256-byte header + raw app image, <= OTA slot size of the 16 MB ES3C35P layout (two 2 MB slots for dev and production builds, `0x200000` each) |
 | Update timing | 120 s prompt timeout, 30 s receive timeout, 15 min absolute transfer budget, binary stream (BLE up to 244 B/8 KiB window, USB/TCP 1 KiB/32 KiB window), 1.5 s reboot delay |
 | microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup; erased only via microSD menu/Format card |
 | Erase all data | Settings RESET section action (unlocked + vault ready, no update active); erases internal storage/NVS, restarts to Setup; leaves microSD and one-way eFuse keys |

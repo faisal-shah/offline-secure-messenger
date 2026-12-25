@@ -217,18 +217,14 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   plus the `osm_board` component; vendored TweetNaCl excluded), with 0
   findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
   injection and stack-depth stress remain unenabled.
-- **Storage capacity/wear:** the default 16 MB ES3C35P layout has two 2 MB
-  OTA slots. The current dev image is 1,639,424 B (`0x190400`), leaving
-  `0x6fc00` B (457,728 B / ~22%) free in each slot; the locally built signed
-  Secure Boot production image is 1,511,424 B (`0x171000`; 1,507,328 B /
-  `0x170000` unsigned + 4 KiB signature), leaving `0x8f000` B (585,728 B /
-  ~28%) free. The optional 4 MB FH4R2 layout (two `0x170000` slots + 1 MiB
-  LittleFS) is too small for both current images (dev exceeds a slot by
-  `0x20400` / 132,096 B; unsigned production fills a slot exactly and signed
-  production exceeds it by 4 KiB), so it is unsupported at current image sizes
-  without trimming or partition changes. Leftover `.tmp` files are
-  ignored/replaced and a stale SD `.bak` is removed after a successful POSIX
-  rename; LittleFS headroom/reserved-space refusal is not automated.
+- **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
+  The 0.6.0 dev image is 1,639,424 B (`0x190400`), leaving `0x6fc00` B
+  (457,728 B / ~22%) free in each slot; the locally built signed Secure Boot
+  production image is 1,511,424 B (`0x171000`; 1,507,328 B / `0x170000`
+  unsigned + 4 KiB signature), leaving `0x8f000` B (585,728 B / ~28%) free.
+  Leftover `.tmp` files are ignored/replaced and a stale SD `.bak` is removed
+  after a successful POSIX rename; LittleFS headroom/reserved-space refusal is
+  not automated.
 - **Capacity guidance limits:** count/warning surfaces and cleanup hints do
   not add archive/export, larger tiers or preemptive storage reservation;
   near-full thresholds are compile-time (`total/10`, min 1) and full queues
@@ -252,18 +248,18 @@ Validation is layered; commands write isolated logs/screenshots under
   contains **29 tests** and passed in the final standard run (`32.8 s`) plus
   29/29 under ASan/UBSan (`38.42 s`), covering clientPIN protocol 1/2,
   retry/lockout/power-cycle rules, credential management/account picker,
-  counter-store separation, mandatory missing-counter fail-closed, legacy-token preview
-  `0x41` restriction, PIN-save storage fault, reset PIN-first order, Security
-  Key UI delete-by-credential-ID/reset, corrupt PIN/counter fail-closed
+  counter-store separation, mandatory missing-counter fail-closed, command
+  `0x0A` only (`0x41` returns `INVALID_COMMAND` `0x01`), PIN-save storage
+  fault, reset PIN-first order, Security Key UI
+  delete-by-credential-ID/reset, corrupt PIN/counter fail-closed
   behavior and prior CTAPHID/BLE/CTAP2/U2F/prompt tests. The final dev app is
   1,639,424 B (`0x190400`, `0x6fc00` B / 457,728 B / ~22% free in each 2 MB
   ES3C35P OTA slot; `app_used=1,639,424 B` on hardware); the 0.6.0 locally
   built signed production image is 1,511,424 B (`0x171000`; `0x170000`
   unsigned + 4 KiB signature), leaving 585,728 B (`0x8f000`, ~28%) free in
-  each 2 MB ES3C35P slot and not fitting the optional 4 MB `0x170000` layout
-  (local `.osmfw` package 1,511,680 B; not flashed, no eFuses burned; CI
-  publishes production assets only when repository signing secrets are
-  configured). GCC `-fanalyzer` static analysis passed over 65 simulator + 25
+  each 2 MB ES3C35P slot (local `.osmfw` package 1,511,680 B; not flashed, no
+  eFuses burned; CI publishes production assets only when repository signing
+  secrets are configured). GCC `-fanalyzer` static analysis passed over 65 simulator + 25
   firmware first-party sources with 0 findings; `./dev firmware qemu-test`
   passed **123/123** checks across 3 boots (`RESULT:PASS pass=123 fail=0`) in
   **73.1 s**, QEMU app 928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0`, ~11% free

@@ -1989,22 +1989,12 @@ def test_credential_management_enumeration_update_delete_permissions():
         assert c4["cred_id"] in {c["cred_id"] for c in sim.creds()}
 
         # Default getPinToken token (mc|ga) has no cm permission.
-        st, legacy_tok = pin.get_token("1234")
+        st, default_tok = pin.get_token("1234")
         assert st == 0
-        assert cm_call(host, sim, pin, 0x01, token=legacy_tok)[0] == 0x33
-        # Preview command (0x41) accepts the default token without cm perm,
-        # but never a permissioned 0x09 token (which may also carry cm perms).
-        st, pmeta, _ = cm_call(host, sim, pin, 0x01,
-                               token=legacy_tok, cmd=0x41)
-        assert st == 0 and pmeta[1] == 2
-        st, scoped_tok = pin.get_token("1234", 0x04)
-        assert st == 0
-        assert cm_call(host, sim, pin, 0x01, token=scoped_tok,
-                       cmd=0x41)[0] == 0x40
-        assert cm_call(host, sim, pin, 0x06,
-                       {2: {"id": c2["cred_id"], "type": "public-key"}},
-                       token=scoped_tok, cmd=0x41)[0] == 0x40
-        assert c2["cred_id"] in {c["cred_id"] for c in sim.creds()}
+        assert cm_call(host, sim, pin, 0x01, token=default_tok)[0] == 0x33
+        # Unsupported command 0x41 returns INVALID_COMMAND.
+        assert cm_call(host, sim, pin, 0x01, token=default_tok,
+                       cmd=0x41)[0] == 0x01
 
         # RP-restricted cm token (other.example) cannot access example.com
         # credentials or global metadata.

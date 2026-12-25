@@ -1111,7 +1111,7 @@ static void handle_make_credential(const fido_sink_t *sink,
             err = fido_pin_verify_param((uint8_t)pin_proto,
                                         pin_param, pin_param_len,
                                         cdh, 32, FIDO_PIN_PERM_MC,
-                                        false, rp_hash, true, false);
+                                        false, rp_hash, true);
             if (err == FIDO_CTAP2_OK) uv_done = true;
         }
     } else if (uv) {
@@ -1312,7 +1312,7 @@ static void handle_get_assertion(const fido_sink_t *sink,
             err = fido_pin_verify_param((uint8_t)pin_proto,
                                         pin_param, pin_param_len,
                                         cdh, 32, FIDO_PIN_PERM_GA,
-                                        false, rp_hash, true, false);
+                                        false, rp_hash, true);
             if (err == FIDO_CTAP2_OK) uv_done = true;
         }
     } else if (uv) {
@@ -1483,7 +1483,7 @@ static void handle_client_pin(const fido_sink_t *sink,
         ctap2_error(sink, status);
 }
 
-/* ---- credential management (0x0A / preview 0x41) ---- */
+/* ---- credential management (0x0A) ---- */
 
 typedef struct {
     bool have_sub;
@@ -1575,7 +1575,7 @@ static uint8_t parse_cm_request(const uint8_t *body, size_t body_len,
     return err;
 }
 
-static uint8_t cm_authenticate(const cm_req_t *req, bool preview,
+static uint8_t cm_authenticate(const cm_req_t *req,
                                uint8_t sub, uint8_t perm,
                                bool require_no_rp, const uint8_t *rp_hash,
                                uint8_t *proto_out)
@@ -1597,7 +1597,7 @@ static uint8_t cm_authenticate(const cm_req_t *req, bool preview,
                                  req->auth, req->auth_len,
                                  s_msg, 1 + params_len,
                                  perm, require_no_rp, rp_hash,
-                                 false, preview);
+                                 false);
 }
 
 static void write_rp_entity(cbor_writer_t *w, const fido_credential_t *c)
@@ -1697,10 +1697,10 @@ static bool store_delete_credential(uint32_t idx)
 }
 
 static uint8_t cm_sub_metadata(const fido_sink_t *sink, const cm_req_t *req,
-                               bool preview, size_t *out_len)
+                               size_t *out_len)
 {
     (void)sink;
-    uint8_t st = cm_authenticate(req, preview, 0x01, FIDO_PIN_PERM_CM,
+    uint8_t st = cm_authenticate(req, 0x01, FIDO_PIN_PERM_CM,
                                  true, NULL, NULL);
     if (st != FIDO_CTAP2_OK) return st;
     uint32_t used = fido_store_count();
@@ -1719,10 +1719,10 @@ static uint8_t cm_sub_metadata(const fido_sink_t *sink, const cm_req_t *req,
 }
 
 static uint8_t cm_sub_enum_rps_begin(const fido_sink_t *sink,
-                                     const cm_req_t *req, bool preview,
+                                     const cm_req_t *req,
                                      size_t *out_len)
 {
-    uint8_t st = cm_authenticate(req, preview, 0x02, FIDO_PIN_PERM_CM,
+    uint8_t st = cm_authenticate(req, 0x02, FIDO_PIN_PERM_CM,
                                  true, NULL, NULL);
     if (st != FIDO_CTAP2_OK) return st;
     uint8_t list[FIDO_MAX_CREDENTIALS];
@@ -1810,7 +1810,7 @@ static uint8_t write_cm_credential_entry(cbor_writer_t *w,
 }
 
 static uint8_t cm_sub_enum_creds_begin(const fido_sink_t *sink,
-                                       const cm_req_t *req, bool preview,
+                                       const cm_req_t *req,
                                        size_t *out_len)
 {
     if (!req->have_params) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
@@ -1844,7 +1844,7 @@ static uint8_t cm_sub_enum_creds_begin(const fido_sink_t *sink,
         err = FIDO_CTAP2_ERR_INVALID_CBOR;
     if (err != FIDO_CTAP2_OK) return err;
     if (!have_hash) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
-    err = cm_authenticate(req, preview, 0x04, FIDO_PIN_PERM_CM,
+    err = cm_authenticate(req, 0x04, FIDO_PIN_PERM_CM,
                           false, rp_hash, NULL);
     if (err != FIDO_CTAP2_OK) return err;
     uint8_t list[FIDO_MAX_CREDENTIALS];
@@ -1901,7 +1901,7 @@ static uint8_t cm_sub_enum_creds_next(const fido_sink_t *sink,
     return FIDO_CTAP2_OK;
 }
 
-static uint8_t cm_sub_delete_credential(const cm_req_t *req, bool preview)
+static uint8_t cm_sub_delete_credential(const cm_req_t *req)
 {
     if (!req->have_params) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
     cbor_reader_t pr;
@@ -1929,16 +1929,14 @@ static uint8_t cm_sub_delete_credential(const cm_req_t *req, bool preview)
     if (err != FIDO_CTAP2_OK) return err;
     if (!have_cred) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
     uint8_t proto = 1;
-    err = cm_authenticate(req, preview, 0x06, FIDO_PIN_PERM_CM,
+    err = cm_authenticate(req, 0x06, FIDO_PIN_PERM_CM,
                           false, NULL, &proto);
     if (err != FIDO_CTAP2_OK) return err;
     fido_credential_t *c = fido_store_find_by_id(id, id_len);
     if (!c || !c->used || !c->resident)
         return FIDO_CTAP2_ERR_NO_CREDENTIALS;
-    if (!preview) {
-        err = fido_pin_check_token_rp(proto, c->rp_id_hash);
-        if (err != FIDO_CTAP2_OK) return err;
-    }
+    err = fido_pin_check_token_rp(proto, c->rp_id_hash);
+    if (err != FIDO_CTAP2_OK) return err;
     int idx = fido_store_index_of(c);
     if (idx < 0) return FIDO_CTAP2_ERR_NO_CREDENTIALS;
     if (!store_delete_credential((uint32_t)idx))
@@ -1946,7 +1944,7 @@ static uint8_t cm_sub_delete_credential(const cm_req_t *req, bool preview)
     return FIDO_CTAP2_OK;
 }
 
-static uint8_t cm_sub_update_user(const cm_req_t *req, bool preview)
+static uint8_t cm_sub_update_user(const cm_req_t *req)
 {
     if (!req->have_params) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
     cbor_reader_t pr;
@@ -1984,16 +1982,14 @@ static uint8_t cm_sub_update_user(const cm_req_t *req, bool preview)
     if (err != FIDO_CTAP2_OK) return err;
     if (!have_cred || !have_user) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
     uint8_t proto = 1;
-    err = cm_authenticate(req, preview, 0x07, FIDO_PIN_PERM_CM,
+    err = cm_authenticate(req, 0x07, FIDO_PIN_PERM_CM,
                           false, NULL, &proto);
     if (err != FIDO_CTAP2_OK) return err;
     fido_credential_t *c = fido_store_find_by_id(id, id_len);
     if (!c || !c->used || !c->resident)
         return FIDO_CTAP2_ERR_NO_CREDENTIALS;
-    if (!preview) {
-        err = fido_pin_check_token_rp(proto, c->rp_id_hash);
-        if (err != FIDO_CTAP2_OK) return err;
-    }
+    err = fido_pin_check_token_rp(proto, c->rp_id_hash);
+    if (err != FIDO_CTAP2_OK) return err;
     if (new_uid_len != c->user_id_len ||
         !fido_bytes_equal(new_uid, c->user_id, new_uid_len))
         return FIDO_CTAP1_ERR_INVALID_PARAMETER;
@@ -2014,8 +2010,7 @@ static uint8_t cm_sub_update_user(const cm_req_t *req, bool preview)
 }
 
 static void handle_credential_mgmt(const fido_sink_t *sink,
-                                   const uint8_t *body, size_t body_len,
-                                   bool preview)
+                                   const uint8_t *body, size_t body_len)
 {
     if (!s_unlocked) {
         ctap2_error(sink, FIDO_CTAP2_ERR_OPERATION_DENIED);
@@ -2034,25 +2029,25 @@ static void handle_credential_mgmt(const fido_sink_t *sink,
     size_t out_len = 0;
     switch (req.sub) {
     case 0x01:
-        err = cm_sub_metadata(sink, &req, preview, &out_len);
+        err = cm_sub_metadata(sink, &req, &out_len);
         break;
     case 0x02:
-        err = cm_sub_enum_rps_begin(sink, &req, preview, &out_len);
+        err = cm_sub_enum_rps_begin(sink, &req, &out_len);
         break;
     case 0x03:
         err = cm_sub_enum_rps_next(sink, &out_len);
         break;
     case 0x04:
-        err = cm_sub_enum_creds_begin(sink, &req, preview, &out_len);
+        err = cm_sub_enum_creds_begin(sink, &req, &out_len);
         break;
     case 0x05:
         err = cm_sub_enum_creds_next(sink, &out_len);
         break;
     case 0x06:
-        err = cm_sub_delete_credential(&req, preview);
+        err = cm_sub_delete_credential(&req);
         break;
     case 0x07:
-        err = cm_sub_update_user(&req, preview);
+        err = cm_sub_update_user(&req);
         break;
     default:
         err = FIDO_CTAP2_ERR_INVALID_SUBCOMMAND;
@@ -2175,7 +2170,7 @@ bool fido_handle_ctap2(const uint8_t *data, size_t len,
     if (s_pending.active) return false;
     uint8_t cmd = data[0];
     if (cmd != 0x08) ga_next_clear();
-    if (cmd != 0x0A && cmd != 0x41) cm_clear();
+    if (cmd != 0x0A) cm_clear();
     const uint8_t *body = data + 1;
     size_t body_len = len - 1;
     switch (cmd) {
@@ -2185,8 +2180,7 @@ bool fido_handle_ctap2(const uint8_t *data, size_t len,
     case 0x06: handle_client_pin(sink, body, body_len); return true;
     case 0x07: handle_reset(sink, body_len); return true;
     case 0x08: handle_get_next_assertion(sink, body_len); return true;
-    case 0x0A: handle_credential_mgmt(sink, body, body_len, false); return true;
-    case 0x41: handle_credential_mgmt(sink, body, body_len, true); return true;
+    case 0x0A: handle_credential_mgmt(sink, body, body_len); return true;
     default:
         ctap2_error(sink, FIDO_CTAP1_ERR_INVALID_COMMAND);
         return true;

@@ -47,8 +47,6 @@ firmware/
 ├── sdkconfig.lptest.defaults   # dev-only low-power bench overlay (disables USJ sleep guard + arms recovery reboot)
 ├── partitions.csv              # ES3C35P 16 MB dev layout: two 2 MB OTA slots + 2 MB LittleFS
 ├── partitions_production.csv   # ES3C35P production layout (table at 0x10000, two 2 MB OTA slots + 2 MB LittleFS)
-├── partitions_4mb.csv          # reference 4 MB dev layout: two 0x170000 OTA slots + 1 MiB LittleFS (too small for current images)
-├── partitions_4mb_production.csv # reference 4 MB production layout (Secure Boot v2 + flash encryption; too small for current images)
 ├── partitions_qemu.csv         # QEMU 1 MB factory + dual 2 MB OTA + 2 MB LittleFS
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
@@ -313,8 +311,8 @@ physical confirmation on its touchscreen.
   `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
   Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
   `tools/ci/pack_firmware.py` for release builds (`pack_firmware.py` reads
-  and validates the image once, enforces the 2 MB dev ES3C35P / 2 MB
-  production (`0x200000` each) OTA slot limits, and verifies the signing seed
+  and validates the image once, enforces the 2 MB ES3C35P OTA slot limit
+  (`0x200000`), and verifies the signing seed
   matches the built-in or `--update-keys-file` trust table). Local production
   build/sign/package were validated with a local signing key (signed image
   1,511,424 B / `0x171000`, `.osmfw` package 1,511,680 B; not flashed, no
@@ -395,20 +393,14 @@ physical confirmation on its touchscreen.
   rejects lower-version images as well. A signed package's header version must
   match its embedded app descriptor (production exact match; dev descriptor 0
   allowed).
-- **Dual flash layouts:** the 16 MB ES3C35P uses two 2 MB OTA slots (`0x20000`
-  and `0x220000`) with LittleFS still at `0x420000` (existing data survives
-  the layout migration). Production builds use
+- **A/B OTA layout:** the 16 MB ES3C35P uses two 2 MB OTA slots (`0x20000`
+  and `0x220000`) with LittleFS at `0x420000`. Production builds use
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and `TINYUSB_DEBUG_LEVEL=0`: the
   locally built signed Secure Boot production image is 1,511,424 B (`0x171000`;
   1,507,328 B / `0x170000` unsigned plus 4 KiB signature), leaving `0x8f000`
   B (585,728 B / ~28%) free in each 2 MB ES3C35P slot. The current dev image
   is 1,639,424 B (`0x190400`), leaving `0x6fc00` B (457,728 B / ~22%) free in
-  each 2 MB slot. The optional 4 MB ESP32-S3FH4R2 layout has two `0x170000`
-  (1.4375 MiB) OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at
-  `0x300000`, but it is too small for both current images without trimming
-  or partition changes: the dev image exceeds a slot by `0x20400` (132,096 B),
-  and the unsigned production image exactly fills a slot while the signed
-  image exceeds it by 4 KiB.
+  each 2 MB slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -623,7 +615,8 @@ offset, no `TZ` dependency.
 - `version.c`: version from repo `VERSION` (`0.6.0`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
-  security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
+  security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`). CMake
+  configure aborts if `VERSION` or `SECURITY_VERSION` is missing/empty.
 - `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv`,
   `screen` (`on`/`dim`/`off`), `screen_dim_ms`, `screen_off_ms`, `brightness`
   (configured active %), `screen_level` (effective output %), `board`,
@@ -707,13 +700,11 @@ offset, no `TZ` dependency.
 - `g_app` (481,576 B including the 32-entry locked inbox; each
   `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
   in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 497,316 B; on a 2 MB PSRAM layout this leaves
-  1,599,836 B before LVGL/runtime heap allocations (the optional 4 MB FH4R2
-  flash layout's OTA slots are too small for current dev/prod images). Final
-  0.6.0 hardware diagnostics on the ES3C35P: `heap_free=83,179 B` (~81.2 KiB),
-  `heap_min=50,756 B` (~49.6 KiB), `heap_total=337,507 B`,
-  `psram_free=7,836,332 B` of `7,891,292 B`, `storage_used=57,344 B` of
-  `2,097,152 B`, `app_used=1,639,424 B`. Task stack-free marks all >=256 B
+  Static `.ext_ram.bss` measures 497,316 B. Final 0.6.0 hardware diagnostics
+  on the ES3C35P: `heap_free=83,179 B` (~81.2 KiB), `heap_min=50,756 B`
+  (~49.6 KiB), `heap_total=337,507 B`, `psram_free=7,836,332 B` of
+  `7,891,292 B`, `storage_used=57,344 B` of `2,097,152 B`,
+  `app_used=1,639,424 B`. Task stack-free marks all >=256 B
   (taskLVGL 6,676, main 5,776, debug_ui 2,300, nimble_host 2,352, ipc1 548,
   IDLE0 744, IDLE1 736, esp_timer 3,180, btController 2,040, ipc0 476,
   Tmr Svc 1,384). Message history, outbox, locked inbox and
@@ -721,7 +712,7 @@ offset, no `TZ` dependency.
   line readers: worst-case message save uses ~19 KB of transient heap (two
   writers when the SD mirror is mounted) and load ~15 KB (worst escaped line +
   chunk buffers), independent of message count; other streaming stores stay at
-  ~9–11 KB. See `../docs/FOOTPRINT_OPTIMIZATION.md` for measured details.
+  ~9–11 KB.
 - LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
@@ -749,9 +740,8 @@ offset, no `TZ` dependency.
   logging/console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`; the 0.6.0
   locally built signed production image is **1,511,424 B (`0x171000`)**
   (`0x170000` / 1,507,328 B unsigned plus 4 KiB signature; 585,728 B / `0x8f000`
-  / ~28% free in each 2 MB ES3C35P slot; does not fit the optional 4 MB
-  `0x170000` slot — unsigned fills it exactly and signed exceeds it by 4 KiB).
-  Production signed bootloader is `c000` (49,152 B; 16 KiB free below the
+  / ~28% free in each 2 MB ES3C35P slot). Production signed bootloader is
+  `c000` (49,152 B; 16 KiB free below the
   `0x10000` partition table). Production build/sign/package were validated
   locally with a local signing key (`.osmfw` package 1,511,680 B; not flashed,
   no eFuses burned); CI publishes production assets only when repository
@@ -883,107 +873,18 @@ Flash layout (`idf.py flash` / `./dev firmware flash`):
 | `0x0` | bootloader (dev `0x5760`; production Secure Boot v2 + flash encryption + anti-rollback unsigned `0xa890` / signed `0xc000`, fits below `0x10000`) |
 | `0x8000` (dev) / `0x10000` (prod) | partition table (`partitions.csv` / `partitions_production.csv`) |
 | `0xf000` (dev) / `0x17000` (prod) | OTA data (`otadata`, supports two OTA slots) |
-| `0x20000` | OSM app `ota_0` (2 MB slot on 16 MB layouts; `0x170000` slot on 4 MB layouts, which are too small for current images) |
-| `0x220000` (16 MB) / `0x190000` (4 MB) | inactive slot `ota_1` (2 MB / `0x170000`, 4 MB reference layout too small for current images) |
-| `0x420000` (16 MB) / `0x300000` (4 MB) | LittleFS storage (2 MB / 1 MiB) |
+| `0x20000` | OSM app `ota_0` (2 MB slot) |
+| `0x220000` | inactive slot `ota_1` (2 MB) |
+| `0x420000` | LittleFS storage (2 MB) |
 
 Production layout (`partitions_production.csv` +
 `sdkconfig.production.defaults`) moves `nvs` to `0x11000`, `otadata` to
 `0x17000` and `phy_init` to `0x19000` because the secure bootloader exceeds
-the dev `0x8000` offset; `partitions_4mb.csv` and
-`partitions_4mb_production.csv` are the matching 4 MB FH4R2 dual-OTA
-reference layouts, but their `0x170000` slots are too small for current dev
-and signed production images without trimming or partition changes.
+the dev `0x8000` offset.
 QEMU uses `partitions_qemu.csv` (1 MB factory + two 2 MB OTA slots + 2 MB
 LittleFS at `0x620000`) and exercises real A/B OTA slot switching and boot
 confirmation.
 See [`../docs/PRODUCTION_PROVISIONING.md`](../docs/PRODUCTION_PROVISIONING.md).
-
-## Migration to ESP32-S3FH4R2 (4 MB flash / 2 MB PSRAM)
-
-The ESP32-S3FH4R2 (QFN56, 3.3 V VDD_SPI, –40 to 85 °C) integrates **4 MB Quad
-SPI flash and 2 MB Quad SPI PSRAM in-package** (ESP32-S3 Series Datasheet v2.2,
-Table 1-1). It is the same dual-core ESP32-S3 CPU/RAM/BLE radio, so all code
-in `osm/src` builds unchanged; only the memory configuration and partition
-table differ. Prepare for it by treating these as build-config changes, not a
-separate code path:
-
-| Setting | Current ES3C35P (16 MB/8 MB) | ESP32-S3FH4R2 (4 MB/2 MB) |
-|---|---|---|
-| Flash size | `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y` | `CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y` |
-| PSRAM mode | `CONFIG_SPIRAM_MODE_OCT=y` | `CONFIG_SPIRAM_MODE_QUAD=y` (remove OCT) |
-| PSRAM type/speed | `AUTO`, 80 MHz | `AUTO`, 40 or 80 MHz (quad PSRAM max 80 MHz) |
-| Partition table | `partitions.csv` (two 2 MB OTA slots + 2 MB LittleFS) | `partitions_4mb.csv` (two `0x170000` OTA slots + 1 MiB LittleFS) |
-
-`partitions_4mb.csv` is the dev reference layout and
-`partitions_4mb_production.csv` is its production counterpart (partition table
-at `0x10000`, anti-rollback + Secure Boot + flash encryption); neither is
-selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
-
-| Region | Offset | Size | Notes |
-|---|---|---|---|
-| Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | reference 4 MB layout too small for current images: dev binary 1,639,424 B (`0x190400`) exceeds a slot by 132,096 B (`0x20400`); signed production 1,511,424 B (`0x171000`; 1,507,328 B / `0x170000` unsigned + 4 KiB signature) also exceeds it (unsigned exactly fills a slot) |
-| `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
-
-PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
-
-- Static `.ext_ram.bss` (`g_app` + FIDO/NimBLE BSS) =
-  **497,316 B** (`g_app` 481,576 B), leaving **1,599,836 B (~1.53 MiB)**
-  PSRAM before UI/runtime heap allocations on a 2 MB PSRAM layout (final
-  ES3C35P hardware diagnostics: `psram_free=7,836,332 B` of `7,891,292 B`).
-- Largest transient heap use: streaming `messages_save()` with two 4 KiB
-  OSM2 writers (internal + SD mirror) ≈ **19 KB**; `messages_load()` worst
-  escaped line + reader ≈ **15 KB**; outbox/locked inbox/password streaming
-  save/load ≈ **9–11 KB**. All are bounded and shorter-lived than the LVGL
-  screen heap; no full-history plaintext copy is materialized in RAM.
-- App screens are created on demand when navigated to and the previous screen
-  is wiped and deleted on the next LVGL tick. In the simulator LVGL allocator
-  the steady-state widget heap drops from 368,184 B (all 18 screens eager) to
-  42,592 B with the active screen; peak during an 18-screen navigation tour was
-  87,864 B. Native simulator screen creation measured 0.17–1.15 ms (largest:
-  Hosts 1.15 ms, PM entry 0.88 ms, TOTP entry 0.64 ms, Contacts 0.63 ms) and
-  destruction 10–41 µs; see `../docs/FOOTPRINT_OPTIMIZATION.md`.
-- Internal SRAM/DIRAM is identical across ESP32-S3 variants; with the update
-  engine and debug console excluded, static DIRAM use is ~148 KB of 342 KB
-  before heap allocations. Keep
-  `CONFIG_LV_USE_CLIB_MALLOC=y`, `LV_CACHE_DEF_SIZE=0`, and
-  `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` so LVGL/FatFs clib allocations use
-  PSRAM while explicit DMA/internal allocations stay in internal RAM. Fonts
-  stay in flash rodata. Keep `CONFIG_FATFS_LFN_HEAP=y` for FAT long filenames
-  and the 2 KiB SD DMA bounce buffer. Do not enable
-  `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
-- The 4 MB layout provides dual OTA slots (`0x170000` each, 0x20000/0x190000)
-  and 1 MiB LittleFS at `0x300000` (partition table at `0x10000`, signed
-  secure bootloader `0xc000` fits below it) so the same signed update/rollback
-  flow could work as on 16 MB boards. However, at current image sizes the
-  layout is unsupported without trimming or partition changes: the merged dev
-  app is 1,639,424 B (`0x190400`, over a slot by 132,096 B / `0x20400`), and
-  the locally built signed production image is 1,511,424 B (`0x171000`;
-  1,507,328 B / `0x170000` unsigned + 4 KiB signature), so unsigned exactly
-  fills a slot and signed exceeds it by 4 KiB; Secure Boot v2 pads to 64 KiB
-  before appending the 4 KiB signature sector. The default 2 MB ES3C35P slots
-  fit the current dev image with `0x6fc00` B (457,728 B / ~22%) free and the
-  signed production image with `0x8f000` B (585,728 B / ~28%) free. Local
-  production build/sign/package succeeded (1,511,680 B `.osmfw`; CI publishes
-  production assets only with repository signing secrets configured). Re-check
-  build sizes before adding features or committing a custom PCB batch; the
-  4 MB layout would require app trimming or different partition sizes to be
-  usable at current image sizes.
-
-Custom-PCB constraints for this package:
-
-- In-package flash + Quad PSRAM ties up **GPIO26–GPIO32** (chip pins 28,
-  30–35: SPICS1, SPIHD, SPIWP, SPICS0, SPICLK, SPIQ, SPID). Do not route
-  those to peripherals. Current OSM board pins (panel 9–14, touch 38/39/48,
-  LED 40, backlight 41, USB 19/20, battery 8) do not conflict.
-- **Package land pattern:** the ESP32-S3FH4R2 QFN56 has a **larger exposed
-  pad (EPAD)** than other ESP32-S3 variants (datasheet §7.2, Figure 7-2).
-  Use the FH4R2 EPAD dimensions (D2/E2) rather than assuming a generic
-  ESP32-S3 QFN56 footprint is identical.
-- VDD_SPI is **3.3 V** on FH4R2 (no external flash/PSRAM to route; keep VDD_SPI
-  decoupling tight and do not strap/eFuse it to 1.8 V). Ambient rating is
-  85 °C rather than 105 °C.
 
 ## First-Hardware Checklist
 

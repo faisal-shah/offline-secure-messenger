@@ -335,9 +335,9 @@ Measured ESP-IDF v5.5.5:
 
 | Resource | Value |
 |---|---|
-| App binary | 1,377,936 B (`0x150690`) -> 34.3% free in each 2 MB OTA slot (signed production app 1,445,888 B / `0x161000`, fits 4 MB `0x170000` slot) |
+| App binary | 1,639,424 B (`0x190400`) -> ~22% free in each 2 MB OTA slot (signed production app 1,511,424 B / `0x171000`) |
 | Static internal DIRAM | 148,323 / 341,760 B (43.4%, 188.9 KiB free before heap allocations for dev build with debug console) |
-| `g_app` + static PSRAM | ~966,940 B `.ext_ram.bss` (~944 KB; ~1.08 MiB PSRAM heap left) |
+| `g_app` + static PSRAM | 497,316 B `.ext_ram.bss` (`g_app` 481,576 B; 7,836,332 B PSRAM free of 7,891,292 B) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
 | LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
 | Main task stack | 8 KB (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) |
@@ -439,7 +439,7 @@ are documented in `AGENTS.md` and `docs/DEVELOPMENT.md`.
    `totp_ui_test.py` (7 authenticator/QR flows); `auth_site_test.py` (3)
    exercises the local password/TOTP/WebAuthn site with a virtual authenticator.
 6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
-   partition/size verified for 16 MB and 4 MB dual-OTA layouts; GCC analyzer
+   partition/size verified for the 16 MB ES3C35P dual-OTA layout; GCC analyzer
    (`tools/ci/static_analysis.py`) over 64 simulator + 25 firmware sources;
    optional QEMU (123 checks) and gated hardware suites documented in
    `docs/DEVELOPMENT.md`, `docs/HARDENING.md` and `firmware/README.md`.

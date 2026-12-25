@@ -233,7 +233,7 @@ and `CMD:RECOVERY_STATE`.
 | `firmware_update` | 14 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 20 consolidated TCP protocol / adversarial / lock / SD integration tests |
-| `fido2` | 29 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, credential management (including RP-restricted tokens and legacy-token preview `0x41` restriction), multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, corrupt PIN/counter fail-closed behavior, Security Key UI (delete by credential ID), and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
+| `fido2` | 29 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, corrupt PIN/counter fail-closed behavior, Security Key UI (delete by credential ID), and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) plus `pwa-webui`: `companion-app/tests/pwa_test.py` (prints `PWA TEST PASSED` on success) covering manifest link/three icon entries and `any`/`maskable` purposes, service-worker registration/shell cache boundary, stalled shell-request timeout fallback to cache, offline reload with localStorage queue, catalog/package network passthrough, version update/cache invalidation and blocked/unavailable service workers |
 | `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
 | `asan` | ASan/UBSan build: built-in + touch/Home + storage + critical SD/lock/validation E2E subset + firmware update + fuzz + FIDO2 |
@@ -830,16 +830,13 @@ with `firmware/sdkconfig.prod`. The command only builds; it never burns fuses.
 The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x171000`
 (1,511,424 B; 1,507,328 B `0x170000` unsigned + 4 KiB signature), leaving
-585,728 B (`0x8f000`, ~28%) free in each default 2 MB ES3C35P OTA slot; it
-does not fit the optional 4 MB FH4R2 `0x170000` slot (unsigned exactly fills
-a slot; signed exceeds it by 4 KiB), so that layout is unsupported at current
-sizes without trimming or partition changes. Production build, signing and
-packaging were validated locally with a local signing key (package
-1,511,680 B; not flashed, no eFuses burned); CI publishes production assets
-only when `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` repository secrets
-are configured. The current dev image is 0.6.0 (`5ef36c7-dirty`), 1,639,424 B
-(`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in the 2 MB ES3C35P OTA slot,
-over the optional dev 4 MB slot by 132,096 B / `0x20400`). Final QEMU profile
+585,728 B (`0x8f000`, ~28%) free in each 2 MB ES3C35P OTA slot. Production
+build, signing and packaging were validated locally with a local signing key
+(package 1,511,680 B; not flashed, no eFuses burned); CI publishes production
+assets only when `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` repository
+secrets are configured. The current dev image is 0.6.0 (`5ef36c7-dirty`),
+1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in each 2 MB
+ES3C35P OTA slot). Final QEMU profile
 app is 928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0`, ~11% free in its 1 MB
 factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
 `sdkconfig.qemu.defaults`, regenerate stale `sdkconfig.qemu` with
@@ -852,8 +849,8 @@ anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 packages are built separately with `tools/ci/pack_firmware.py --profile prod`
 using `OSM_FW_SIGNING_KEY` or `--key-file`; the script checks the signing seed
 against the built-in production table (or `--update-keys-file` for custom
-keys) and enforces the 2 MB dev ES3C35P / 2 MB production (`0x200000` each)
-OTA slot limits. Local production `.osmfw` packaging was validated
+keys) and enforces the 2 MB ES3C35P OTA slot limit (`0x200000`). Local
+production `.osmfw` packaging was validated
 (1,511,680 B package with a local signing key); CI publishes production
 assets only when repository signing secrets are configured. Never use the
 checked-in dev key for production. Provisioning, eFuse key burning, signed updates, threat model

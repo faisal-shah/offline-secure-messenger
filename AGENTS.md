@@ -126,7 +126,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h`, `usb_mode.c/.h`, `usb_composite.c/.h`, `ble_services.c/.h`, `fido_transport_esp.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `idf_component.yml`, `CMakeLists.txt`); `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults`; `partitions*.csv`; `firmware/README.md`. |
 | `companion-app/` | Static no-build web app: `index.html` (manifest/apple-touch-icon links), `styles.css`, `app.js` (best-effort `./sw.js` registration after boot), `protocol.js`, `transports.js` (Web Bluetooth, Web Serial CDC, local bridge), `firmware.js`, `totp.js`, `manifest.webmanifest` (standalone, relative start/scope, three icon entries: 192 `any`, 512 `any`, 512 `maskable`), `sw.js` (`SHELL_VERSION` manual versioned shell cache, network-first with 3 s `AbortController` timeout/cache fallback, update/activate/claim + old-cache purge, no firmware/API caching), `icons/icon-192.png` + `icon-512.png`; vendored `vendor/jsQR.js` (jsQR 1.4.0, Apache-2.0 + license/README); `run_local.py` (127.0.0.1 static server allowlisting the 14 staged files + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `totp.test.mjs`, `bridge_api_test.py`, `ui_test.py` incl. mock Web Serial CDC pairing/TOTP/OTA, `totp_ui_test.py`, `pwa_test.py` offline-shell/cache-boundary/cache-version test wired into `webui` as `pwa-webui`, stalls a shell request to verify cache fallback, checks manifest link/icon purposes, offline reload, cache versioning and blocked-SW tolerance, `make_qr_fixtures.py`, generated `fixtures/*.png`). Persistent state key `localStorage["osm.companion.v1"]`; Cache Storage holds only versioned static shell assets. |
-| `tests/` | `e2e_test.py` (20 consolidated TCP protocol/adversarial/lock/SD tests), `storage_data_test.py` (12 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping/fail-closed tests), `protocol_v2_test.py` + `proto_v2_helpers.py` (3 encrypted pairing/auth/replay/locked tests), `usb_cdc_client.py` + `usb_cdc_client_test.py` (6 framing/mux tests), `ui_touch_test.py` (37 touch UI test functions; touch suite totals 61 with Home/PM/TOTP/protocol v2/USB CDC — 9 work-queue tests cover unified 12h clock/Date & Time/restart, Change PIN validation/cooldown/reboot/rollback, persisted screen timeout settings + transitions/wake, lock warnings/cooldown/reboot/expiry/recovery, and 3 capacity visibility suites; also safe-mode Retry/confirmed erase), `ui_home_test.py` (2 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` + `fido2_helpers.py` (29 FIDO2/U2F tests incl. clientPIN protocol 1/2, retry/lockout/power-cycle, credential management/account picker, counter store, missing-counter fail-closed, legacy-token preview `0x41` restriction, PIN-save storage fault, reset PIN-first order, Security Key UI with credential-ID delete, corrupt PIN/counter, prior protocol/crypto/CTAPHID/BLE framings/prompts), `usb_hid_helpers.py`, `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (6 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (7 tests), `fw_update_test.py` (14), `fuzz_soak_test.py` (5), `dev_tool_test.py` (21), `osm_touch_helpers.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py` (3 tests: original Home/Security Key/PM/TOTP + work-queue clock/Change PIN/timeouts/capacity + lock warnings/cooldown/reboot/expiry), `hardware_power_fault_test.py`, `usb_composite_hardware_test.py`, `ble_hid_hardware_test.py`, `auth_site_hardware_test.py`; screenshots in gitignored `tests/screenshots/`. |
+| `tests/` | `e2e_test.py` (20 consolidated TCP protocol/adversarial/lock/SD tests), `storage_data_test.py` (12 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping/fail-closed tests), `protocol_v2_test.py` + `proto_v2_helpers.py` (3 encrypted pairing/auth/replay/locked tests), `usb_cdc_client.py` + `usb_cdc_client_test.py` (6 framing/mux tests), `ui_touch_test.py` (37 touch UI test functions; touch suite totals 61 with Home/PM/TOTP/protocol v2/USB CDC — 9 work-queue tests cover unified 12h clock/Date & Time/restart, Change PIN validation/cooldown/reboot/rollback, persisted screen timeout settings + transitions/wake, lock warnings/cooldown/reboot/expiry/recovery, and 3 capacity visibility suites; also safe-mode Retry/confirmed erase), `ui_home_test.py` (2 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` + `fido2_helpers.py` (29 FIDO2/U2F tests incl. clientPIN protocol 1/2, retry/lockout/power-cycle, credential management/account picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`), counter store, missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, Security Key UI with credential-ID delete, corrupt PIN/counter, prior protocol/crypto/CTAPHID/BLE framings/prompts), `usb_hid_helpers.py`, `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (6 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (7 tests), `fw_update_test.py` (14), `fuzz_soak_test.py` (5), `dev_tool_test.py` (21), `osm_touch_helpers.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py` (3 tests: original Home/Security Key/PM/TOTP + work-queue clock/Change PIN/timeouts/capacity + lock warnings/cooldown/reboot/expiry), `hardware_power_fault_test.py`, `usb_composite_hardware_test.py`, `ble_hid_hardware_test.py`, `auth_site_hardware_test.py`; screenshots in gitignored `tests/screenshots/`. |
 | `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/protocol v2/update/outbox/web/CI diagrams), `FIRMWARE_UPDATE.md` (dedicated binary firmware data plane, windowed flow control, transport limits), `USB_OTG_COMPOSITE.md` (USB composite CDC/HID/FIDO, one-shot activation/recovery, Web Serial, host harnesses), `USER_GUIDE.md` (end-user behavior/limits), `WORK_QUEUE.md` (completed user-facing work queue with validation coverage), `PRODUCTION_PROVISIONING.md`, `OWNERSHIP.md`, `HARDENING.md`, `DECISIONS.md`, `SECURITY_ROADMAP.md`, `PASSWORD_MANAGER_EXPLORATION.md`, `FIDO2_TOKEN_EXPLORATION.md`, `TOTP_AUTHENTICATOR_EXPLORATION.md`; `docs/media/`. |
 | Root metadata | `VERSION` (`0.6.0`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
@@ -162,8 +162,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   `sw.js` 3 s network timeout/cache fallback, `icons/`, `SHELL_VERSION`,
   cache boundary, `pwa-webui`); FIDO2 practical depth
   (`fido_pin.c`, independent FIDO PIN/UV, credential management/account
-  picker, separate counter store with mandatory counter file, legacy getPinToken
-  preview `0x41` restriction, PIN storage-fault state, reset PIN-first order,
+  picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`), separate
+  counter store with mandatory counter file, PIN storage-fault state, reset PIN-first order,
   Security Key list/delete-by-credential-ID/reset; see
   `docs/FIDO2_TOKEN_EXPLORATION.md`). Final 0.6.0 validation is complete:
   standard, ASan/UBSan, extended soak, static analysis, QEMU 123/123 and all
@@ -351,12 +351,11 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   Current dev app size is 1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B /
   ~22% free in each 2 MB ES3C35P OTA slot); the locally built signed production
   image is 1,511,424 B (`0x171000`; 1,507,328 B / `0x170000` unsigned + 4 KiB
-  signature), fitting default 2 MB ES3C35P slots with 585,728 B (`0x8f000`,
-  ~28%) free but not the optional 4 MB FH4R2 `0x170000` slot (unsigned fills
-  it exactly; signed exceeds by 4 KiB). Production build/sign/package were
-  validated locally with a local signing key (package 1,511,680 B); CI
-  publishes production assets only when `OSM_PRODUCTION_SIGNING_KEY`/
-  `OSM_FW_SIGNING_KEY` secrets are configured.
+  signature), fitting each 2 MB ES3C35P OTA slot with 585,728 B (`0x8f000`,
+  ~28%) free. Production build/sign/package were validated locally with a
+  local signing key (package 1,511,680 B); CI publishes production assets only
+  when `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets are
+  configured.
 
 ## Environment Variables
 
@@ -715,11 +714,10 @@ connection per host (new auth kicks old session). Desktop simulator tests set
   (`5ef36c7-dirty`, 1,639,424 B; `app_used` 1,639,424 B on hardware) so
   runtime remount/format and SD writes work; PSRAM had 7,836,332 B free of
   7,891,292 B. Current dev build is 1,639,424 B
-  (`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in 2 MB OTA slots); the
-  locally built signed `-Os` production app is 1,511,424 B (`0x171000`;
-  1,507,328 B / `0x170000` unsigned + 4 KiB signature), with 585,728 B
-  (`0x8f000`, ~28%) free in 2 MB slots and exceeding the optional 4 MB
-  `0x170000` slot (unsigned exactly fills it). `messages_save()`
+  (`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in each 2 MB ES3C35P OTA
+  slot); the locally built signed `-Os` production app is 1,511,424 B
+  (`0x171000`; 1,507,328 B / `0x170000` unsigned + 4 KiB signature), with
+  585,728 B (`0x8f000`, ~28%) free in each 2 MB ES3C35P slot. `messages_save()`
   always writes the internal vault copy first and also streams
   `osm_messages.dat` under `K_vault`; if the SD archive is valid and newer at
   boot, `messages_load()` adopts it and immediately copies it back to internal
@@ -1312,8 +1310,8 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   files with `O_EXCL` and refuses existing targets unless `--force`;
   `inspect` requires `--pubkey-hex`/`--dev-key` unless `--parse-only` and
   reports `signature_verified`). `tools/ci/pack_firmware.py` reads/validates
-  the image once, enforces the 2 MB dev ES3C35P / 2 MB production
-  (`0x200000` each) OTA slot limits, validates
+  the image once, enforces the 2 MB ES3C35P OTA slot limit (`0x200000`),
+  validates
   app descriptor/version/secure version and checks the signing key belongs to
   the built-in or `--update-keys-file` trust table before signing; production
   seed via `OSM_FW_SIGNING_KEY` (hex seed in CI secret) or `--key-file PATH`
@@ -1360,9 +1358,9 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   reconnect soak, lock cooldown persists across reboot),
   `companion-app/tests/firmware.test.mjs` (7), `tests/fido2_test.py` (29;
   clientPIN/UV protocol 1/2, retry/lockout/power-cycle, credential
-  management/account picker, counter store separation, missing-counter fail-closed,
-  legacy-token preview `0x41` restriction, PIN-save storage fault, reset
-  PIN-first order, Security Key list/PIN/delete-by-credential-ID/reset UI,
+  management/account picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`),
+  counter store separation, missing-counter fail-closed, PIN-save storage
+  fault, reset PIN-first order, Security Key list/PIN/delete-by-credential-ID/reset UI,
   corrupt PIN/counter, prior protocol/crypto/framing/prompts),
   `tests/ui_touch_test.py` (37 test functions; touch suite totals 61 with
   Home/PM/TOTP/protocol v2/USB CDC; 9 work-queue tests cover unified 12h
@@ -2053,7 +2051,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `time_t`. CMD stdin code excluded on MCU.
 - Never burn eFuses on dev boards; production guide covers eFuse HMAC_UP root
   (`CONFIG_OSM_REQUIRE_EFUSE_ROOT`), Secure Boot v2, flash encryption release
-  mode, debug lockdown and FH4R2/ES3C35P hardware notes.
+  mode, debug lockdown and ES3C35P hardware notes.
 - OSM default TCP port 19200 (scan range 19200–19209). Device ID stored
   separately from name; firmware derives ID from eFuse base MAC and persists
   user name active host in LittleFS.
@@ -2124,7 +2122,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `hal_battery_esp.c`, `hal_power_esp.c`, `hal_ota_esp.c`, and dev-only
   `low_power.c`/`debug_ui.c` when `CONFIG_OSM_DEBUG_UI`; VERSION and
   SECURITY_VERSION are read at configure time into `OSM_VERSION_STR` and
-  `OSM_APP_SECURE_VERSION`. `osm_board` PRIV_REQUIRES `esp_timer` for the wall-clock LVGL
+  `OSM_APP_SECURE_VERSION`, and CMake configure aborts if either file is
+  missing/empty. `osm_board` PRIV_REQUIRES `esp_timer` for the wall-clock LVGL
   tick.
   `Kconfig.projbuild` defines
   `OSM_REQUIRE_EFUSE_ROOT`, `OSM_QEMU_TEST` and `OSM_LP_TEST`. When
@@ -2182,11 +2181,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   TOTP authenticator, Home launcher, work-queue features and
   `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
   current 0.6.0 dev app binary **1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B /
-  ~22% free in each 2 MB ES3C35P OTA slot)**; the optional FH4R2 4 MB layout's
-  `0x170000` OTA slots are too small for this and the signed production image
-  (dev exceeds by 132,096 B / `0x20400`; unsigned production fills a slot
-  exactly and signed production exceeds it by 4 KiB), so that layout is
-  unsupported without trimming/partition changes. Final QEMU profile app is
+  ~22% free in each 2 MB ES3C35P OTA slot)**. Final QEMU profile app is
   **928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0` ~11% free in its 1 MB factory
   slot)** with software crypto accelerators,
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults`
@@ -2196,36 +2191,24 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   internal DMA bounce buffer in `hal_sd_esp.c`; static `.ext_ram.bss` is
   497,316 B in PSRAM (`g_app` 481,576 B, 486 KiB total). On the ES3C35P
   (8 MB PSRAM) final diagnostics report 7,891,292 B allocator pool with
-  7,836,332 B free; on a 2 MB PSRAM layout 497,316 B static leaves 1,599,836 B
-  (~1.53 MiB) before runtime UI/stack allocations (the optional 4 MB FH4R2
-  layout remains unsupported at current OTA image sizes), and the worst-case
-  streaming `messages_save` transient is ~19 KB (~15 KB load) independent of
-  message count. Production uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and
-  `TINYUSB_DEBUG_LEVEL=0` (console/logging/debug UI compiled out); the 0.6.0
-  locally built signed production app is **1,511,424 B (`0x171000`)** (`1,507,328 B` /
-  `0x170000` unsigned plus 4 KiB signature), fitting default 2 MB ES3C35P OTA
-  slots with 585,728 B (`0x8f000`, ~28%) free and not fitting the optional
-  4 MB FH4R2 `0x170000` slots; production signed bootloader 0xc000 (49,152 B)
-  fits below 0x10000. Production build/sign/package were validated locally
-  with a local signing key (`.osmfw` 1,511,680 B) and not flashed; CI
-  publishes production assets only when repository signing secrets are
-  configured. Update these lines if changing config.
+  7,836,332 B free, and the worst-case streaming `messages_save` transient is
+  ~19 KB (~15 KB load) independent of message count. Production uses
+  `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and `TINYUSB_DEBUG_LEVEL=0`
+  (console/logging/debug UI compiled out); the 0.6.0 locally built signed
+  production app is **1,511,424 B (`0x171000`)** (`1,507,328 B` /
+  `0x170000` unsigned plus 4 KiB signature), fitting each 2 MB ES3C35P OTA
+  slot with 585,728 B (`0x8f000`, ~28%) free; production signed bootloader
+  0xc000 (49,152 B) fits below 0x10000. Production build/sign/package were
+  validated locally with a local signing key (`.osmfw` 1,511,680 B) and not
+  flashed; CI publishes production assets only when repository signing
+  secrets are configured. Update these lines if changing config.
 - Hardware-only checks in `firmware/README.md`: power-cycle/`CMD:RESET`
   persistence, touch orientation/edges, real BLE/MTU with Chrome/Android Web
   Bluetooth, diagnostics values/reset reason, pairing persistence across
   reboot.
-- FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration remains config/partition-only
-  (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
-  OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD), but that layout is
-  unsupported at current image sizes without trimming or partition changes:
-  current dev binary 1,639,424 B (`0x190400`) exceeds a `0x170000` slot by
-  `0x20400` (132,096 B), and the locally built signed production image
-  1,511,424 B (`0x171000`; 1,507,328 B / `0x170000` unsigned + 4 KiB
-  signature) has unsigned exactly filling a slot and signed exceeding it by
-  4 KiB. Production partition table at `0x10000` (secure bootloader `0xc000`
-  = 49,152 B <= `0x10000`); static PSRAM `.ext_ram.bss` 497,316 B (`g_app`
+- Production partition table at `0x10000` (secure bootloader `0xc000` =
+  49,152 B <= `0x10000`); static PSRAM `.ext_ram.bss` 497,316 B (`g_app`
   481,576 B), final ES3C35P diagnostics `psram_free=7,836,332 B` of
   `7,891,292 B` and `heap_free=83,179 B` / `heap_min=50,756 B` /
-  `heap_total=337,507 B`. See `firmware/README.md` migration section and
+  `heap_total=337,507 B`. See `firmware/README.md` and
   `docs/PRODUCTION_PROVISIONING.md`.

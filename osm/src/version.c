@@ -1,7 +1,7 @@
 #include "version.h"
 
 #ifndef OSM_VERSION_STR
-#define OSM_VERSION_STR "0.6.0"
+#error "OSM_VERSION_STR must be defined by the build"
 #endif
 #ifndef OSM_BUILD_ID
 #define OSM_BUILD_ID "dev"

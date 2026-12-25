@@ -17,8 +17,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools" / "ci"))
 from osm_dev import fw_pack  # noqa: E402
 import gen_update_keys  # noqa: E402
 
-DEV_MAX_IMAGE_SIZE = 0x200000   # ES3C35P 2 MB OTA slot (default dev target)
-PROD_MAX_IMAGE_SIZE = 0x200000  # ES3C35P 2 MB production OTA slot (2 MB default layout)
+MAX_IMAGE_SIZE = 0x200000  # ES3C35P 2 MB OTA slot (dev and production)
 
 
 def read_version() -> str:
@@ -67,11 +66,10 @@ def load_and_validate_image(path: Path, *, version: str, profile: str,
     data = path.read_bytes()
     if len(data) < 288 or data[0] != 0xE9:
         raise SystemExit(f"{path} is not an ESP32-S3 application image")
-    limit = DEV_MAX_IMAGE_SIZE if profile == "dev" else PROD_MAX_IMAGE_SIZE
-    if len(data) > limit:
+    if len(data) > MAX_IMAGE_SIZE:
         raise SystemExit(
             f"{path} is {len(data)} bytes, exceeding the "
-            f"{limit}-byte OTA slot limit")
+            f"{MAX_IMAGE_SIZE}-byte OTA slot limit")
     desc = data[32:32 + 256]
     magic = struct.unpack_from("<I", desc, 0)[0]
     if magic != 0xABCD5432:

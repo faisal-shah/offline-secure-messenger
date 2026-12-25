@@ -162,8 +162,9 @@ FIDO files fail closed through the normal recovery path. The Security Key
 screen lists stored credentials with capacity, confirmed per-row delete
 (identified by credential ID, not list index) and a confirmed full FIDO reset;
 CTAP2 clientPIN (protocols 1/2), public-key credential management (including
-RP-restricted `cm` tokens, with preview `0x41` limited to legacy getPinToken
-tokens) and the multi-account picker are enforced in the shared FIDO core
+RP-restricted `cm` tokens; command `0x0A` only, with `0x41` returning
+`INVALID_COMMAND` `0x01`) and the multi-account picker are enforced in the
+shared FIDO core
 before transport responses are returned. `data_fido.dat` uses the current
 `OSMFIDO 2` header with a mandatory separate counter file once credentials
 exist (missing or corrupt files fail closed; any other header is rejected as

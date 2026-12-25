@@ -235,8 +235,8 @@ Feasible in hardware but conflicts with the current developer workflow:
   `--fresh-config`), suite 123/123 across 3 boots in 73.1 s (`RESULT:PASS
   pass=123 fail=0`); locally built signed production 1,511,424 B (`0x171000`;
   1,507,328 B / `0x170000` unsigned + 4 KiB signature, `-Os`; 585,728 B /
-  `0x8f000` / ~28% free in 2 MB ES3C35P slots, does not fit the optional 4 MB
-  `0x170000` layout); `.osmfw` package 1,511,680 B validated locally with a
+  `0x8f000` / ~28% free in each 2 MB ES3C35P OTA slot); `.osmfw` package
+  1,511,680 B validated locally with a
   local signing key, CI publishes production assets only when repository
   signing secrets are configured.
 - Physical dev board (final 0.6.0 dev build `5ef36c7-dirty`, 1,639,424 B, no
