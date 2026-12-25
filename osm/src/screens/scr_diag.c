@@ -253,3 +253,25 @@ void scr_diag_open(screen_id_t back)
     app_navigate_to(SCR_DIAG);
     scr_diag_refresh();
 }
+
+void scr_diag_destroy(void)
+{
+    if (g_app.screens[SCR_DIAG]) {
+        ui_wipe_text_tree(g_app.screens[SCR_DIAG]);
+        lv_obj_delete(g_app.screens[SCR_DIAG]);
+        g_app.screens[SCR_DIAG] = NULL;
+    }
+    status_bar = NULL;
+    fw_lbl = NULL;
+    built_lbl = NULL;
+    reset_lbl = NULL;
+    uptime_lbl = NULL;
+    heap_lbl = NULL;
+    psram_lbl = NULL;
+    flash_lbl = NULL;
+    battery_lbl = NULL;
+    battery_note = NULL;
+    tasks_title = NULL;
+    memset(task_lbls, 0, sizeof(task_lbls));
+    host_note = NULL;
+}

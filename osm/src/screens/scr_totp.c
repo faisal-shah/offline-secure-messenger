@@ -484,3 +484,23 @@ void scr_totp_open(screen_id_t back)
     app_navigate_to(SCR_TOTP);
     scr_totp_refresh();
 }
+
+void scr_totp_destroy(void)
+{
+    if (g_app.screens[SCR_TOTP]) {
+        ui_wipe_text_tree(g_app.screens[SCR_TOTP]);
+        lv_obj_delete(g_app.screens[SCR_TOTP]);
+        g_app.screens[SCR_TOTP] = NULL;
+    }
+    status_bar = NULL;
+    list_cont = NULL;
+    new_modal = NULL;
+    new_title_ta = NULL;
+    new_uri_ta = NULL;
+    new_error_lbl = NULL;
+    memset(row_code, 0, sizeof(row_code));
+    memset(row_progress, 0, sizeof(row_progress));
+    memset(row_remaining, 0, sizeof(row_remaining));
+    memset(row_name, 0, sizeof(row_name));
+    memset(row_meta, 0, sizeof(row_meta));
+}

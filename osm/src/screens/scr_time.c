@@ -256,6 +256,7 @@ void scr_time_create(void)
 
 void scr_time_refresh(void)
 {
+    if (!status_bar) return;
     update_display();
     fill_inputs();
     if (hal_time_is_set())
@@ -271,4 +272,19 @@ void scr_time_open(screen_id_t back)
     scr_time_refresh();
     app_navigate_to(SCR_TIME);
     scr_time_refresh();
+}
+
+void scr_time_destroy(void)
+{
+    if (g_app.screens[SCR_TIME]) {
+        ui_wipe_text_tree(g_app.screens[SCR_TIME]);
+        lv_obj_delete(g_app.screens[SCR_TIME]);
+        g_app.screens[SCR_TIME] = NULL;
+    }
+    status_bar = NULL;
+    display_lbl = NULL;
+    message_lbl = NULL;
+    time_ta = NULL;
+    date_ta = NULL;
+    save_btn = NULL;
 }

@@ -9,4 +9,6 @@ void scr_totp_entry_tick(void);
 void scr_totp_entry_open(uint32_t entry_id);
 void scr_totp_entry_leave(void);
 
+void scr_totp_entry_destroy(void);
+
 #endif /* SCR_TOTP_ENTRY_H */

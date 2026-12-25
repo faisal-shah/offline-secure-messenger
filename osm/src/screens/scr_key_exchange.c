@@ -154,6 +154,7 @@ void scr_key_exchange_create(void)
 
 void scr_key_exchange_refresh(void)
 {
+    if (!kex_status_bar) return;
     ui_status_bar_refresh(kex_status_bar);
 
     contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
@@ -225,3 +226,20 @@ void scr_key_exchange_refresh(void)
 }
 
 lv_obj_t *scr_key_exchange_get_action_btn(void) { return action_btn; }
+
+void scr_key_exchange_destroy(void)
+{
+    if (g_app.screens[SCR_KEY_EXCHANGE]) {
+        ui_wipe_text_tree(g_app.screens[SCR_KEY_EXCHANGE]);
+        lv_obj_delete(g_app.screens[SCR_KEY_EXCHANGE]);
+        g_app.screens[SCR_KEY_EXCHANGE] = NULL;
+    }
+    kex_status_bar = NULL;
+    status_icon = NULL;
+    contact_name_lbl = NULL;
+    step_lbl = NULL;
+    info_lbl = NULL;
+    key_display = NULL;
+    action_btn = NULL;
+    action_lbl = NULL;
+}

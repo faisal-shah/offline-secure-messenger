@@ -283,3 +283,17 @@ void scr_passwords_open(screen_id_t back)
     app_navigate_to(SCR_PASSWORDS);
     scr_passwords_refresh();
 }
+
+void scr_passwords_destroy(void)
+{
+    if (g_app.screens[SCR_PASSWORDS]) {
+        ui_wipe_text_tree(g_app.screens[SCR_PASSWORDS]);
+        lv_obj_delete(g_app.screens[SCR_PASSWORDS]);
+        g_app.screens[SCR_PASSWORDS] = NULL;
+    }
+    status_bar = NULL;
+    list_cont = NULL;
+    new_modal = NULL;
+    new_ta = NULL;
+    new_error_lbl = NULL;
+}

@@ -4,6 +4,7 @@
 #include "../app.h"
 
 void scr_hosts_create(void);
+void scr_hosts_destroy(void);
 void scr_hosts_refresh(void);
 void scr_hosts_open(screen_id_t back_screen);
 void scr_hosts_open_settings(screen_id_t back_screen);

@@ -146,3 +146,15 @@ void scr_fido_open(screen_id_t back)
     app_navigate_to(SCR_FIDO);
     scr_fido_refresh();
 }
+
+void scr_fido_destroy(void)
+{
+    if (g_app.screens[SCR_FIDO]) {
+        ui_wipe_text_tree(g_app.screens[SCR_FIDO]);
+        lv_obj_delete(g_app.screens[SCR_FIDO]);
+        g_app.screens[SCR_FIDO] = NULL;
+    }
+    status_bar = NULL;
+    status_lbl = NULL;
+    counts_lbl = NULL;
+}

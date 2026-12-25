@@ -330,6 +330,7 @@ void scr_conversation_create(void)
 
 void scr_conversation_refresh(void)
 {
+    if (!msg_list) return;
     ui_status_bar_refresh(status_bar);
     hide_feedback();
 
@@ -448,3 +449,26 @@ void scr_conversation_refresh(void)
 
 lv_obj_t *scr_conversation_get_reply_ta(void) { return reply_ta; }
 lv_obj_t *scr_conversation_get_send_btn(void) { return send_btn; }
+
+void scr_conversation_destroy(void)
+{
+    if (g_app.screens[SCR_CONVERSATION]) {
+        ui_wipe_text_tree(g_app.screens[SCR_CONVERSATION]);
+        lv_obj_delete(g_app.screens[SCR_CONVERSATION]);
+        g_app.screens[SCR_CONVERSATION] = NULL;
+    }
+    status_bar = NULL;
+    header = NULL;
+    header_name = NULL;
+    msg_list = NULL;
+    reply_bar = NULL;
+    reply_ta = NULL;
+    send_btn = NULL;
+    confirm_del_thread = NULL;
+    confirm_del_msg = NULL;
+    feedback_lbl = NULL;
+    pending_del_msg_id = 0;
+    msg_window = MSG_WINDOW_STEP;
+    msg_window_contact_id = 0;
+    ui_keyboard_set_visibility_cb(NULL);
+}

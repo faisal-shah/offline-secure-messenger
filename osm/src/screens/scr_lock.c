@@ -30,6 +30,7 @@ static const char *const MONTHS[] =
 
 static void set_error(const char *msg)
 {
+    if (!error_lbl) return;
     lv_label_set_text(error_lbl, msg ? msg : "");
 }
 
@@ -71,7 +72,9 @@ static void pin_changed_cb(lv_event_t *e)
 static void unlock_attempt_cb(lv_event_t *e)
 {
     (void)e;
-    const char *pin = lv_textarea_get_text(pin_ta);
+    char pin[LOCK_PIN_MAX_LEN + 1];
+    snprintf(pin, sizeof(pin), "%s",
+             pin_ta ? lv_textarea_get_text(pin_ta) : "");
     bool slow = lock_has_pin() && !lock_is_corrupt() &&
                 lock_pin_valid_format(pin) &&
                 lock_cooldown_remaining_s() == 0;
@@ -80,6 +83,7 @@ static void unlock_attempt_cb(lv_event_t *e)
         ui_busy_show_progress("Unlocking device...");
     }
     lock_result_t res = app_unlock_device(pin);
+    crypto_wipe(pin, sizeof(pin));
     if (slow) {
         lock_set_progress_callback(NULL, NULL);
         ui_busy_hide();
@@ -309,7 +313,7 @@ void scr_lock_clear_input(void)
 
 void scr_lock_tick(void)
 {
-    if (!g_app.locked) return;
+    if (!g_app.locked || !clock_lbl) return;
     /* The lock screen shows minute-resolution clock/date; only rebuild the
      * labels when the minute/count changes or a cooldown countdown is live. */
     static uint32_t last_ms;
@@ -325,4 +329,24 @@ void scr_lock_tick(void)
     last_minute = minute;
     last_inbox = inbox;
     scr_lock_refresh();
+}
+
+void scr_lock_destroy(void)
+{
+    if (g_app.screens[SCR_LOCK]) {
+        ui_wipe_text_tree(g_app.screens[SCR_LOCK]);
+        lv_obj_delete(g_app.screens[SCR_LOCK]);
+        g_app.screens[SCR_LOCK] = NULL;
+    }
+    scr = NULL;
+    clock_lbl = NULL;
+    date_lbl = NULL;
+    waiting_lbl = NULL;
+    pin_ta = NULL;
+    error_lbl = NULL;
+    unlock_btn = NULL;
+    recovery_btn = NULL;
+    recovery_modal = NULL;
+    recovery_error_lbl = NULL;
+    s_cooldown_msg = false;
 }

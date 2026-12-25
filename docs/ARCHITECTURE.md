@@ -439,7 +439,10 @@ PIN/security controls, brightness, and the gated **RESET → Erase all data**
 confirmation flow described in Section 3 (confirmed erase wipes internal
 storage/NVS and restarts to Setup; microSD and eFuse keys remain). Pairing
 prompts and the firmware-update modal live on `lv_layer_top()` so they appear
-over any screen; auto-lock can fire from any unlocked screen. A persistent
+over any screen; auto-lock can fire from any unlocked screen. App screens are
+created lazily on navigation and the previous screen is wiped/destroyed on the
+next LVGL tick so only the active app screen tree occupies LVGL heap at steady
+state. A persistent
 boot guard (`hal_boot_guard_*`, NVS `osmcrash/count`) counts consecutive
 abnormal resets and enters the minimal safe screen before storage/root/BLE
 initialization after 3; Retry clears the count and restarts, while confirmed

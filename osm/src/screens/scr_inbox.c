@@ -66,6 +66,7 @@ void scr_inbox_create(void)
 
 void scr_inbox_refresh(void)
 {
+    if (!list_cont) return;
     ui_status_bar_refresh(status_bar);
     ui_tab_bar_refresh(tab_bar);
     ui_wipe_text_tree(list_cont);
@@ -179,4 +180,16 @@ void scr_inbox_refresh(void)
             lv_obj_align(badge, LV_ALIGN_BOTTOM_RIGHT, -12, -10);
         }
     }
+}
+
+void scr_inbox_destroy(void)
+{
+    if (g_app.screens[SCR_INBOX]) {
+        ui_wipe_text_tree(g_app.screens[SCR_INBOX]);
+        lv_obj_delete(g_app.screens[SCR_INBOX]);
+        g_app.screens[SCR_INBOX] = NULL;
+    }
+    status_bar = NULL;
+    tab_bar = NULL;
+    list_cont = NULL;
 }

@@ -371,3 +371,20 @@ void scr_outbox_open(screen_id_t back)
     if (body_cont) lv_obj_scroll_to_y(body_cont, 0, LV_ANIM_OFF);
     scr_outbox_refresh();
 }
+
+void scr_outbox_destroy(void)
+{
+    if (g_app.screens[SCR_OUTBOX]) {
+        ui_wipe_text_tree(g_app.screens[SCR_OUTBOX]);
+        lv_obj_delete(g_app.screens[SCR_OUTBOX]);
+        g_app.screens[SCR_OUTBOX] = NULL;
+    }
+    status_bar = NULL;
+    body_cont = NULL;
+    summary_lbl = NULL;
+    list_cont = NULL;
+    remove_modal = NULL;
+    remove_prompt = NULL;
+    remove_target_valid = false;
+    memset(remove_msg_id, 0, sizeof(remove_msg_id));
+}
