@@ -26,8 +26,9 @@ tags
 # Device root key + encrypted microSD emulation (desktop runtime)
 device_root.bin
 sdcard/
-# Local simulator screenshots outside tracked tests/screenshots/
+# Local simulator screenshots
 /screenshots/
+tests/screenshots/
 
 # CI staging and release outputs
 /_site/

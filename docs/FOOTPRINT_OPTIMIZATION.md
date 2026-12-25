@@ -17,12 +17,12 @@ transient allocations removed.
 
 | Metric | v0.4.0 baseline | Current | Delta |
 |---|---:|---:|---:|
-| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,598,080 B (`0x186280`) | +8,384 B |
-| `.flash.text` | 1,069,544 B | 1,077,764 B | +8,220 B |
-| `.flash.rodata` | 377,472 B | 377,600 B | +128 B |
-| `.dram0.data` | 24,428 B | 24,460 B | +32 B |
+| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,600,096 B (`0x186a60`) | +10,400 B |
+| `.flash.text` | 1,069,544 B | 1,079,620 B | +10,076 B |
+| `.flash.rodata` | 377,472 B | 377,744 B | +272 B |
+| `.dram0.data` | 24,428 B | 24,476 B | +48 B |
 | Signed production app | 1,314,816 B (`0x141000`) | 1,314,816 B (`0x141000`) | 0 (same 4 MB slot) |
-| `.dram0.bss` | 31,984 B (`0x7cf0`) | 29,760 B (`0x7440`) | -2,224 B |
+| `.dram0.bss` | 31,984 B (`0x7cf0`) | 30,640 B (`0x77b0`) | -1,344 B |
 | `.ext_ram.bss` | 1,017,448 B (`0xf8668`) | 497,304 B (`0x79698`) | -520,144 B |
 | `g_app` | 1,001,712 B (`0xf48f0`) | 481,568 B (`0x75920`) | -520,144 B |
 | `message_t` | 3,096 B | 1,064 B | -2,032 B per message |
@@ -30,7 +30,7 @@ transient allocations removed.
 | Outbox save/load transient heap | ~70 KB | ~10 KB save, ~11 KB load | ~-60 KB |
 | Locked inbox save/load transient heap | ~77 KB | ~10 KB save, ~11 KB load | ~-67 KB |
 | Password store save/load transient heap | ~27–65 KB | ~10 KB save, ~9 KB load | ~-17–55 KB |
-| LVGL heap at idle (simulator allocator, fresh Setup) | 368,184 B (all 18 screens eager) | 42,592 B (active screen only) | -325,592 B (-88.4%) |
+| LVGL heap at idle (simulator allocator, fresh Setup) | 368,184 B (all 18 screens eager) | 42,592 B before lazy top-layer overlays (active screen only; lower now) | <= -88.4% |
 | Peak LVGL heap during 18-screen tour | 368,184 B | 87,864 B | -280,320 B |
 | Screen create/load/destroy (native simulator `-O2`) | n/a | 0.17–1.15 ms / 1–3 µs / 10–41 µs | first-screen build bounded |
 | Firmware update parse buffer (internal BSS) | 4,097 B `s_env_buf` | 0 (parse receive slice) | -4,097 B |
@@ -97,8 +97,10 @@ is bounded by chunk/line buffers instead of stored messages or entries.
   unregisters its status bar (delete callback), and resets static widget
   pointers/state. Start-from-scratch hooks refresh/leave/guard paths tolerate
   absent screens; the top-layer pairing prompt is split from the Hosts screen
-  and created lazily; hardware keyboard focus no longer opens the on-screen
-  keyboard during automatic screen construction.
+  and created lazily; the top-layer firmware-update and FIDO user-presence
+  overlays are created on first use rather than at boot; hardware keyboard
+  focus no longer opens the on-screen keyboard during automatic screen
+  construction.
 
 ## Screen rebuild timing
 
@@ -137,45 +139,45 @@ next tuning knob without giving back the idle PSRAM win.
   changes.
 - Lean capacity build options (e.g. 64 messages / 16 contacts / 16 outbox for
   1 MB PSRAM targets) were explicitly deferred by product decision.
-- Remaining easy PSRAM savings: lazy-create the always-present OTA/FIDO prompt
-  top-layer overlays (~12 KB simulator), and share one status bar instead of
-  per-screen copies; larger savings require data-model windowing for
-  no-PSRAM targets.
+- Remaining easy PSRAM savings: share one status bar instead of per-screen
+  copies; larger savings require data-model windowing for no-PSRAM targets.
 
 ## Verification
 
-- `./dev test standard` passed on the final build: tooling 12 (5.3 s), Node
-  37 (0.2 s), bridge 5 (2.3 s), built-in 99 + 33 screenshots (8.8 s), touch
-  51 (171.3 s), firmware_update 12 (29.6 s), fuzz/soak 4 (19.9 s), FIDO2 13
-  (19.9 s), E2E 59 (344.9 s), webui 16 flows + 7 TOTP/QR flows (14.1 s),
-  authsite 3 (3.4 s).
-- `./dev test asan` passed (ASan/UBSan: built-in 99, touch/Home 30, 4 critical
-  E2E tests, firmware_update 12, fuzz 4, FIDO2 13) in 235.4 s.
-- `./dev test qemu` passed **122/122** across three boots in 85.7 s, including
+- `./dev test standard` passed on the final build: tooling 21 (5.0 s), Node
+  43 (0.3 s), bridge 7 (2.8 s), built-in 100 + 33 screenshots (4.6 s), touch
+  52 (141.4 s), storage 12 (87.2 s), firmware_update 14 (24.8 s), fuzz/soak 5
+  (20.1 s), FIDO2 18 (20.8 s), E2E 20 (29.3 s), webui 17 flows + 7 TOTP/QR
+  flows (13.2 s), authsite 3 (3.1 s).
+- `./dev test asan` passed (ASan/UBSan: built-in 100, touch/Home 30, storage
+  12, 4 critical E2E tests, firmware_update 14, fuzz 5, FIDO2 18) in 276.1 s.
+- `./dev test qemu` passed **122/122** across three boots in 57.3 s, including
   persisted replay-digest checks and the live diagnostics task snapshot; QEMU
-  app 1,021,408 B (`0xf95e0`, ~3% free in its 1 MB factory slot).
+  app 1,022,416 B (`0xf99d0`, 26,160 B / ~2% free in its 1 MB factory slot).
 - `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
   firmware C sources, 0 analyzer findings.
-- Dev build: 1,598,080 B (`0x186280`, 24% free in each 2 MB ES3C35P OTA slot);
+- Dev build: 1,600,096 B (`0x186a60`, 24% free in each 2 MB ES3C35P OTA slot);
   production Secure Boot signed build with an ephemeral local key: 1,314,816 B
   (`0x141000`, 1,310,720 B unsigned + 4 KiB signature) with the 8 KiB CDC RX
-  FIFO, still fitting both `0x170000` 4 MB production OTA slots. No eFuse
-  provisioning was performed.
+  FIFO, leaving 192,512 B (~188 KiB) raw headroom in each `0x170000` 4 MB
+  production OTA slot. No eFuse provisioning was performed.
 - Manual multi-chunk check: 12×900-character queued messages produced a
   3-chunk SD mirror (12,368 B) and 12 persisted outbox entries; restart kept
   all messages/outbox entries under the ASan/UBSan simulator build.
 - Dev-board hardware validation on the final build (no eFuses burned):
-  USB composite suite 4/4 in 80.22 s (1,598,080 B USB OTA stream 19.64 s,
-  stream+verify/install 20.55 s, 76.0 KB/s); hub power-fault suite 6/6 in
-  264.95 s (mid-OTA power cut over BLE and USB preserves running slot/hosts);
-  BLE browser OTA suite 1/1 in 1356.68 s (22:36), transfers 565.8 s and
-  562.6 s (~2.8 KB/s on BLE 4.0 vs ~2.2 KB/s on the old base64 chunk path),
-  including boot confirmation, reconnect and unpair.
+  USB composite suite 4/4 in 66.02 s (1,600,096 B USB OTA stream 19.76 s,
+  stream+verify/install 20.66 s, 75.6 KB/s); hub power-fault suite 6/6 in
+  184.69 s (mid-OTA power cut over BLE and USB preserves running slot/hosts);
+  BLE browser OTA suite 1/1 in 421.89 s
+  (7:01), transfers 143.2 s and 145.9 s (~10.8 KB/s on BLE 4.0), including boot
+  confirmation, reconnect and unpair. Hardware UI erase/fresh-setup 2/2 in
+  62.93 s, storage 1/1 in 22.14 s, features 1/1 in 20.52 s, web-app E2E 1/1
+  in 22.61 s, non-destructive recovery 1/1 in 74.37 s.
 
 ## Lazy screen verification
 
-- Final code passed the full standard suite, ASan/UBSan (235.4 s), QEMU
-  122/122 (85.7 s) and static analysis (64 simulator + 25 firmware first-party
+- Final code passed the full standard suite, ASan/UBSan (276.1 s), QEMU
+  122/122 (57.3 s) and static analysis (64 simulator + 25 firmware first-party
   C files, 0 findings).
 - Simulator LVGL allocator idle heap dropped from 368,184 B eager to 42,592 B
   lazy; host screen creation measured 0.17–1.15 ms and destruction 10–41 µs.

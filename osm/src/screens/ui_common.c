@@ -1491,6 +1491,17 @@ static lv_obj_t *g_busy_card;
 static lv_obj_t *g_busy_label;
 static lv_obj_t *g_busy_bar;
 static lv_obj_t *g_busy_pct;
+static bool s_busy_progress_rendered;
+static uint32_t s_busy_progress_pct;
+static uint32_t s_busy_progress_ms;
+#define UI_BUSY_PROGRESS_INTERVAL_MS 100u
+
+static void busy_progress_reset(void)
+{
+    s_busy_progress_rendered = false;
+    s_busy_progress_pct = 0;
+    s_busy_progress_ms = 0;
+}
 
 static void busy_ensure_created(void)
 {
@@ -1584,6 +1595,7 @@ void ui_busy_show(const char *message)
 {
     busy_ensure_created();
     if (!g_busy_overlay) return;
+    busy_progress_reset();
     lv_obj_set_height(g_busy_card, 86);
     lv_obj_align(g_busy_card, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_height(g_busy_label, LV_SIZE_CONTENT);
@@ -1597,6 +1609,7 @@ void ui_busy_show_progress(const char *message)
 {
     busy_ensure_created();
     if (!g_busy_overlay) return;
+    busy_progress_reset();
     lv_obj_set_height(g_busy_card, 104);
     lv_obj_align(g_busy_card, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_height(g_busy_label, 36);
@@ -1630,11 +1643,21 @@ void ui_busy_progress(uint32_t done, uint32_t total, void *ctx)
         if (done >= total) pct = 100;
         else pct = (uint32_t)(((uint64_t)done * 100u) / total);
     }
-    lv_bar_set_value(g_busy_bar, (int32_t)pct, LV_ANIM_OFF);
-    lv_label_set_text_fmt(g_busy_pct, "%u%%", (unsigned)pct);
 #if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
     debug_ui_busy_progress(pct);
 #endif
+    uint32_t now = hal_get_ms();
+    bool final = total > 0 && done >= total;
+    if (s_busy_progress_rendered && !final) {
+        if (pct == s_busy_progress_pct) return;
+        if (now - s_busy_progress_ms < UI_BUSY_PROGRESS_INTERVAL_MS)
+            return;
+    }
+    lv_bar_set_value(g_busy_bar, (int32_t)pct, LV_ANIM_OFF);
+    lv_label_set_text_fmt(g_busy_pct, "%u%%", (unsigned)pct);
+    s_busy_progress_rendered = true;
+    s_busy_progress_pct = pct;
+    s_busy_progress_ms = now;
     lv_obj_move_foreground(g_busy_overlay);
     busy_refresh_now();
 }
@@ -1643,6 +1666,7 @@ void ui_busy_hide(void)
 {
     if (!g_busy_overlay) return;
     app_note_activity();
+    busy_progress_reset();
 #if defined(OSM_MCU_BUILD) && defined(OSM_DEBUG_UI)
     debug_ui_busy_hide();
 #endif

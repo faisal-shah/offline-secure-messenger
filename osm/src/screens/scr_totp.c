@@ -30,7 +30,32 @@ static lv_obj_t *row_progress[MAX_TOTP_ENTRIES];
 static lv_obj_t *row_remaining[MAX_TOTP_ENTRIES];
 static lv_obj_t *row_name[MAX_TOTP_ENTRIES];
 static lv_obj_t *row_meta[MAX_TOTP_ENTRIES];
+
+typedef struct {
+    bool     valid;
+    uint32_t entry_id;
+    uint8_t  algorithm;
+    uint8_t  digits;
+    uint16_t period;
+    uint64_t counter;
+    uint32_t code;
+    char     code_text[16];
+} totp_row_cache_t;
+static totp_row_cache_t row_cache[MAX_TOTP_ENTRIES];
 static screen_id_t back_screen = SCR_HOSTS;
+
+static void label_set_if_changed(lv_obj_t *lbl, const char *text)
+{
+    if (!lbl || !text) return;
+    const char *cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, text) == 0) return;
+    lv_label_set_text(lbl, text);
+}
+
+static void clear_row_cache(void)
+{
+    memset(row_cache, 0, sizeof(row_cache));
+}
 
 static void wipe_and_set_ta(lv_obj_t *ta, const char *text)
 {
@@ -197,25 +222,52 @@ static void update_rows(void)
     for (uint32_t i = 0; i < g_app.totp_count && i < MAX_TOTP_ENTRIES; i++) {
         totp_entry_t *entry = &g_app.totp_entries[i];
         if (!row_code[i] || !row_progress[i] || !row_remaining[i]) continue;
-        uint32_t code = 0;
-        char code_buf[16];
-        if (clock_ok &&
-            totp_generate_entry(entry, ts, &code)) {
-            totp_code_format(code, entry->digits, code_buf,
-                             sizeof(code_buf));
+        totp_row_cache_t *cache = &row_cache[i];
+        const char *code_text = "------";
+        if (clock_ok) {
+            uint32_t period = entry->period >= TOTP_PERIOD_MIN
+                ? entry->period : TOTP_DEFAULT_PERIOD;
+            uint64_t counter = ts / (uint64_t)period;
+            bool hit = entry->period >= TOTP_PERIOD_MIN &&
+                       cache->valid && cache->entry_id == entry->id &&
+                       cache->algorithm == entry->algorithm &&
+                       cache->digits == entry->digits &&
+                       cache->period == entry->period &&
+                       cache->counter == counter;
+            if (!hit) {
+                uint32_t code = 0;
+                cache->valid = false;
+                cache->code_text[0] = '\0';
+                if (totp_generate_entry(entry, ts, &code)) {
+                    totp_code_format(code, entry->digits, cache->code_text,
+                                     sizeof(cache->code_text));
+                    cache->entry_id = entry->id;
+                    cache->algorithm = entry->algorithm;
+                    cache->digits = entry->digits;
+                    cache->period = entry->period;
+                    cache->counter = counter;
+                    cache->code = code;
+                    cache->valid = true;
+                }
+            }
+            if (cache->valid) code_text = cache->code_text;
         } else {
-            snprintf(code_buf, sizeof(code_buf), "------");
+            cache->valid = false;
         }
-        lv_label_set_text(row_code[i], code_buf);
+        label_set_if_changed(row_code[i], code_text);
         uint32_t rem = clock_ok
             ? totp_remaining_seconds(ts, entry->period)
             : 0;
-        lv_bar_set_range(row_progress[i], 0, entry->period);
-        lv_bar_set_value(row_progress[i], (int32_t)rem, LV_ANIM_OFF);
+        if (lv_bar_get_max_value(row_progress[i]) != (int32_t)entry->period)
+            lv_bar_set_range(row_progress[i], 0, entry->period);
+        if (lv_bar_get_value(row_progress[i]) != (int32_t)rem)
+            lv_bar_set_value(row_progress[i], (int32_t)rem, LV_ANIM_OFF);
+        char rem_buf[16];
         if (clock_ok)
-            lv_label_set_text_fmt(row_remaining[i], "%us", (unsigned)rem);
+            snprintf(rem_buf, sizeof(rem_buf), "%us", (unsigned)rem);
         else
-            lv_label_set_text(row_remaining[i], "--");
+            snprintf(rem_buf, sizeof(rem_buf), "--");
+        label_set_if_changed(row_remaining[i], rem_buf);
     }
 }
 
@@ -231,6 +283,7 @@ void scr_totp_leave(void)
     memset(row_remaining, 0, sizeof(row_remaining));
     memset(row_name, 0, sizeof(row_name));
     memset(row_meta, 0, sizeof(row_meta));
+    clear_row_cache();
     if (list_cont) {
         ui_wipe_text_tree(list_cont);
         lv_obj_clean(list_cont);
@@ -362,6 +415,7 @@ void scr_totp_refresh(void)
     memset(row_remaining, 0, sizeof(row_remaining));
     memset(row_name, 0, sizeof(row_name));
     memset(row_meta, 0, sizeof(row_meta));
+    clear_row_cache();
 
     if (g_app.totp_count == 0) {
         lv_obj_t *lbl = lv_label_create(list_cont);
@@ -503,4 +557,5 @@ void scr_totp_destroy(void)
     memset(row_remaining, 0, sizeof(row_remaining));
     memset(row_name, 0, sizeof(row_name));
     memset(row_meta, 0, sizeof(row_meta));
+    clear_row_cache();
 }

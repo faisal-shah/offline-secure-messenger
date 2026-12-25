@@ -1358,11 +1358,6 @@ void fido_wipe(void)
     s_storage_error = false;
 }
 
-bool fido_is_unlocked(void)
-{
-    return s_unlocked;
-}
-
 bool fido_handle_ctap2(const uint8_t *data, size_t len,
                        const fido_sink_t *sink)
 {

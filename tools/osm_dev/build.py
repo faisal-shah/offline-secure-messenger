@@ -78,18 +78,19 @@ def build_sim(
 
     env = build_env()
     cache = build_dir / "CMakeCache.txt"
-    cmake_cmd: list[str] = ["cmake", "-S", str(REPO_ROOT / "osm"), "-B", str(build_dir)]
-    if not cache.exists() and which("ninja"):
-        cmake_cmd[1:1] = ["-G", "Ninja"]
-    cmake_cmd += [
-        f"-DCMAKE_BUILD_TYPE={cfg.build_type}",
-        f"-DTRANSPORT_BLE={'ON' if cfg.ble else 'OFF'}",
-        f"-DOSM_ENABLE_SANITIZERS={'ON' if cfg.asan else 'OFF'}",
-    ]
-    info(f"Configuring simulator '{variant}' ({cfg.description})")
-    if verbose:
-        detail(" ".join(cmake_cmd))
-    run_command(cmake_cmd, env=env, check=True)
+    if not cache.exists():
+        cmake_cmd: list[str] = ["cmake", "-S", str(REPO_ROOT / "osm"), "-B", str(build_dir)]
+        if which("ninja"):
+            cmake_cmd[1:1] = ["-G", "Ninja"]
+        cmake_cmd += [
+            f"-DCMAKE_BUILD_TYPE={cfg.build_type}",
+            f"-DTRANSPORT_BLE={'ON' if cfg.ble else 'OFF'}",
+            f"-DOSM_ENABLE_SANITIZERS={'ON' if cfg.asan else 'OFF'}",
+        ]
+        info(f"Configuring simulator '{variant}' ({cfg.description})")
+        if verbose:
+            detail(" ".join(cmake_cmd))
+        run_command(cmake_cmd, env=env, check=True)
 
     jobs = jobs or max(1, os.cpu_count() or 1)
     info(f"Building simulator '{variant}' with {jobs} jobs")
@@ -126,7 +127,6 @@ def clean_builds(
     firmware: bool = False,
     state: bool = False,
 ) -> None:
-    from . import firmware as fw
     from .util import state_root
 
     if sim:

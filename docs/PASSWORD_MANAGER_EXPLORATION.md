@@ -4,7 +4,7 @@ Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
 HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
 links) and/or the USB-OTG composite HID keyboard interface; see
 [`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). Current dev firmware image is
-1,588,848 B (`0x183e70`, 24% free in a 2 MiB OTA slot).
+1,600,096 B (`0x186a60`, 24% free in a 2 MiB OTA slot).
 
 ## 1. Data model and encrypted storage
 
@@ -201,13 +201,40 @@ Feasible in hardware but conflicts with the current developer workflow:
 
 ## 6. Validation performed
 
-- `./dev test standard --no-build`: tooling 12, Node 29, bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 43, firmware_update 10, fuzz 4, fido2 13, E2E 59, webui passed.
-- Touch suites include password-manager UI/data coverage (6 tests: `ui_password_manager_test.py` 4, `password_manager_data_test.py` 2): entry create/rename/delete, all six field types, add/edit/delete fields, modal validation/cancel, view/edit mode transitions, persistence across process reload, long-press row + send affordance HID typing with exact decoded text, `No keyboard connected` feedback with no record, reconnect, `OSM_SIM_HID=0` disconnected start, lock RAM/HID wipe plus lock-with-modal/input label wipe and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed + recovery erase, and factory erase removing the store.
-- `./dev test asan` passed in 238.9 s (built-in 99, touch/Home 30, 4 critical E2E, firmware_update 10, fuzz 4, fido2 13); GCC analyzer reports 0 findings over 63 simulator and 25 firmware sources.
-- Current firmware builds: dev 1,588,848 B (`0x183e70`, 24% free in the 2 MB ES3C35P slot), QEMU 1,014,176 B (`0xf79d0`), signed production 1,314,816 B (`0x141000`, `-Os`); QEMU tests 122/122 passed with protocol v2 pairing/auth.
-- Physical dev board final 0.3.0 dev image (no fuses burned): UI erase/fresh-setup 2/2 (74.68 s), feature UI 1/1 (43.71 s: Password Manager create/edit/delete with username/password fields, encrypted persistence across lock/unlock, and `No keyboard connected` HID feedback, plus Home/TOTP/Security Key smoke), storage 1/1 (48.15 s), Companion web-app E2E 1/1 (39.06 s), recovery 1/1 (78.48 s, destructive erase skipped).
-- Screenshots inspected for list, empty view/edit, field editor with keyboard, security-question editor with both inputs above the keyboard, view with all fields, delete confirmation, no-keyboard feedback and fail-closed lock.
-- Current post-v2 validation: `./dev test standard` passed tooling 12, Node 36, bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 49, firmware_update 10, fuzz 4, FIDO2 13, E2E 59, Playwright webui (16 USB/BLE/simulator flows + Authenticator/QR scenarios); `./dev test qemu` passed 122/122; dev/QEMU/prod firmware builds passed (see firmware README sizes). Physical board (pre-v2 BLE phase, dev build, no fuses burned) validated BLE HOGP raw reports over BlueZ UHID and BLE FIDO GATT CTAP2/U2F; USB composite HID keyboard/FIDO/CDC hardware activation is tracked in `USB_OTG_COMPOSITE.md`. Not run: production provisioning, or physical OS-level HID layout/Web Serial/WebAuthn acceptance tests.
+- `./dev test standard`: passed tooling 21, Node 43, bridge 7, builtin 100
+  checks + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5,
+  fido2 18, E2E 20, webui 17 flows + 7 TOTP/QR flows, authsite 3.
+- Touch suites include password-manager UI/data coverage (6 tests:
+  `ui_password_manager_test.py` 4, `password_manager_data_test.py` 2): entry
+  create/rename/delete, all six field types, add/edit/delete fields, modal
+  validation/cancel, view/edit mode transitions, persistence across process
+  reload, long-press row + send affordance HID typing with exact decoded text,
+  `No keyboard connected` feedback with no record, reconnect, `OSM_SIM_HID=0`
+  disconnected start, lock RAM/HID wipe plus lock-with-modal/input label wipe
+  and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of
+  `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed +
+  recovery erase, and factory erase removing the store.
+- `./dev test asan` passed in 276.1 s (built-in 100, touch/Home 30, storage 12,
+  4 critical E2E, firmware_update 14, fuzz 5, fido2 18); GCC analyzer reports 0
+  findings over 64 first-party simulator and 25 firmware sources.
+- Firmware builds: dev 1,600,096 B (`0x186a60`, 24% free in the 2 MB ES3C35P
+  slot), QEMU 1,022,416 B (`0xf99d0`, 2.5% / 26,160 B free in its 1 MB factory
+  slot), signed production 1,314,816 B (`0x141000`, `-Os`); `./dev test qemu`
+  passed 122/122 in 57.3 s.
+- Physical dev board (final dev build `0x186a60`, 1,600,096 B, no fuses
+  burned): UI erase/fresh-setup 2/2 in 62.93 s; feature UI 1/1 in 20.52 s
+  (Password Manager create/edit/delete with username/password fields,
+  encrypted persistence across lock/unlock, and `No keyboard connected` HID
+  feedback, plus Home/TOTP/Security Key); storage 1/1 in 22.14 s; Companion
+  web-app E2E 1/1 in 22.61 s; recovery 1/1 in 74.37 s (destructive erase
+  skipped); USB composite 4/4 in 66.02 s (HID keyboard evdev capture
+  `OSMtest123`, FIDO HID, CDC protocol v2, signed USB OTA); hub power-fault
+  6/6 in 184.69 s; signed BLE OTA 1/1 (see `HARDENING.md`).
+- Screenshots inspected for list, empty view/edit, field editor with keyboard,
+  security-question editor with both inputs above the keyboard, view with all
+  fields, delete confirmation, no-keyboard feedback and fail-closed lock.
+- Not run: production provisioning, or physical OS-level HID layout / Web
+  Serial / WebAuthn acceptance tests beyond the USB composite hardware suite.
 ## 7. Known gaps / next steps
 
 - BLE HOGP and USB-OTG HID backends are implemented; real OS keyboard layout

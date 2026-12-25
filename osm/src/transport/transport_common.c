@@ -164,15 +164,6 @@ bool transport_send_message(transport_t *t, int client_idx,
     return true;
 }
 
-void transport_broadcast_message(transport_t *t, uint16_t char_uuid,
-                                 const uint8_t *data, size_t len)
-{
-    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
-        if (t->clients[i].state == CLIENT_CONNECTED)
-            transport_send_message(t, i, char_uuid, data, len);
-    }
-}
-
 int transport_connected_count(const transport_t *t)
 {
     int count = 0;

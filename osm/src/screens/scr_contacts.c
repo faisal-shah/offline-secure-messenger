@@ -71,7 +71,12 @@ static void add_contact_confirm_cb(lv_event_t *e)
                          c->public_key, MAX_KEY_LEN);
     c->status = CONTACT_PENDING_SENT;
     ui_busy_show("Saving contact...");
-    contacts_save();
+    if (!contacts_save()) {
+        contacts_delete(c->id);
+        ui_busy_hide();
+        lv_label_set_text(name_error_lbl, "Storage error - contact not saved");
+        return;
+    }
     app_send_key_exchange(c->name, c->public_key);
     {
         char ctx[128];
@@ -131,12 +136,24 @@ static void rename_confirm_cb(lv_event_t *e)
         lv_label_set_text(rename_error_lbl, "Name already exists");
         return;
     }
-    if (!contacts_rename(rename_contact_id, new_name)) {
+    contact_t *target = contacts_find_by_id(rename_contact_id);
+    if (!target) {
         lv_label_set_text(rename_error_lbl, "Contact no longer exists");
         return;
     }
+    char old_name[MAX_NAME_LEN];
+    snprintf(old_name, sizeof(old_name), "%s", target->name);
+    if (!contacts_rename(rename_contact_id, new_name)) {
+        lv_label_set_text(rename_error_lbl, "Name already exists");
+        return;
+    }
     ui_busy_show("Saving contact...");
-    contacts_save();
+    if (!contacts_save()) {
+        (void)contacts_rename(rename_contact_id, old_name);
+        ui_busy_hide();
+        lv_label_set_text(rename_error_lbl, "Storage error - rename not saved");
+        return;
+    }
     ui_busy_hide();
     ui_keyboard_hide();
     ui_modal_close(rename_modal);
@@ -264,8 +281,9 @@ static void contact_tap_cb(lv_event_t *e)
     if (c->status == CONTACT_ESTABLISHED) {
         g_app.nav_back_screen = SCR_CONTACTS;
         if (c->unread_count > 0) {
+            uint32_t unread = c->unread_count;
             c->unread_count = 0;
-            contacts_save();
+            if (!contacts_save()) c->unread_count = unread;
         }
         app_navigate_to(SCR_CONVERSATION);
         scr_conversation_refresh();

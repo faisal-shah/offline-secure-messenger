@@ -23,8 +23,9 @@ static void convo_tap_cb(lv_event_t *e)
     g_app.nav_back_screen = SCR_INBOX;
     contact_t *c = contacts_find_by_id(contact_id);
     if (c && c->unread_count > 0) {
+        uint32_t unread = c->unread_count;
         c->unread_count = 0;
-        contacts_save();
+        if (!contacts_save()) c->unread_count = unread;
     }
     app_navigate_to(SCR_CONVERSATION);
     scr_conversation_refresh();

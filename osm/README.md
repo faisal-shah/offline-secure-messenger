@@ -84,21 +84,25 @@ Conversation bubbles and Inbox metadata also show 12-hour AM/PM times.
 - Device name: editable in Device & Hosts, persisted, broadcast to connected
   hosts via `OSM:DEV_NAME:<name_b64url>`, reflected in BLE INFO/status bar.
 - Paired hosts (`data_hosts.json`, max 8): id (UUID), name (max 63 printable),
-  random 32-hex token, paired timestamp. Pairing starts with `OSM:PAIR` from a
-  host, shows a "Pair new host?" modal on top of any screen, and requires
-  Approve/Deny on the device. Reconnect uses `OSM:HELLO` + token. Existing
-  host re-pair also prompts and rotates the token.
+  random 32-hex token, independent 64-hex TOTP key, paired timestamp. Pairing
+  uses `OSM:PAIR2` with an ephemeral P-256 public key, shows a "Pair new
+  host?" modal on top of any screen, requires Approve/Deny on the device, and
+  returns `OSM:PAIR_OK2` with `token:totp_key` encrypted under the
+  ECDH-derived AES-256-GCM key. Reconnect uses `OSM:AUTH_REQ`, a 10-second
+  device nonce challenge, HMAC-SHA256 `OSM:AUTH_RESPONSE`, and
+  `OSM:HELLO_OK2` with an encrypted TOTP key grant. Existing host re-pair
+  prompts and rotates the token/TOTP key.
 - Active host: new `OSM:KEY`/`OSM:MSG` envelopes are queued with the active
   host ID and delivered only to that host's authenticated connection. Active
   host persists in `data_device.json`; messages wait if it is offline rather
   than silently switching. Selecting another host row makes it active.
 - Unpairing:
-  - host → device `OSM:UNPAIR:<id>:<token>` validated, sends `OSM:UNPAIRED:id:ok`
+  - authenticated host → device `OSM:UNPAIR:<id>` sends `OSM:UNPAIRED:id:ok`
     and removes; or device UI trash → confirm → `OSM:UNPAIRED:id:removed`.
   - Removing a host clears its session(s), shifts active host if needed, and
     clears the removed host target on unacked outbox entries; entries with no
     target then route to the current active host when next flushed.
-  - Wrong tokens on HELLO get `OSM:UNPAIRED:<id>:unknown`.
+  - Failed auth/challenge responses get `OSM:UNPAIRED:<id>:unknown`.
 
 ## Touch interactions
 
@@ -174,13 +178,14 @@ reassembled payload; max message 4096 bytes.
 
 | Prefix | Format | Direction | Purpose |
 |---|---|---|---|
-| `OSM:PAIR:` | `OSM:PAIR:<host_id>:<name_b64url>` | host → OSM | Request pairing (device approval) |
-| `OSM:PAIR_OK:` | `OSM:PAIR_OK:<device_id>:<device_name_b64>:<token>:<host_id>:<fw>:<build>` | OSM → host | Approved + pairing token |
+| `OSM:PAIR2:` | `OSM:PAIR2:<host_id>:<name_b64url>:<host_pub65_b64url>` | host → OSM | Request pairing (device approval) |
+| `OSM:PAIR_OK2:` | encrypted pairing response carrying `token:totp_key` | OSM → host | Approved + encrypted credentials |
 | `OSM:PAIR_DENIED:` / `PAIR_FULL` | reason / static | OSM → host | Denied / max 8 hosts |
-| `OSM:HELLO:` | `OSM:HELLO:<host_id>:<token>:<host_name_b64url>` | host → OSM | Authenticated reconnect / host rename |
-| `OSM:HELLO_OK:` | `OSM:HELLO_OK:<device_id>:<device_name_b64>:<fw>:<build>` | OSM → host | Authenticated |
-| `OSM:UNPAIR:` | `OSM:UNPAIR:<host_id>:<token>` | host → OSM | Host removes pairing |
-| `OSM:UNPAIRED:` | `OSM:UNPAIRED:<host_id>:<reason>` | both | Unpaired / bad token (`ok`,`removed`,`unknown`) |
+| `OSM:AUTH_REQ:` / `OSM:AUTH_CHALLENGE:` / `OSM:AUTH_RESPONSE:` | host id/name → device nonce → HMAC-SHA256 | both | Reconnect challenge/response |
+| `OSM:HELLO_OK2:` | encrypted TOTP key grant | OSM → host | Authenticated |
+| `OSM:HOST_NAME:` | `OSM:HOST_NAME:<name_b64url>` | host → OSM | Authenticated host rename |
+| `OSM:UNPAIR:` | `OSM:UNPAIR:<host_id>` | host → OSM | Authenticated host removes pairing |
+| `OSM:UNPAIRED:` | `OSM:UNPAIRED:<host_id>:<reason>` | both | Unpaired / bad auth (`ok`,`removed`,`unknown`) |
 | `OSM:DEV_NAME:` | `OSM:DEV_NAME:<name_b64url>` | OSM → hosts | Device renamed |
 | `OSM:TIME:` | `OSM:TIME:<utc_epoch>:<tz_offset_minutes>` | host → OSM | Set clock (auth required; range 2000-2099, -840..+840 min) |
 | `OSM:DIAG_REQ` / `OSM:DIAG:` | `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics snapshot (auth required) |
@@ -188,7 +193,7 @@ reassembled payload; max message 4096 bytes.
 | `OSM:MSG:` | `OSM:MSG:<cipher_b64>` | host → OSM | Message to decrypt (recipient metadata form also accepted) |
 | `OSM:KEY:` | `OSM:KEY:<recipient_b64url>:<pubkey_b64>` / `<pubkey_b64>` | both | Key exchange |
 
-Auth: only PAIR/HELLO/UNPAIR accepted before authenticated session; all other
+Auth: only PAIR2/HELLO/UNPAIR are handled before authentication; all other
 envelopes from unauthenticated connections are ignored. `OSM:DIAG:<json>`
 fields: `fw, build, built, reset, uptime, heap_free, heap_min, heap_total,
 psram_free, psram_total, storage_used, storage_total, app_used, app_total,
@@ -224,46 +229,36 @@ make -j$(nproc)
 ```
 
 Use mouse as finger; click text fields for on-screen keyboard. For the web
-Companion app, use `./dev up` / `./dev run` (or the direct equivalents
-`../companion-app/run_local.py` and `../tests/launch_test_session.sh`, which is
-now a compatibility wrapper for `./dev up -d` / `./dev down`). Full developer
+Companion app, use `./dev up` / `./dev run` (or the direct equivalent
+`../companion-app/run_local.py`). Full developer
 tooling, JTAG and QEMU instructions are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md).
 
 ### Built-in self-test
 
 ```bash
-./dev test builtin                 # 99 checks + smoke + screenshots, isolated
+./dev test builtin                 # 100 checks + screenshots, isolated
 # or directly:
 cd osm/build
 rm -f osm_data.img
 SDL_VIDEODRIVER=dummy ./secure_communicator --test
 ```
 
-Runs 99 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
+Runs 100 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
-- `tests/e2e_test.py` — 59 protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — 24 touch-driven UI suites including brightness
-  (~90 s; screenshots in `tests/screenshots/` by default; `OSM_SCREENSHOT_DIR`
-  overrides), Outbox flows, settings tabs, and erase-all-data release flow
-  (cancel/confirm, microSD untouched, fresh Setup/identity, device ID persists on firmware)
-- `tests/fw_update_test.py` — 7 signed firmware update protocol/policy/UI tests
-- `tests/fuzz_soak_test.py` — 4 fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
+- `tests/e2e_test.py` — protocol/adversarial integration tests
+- `tests/ui_touch_test.py` — touch-driven UI suites including brightness,
+  Outbox flows, settings tabs, and erase-all-data release flow (screenshots
+  use `OSM_SCREENSHOT_DIR` when set)
+- `tests/fw_update_test.py` — signed firmware update protocol/policy/UI tests
+- `tests/fuzz_soak_test.py` — fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
   extends the soak loop)
 - `tests/dev_tool_test.py` — developer CLI/session/firmware helper tests
-- `companion-app/tests/protocol.test.mjs` + `firmware.test.mjs` — 20 Node unit tests
+- `companion-app/tests/*.test.mjs` — Node unit tests
 - `companion-app/tests/ui_test.py` — browser UI E2E against simulators (includes
   signed firmware update flow)
-- `tests/ble_integration_test.py` — BLE GATT client tests
 - `./dev test asan` / `./dev test qemu` — sanitizer and ESP32-S3 QEMU firmware suites
-
-### Smoke test
-
-```bash
-cd osm/build
-SDL_VIDEODRIVER=dummy python3 ../tests/smoke_test.py
-```
 
 ## Project Structure
 
@@ -280,7 +275,7 @@ osm/
 │   ├── crypto.h / crypto.c  # TweetNaCl + base64 + base64url
 │   ├── tweetnacl.h/c
 │   ├── hal/
-│   │   ├── hal_storage.h / hal_storage_util.h / hal_storage_filebd.c
+│   │   ├── hal_storage.h / hal_storage_filebd.c
 │   │   ├── hal_rng_posix.c, hal_log_posix.c
 │   │   ├── hal_time.h, hal_time_posix.c, hal_time_util.c
 │   │   ├── hal_id.h, hal_id_posix.c
@@ -292,7 +287,6 @@ osm/
 │   └── screens/ (ui_common, scr_setup, scr_contacts, scr_key_exchange,
 │                 scr_assign_key, scr_inbox, scr_conversation, scr_time,
 │                 scr_hosts, scr_diag)
-└── tests/smoke_test.py
 ```
 
 ## Test / Automation Command Protocol (Desktop)

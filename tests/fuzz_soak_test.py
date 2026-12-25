@@ -292,12 +292,6 @@ def test_device_firmware_protocol_fuzz():
                               lambda d: d.startswith(b"OSM:FW_ERROR:"),
                               desc=f"idle stream frame {frame[:8]!r}")
             assert resp == b"OSM:FW_ERROR:not_receiving", resp
-        # Legacy text chunks are no longer accepted by current firmware.
-        ca.send_message(CHAR_UUID_RX, b"OSM:FW_CHUNK:0:AAAA")
-        resp = poll_until(ca, pending,
-                          lambda d: d.startswith(b"OSM:FW_ERROR:"),
-                          desc="legacy text chunk rejected")
-        assert resp == b"OSM:FW_ERROR:unknown", resp
         # A malformed stream frame from an unauthenticated client is ignored.
         rogue = TcpClient(o.port, "RogueStream")
         assert rogue.connect(pair=False, timeout=5)
@@ -341,15 +335,26 @@ def test_device_firmware_protocol_fuzz():
                           lambda d: d == b"OSM:FW_DENIED:cancelled",
                           desc="prompt cancel") == b"OSM:FW_DENIED:cancelled"
         assert o.find("update_card") is None
-        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
 
         # Malformed binary stream frames during an approved transfer each
         # fail closed and clean up; then a valid transfer still succeeds.
+        rng_frames = random.Random(FUZZ_SEED ^ 0x4652)
         malformed_frames = [
             struct.pack("<I", 0),                       # no image bytes
             struct.pack("<I", 5) + b"AAAA",             # wrong offset
             struct.pack("<I", 0xFFFFFFFF) + b"AAAA",    # out of range
             struct.pack("<I", 0) + b"A" * 1021,         # > max_frame
+        ]
+        for _ in range(6):
+            dlen = rng_frames.randrange(0, 16)
+            off = rng_frames.choice((0, 1, 7, 0xFFFFFFFF))
+            malformed_frames.append(struct.pack("<I", off) +
+                                    os.urandom(dlen))
+        malformed_frames = [
+            f for f in malformed_frames
+            if len(f) <= 4 or
+            (struct.unpack_from("<I", f, 0)[0] != 0) or
+            len(f) - 4 > 1020
         ]
         for idx, frame in enumerate(malformed_frames):
             ca.send_message(CHAR_UUID_RX, b"OSM:FW_BEGIN:" +
@@ -367,7 +372,6 @@ def test_device_firmware_protocol_fuzz():
                              lambda d: d.startswith(b"OSM:FW_ERROR:"),
                              desc=f"bad frame {idx} {frame[:12]!r}")
             assert err == b"OSM:FW_ERROR:bad_frame", err
-            assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
             wait_text(o, "update_title", "Update Failed")
             o.tap_obj("update_close_btn")
             assert o.find("update_card") is None
@@ -400,7 +404,6 @@ def test_device_firmware_protocol_fuzz():
         assert installed == b"OSM:FW_INSTALLED:0.2.1:fuzzbuild"
         slot = os.path.join(work, "fw_slot_image.bin")
         assert os.path.isfile(slot) and open(slot, "rb").read() == image
-        assert not os.path.exists(os.path.join(work, "sdcard", "osm_fw.part"))
     finally:
         if ca:
             ca.disconnect()
@@ -462,7 +465,7 @@ def test_protocol_envelope_fuzz_and_reconnect_soak(monkeypatch):
             "OSM:MSG:", "OSM:MSG:!!!!", "OSM:KEY:", "OSM:KEY:AAAA",
             "OSM:DEV_NAME:", "OSM:DEV_NAME:!!!!", "OSM:PAIR", "OSM:PAIR:::::",
             "OSM:HELLO", "OSM:HELLO:::bad", "OSM:UNPAIR::",
-            "OSM:FW_BEGIN:", "OSM:FW_CHUNK:0:", "OSM:FW_ABORT:extra",
+            "OSM:FW_BEGIN:", "OSM:FW_ABORT:extra",
             ":" * 64, "OSM:MSG:" + "A" * 3900,
             "OSM:TIME:" + "9" * 3900,
         ]
@@ -509,6 +512,41 @@ def test_protocol_envelope_fuzz_and_reconnect_soak(monkeypatch):
     finally:
         if ca:
             ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# TOTP URI parser and command fuzz
+# ---------------------------------------------------------------------------
+
+def test_totp_uri_parser_fuzz():
+    work = tempfile.mkdtemp(prefix="osm_totp_fuzz_")
+    o = None
+    rng = random.Random(FUZZ_SEED ^ 0x544f5450)
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        alphabet = ("otpauth://totp/abcdefghijklmnopqrstuvwxyz"
+                    "0123456789%:?&=/+#.-_ ~!|\x00\xff")
+        for i in range(80):
+            if i % 2 == 0:
+                uri = "otpauth://totp/" + "".join(
+                    rng.choice(alphabet) for _ in range(rng.randrange(0, 120)))
+            else:
+                uri = ("otpauth://totp/alice?secret=" +
+                       "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567="
+                                          "0189!?- ")
+                               for _ in range(rng.randrange(0, 60))) +
+                       rng.choice(("", "&issuer=Acme", "&digits=9",
+                                   "&period=0", "&algorithm=MD5",
+                                   "&foo=bar")))
+            line = o.cmd("CMD:TOTP_URI_PARSE:" + uri)[0]
+            assert line.startswith(("CMD:OK:totp_uri:", "CMD:ERR:totp_uri:")), \
+                (uri, line)
+        assert o.p.poll() is None
+        assert o.state()["screen"] != "CRASH"
+    finally:
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)

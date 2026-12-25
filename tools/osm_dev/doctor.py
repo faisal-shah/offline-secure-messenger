@@ -1,24 +1,18 @@
 """`dev doctor`: verify simulator, web, firmware, and hardware prerequisites."""
 from __future__ import annotations
 
-import os
-import shutil
 import sys
-from pathlib import Path
 
 from . import REPO_ROOT
 from .firmware import firmware_doctor_checks
 from .util import (
     ToolError,
     build_env,
-    detail,
-    error,
     info,
     local_sdl_pkgconfig,
     ok,
     parse_version,
     run_command,
-    warn,
     which,
 )
 
@@ -133,13 +127,6 @@ def _check_sim_web(checks: list[tuple[str, str, str, str]]) -> None:
         "ok" if chrome else "warn",
         "Chrome/Chromium",
         chrome or "not found (Playwright fallback browser will be used)",
-        "",
-    ))
-    ffmpeg = which("ffmpeg")
-    checks.append((
-        "ok" if ffmpeg else "warn",
-        "ffmpeg",
-        ffmpeg or "not found (optional: demo video tooling)",
         "",
     ))
 

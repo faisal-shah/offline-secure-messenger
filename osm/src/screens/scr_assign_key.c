@@ -25,6 +25,12 @@ static lv_obj_t *new_contact_btn;
 
 static uint32_t current_pending_idx;
 
+static void info_lbl_set_storage_error(void)
+{
+    if (info_lbl)
+        lv_label_set_text(info_lbl, "Storage error - key assignment not saved");
+}
+
 static void back_cb(lv_event_t *e)
 {
     (void)e;
@@ -40,11 +46,21 @@ static void assign_to_contact_cb(lv_event_t *e)
 
     contact_t *c = &g_app.contacts[contact_idx];
     const char *pubkey = g_app.pending_keys[current_pending_idx].pubkey_b64;
+    char old_pubkey[MAX_KEY_LEN];
+    snprintf(old_pubkey, sizeof(old_pubkey), "%s", c->public_key);
+    contact_status_t old_status = c->status;
 
     strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
+    c->public_key[MAX_KEY_LEN - 1] = '\0';
     c->status = CONTACT_ESTABLISHED;
     ui_busy_show("Saving contact...");
-    contacts_save();
+    if (!contacts_save()) {
+        snprintf(c->public_key, sizeof(c->public_key), "%s", old_pubkey);
+        c->status = old_status;
+        ui_busy_hide();
+        info_lbl_set_storage_error();
+        return;
+    }
 
     char ctx[128];
     snprintf(ctx, sizeof(ctx), "KEX assigned to %s -> ESTABLISHED", c->name);
@@ -110,9 +126,15 @@ static void confirm_new_cb(lv_event_t *e)
         return;
     }
     strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
+    c->public_key[MAX_KEY_LEN - 1] = '\0';
     c->status = CONTACT_PENDING_RECEIVED;
     ui_busy_show("Saving contact...");
-    contacts_save();
+    if (!contacts_save()) {
+        contacts_delete(c->id);
+        ui_busy_hide();
+        lv_label_set_text(new_contact_error_lbl, "Storage error - contact not saved");
+        return;
+    }
 
     char ctx[128];
     snprintf(ctx, sizeof(ctx), "KEX -> new contact '%s' (PENDING_RECEIVED)", name);

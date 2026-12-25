@@ -47,7 +47,7 @@ jobs:
           retention-days: 30
 
   simulator:
-    name: Simulator quick, firmware-update and fuzz tests
+    name: Simulator quick, storage, firmware-update and fuzz tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -68,8 +68,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Run quick + firmware update + fuzz suites
-        run: python3 dev test quick firmware_update fuzz
+      - name: Run quick + storage + firmware update + fuzz suites
+        run: python3 dev test quick storage firmware_update fuzz
 
       - name: Static analysis (GCC analyzer)
         run: python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build

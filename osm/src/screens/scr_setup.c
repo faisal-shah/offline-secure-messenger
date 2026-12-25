@@ -10,6 +10,7 @@
 #include "ui_common.h"
 #include "../security/lock.h"
 #include "../security/secure_storage.h"
+#include "scr_lock.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -86,6 +87,13 @@ static void pin_save_cb(lv_event_t *e)
     lock_set_progress_callback(NULL, NULL);
     ui_busy_hide();
     if (!created) {
+        if (g_app.locked && app_recovery_available()) {
+            clear_pin_fields();
+            pin_modal_close();
+            app_navigate_to(SCR_LOCK);
+            scr_lock_refresh();
+            return;
+        }
         lv_label_set_text(pin_error_lbl, "Could not create vault");
         return;
     }

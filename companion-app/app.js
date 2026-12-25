@@ -1,7 +1,7 @@
 /* OSM Companion — static web app (Web Bluetooth + local simulator bridge). */
 import {
   DIAG_REQUEST, b64urlEncode, buildAuthRequestEnvelope,
-  buildAuthResponseEnvelope, buildFirmwareFrame, buildHelloEnvelope,
+  buildAuthResponseEnvelope,
   buildPair2Envelope, buildTimeSyncEnvelope, buildUnpairEnvelope,
   bytesToHex, computeAuthMac,
   createPairingKeypair, decryptPairingPayload, decryptTotpGrant,
@@ -15,9 +15,9 @@ import {
   requestBluetoothDevice, requestSerialPort,
 } from "./transports.js";
 import {
-  firmwareChunkB64Url, firmwareDeniedMessage, firmwareErrorMessage,
+  firmwareDeniedMessage, firmwareErrorMessage,
   firmwareHeaderB64Url, firmwarePackagesForDevice, isValidCatalogFile,
-  normalizeFirmwareCatalog, verifyFirmwarePackage,
+  normalizeFirmwareCatalog, streamFirmwareImage, verifyFirmwarePackage,
 } from "./firmware.js";
 import {
   buildTotpProvisionEnvelope, maskTotpSecret, parseTotpInput,
@@ -27,6 +27,7 @@ const STORAGE_KEY = "osm.companion.v1";
 const DEVICE_ID_RE = /^OSM-[0-9A-Fa-f]{12}$/;
 const HOST_TOKEN_RE = /^[0-9a-f]{32}$/;
 const MAX_NAME_LEN = 63;
+const MAX_FROM_DEVICE = 200;
 let storageWarning = "";
 const isLocalHost = ["localhost", "127.0.0.1", "::1", ""].includes(location.hostname);
 
@@ -79,7 +80,6 @@ const el = {
   diagSummary: $("diag-summary"),
   diagTasks: $("diag-tasks"),
   diagUpdated: $("diag-updated"),
-  fwCard: $("fw-card"),
   fwCheckBtn: $("fw-check-btn"),
   fwLatest: $("fw-latest"),
   fwLatestText: $("fw-latest-text"),
@@ -138,7 +138,6 @@ function createDeviceRecord(id) {
     name: id,
     token: "",
     totpKey: "",
-    protocol: 1,
     paired: true,
     btId: "",
     bridgePort: null,
@@ -146,7 +145,6 @@ function createDeviceRecord(id) {
     usbLabel: "",
     fw: "",
     build: "",
-    lastSeen: null,
     fromDevice: [],
     toDevice: [],
     diag: null,
@@ -168,43 +166,41 @@ function normalizeState(raw) {
     selectedDeviceId: typeof raw.selectedDeviceId === "string" ? raw.selectedDeviceId : null,
   };
   for (const d of Array.isArray(raw.devices) ? raw.devices : []) {
-    if (!d || typeof d.id !== "string" || !/^OSM-[0-9A-Fa-f]{12}$/.test(d.id)) continue;
-    const rec = { ...createDeviceRecord(d.id), ...d };
-    rec.id = d.id;
+    if (!d || typeof d.id !== "string" || !DEVICE_ID_RE.test(d.id)) continue;
+    const rec = createDeviceRecord(d.id);
     rec.name = typeof d.name === "string" && d.name ? d.name : d.id;
     rec.token = typeof d.token === "string" ? d.token : "";
     rec.totpKey = typeof d.totpKey === "string" && /^[0-9a-f]{64}$/.test(d.totpKey)
       ? d.totpKey : "";
-    rec.protocol = d.protocol === 2 && rec.totpKey ? 2 : 1;
     rec.btId = typeof d.btId === "string" ? d.btId : "";
     rec.bridgePort = Number.isInteger(d.bridgePort) &&
       d.bridgePort >= 19200 && d.bridgePort <= 19209 ? d.bridgePort : null;
     rec.usb = d.usb === true;
     rec.usbLabel = typeof d.usbLabel === "string" ? d.usbLabel : "";
-    rec.paired = d.paired !== false && /^[0-9a-f]{32}$/.test(rec.token);
+    rec.paired = d.paired !== false && HOST_TOKEN_RE.test(rec.token);
     rec.fw = typeof d.fw === "string" ? d.fw : "";
     rec.build = typeof d.build === "string" ? d.build : "";
-    rec.lastSeen = typeof d.lastSeen === "number" ? d.lastSeen : null;
     rec.diag = d.diag && typeof d.diag === "object" && !Array.isArray(d.diag) ? d.diag : null;
     rec.diagUpdated = typeof d.diagUpdated === "number" ? d.diagUpdated : null;
     rec.fromDevice = Array.isArray(d.fromDevice)
       ? d.fromDevice.filter((item) => item && typeof item === "object" &&
           typeof item.id === "string" && typeof item.copyText === "string")
           .map((item) => ({
-            ...item,
+            id: item.id,
+            msgId: typeof item.msgId === "string" ? item.msgId : "",
             kind: item.kind === "key" ? "key" : "msg",
             recipient: typeof item.recipient === "string" ? item.recipient : "",
-            msgId: typeof item.msgId === "string" ? item.msgId : "",
-            preview: typeof item.preview === "string" ? item.preview : "",
+            copyText: item.copyText,
             ts: typeof item.ts === "number" ? item.ts : Date.now(),
-          }))
+          })).slice(0, MAX_FROM_DEVICE)
       : [];
     rec.toDevice = Array.isArray(d.toDevice)
       ? d.toDevice.filter((item) => item && typeof item === "object" &&
           typeof item.id === "string" && typeof item.envelope === "string")
           .map((item) => ({
-            ...item,
+            id: item.id,
             msgId: typeof item.msgId === "string" ? item.msgId : "",
+            envelope: item.envelope,
             ts: typeof item.ts === "number" ? item.ts : Date.now(),
           }))
       : [];
@@ -260,7 +256,11 @@ let activeTab = "queue";
 function saveState() {
   state.selectedDeviceId = selectedDeviceId;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    /* Per-task diagnostics rows are live-only; the summary snapshot stays so
+     * an offline device still shows its last known state without bloating
+     * localStorage on every update. */
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state,
+      (key, value) => (key === "tasks" ? undefined : value)));
     return true;
   } catch (e) {
     showToast(`Could not save local data: ${e?.message || "storage unavailable"}.`, "error");
@@ -346,13 +346,11 @@ function updateCompatibilityUI() {
   el.modePill.classList.toggle("hidden", !bridge.available);
   el.pairBtn.disabled = !bt;
   el.pairBtn.title = bt ? "Pair a device over Web Bluetooth" : "Web Bluetooth is unavailable in this browser";
-  if (el.pairUsbBtn) {
-    el.pairUsbBtn.classList.toggle("hidden", !serial);
-    el.pairUsbBtn.disabled = !serial;
-    el.pairUsbBtn.title = serial
-      ? "Pair a device over USB serial (Web Serial)"
-      : "Web Serial is unavailable in this browser";
-  }
+  el.pairUsbBtn.classList.toggle("hidden", !serial);
+  el.pairUsbBtn.disabled = !serial;
+  el.pairUsbBtn.title = serial
+    ? "Pair a device over USB serial (Web Serial)"
+    : "Web Serial is unavailable in this browser";
 }
 
 /* ---- Toast ---- */
@@ -368,7 +366,6 @@ function showToast(message, kind = "info") {
 }
 
 /* ---- Modal helpers ---- */
-let activeModal = null;
 let modalSeq = 0;
 
 function openModal({ title, icon = "i-info", narrow = false, dismissible = true, onClose = null, build }) {
@@ -411,7 +408,6 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
     closed = true;
     overlay.remove();
     window.removeEventListener("keydown", onKey);
-    if (activeModal?.overlay === overlay) activeModal = null;
     if (previousFocus && previousFocus.isConnected) {
       try { previousFocus.focus(); } catch { /* trigger removed */ }
     }
@@ -448,7 +444,6 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
   });
 
   const modal = { overlay, card, body, actions, close, dismissible };
-  activeModal = modal;
   build?.({ body, actions, close, modal });
   el.modalRoot.appendChild(overlay);
   const focusTarget = card.querySelector("input, textarea, button.primary, button");
@@ -458,10 +453,6 @@ function openModal({ title, icon = "i-info", narrow = false, dismissible = true,
     }, 0);
   }
   return modal;
-}
-
-function closeActiveModal() {
-  if (activeModal) activeModal.close();
 }
 
 function makeButton(label, { kind = "", icon = null, small = false, onClick = null, title = null } = {}) {
@@ -588,14 +579,11 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer = null;
-    let legacyTimer = null;
     let conn = null;
     let deviceId = null;
     let modal = null;
     let pairKey = null;
     const handshakeId = ++handshakeSeq;
-    const legacyRecord = mode === "hello" &&
-      (!existing || existing.protocol !== 2 || !/^[0-9a-f]{64}$/.test(existing.totpKey || ""));
     const applyTransport = (dev) => {
       if (usb) {
         dev.usb = true;
@@ -615,7 +603,6 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
 
     const clearTimers = () => {
       if (timer) { clearTimeout(timer); timer = null; }
-      if (legacyTimer) { clearTimeout(legacyTimer); legacyTimer = null; }
     };
     const fail = (message) => {
       if (settled) return;
@@ -625,12 +612,6 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       try { conn?.close(); } catch {}
       modal?.close(false);
       reject(new Error(message));
-    };
-    const sendLegacyHello = () => {
-      if (settled || !existing?.token || !conn) return;
-      if (legacyTimer) { clearTimeout(legacyTimer); legacyTimer = null; }
-      conn.sendEnvelope(buildHelloEnvelope(state.host.id, existing.token, state.host.name))
-        .catch(() => {});
     };
     const finishPair2 = async (msg) => {
       if (settled) return;
@@ -659,12 +640,10 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         dev.name = validDeviceName(msg.deviceName, dev.name || msg.deviceId);
         dev.token = m[1];
         dev.totpKey = m[2];
-        dev.protocol = 2;
         dev.paired = true;
         dev.fw = msg.version || dev.fw || "";
         dev.build = msg.buildId || dev.build || "";
         applyTransport(dev);
-        dev.lastSeen = Date.now();
         finishSuccess(dev);
       } catch {
         fail("Could not verify the encrypted pairing response.");
@@ -685,30 +664,12 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         dev.fw = msg.version || dev.fw || "";
         dev.build = msg.buildId || dev.build || "";
         dev.totpKey = totpKey;
-        dev.protocol = 2;
         dev.paired = true;
-        dev.lastSeen = Date.now();
         applyTransport(dev);
         finishSuccess(dev);
       } catch {
         fail("Could not verify the OSM device auth response.");
       }
-    };
-    const finishHelloLegacy = (msg) => {
-      if (settled) return;
-      if (!existing || msg.deviceId !== existing.id ||
-          existing.protocol === 2) {
-        return fail("Unexpected response from the OSM device.");
-      }
-      const dev = existing;
-      dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
-      dev.fw = msg.version || dev.fw || "";
-      dev.build = msg.buildId || dev.build || "";
-      dev.protocol = 1;
-      dev.paired = true;
-      dev.lastSeen = Date.now();
-      applyTransport(dev);
-      finishSuccess(dev);
     };
     const finishSuccess = (dev) => {
       if (settled) return;
@@ -739,7 +700,6 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
           msg.hostId !== state.host.id) {
         return fail("Unexpected response from the OSM device.");
       }
-      if (legacyTimer) { clearTimeout(legacyTimer); legacyTimer = null; }
       try {
         const mac = await computeAuthMac(
           existing.token, state.host.id, msg.deviceId, msg.nonce);
@@ -762,12 +722,6 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
           return;
         case "auth_challenge":
           sendAuthResponse(msg);
-          return;
-        case "hello_ok":
-          finishHelloLegacy(msg);
-          return;
-        case "pair_ok":
-          fail("Unexpected response from the OSM device.");
           return;
         case "hello_err":
           fail(msg.code === "storage"
@@ -833,11 +787,6 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
           if (!existing?.token) throw new Error("Pair this device again.");
           await conn.sendEnvelope(
             buildAuthRequestEnvelope(state.host.id, state.host.name));
-          if (legacyRecord) {
-            /* Older (pre-v2) firmware ignores AUTH_REQ; fall back only when
-             * the stored record has no v2 credentials. */
-            legacyTimer = setTimeout(sendLegacyHello, 1500);
-          }
         }
       } catch (e) {
         if (!settled) fail(e?.message || "Connection failed.");
@@ -1082,9 +1031,11 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
         kind: msg.kind,
         recipient: msg.recipient || "",
         copyText: msg.copyText,
-        preview: msg.body.slice(0, 140),
         ts: Date.now(),
       });
+      if (dev.fromDevice.length > MAX_FROM_DEVICE) {
+        dev.fromDevice.length = MAX_FROM_DEVICE;
+      }
       saveState();
       renderSidebarDevices();
       renderQueue();
@@ -1097,23 +1048,13 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
     }
     case "device_name": {
       const nextName = validDeviceName(msg.name, dev.name);
-      if (nextName === dev.name && msg.name !== nextName) break;
+      if (nextName === dev.name) break;
       dev.name = nextName;
       saveState();
       renderAll();
       showToast(`Device renamed to ${dev.name}.`);
       break;
     }
-    case "hello_ok":
-      dev.name = validDeviceName(msg.deviceName, dev.name);
-      if (msg.version) dev.fw = msg.version;
-      if (msg.buildId) dev.build = msg.buildId;
-      dev.paired = true;
-      saveState();
-      renderAll();
-      break;
-    case "hello_ok2":
-      break;
     case "diag":
       if (!msg.data || typeof msg.data !== "object" || Array.isArray(msg.data)) break;
       dev.diag = msg.data;
@@ -1138,10 +1079,6 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       if (msg.hostId && msg.hostId !== state.host.id) break;
       markUnpaired(deviceId, msg.reason);
       break;
-    case "pair_denied":
-    case "pair_full":
-    case "pair_ok":
-      break;
     case "fw_ready":
     case "fw_ack":
     case "fw_status":
@@ -1165,7 +1102,6 @@ function markUnpaired(deviceId, reason, notify = true) {
   dev.paired = false;
   dev.token = "";
   dev.totpKey = "";
-  dev.protocol = 1;
   saveState();
   const r = runtime.get(deviceId);
   if (r?.conn) {
@@ -1214,7 +1150,7 @@ async function flushOutbox(deviceId) {
     if (!dev.paired) break;
     r.sent.add(item.id);
     try {
-      await r.conn.sendEnvelope(item.envelope);
+      await r.conn.sendEnvelope(item.envelope, { msgId: item.msgId });
     } catch (err) {
       r.sent.delete(item.id);
       const conn = r.conn;
@@ -1295,8 +1231,7 @@ async function unpairDevice(deviceId) {
           resolve(ok);
         };
         pendingUnpairResolve = done;
-        r.conn.sendEnvelope(buildUnpairEnvelope(
-          state.host.id, dev.protocol === 2 ? null : dev.token))
+        r.conn.sendEnvelope(buildUnpairEnvelope(state.host.id))
           .catch(() => {
             if (pendingUnpairResolve === done) pendingUnpairResolve = null;
             done(false);
@@ -1418,11 +1353,7 @@ function openHostSettings() {
           for (const dev of state.devices) {
             const r = runtime.get(dev.id);
             if (r?.conn && r.status === "connected" && dev.paired && dev.token) {
-              if (dev.protocol === 2) {
-                r.conn.sendEnvelope(`OSM:HOST_NAME:${b64urlEncode(name)}`).catch(() => {});
-              } else {
-                r.conn.sendEnvelope(buildHelloEnvelope(state.host.id, dev.token, name)).catch(() => {});
-              }
+              r.conn.sendEnvelope(`OSM:HOST_NAME:${b64urlEncode(name)}`).catch(() => {});
             }
           }
           showToast("Browser name updated.");
@@ -1439,7 +1370,6 @@ function openHostSettings() {
 
 /* ---- Firmware update UI/flow ---- */
 function fwSetNote(text, kind = "error") {
-  if (!el.fwNote) return;
   el.fwNote.textContent = text || "";
   el.fwNote.classList.toggle("hidden", !text);
   el.fwNote.classList.toggle("error", kind !== "info");
@@ -1447,15 +1377,12 @@ function fwSetNote(text, kind = "error") {
 }
 
 function renderFirmwareLatest(dev) {
-  if (!el.fwLatest) return;
   const list = firmwarePackagesForDevice(
     fwManifestPackages, dev?.diag?.board, dev?.diag?.update_key);
   if (!list.length) {
     el.fwLatest.classList.add("hidden");
-    if (el.fwReleaseSelect) {
-      el.fwReleaseSelect.replaceChildren();
-      el.fwReleaseSelect.classList.add("hidden");
-    }
+    el.fwReleaseSelect.replaceChildren();
+    el.fwReleaseSelect.classList.add("hidden");
     fwSelectedFile = "";
     return;
   }
@@ -1468,26 +1395,24 @@ function renderFirmwareLatest(dev) {
     `${selectedIdx === 0 ? "Latest stable release" : "Selected stable release"} ` +
     `${releaseLabel} · v${pkg.version} (build ${pkg.build || "?"})` +
     (size ? ` · ${formatKilobytes(size)}` : "");
-  if (el.fwReleaseSelect) {
-    const select = el.fwReleaseSelect;
-    select.replaceChildren();
-    if (list.length > 1) {
-      list.forEach((p, idx) => {
-        const option = document.createElement("option");
-        option.value = p.file;
-        const rel = p.release || `v${p.version}`;
-        const date = typeof p.released_at === "string" && p.released_at.length >= 10
-          ? ` · ${p.released_at.slice(0, 10)}` : "";
-        option.textContent =
-          `${idx === 0 ? "Latest · " : ""}${rel} · v${p.version} ` +
-          `(build ${p.build || "?"})${date}`;
-        select.appendChild(option);
-      });
-      select.value = pkg.file;
-      select.classList.remove("hidden");
-    } else {
-      select.classList.add("hidden");
-    }
+  const select = el.fwReleaseSelect;
+  select.replaceChildren();
+  if (list.length > 1) {
+    list.forEach((p, idx) => {
+      const option = document.createElement("option");
+      option.value = p.file;
+      const rel = p.release || `v${p.version}`;
+      const date = typeof p.released_at === "string" && p.released_at.length >= 10
+        ? ` · ${p.released_at.slice(0, 10)}` : "";
+      option.textContent =
+        `${idx === 0 ? "Latest · " : ""}${rel} · v${p.version} ` +
+        `(build ${p.build || "?"})${date}`;
+      select.appendChild(option);
+    });
+    select.value = pkg.file;
+    select.classList.remove("hidden");
+  } else {
+    select.classList.add("hidden");
   }
   el.fwLatestBtn.dataset.file = pkg.file || "";
   el.fwLatestBtn.dataset.sha256 = typeof pkg.sha256 === "string" ? pkg.sha256 : "";
@@ -1571,7 +1496,6 @@ async function selectFirmwareArrayBuffer(buffer, name) {
 }
 
 function renderFirmwareCard() {
-  if (!el.fwCard || !el.fwInfo) return;
   const dev = currentDevice();
   const r = dev ? runtime.get(dev.id) : null;
   const connected = !!(dev && r?.status === "connected" && r.conn);
@@ -1738,76 +1662,22 @@ function waitForFwAck(update, expected) {
 
 async function uploadFirmwareStream(update) {
   try {
-    const image = update.pkg.imageBytes;
-    const total = image.length;
-    const maxFrame = Number(update.maxFrame) || 0;
-    const windowSize = Number(update.windowSize) || 0;
-    if (!total || maxFrame <= 4 || maxFrame > 4096 || windowSize <= 0 ||
-        total !== update.pkg.imageSize) {
-      throw new Error("Firmware stream parameters are invalid.");
-    }
-    let off = 0;
-    let lastPct = -1;
-    while (off < total) {
-      if (update.failed || update.completed || updateSession !== update) return;
-      const acked = Math.min(Math.max(0, update.lastAck), total);
-      if (off >= acked + windowSize) {
-        /* Wait until the cumulative durable ACK frees at least one byte of
-         * window credit. The device ACKs every 4 KiB or 100 ms. */
-        await waitForFwAck(update, off - windowSize + 1);
-        continue;
-      }
-      if (update.failed || update.completed || updateSession !== update) return;
-      const credit = Math.min(acked + windowSize, total) - off;
-      const n = Math.min(maxFrame - 4, total - off, credit);
-      if (n <= 0) continue;
-      const frame = buildFirmwareFrame(off, image.subarray(off, off + n));
-      await update.conn.sendStream(frame);
-      if (update.failed || update.completed || updateSession !== update) return;
-      off += n;
-      const pct = Math.min(100, Math.round((off * 100) / total));
-      if (pct !== lastPct) {
-        lastPct = pct;
+    await streamFirmwareImage({
+      image: update.pkg.imageBytes,
+      imageSize: update.pkg.imageSize,
+      maxFrame: update.maxFrame,
+      windowSize: update.windowSize,
+      getAcked: () => update.lastAck,
+      waitForAck: (expected) => waitForFwAck(update, expected),
+      sendFrame: (frame) => update.conn.sendStream(frame),
+      isStopped: () => update.failed || update.completed ||
+        updateSession !== update,
+      onProgress: (pct, sent, total) => {
         setUpdateProgress(update, pct, "Sending update…",
-          `${formatKilobytes(off)} of ${formatKilobytes(total)} sent.`);
-      }
-    }
-    /* Wait for the device to write/hash the final bytes so "Verifying" only
-     * appears after the whole image is durable in the inactive slot. */
-    await waitForFwAck(update, total);
+          `${formatKilobytes(sent)} of ${formatKilobytes(total)} sent.`);
+      },
+    });
     if (!update.failed && !update.completed && updateSession === update) {
-      setUpdateProgress(update, 100, "Verifying update on device…",
-        "Waiting for the OSM device to verify hash, signature and image.");
-    }
-  } catch (e) {
-    if (!update.failed && !update.completed && updateSession === update) {
-      failFirmwareUpdate(update, e?.message || "Firmware transfer failed.");
-    }
-  }
-}
-
-async function uploadFirmwareImage(update) {
-  try {
-    const image = update.pkg.imageBytes;
-    const total = image.length;
-    const chunkMax = Math.min(Number(update.chunkMax) || 3000, 3000);
-    if (!total || chunkMax <= 0 || total !== update.pkg.imageSize) {
-      throw new Error("Firmware package size mismatch.");
-    }
-    for (let off = 0; off < total; off += chunkMax) {
-      if (update.failed || update.completed || updateSession !== update) return;
-      const chunk = image.subarray(off, off + chunkMax);
-      const envelope = `OSM:FW_CHUNK:${off}:${firmwareChunkB64Url(chunk)}`;
-      await update.conn.sendEnvelope(envelope);
-      if (update.failed || update.completed || updateSession !== update) return;
-      await waitForFwAck(update, off + chunk.length);
-      if (update.failed || update.completed || updateSession !== update) return;
-      const sent = off + chunk.length;
-      const pct = Math.min(100, Math.round((sent * 100) / total));
-      setUpdateProgress(update, pct, "Sending update…",
-        `${formatKilobytes(sent)} of ${formatKilobytes(total)} sent.`);
-    }
-    if (!update.failed && !update.completed) {
       setUpdateProgress(update, 100, "Verifying update on device…",
         "Waiting for the OSM device to verify hash, signature and image.");
     }
@@ -1833,8 +1703,6 @@ function createFirmwareUpdateSession(dev, pkg) {
     cancelBtn: null,
     doneBtn: null,
     phase: "begin",
-    protocol: 0,
-    chunkMax: 0,
     maxFrame: 0,
     windowSize: 0,
     lastAck: 0,
@@ -1957,16 +1825,9 @@ function handleFirmwareEnvelope(deviceId, msg) {
     update.phase = "uploading";
     setUpdateProgress(update, 0, "Sending update…",
       `${formatKilobytes(0)} of ${formatKilobytes(update.pkg.imageSize)} sent.`);
-    if (msg.protocol === 2) {
-      update.protocol = 2;
-      update.maxFrame = msg.maxFrame;
-      update.windowSize = msg.windowSize;
-      uploadFirmwareStream(update);
-    } else {
-      update.protocol = 1;
-      update.chunkMax = msg.chunkMax;
-      uploadFirmwareImage(update);
-    }
+    update.maxFrame = msg.maxFrame;
+    update.windowSize = msg.windowSize;
+    uploadFirmwareStream(update);
     return;
   }
   if (msg.type === "fw_ack") {
@@ -2008,7 +1869,7 @@ function handleFirmwareEnvelope(deviceId, msg) {
     }
     selectedFirmware = null;
     fwFileError = "";
-    if (el.fwFile) el.fwFile.value = "";
+    el.fwFile.value = "";
     showToast("Firmware installed. Device restarting…");
     renderFirmwareCard();
   }
@@ -2028,13 +1889,11 @@ function totpErrorMessage(code) {
 }
 
 function setTotpStatus(text, isError = false) {
-  if (!el.totpStatus) return;
   el.totpStatus.textContent = text || "";
   el.totpStatus.style.color = isError ? "var(--red)" : "";
 }
 
 function updateTotpSendButton() {
-  if (!el.totpSendBtn) return;
   const dev = currentDevice();
   const r = dev ? runtime.get(dev.id) : null;
   const connected = !!(dev && dev.paired && r?.status === "connected" && r.conn);
@@ -2052,7 +1911,6 @@ function updateTotpSendButton() {
 }
 
 function showTotpError(message) {
-  if (!el.totpError) return;
   if (message) {
     el.totpError.textContent = message;
     el.totpError.classList.remove("hidden");
@@ -2063,35 +1921,32 @@ function showTotpError(message) {
 }
 
 function refreshTotpPreview() {
-  if (!el.totpInput) return;
   const res = parseTotpInput({
     text: el.totpInput.value,
-    name: el.totpNameInput?.value || "",
-    issuer: el.totpIssuerInput?.value || "",
-    account: el.totpAccountInput?.value || "",
-    algorithm: el.totpAlgorithmSelect?.value || "SHA1",
-    digits: el.totpDigitsSelect?.value || "6",
-    period: el.totpPeriodInput?.value || "30",
+    name: el.totpNameInput.value,
+    issuer: el.totpIssuerInput.value,
+    account: el.totpAccountInput.value,
+    algorithm: el.totpAlgorithmSelect.value || "SHA1",
+    digits: el.totpDigitsSelect.value || "6",
+    period: el.totpPeriodInput.value || "30",
   });
   if (!res.ok) {
     totpPreview = null;
-    el.totpPreview?.classList.add("hidden");
+    el.totpPreview.classList.add("hidden");
     showTotpError(el.totpInput.value.trim() ? res.error : "");
     updateTotpSendButton();
     return;
   }
   totpPreview = res.entry;
   showTotpError("");
-  if (el.totpPreview) {
-    el.totpPreviewName.textContent = res.entry.title;
-    el.totpPreviewIssuer.textContent = res.entry.issuer || "—";
-    el.totpPreviewAccount.textContent = res.entry.account || "—";
-    el.totpPreviewAlgorithm.textContent = res.entry.algorithm;
-    el.totpPreviewDigits.textContent = String(res.entry.digits);
-    el.totpPreviewPeriod.textContent = `${res.entry.period} s`;
-    el.totpPreviewSecret.textContent = maskTotpSecret(res.entry);
-    el.totpPreview.classList.remove("hidden");
-  }
+  el.totpPreviewName.textContent = res.entry.title;
+  el.totpPreviewIssuer.textContent = res.entry.issuer || "—";
+  el.totpPreviewAccount.textContent = res.entry.account || "—";
+  el.totpPreviewAlgorithm.textContent = res.entry.algorithm;
+  el.totpPreviewDigits.textContent = String(res.entry.digits);
+  el.totpPreviewPeriod.textContent = `${res.entry.period} s`;
+  el.totpPreviewSecret.textContent = maskTotpSecret(res.entry);
+  el.totpPreview.classList.remove("hidden");
   updateTotpSendButton();
 }
 
@@ -2174,7 +2029,7 @@ async function handleTotpQrFile(file) {
   } catch (err) {
     if (seq !== totpQrDecodeSeq) return;
     const base = err?.message || "Could not decode QR image.";
-    const existing = !!(el.totpInput?.value.trim() || totpPreview);
+    const existing = !!(el.totpInput.value.trim() || totpPreview);
     const msg = existing ? `${base} Existing input was left unchanged.` : base;
     el.totpQrStatus.textContent = msg;
     el.totpQrStatus.style.color = "var(--red)";
@@ -2226,8 +2081,7 @@ async function sendTotpProvision(dev, entry) {
     throw new Error("Connect the OSM device before sending.");
   }
   const envelope = await buildTotpProvisionEnvelope({
-    token: dev.protocol === 2 ? null : dev.token,
-    totpKey: dev.protocol === 2 ? dev.totpKey : null,
+    totpKey: dev.totpKey,
     hostId: state.host.id,
     deviceId: dev.id,
     entry,
@@ -2441,7 +2295,6 @@ function renderSdChip(dev) {
 
 function renderDeviceHeader(dev) {
   const status = deviceStatus(dev);
-  const r = runtime.get(dev.id);
   el.devName.textContent = dev.name;
   el.devId.textContent = `ID ${dev.id}`;
   renderSdChip(dev);
@@ -2484,28 +2337,17 @@ function renderDeviceHeader(dev) {
     : "This device is not paired with this browser.";
   el.unpairBtn.disabled = !dev.paired;
   el.unpairBtn.classList.toggle("hidden", !dev.paired);
-  if (r && r.status === "connecting") el.devConnectBtn.textContent = "Connecting…";
 }
 
 function switchTab(tab) {
   activeTab = tab;
-  for (const [name, btn, panel] of [
-    ["queue", el.tabQueue, el.panelQueue],
-    ["send", el.tabSend, el.panelSend],
-    ["totp", el.tabTotp, el.panelTotp],
-    ["device", el.tabDevice, el.panelDevice],
-  ]) {
-    const active = name === tab;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
-    panel.classList.toggle("active", active);
-  }
-  const dev = currentDevice();
+  switchTabVisualOnly(tab);
   if (tab === "totp") {
     renderTotpPanel();
   }
   if (tab === "device") {
     renderDeviceTab();
+    const dev = currentDevice();
     const r = dev ? runtime.get(dev.id) : null;
     if (dev && r?.status === "connected" && (!dev.diag || Date.now() - (dev.diagUpdated || 0) > 15000)) {
       requestDiagnostics(dev.id, true);
@@ -2648,7 +2490,6 @@ function renderDeviceTab() {
   const dev = currentDevice();
   if (!dev) return;
   renderFirmwareCard();
-  renderDeviceHeader(dev);
   el.diagRefreshBtn.disabled = deviceStatus(dev) !== "connected";
   const d = dev.diag;
   if (!d) {
@@ -2804,15 +2645,12 @@ function renderMain() {
   el.emptyState.classList.add("hidden");
   el.devicePanel.classList.remove("hidden");
   renderDeviceHeader(dev);
-  const items = dev.fromDevice || [];
-  el.queueCount.textContent = items.length > 99 ? "99+" : String(items.length);
-  el.queueCount.classList.toggle("hidden", items.length === 0);
+  updateQueueBadge();
   renderQueue();
   renderOutbox();
   renderDeviceTab();
   renderTotpPanel();
   switchTabVisualOnly(activeTab);
-  if (activeTab === "device") renderDeviceTab();
 }
 
 function switchTabVisualOnly(tab) {
@@ -2834,13 +2672,12 @@ function renderAll() {
   renderSidebarDevices();
   renderSimPanel();
   renderMain();
-  renderTotpPanel();
   updateCompatibilityUI();
 }
 
 /* ---- Event wiring ---- */
 el.pairBtn.addEventListener("click", pairNewBluetooth);
-if (el.pairUsbBtn) el.pairUsbBtn.addEventListener("click", pairNewUsb);
+el.pairUsbBtn.addEventListener("click", pairNewUsb);
 el.hostSettingsBtn.addEventListener("click", openHostSettings);
 el.tabs.addEventListener("click", (e) => {
   const btn = e.target.closest(".tab");
@@ -2904,7 +2741,6 @@ el.diagRefreshBtn.addEventListener("click", () => {
   const dev = currentDevice();
   if (dev) requestDiagnostics(dev.id, false);
 });
-el.queueList.addEventListener("click", () => { /* handled per-button */ });
 el.fwCheckBtn.addEventListener("click", () => loadFirmwareManifest(true));
 el.fwChooseBtn.addEventListener("click", () => {
   if (!updateSession) el.fwFile.click();
@@ -2926,68 +2762,59 @@ el.fwFile.addEventListener("change", async (e) => {
 });
 el.fwInstallBtn.addEventListener("click", installSelectedFirmware);
 el.fwLatestBtn.addEventListener("click", useLatestFirmware);
-if (el.fwReleaseSelect) {
-  el.fwReleaseSelect.addEventListener("change", () => {
-    fwSelectedFile = el.fwReleaseSelect.value;
-    renderFirmwareLatest(currentDevice());
-  });
-}
+el.fwReleaseSelect.addEventListener("change", () => {
+  fwSelectedFile = el.fwReleaseSelect.value;
+  renderFirmwareLatest(currentDevice());
+});
 
 /* ---- Authenticator provisioning wiring ---- */
-if (el.totpInput) {
-  for (const node of [
-    el.totpInput, el.totpNameInput, el.totpIssuerInput, el.totpAccountInput,
-    el.totpAlgorithmSelect, el.totpDigitsSelect, el.totpPeriodInput,
-  ]) {
-    if (!node) continue;
-    node.addEventListener("input", () => {
-      totpQrDecodeSeq++;
-      if (el.totpQrStatus) {
-        el.totpQrStatus.textContent = "";
-        el.totpQrStatus.style.color = "";
-      }
-      setTotpStatus("");
-      refreshTotpPreview();
-    });
-    node.addEventListener("change", () => {
-      totpQrDecodeSeq++;
-      setTotpStatus("");
-      refreshTotpPreview();
-    });
-  }
-  refreshTotpPreview();
+for (const node of [
+  el.totpInput, el.totpNameInput, el.totpIssuerInput, el.totpAccountInput,
+  el.totpAlgorithmSelect, el.totpDigitsSelect, el.totpPeriodInput,
+]) {
+  node.addEventListener("input", () => {
+    totpQrDecodeSeq++;
+    el.totpQrStatus.textContent = "";
+    el.totpQrStatus.style.color = "";
+    setTotpStatus("");
+    refreshTotpPreview();
+  });
+  node.addEventListener("change", () => {
+    totpQrDecodeSeq++;
+    setTotpStatus("");
+    refreshTotpPreview();
+  });
 }
-if (el.totpSendBtn) el.totpSendBtn.addEventListener("click", onTotpSendClick);
-if (el.totpDrop && el.totpQrInput) {
-  el.totpDrop.addEventListener("click", () => el.totpQrInput.click());
-  el.totpDrop.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      el.totpQrInput.click();
-    }
-  });
-  for (const type of ["dragenter", "dragover"]) {
-    el.totpDrop.addEventListener(type, (e) => {
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-      el.totpDrop.classList.add("dragover");
-    });
-  }
-  el.totpDrop.addEventListener("dragleave", () => {
-    el.totpDrop.classList.remove("dragover");
-  });
-  el.totpDrop.addEventListener("drop", (e) => {
+refreshTotpPreview();
+el.totpSendBtn.addEventListener("click", onTotpSendClick);
+el.totpDrop.addEventListener("click", () => el.totpQrInput.click());
+el.totpDrop.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
-    el.totpDrop.classList.remove("dragover");
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleTotpQrFile(file);
-  });
-  el.totpQrInput.addEventListener("change", () => {
-    const file = el.totpQrInput.files?.[0];
-    el.totpQrInput.value = "";
-    if (file) handleTotpQrFile(file);
+    el.totpQrInput.click();
+  }
+});
+for (const type of ["dragenter", "dragover"]) {
+  el.totpDrop.addEventListener(type, (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    el.totpDrop.classList.add("dragover");
   });
 }
+el.totpDrop.addEventListener("dragleave", () => {
+  el.totpDrop.classList.remove("dragover");
+});
+el.totpDrop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  el.totpDrop.classList.remove("dragover");
+  const file = e.dataTransfer?.files?.[0];
+  if (file) handleTotpQrFile(file);
+});
+el.totpQrInput.addEventListener("change", () => {
+  const file = el.totpQrInput.files?.[0];
+  el.totpQrInput.value = "";
+  if (file) handleTotpQrFile(file);
+});
 document.addEventListener("paste", (e) => {
   if (activeTab !== "totp" || !currentDevice()) return;
   const items = Array.from(e.clipboardData?.items || []);

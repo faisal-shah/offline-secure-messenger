@@ -10,6 +10,9 @@
 #define CRYPTO_NONCE_BYTES    24
 #define CRYPTO_MAC_BYTES      16
 #define CRYPTO_PUBKEY_B64_SIZE 45  /* ceil(32/3)*4 + NUL */
+/* Bounds shared by the encrypt/decrypt engine and predecoded callers. */
+#define CRYPTO_MAX_PADDED_SIZE (1024 + 64)
+#define CRYPTO_MAX_CIPHER_RAW_SIZE (CRYPTO_MAX_PADDED_SIZE + CRYPTO_NONCE_BYTES)
 
 typedef struct {
     uint8_t pubkey[CRYPTO_PUBKEY_BYTES];
@@ -41,6 +44,15 @@ bool crypto_decrypt(const char *cipher_b64,
                     const uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES],
                     const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
                     char *plaintext, size_t pt_len);
+
+/**
+ * Decrypt predecoded raw ciphertext ([24-byte nonce][ct+MAC]) from a peer.
+ * Callers that try multiple contact keys decode base64 once and reuse `raw`.
+ */
+bool crypto_decrypt_raw(const uint8_t *raw, size_t raw_len,
+                        const uint8_t peer_pubkey[CRYPTO_PUBKEY_BYTES],
+                        const uint8_t my_privkey[CRYPTO_PRIVKEY_BYTES],
+                        char *plaintext, size_t pt_len);
 
 /* Base64 encode/decode */
 size_t crypto_b64_encode(const uint8_t *src, size_t src_len,

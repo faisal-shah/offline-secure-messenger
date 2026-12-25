@@ -95,9 +95,9 @@ class CdcMuxSocket(SerialSocket):
                 return False
             length = int.from_bytes(self._raw[:4], "big")
             if length == 0 or length > 1024:
-                # Let TcpClient's parser surface the framing error.
-                self._bin.append(self._raw[0])
-                del self._raw[:1]
+                # Invalid framing: drop the header and resynchronize on the
+                # next ASCII debug line or zero-prefixed protocol frame.
+                del self._raw[:4]
                 return True
             total = 6 + length
             if len(self._raw) < total:
@@ -268,7 +268,7 @@ class UsbCdcClient(TcpClient):
             return True
         if wait_approval:
             self.pair_request(host_name=host_name)
-            ok = self._wait_auth(b"OSM:PAIR_OK:", timeout)
+            ok = self._wait_auth(b"OSM:PAIR_OK2:", timeout)
         else:
             ok = self.pair(host_name=host_name, timeout=timeout)
         if not ok:
@@ -293,28 +293,3 @@ def _usb_ids_for_tty(tty_path: str) -> tuple[int, int] | None:
             break
         dev = parent
     return None
-
-
-def find_usb_cdc_port() -> str | None:
-    """Return the /dev/ttyACM* node for the OSM USB-OTG composite device."""
-    env = os.environ.get("OSM_USB_PORT")
-    if env:
-        return env
-    for tty in sorted(glob.glob("/dev/ttyACM*")):
-        if _usb_ids_for_tty(tty) == (USB_VID, USB_PID):
-            return tty
-    for by_id in sorted(glob.glob("/dev/serial/by-id/*")):
-        if "OSM" in os.path.basename(by_id):
-            return os.path.realpath(by_id)
-    return None
-
-
-def wait_for_cdc_port(timeout: float = 15.0) -> str:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        port = find_usb_cdc_port()
-        if port and os.path.exists(port):
-            return port
-        time.sleep(0.2)
-    raise AssertionError(
-        "No OSM USB CDC composite device (/dev/ttyACM* 303a:8053) found")

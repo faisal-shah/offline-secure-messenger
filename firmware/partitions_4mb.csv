@@ -2,7 +2,7 @@
 # Not used by the default 16 MB ES3C35P build; swap partitions.csv for this
 # file together with the sdkconfig changes documented in firmware/README.md.
 # Two 1.4375 MiB (0x170000) OTA slots leave 1 MiB LittleFS storage (same
-# OTA update flow and SD staging as the 16 MB board). Signed Secure Boot v2
+# binary firmware stream flow as the 16 MB board). Signed Secure Boot v2
 # production images are ~0x161000, so 0x160000 slots are too small.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x6000

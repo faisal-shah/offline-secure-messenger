@@ -126,7 +126,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         client.type_text("56")
         assert client.text("setup_pin_confirm") == "123456"
 
-        # Vault creation shows cooperative progress through the ~7s PBKDF2.
+        # Vault creation shows cooperative progress through the ~4s PBKDF2.
         client.reset_busy()
         t0 = time.time()
         client.tap_obj("setup_pin_save_btn", timeout=60.0)

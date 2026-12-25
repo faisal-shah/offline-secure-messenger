@@ -34,112 +34,16 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from fido2_helpers import (  # noqa: E402
+    assert_canonical_cbor, ble_fragments, cbor_decode, cbor_encode,
+    decode_ble_messages, decode_hid_messages, hid_packets,
+)
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BINARY = os.path.abspath(
     os.environ.get("OSM_SIM_BINARY")
     or os.path.join(REPO_ROOT, "osm", "build", "secure_communicator")
 )
-
-# ---- CBOR (canonical encoder matching CTAP2 / python-fido2 ordering) ----
-
-def _cbor_head(major: int, n: int) -> bytes:
-    m = major << 5
-    if n < 24:
-        return bytes([m | n])
-    if n <= 0xFF:
-        return bytes([m | 24, n])
-    if n <= 0xFFFF:
-        return struct.pack(">BH", m | 25, n)
-    if n <= 0xFFFFFFFF:
-        return struct.pack(">BI", m | 26, n)
-    return struct.pack(">BQ", m | 27, n)
-
-
-def cbor_encode(value) -> bytes:
-    if isinstance(value, bool):
-        return b"\xf5" if value else b"\xf4"
-    if value is None:
-        return b"\xf6"
-    if isinstance(value, int):
-        if value >= 0:
-            return _cbor_head(0, value)
-        return _cbor_head(1, -1 - value)
-    if isinstance(value, (bytes, bytearray)):
-        return _cbor_head(2, len(value)) + bytes(value)
-    if isinstance(value, str):
-        b = value.encode("utf-8")
-        return _cbor_head(3, len(b)) + b
-    if isinstance(value, (list, tuple)):
-        return _cbor_head(4, len(value)) + b"".join(cbor_encode(v) for v in value)
-    if isinstance(value, dict):
-        items = [(cbor_encode(k), cbor_encode(v)) for k, v in value.items()]
-        items.sort(key=lambda kv: (kv[0][0], len(kv[0]), kv[0]))
-        return _cbor_head(5, len(items)) + b"".join(k + v for k, v in items)
-    raise TypeError(type(value))
-
-
-def cbor_decode(data: bytes):
-    def parse(i: int, depth: int = 0):
-        if depth > 16 or i >= len(data):
-            raise ValueError("cbor depth/truncated")
-        b = data[i]
-        i += 1
-        major, ai = b >> 5, b & 0x1F
-        if ai < 24:
-            v = ai
-        elif ai == 24:
-            v = data[i]; i += 1
-        elif ai == 25:
-            v = struct.unpack_from(">H", data, i)[0]; i += 2
-        elif ai == 26:
-            v = struct.unpack_from(">I", data, i)[0]; i += 4
-        elif ai == 27:
-            v = struct.unpack_from(">Q", data, i)[0]; i += 8
-        else:
-            raise ValueError("indefinite length rejected")
-        if major == 0:
-            return v, i
-        if major == 1:
-            return -1 - v, i
-        if major == 2:
-            return data[i:i + v], i + v
-        if major == 3:
-            return data[i:i + v].decode("utf-8"), i + v
-        if major == 4:
-            out = []
-            for _ in range(v):
-                x, i = parse(i, depth + 1)
-                out.append(x)
-            return out, i
-        if major == 5:
-            out = {}
-            for _ in range(v):
-                k, i = parse(i, depth + 1)
-                val, i = parse(i, depth + 1)
-                out[k] = val
-            return out, i
-        if major == 7:
-            if ai == 20:
-                return False, i
-            if ai == 21:
-                return True, i
-            if ai == 22:
-                return None, i
-        raise ValueError(f"unsupported CBOR major={major} ai={ai}")
-
-    val, end = parse(0)
-    if end != len(data):
-        raise ValueError("trailing CBOR bytes")
-    return val
-
-
-def assert_canonical_cbor(raw: bytes):
-    decoded = cbor_decode(raw)
-    assert cbor_encode(decoded) == raw, (
-        f"non-canonical CBOR: {raw.hex()} != {cbor_encode(decoded).hex()}"
-    )
-    return decoded
-
 
 # ---- simulator process + stdin command driver ----
 
@@ -279,56 +183,6 @@ class FidoSim:
 
 # ---- CTAPHID host adapter ----
 
-def hid_packets(cid: int, cmd: int, data: bytes = b""):
-    pkts = []
-    first = data[:57]
-    rem = data[57:]
-    hdr = struct.pack(">IBH", cid, cmd, len(data))
-    pkts.append((hdr + first).ljust(64, b"\0"))
-    seq = 0
-    while rem:
-        chunk = rem[:59]
-        rem = rem[59:]
-        pkts.append((struct.pack(">I", cid) + bytes([seq & 0x7F]) + chunk)
-                    .ljust(64, b"\0"))
-        seq += 1
-    return pkts
-
-
-def decode_hid_messages(packets: list[bytes]):
-    msgs = []
-    i = 0
-    while i < len(packets):
-        p = packets[i]
-        if len(p) != 64:
-            i += 1
-            continue
-        cid = struct.unpack(">I", p[:4])[0]
-        first = p[4]
-        if first & 0x80:
-            cmd = first
-            ln = struct.unpack(">H", p[5:7])[0]
-            take = min(57, ln)
-            chunks = [p[7:7 + take]]
-            need = ln - take
-            i += 1
-            ok = True
-            while need > 0 and i < len(packets):
-                cont = packets[i]
-                i += 1
-                if struct.unpack(">I", cont[:4])[0] != cid or (cont[4] & 0x80):
-                    ok = False
-                    break
-                take = min(59, need)
-                chunks.append(cont[5:5 + take])
-                need -= take
-            if ok and need == 0:
-                msgs.append((cid, cmd, b"".join(chunks)))
-        else:
-            i += 1
-    return msgs
-
-
 def extract_prefixed(lines, prefix: str):
     return [bytes.fromhex(line[len(prefix):]) for line in lines
             if line.startswith(prefix)]
@@ -449,48 +303,6 @@ def u2f_call(host: HidHost, sim: FidoSim, apdu: bytes,
 
 
 # ---- BLE FIDO framing host adapter ----
-
-def ble_fragments(cmd: int, data: bytes, max_frag: int = 64):
-    frames = []
-    first_cap = max_frag - 3
-    first = data[:first_cap]
-    frames.append(bytes([cmd, len(data) >> 8, len(data) & 0xFF]) + first)
-    off = len(first)
-    seq = 0
-    while off < len(data):
-        cap = max_frag - 1
-        chunk = data[off:off + cap]
-        off += len(chunk)
-        frames.append(bytes([seq & 0x7F]) + chunk)
-        seq += 1
-    return frames
-
-
-def decode_ble_messages(fragments: list[bytes]):
-    msgs = []
-    current = None
-    for frag in fragments:
-        if not frag:
-            continue
-        if frag[0] & 0x80:
-            stat = frag[0]
-            ln = (frag[1] << 8) | frag[2]
-            data = bytearray(frag[3:3 + min(len(frag) - 3, ln)])
-            need = ln - len(data)
-            if need <= 0:
-                msgs.append((stat, bytes(data)))
-                current = None
-            else:
-                current = [stat, bytearray(data), need]
-        elif current is not None:
-            take = min(len(frag) - 1, current[2])
-            current[1].extend(frag[1:1 + take])
-            current[2] -= take
-            if current[2] <= 0:
-                msgs.append((current[0], bytes(current[1])))
-                current = None
-    return msgs
-
 
 class BleHost:
     def __init__(self, sim: FidoSim):
@@ -1284,13 +1096,13 @@ def test_user_presence_get_assertion_timeout():
         assert sim.state()["pending"] == 0
 
 
-def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
+def test_get_next_assertion_is_bound_to_transport_channel():
     with FidoSim() as sim:
         host = HidHost(sim)
         # Three discoverable credentials for one RP; GetAssertion leaves a
         # stateful GetNextAssertion list bound to the requesting channel.
         creds = []
-        for i, name in enumerate(("one", "two", "three")):
+        for name in ("one", "two", "three"):
             auth, _ = make_credential(host, sim, rp_id="multi.example",
                                       user_id=name.encode(),
                                       user_name=name, rk=True)
@@ -1310,25 +1122,34 @@ def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
         ble.send(0x83, b"\x08")
         msg = ble.wait(lambda m: m[0] == 0x83)
         assert msg[1][0] == 0x30, msg[1].hex()
-        # The original channel can still enumerate both remaining credentials.
+        # The original channel can enumerate both remaining credentials and
+        # then exhausts the stateful assertion list.
         for expected in (creds[1], creds[0]):
             status, ganext, _ = ctap2_call(host, sim, 0x08, action=None)
             assert status == 0 and ganext[1]["id"] == expected["cred_id"]
         status, _, _ = ctap2_call(host, sim, 0x08, action=None)
         assert status == 0x30
 
+
+def test_ctap2_rejects_duplicate_cbor_keys_and_invalid_utf8():
+    with FidoSim() as sim:
+        host = HidHost(sim)
         # Duplicate CBOR map keys and invalid UTF-8 text are rejected before
         # any parsing/prompt side effects.
-        dup = cbor_encode({1: bytes(32)})[0:1]
         dup_key = b"\xa2\x01\x58\x20" + bytes(32) + b"\x01\x58\x20" + bytes(32)
         status, _, _ = ctap2_call(host, sim, 0x01, dup_key, action=None)
         assert status == 0x12
         status, _, _ = ctap2_call(host, sim, 0x01, b"\xa1\x01\x61\xff",
                                   action=None)
         assert status == 0x12
-        assert sim.state()["pending"] == 0
+        assert sim.state()["pending"] == 0 and sim.creds() == []
 
-        # Display-hostile Unicode formatting/bidi controls are rejected.
+
+def test_ctap2_rejects_display_hostile_unicode():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        # Bidi formatting and zero-width characters in RP/user labels are
+        # rejected rather than displayed or stored.
         status, _, _ = ctap2_call(
             host, sim, 0x01,
             make_credential_req(rp_id="evil\u202egnp.example"),
@@ -1339,9 +1160,14 @@ def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
             make_credential_req(user_name="bad\u200bname"),
             action=None)
         assert status == 0x02
-        assert sim.state()["pending"] == 0
+        assert sim.state()["pending"] == 0 and sim.creds() == []
 
-        # Long valid RP ID is shown in full on the prompt (font shrinks).
+
+def test_ui_prompt_shows_long_rp_in_full_and_init_while_pending():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        # Long valid RP ID is shown in full (font shrinks) and denying the
+        # prompt returns OPERATION_DENIED without creating a credential.
         long_rp = "a" * 52 + ".example"
         host.send(0x90, b"\x01" + make_credential_req(rp_id=long_rp))
         assert sim.state()["pending"] == 1
@@ -1353,7 +1179,8 @@ def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
         resp = host.wait(lambda m: m[0] == host.cid and m[1] == 0x90)
         assert resp[2] == b"\x27"
 
-        # CTAPHID_INIT remains answerable while a request waits for UP.
+        # CTAPHID_INIT answers while a request waits for UP; a second request
+        # on the same channel gets BUSY; denying completes the pending one.
         host.send(0x90, b"\x01" + make_credential_req())
         assert sim.state()["pending"] == 1
         nonce = b"ABCDEFGH"
@@ -1361,7 +1188,7 @@ def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
         msg = host.wait(lambda m: m[1] == 0x86, cid=None)
         assert msg[2][:8] == nonce
         new_cid = struct.unpack(">I", msg[2][8:12])[0]
-        assert new_cid not in (0, 0xFFFFFFFF, host.cid, other.cid)
+        assert new_cid not in (0, 0xFFFFFFFF, host.cid)
         host.send(0x90, b"\x04")
         assert host.wait_error() == 0x06
         lines = sim.command("CMD:FIDO_UP:deny", ("CMD:OK:fido_up:deny",))
@@ -1370,19 +1197,27 @@ def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
         resp = host.wait(lambda m: m[0] == host.cid and m[1] == 0x90)
         assert resp[2] == b"\x27"
 
-        # HID CANCEL during multi-packet reassembly clears the partial request.
+
+def test_ctaphid_and_ble_cancel_during_reassembly_clears_partial():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        make_credential(host, sim, rp_id="base.example", rk=True)
+        baseline = len(sim.creds())
         mc = make_credential_req(rp_id="cancel.example")
+
+        # HID CANCEL during multi-packet reassembly clears the partial request.
         pkts = hid_packets(host.cid, 0x90, b"\x01" + mc)
         assert len(pkts) >= 2
         host._send_packets([pkts[0]])
         host.inject_init_packet(host.cid, 0x91)
         host._send_packets(pkts[1:])
         assert sim.state()["pending"] == 0
-        assert len(sim.creds()) == 3
+        assert len(sim.creds()) == baseline
         status, _, _ = ctap2_call(host, sim, 0x04, action=None)
         assert status == 0
 
         # BLE CANCEL during reassembly clears the partial request equally.
+        ble = BleHost(sim)
         frames = ble_fragments(0x83, b"\x01" + mc)
         assert len(frames) >= 2
         ble.send_raw(frames[0])
@@ -1390,31 +1225,42 @@ def test_fido_hardening_origin_cancel_init_cbor_and_sanitizer():
         for frame in frames[1:]:
             ble.send_raw(frame)
         assert sim.state()["pending"] == 0
-        assert len(sim.creds()) == 3
+        assert len(sim.creds()) == baseline
         ble.send(0x83, b"\x04")
         msg = ble.wait(lambda m: m[0] == 0x83)
         assert msg[1][0] == 0x00
 
-        # Lock mid-reassembly resets transport buffers/channels; unlock works
-        # with a fresh channel and old continuation fragments stay ignored.
+
+def test_lock_clears_stale_channels_and_pending_prompt():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        make_credential(host, sim, rp_id="lock.example", rk=True)
+        baseline = len(sim.creds())
+        mc = make_credential_req(rp_id="stale.example")
+
+        # Lock mid-reassembly resets transport buffers/channels; old
+        # continuation fragments stay ignored after unlock.
         stale_pkts = hid_packets(host.cid, 0x90, b"\x01" + mc)
+        assert len(stale_pkts) >= 2
         host._send_packets([stale_pkts[0]])
         sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
         sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
         host._ingest_lines(sim.command("CMD:FIDO_STATE", ("CMD:FIDO_STATE:",)))
         host._send_packets(stale_pkts[1:])
         assert sim.state()["pending"] == 0
-        assert len(sim.creds()) == 3
+        assert len(sim.creds()) == baseline
         fresh = HidHost(sim)
         status, _, _ = ctap2_call(fresh, sim, 0x04, action=None)
         assert status == 0
-        # Pending UP request during lock gets a terminal response/hides prompt.
+
+        # Pending UP request during lock gets a terminal response, prompt is
+        # hidden and credentials are wiped from RAM until unlock reloads them.
         fresh.send(0x90, b"\x01" + make_credential_req())
         assert sim.state()["pending"] == 1
         sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
         assert sim.state()["pending"] == 0 and sim.state()["creds"] == 0
         sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
-        assert sim.state()["creds"] == 3
+        assert sim.state()["creds"] == baseline
 
 
 # ---- tests: touch UI user-presence prompt ----

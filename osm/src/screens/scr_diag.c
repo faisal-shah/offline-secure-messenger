@@ -27,7 +27,24 @@ static lv_obj_t *battery_note;
 static lv_obj_t *tasks_title;
 static lv_obj_t *task_lbls[HAL_DIAG_MAX_TASKS];
 static lv_obj_t *host_note;
+static bool s_static_labels_set;
 static screen_id_t back_screen = SCR_HOSTS;
+
+static void label_set_if_changed(lv_obj_t *lbl, const char *text)
+{
+    if (!lbl || !text) return;
+    const char *cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, text) == 0) return;
+    lv_label_set_text(lbl, text);
+}
+
+static void label_show_if_needed(lv_obj_t *lbl, bool show)
+{
+    if (!lbl) return;
+    bool hidden = lv_obj_has_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+    if (show && hidden) lv_obj_clear_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+    else if (!show && !hidden) lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+}
 
 static void fmt_bytes(uint32_t bytes, char *out, size_t out_len)
 {
@@ -149,30 +166,36 @@ void scr_diag_refresh(void)
 
     hal_diag_stats_t d;
     hal_diag_get(&d);
-    char b1[32], b2[32], b3[32];
-    lv_label_set_text_fmt(fw_lbl, "OSM v%s  (%s)",
-                          osm_get_version(), osm_get_build_id());
-    lv_label_set_text_fmt(built_lbl, "Built %s", osm_get_build_date());
-    lv_label_set_text_fmt(reset_lbl, "Reset: %s", d.reset_reason);
+    if (!s_static_labels_set) {
+        lv_label_set_text_fmt(fw_lbl, "OSM v%s  (%s)",
+                              osm_get_version(), osm_get_build_id());
+        lv_label_set_text_fmt(built_lbl, "Built %s", osm_get_build_date());
+        lv_label_set_text_fmt(reset_lbl, "Reset: %s", d.reset_reason);
+        s_static_labels_set = true;
+    }
+    char b1[32], b2[32], b3[32], line[192];
     uint32_t days = d.uptime_s / 86400u;
     uint32_t rem = d.uptime_s % 86400u;
-    lv_label_set_text_fmt(uptime_lbl, "Uptime: %ud %02u:%02u:%02u",
-                          (unsigned)days, (unsigned)(rem / 3600u),
-                          (unsigned)((rem / 60u) % 60u), (unsigned)(rem % 60u));
+    snprintf(line, sizeof(line), "Uptime: %ud %02u:%02u:%02u",
+             (unsigned)days, (unsigned)(rem / 3600u),
+             (unsigned)((rem / 60u) % 60u), (unsigned)(rem % 60u));
+    label_set_if_changed(uptime_lbl, line);
 
     fmt_bytes(d.heap_free, b1, sizeof(b1));
     fmt_bytes(d.heap_total, b2, sizeof(b2));
     fmt_bytes(d.heap_min_free, b3, sizeof(b3));
-    lv_label_set_text_fmt(heap_lbl, "Heap %s free / %s\nMin free %s",
-                          b1, b2, b3);
+    snprintf(line, sizeof(line), "Heap %s free / %s\nMin free %s",
+             b1, b2, b3);
+    label_set_if_changed(heap_lbl, line);
 
     if (d.psram_total > 0) {
         fmt_bytes(d.psram_free, b1, sizeof(b1));
         fmt_bytes(d.psram_total, b2, sizeof(b2));
-        lv_label_set_text_fmt(psram_lbl, "PSRAM %s free / %s", b1, b2);
-        lv_obj_clear_flag(psram_lbl, LV_OBJ_FLAG_HIDDEN);
+        snprintf(line, sizeof(line), "PSRAM %s free / %s", b1, b2);
+        label_set_if_changed(psram_lbl, line);
+        label_show_if_needed(psram_lbl, true);
     } else {
-        lv_obj_add_flag(psram_lbl, LV_OBJ_FLAG_HIDDEN);
+        label_show_if_needed(psram_lbl, false);
     }
 
     if (d.app_total > 0 || d.storage_total > 0) {
@@ -182,56 +205,61 @@ void scr_diag_refresh(void)
             fmt_bytes(d.app_used, b3, sizeof(b3));
             char app_total[32];
             fmt_bytes(d.app_total, app_total, sizeof(app_total));
-            lv_label_set_text_fmt(flash_lbl, "Flash app %s / %s\nStorage %s / %s",
-                                  b3, app_total, b1, b2);
+            snprintf(line, sizeof(line),
+                     "Flash app %s / %s\nStorage %s / %s",
+                     b3, app_total, b1, b2);
         } else {
-            lv_label_set_text_fmt(flash_lbl, "Flash storage %s / %s", b1, b2);
+            snprintf(line, sizeof(line), "Flash storage %s / %s", b1, b2);
         }
+        label_set_if_changed(flash_lbl, line);
     } else {
-        lv_label_set_text(flash_lbl, "Flash usage unavailable");
+        label_set_if_changed(flash_lbl, "Flash usage unavailable");
     }
 
     if (g_app.battery_valid) {
-        lv_label_set_text_fmt(battery_lbl, "Battery: %u%%  %u.%02u V",
-                              (unsigned)g_app.battery_pct,
-                              (unsigned)(g_app.battery_mv / 1000u),
-                              (unsigned)((g_app.battery_mv % 1000u) / 10u));
-        lv_label_set_text(battery_note,
+        snprintf(line, sizeof(line), "Battery: %u%%  %u.%02u V",
+                 (unsigned)g_app.battery_pct,
+                 (unsigned)(g_app.battery_mv / 1000u),
+                 (unsigned)((g_app.battery_mv % 1000u) / 10u));
+        label_set_if_changed(battery_lbl, line);
+        label_set_if_changed(battery_note,
             app_battery_is_low()
                 ? "Low battery; GPIO8 ADC; charging unavailable"
                 : "GPIO8 ADC; charging state unavailable");
     } else {
-        lv_label_set_text(battery_lbl, "Battery: not detected");
-        lv_label_set_text(battery_note,
-                          "GPIO8 ADC; charging state unavailable");
+        label_set_if_changed(battery_lbl, "Battery: not detected");
+        label_set_if_changed(battery_note,
+                             "GPIO8 ADC; charging state unavailable");
     }
 
-    lv_label_set_text_fmt(tasks_title, "Tasks (%u)", (unsigned)d.task_count);
+    snprintf(line, sizeof(line), "Tasks (%u)", (unsigned)d.task_count);
+    label_set_if_changed(tasks_title, line);
     bool simulator_host = (d.task_count == 1 && d.tasks[0].stack_free == 0 &&
                            strcmp(d.tasks[0].name, "host") == 0);
     if (simulator_host) {
-        lv_label_set_text(host_note, "Task stack stats are available on hardware.");
-        lv_obj_clear_flag(host_note, LV_OBJ_FLAG_HIDDEN);
+        label_set_if_changed(host_note,
+            "Task stack stats are available on hardware.");
+        label_show_if_needed(host_note, true);
     } else {
-        lv_obj_add_flag(host_note, LV_OBJ_FLAG_HIDDEN);
+        label_show_if_needed(host_note, false);
     }
     for (int i = 0; i < HAL_DIAG_MAX_TASKS; i++) {
-        if (!simulator_host && (uint32_t)i < d.task_count) {
+        bool show = !simulator_host && (uint32_t)i < d.task_count;
+        if (show) {
             hal_diag_task_t *t = &d.tasks[i];
             if (t->stack_total > 0) {
                 fmt_bytes(t->stack_free, b1, sizeof(b1));
                 fmt_bytes(t->stack_total, b2, sizeof(b2));
-                lv_label_set_text_fmt(task_lbls[i], "%s  p%u  %s free / %s",
-                                      t->name, (unsigned)t->priority, b1, b2);
+                snprintf(line, sizeof(line), "%s  p%u  %s free / %s",
+                         t->name, (unsigned)t->priority, b1, b2);
             } else {
                 fmt_bytes(t->stack_free, b1, sizeof(b1));
-                lv_label_set_text_fmt(task_lbls[i], "%s  p%u  min free %s",
-                                      t->name, (unsigned)t->priority, b1);
+                snprintf(line, sizeof(line), "%s  p%u  min free %s",
+                         t->name, (unsigned)t->priority, b1);
             }
-            lv_obj_clear_flag(task_lbls[i], LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(task_lbls[i], LV_OBJ_FLAG_HIDDEN);
+            label_set_if_changed(task_lbls[i], line);
         }
+        label_show_if_needed(task_lbls[i], show);
     }
 }
 
@@ -274,4 +302,5 @@ void scr_diag_destroy(void)
     tasks_title = NULL;
     memset(task_lbls, 0, sizeof(task_lbls));
     host_note = NULL;
+    s_static_labels_set = false;
 }

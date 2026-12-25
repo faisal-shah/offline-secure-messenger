@@ -87,7 +87,7 @@ def test_usb_cdc_client_wire_framing_matches_firmware():
     assert last_flags & FRAG_FLAG_END and last_seq == len(frags) - 1
 
     # Incoming reply (START|END) is parsed and ACKed with the message id.
-    reply = b"OSM:HELLO_OK:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc"
+    reply = b"OSM:HELLO_OK2:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc:host-1234:grant"
     frag = struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
     frag += struct.pack("<H", len(reply)) + reply
     ser.rx.extend(struct.pack("!IH", len(frag), CHAR_UUID_TX) + frag)
@@ -117,7 +117,7 @@ def test_usb_cdc_stream_frames_are_raw_binary_uuid_frames():
 def test_cdc_mux_socket_separates_debug_lines_and_protocol_frames():
     ser = FakeSerial()
     client = UsbCdcClient.from_serial(ser, "USB Mux", host_id="usb-host-2")
-    reply = b"OSM:HELLO_OK:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc"
+    reply = b"OSM:HELLO_OK2:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc:host-1234:grant"
     frag = struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
     frag += struct.pack("<H", len(reply)) + reply
     frame = struct.pack("!IH", len(frag), CHAR_UUID_TX) + frag
@@ -135,4 +135,57 @@ def test_cdc_mux_socket_separates_debug_lines_and_protocol_frames():
     ser.rx.extend(b"CMD:PONG:debug_ui:test\n")
     assert client.debug_cmd("CMD:PING", timeout=1.0) == "CMD:PONG:debug_ui:test"
     assert bytes(ser.tx).endswith(b"CMD:PING\n")
+    client.disconnect()
+
+
+def test_cdc_mux_handles_fragmented_headers_and_debug_boundaries():
+    ser = FakeSerial()
+    client = UsbCdcClient.from_serial(ser, "USB Split", host_id="usb-host-3")
+    reply = b"OSM:PAIR_OK2:short"
+    frag = struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
+    frag += struct.pack("<H", len(reply)) + reply
+    frame = struct.pack("!IH", len(frag), CHAR_UUID_TX) + frag
+    # Byte-split frame, then a split debug line, then another frame.
+    for b in frame:
+        ser.rx.append(b)
+        msgs = client.poll(timeout=0.02)
+        if msgs:
+            assert msgs == [(CHAR_UUID_TX, reply)], msgs
+            break
+    else:
+        raise AssertionError("split frame was not assembled")
+
+    ser.rx.extend(b"CMD:PARTIAL")
+    assert client.poll(timeout=0.05) == []
+    ser.rx.extend(b"_LINE\r\n")
+    client.poll(timeout=0.05)
+    assert client.debug_lines() == ["CMD:PARTIAL_LINE"]
+    assert client.debug_lines() == []
+
+    # Malformed zero-length header is dropped; the next valid frame parses.
+    ser.rx.extend(b"\x00\x00\x00\x00" + frame)
+    msgs = client.poll(timeout=0.3)
+    assert any(uuid == CHAR_UUID_TX and data == reply for uuid, data in msgs), msgs
+    client.disconnect()
+
+
+def test_usb_cdc_client_single_frame_framing_and_bad_header_resync():
+    ser = FakeSerial()
+    client = UsbCdcClient.from_serial(ser, "USB Small", host_id="usb-host-4")
+    client.send_message(CHAR_UUID_RX, b"hello")
+    tx = bytes(ser.tx)
+    # One START|END fragment: 3-byte header + 2-byte total + 5-byte payload.
+    assert tx[:6] == struct.pack("!IH", 10, CHAR_UUID_RX)
+    assert tx[6:9] == struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
+    assert tx[9:11] == struct.pack("<H", 5)
+    assert tx[11:] == b"hello"
+
+    # Oversized length header is dropped and the following valid frame parses.
+    reply = b"OSM:HELLO_OK2:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc:host-1234:grant"
+    frag = struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
+    frag += struct.pack("<H", len(reply)) + reply
+    frame = struct.pack("!IH", len(frag), CHAR_UUID_TX) + frag
+    ser.rx.extend(b"\x00\x00\x04\x01" + frame)
+    msgs = client.poll(timeout=0.3)
+    assert any(uuid == CHAR_UUID_TX and data == reply for uuid, data in msgs), msgs
     client.disconnect()

@@ -244,8 +244,10 @@ bool usb_hid_ready(void)
 bool usb_hid_send_report(const uint8_t report[8])
 {
     if (!report || !usb_hid_ready()) return false;
-    for (int i = 0; i < 50 && !tud_hid_n_ready(0); i++)
+    for (int i = 0; i < 50 && !tud_hid_n_ready(0); i++) {
         vTaskDelay(pdMS_TO_TICKS(1));
+        hal_cooperate();
+    }
     if (!tud_hid_n_ready(0)) return false;
     bool ok = tud_hid_n_report(0, 0, report, 8);
     if (ok) usb_mode_note_activity();
@@ -260,8 +262,10 @@ bool usb_hid_caps_lock(void)
 bool usb_fido_send_report(const uint8_t report[64])
 {
     if (!report || !usb_hid_ready()) return false;
-    for (int i = 0; i < 100 && !tud_hid_n_ready(1); i++)
+    for (int i = 0; i < 100 && !tud_hid_n_ready(1); i++) {
         vTaskDelay(pdMS_TO_TICKS(1));
+        hal_cooperate();
+    }
     if (!tud_hid_n_ready(1)) return false;
     bool ok = tud_hid_n_report(1, 0, report, 64);
     if (ok) usb_mode_note_activity();
@@ -500,6 +504,7 @@ bool usb_osm_send_raw(transport_t *t, int slot, uint16_t char_uuid,
         if (!tud_mounted() || !tud_cdc_connected()) return false;
         if (tud_cdc_write_available() >= need) break;
         vTaskDelay(pdMS_TO_TICKS(1));
+        hal_cooperate();
     }
     if (tud_cdc_write_available() < need) return false;
     uint8_t hdr[6] = {

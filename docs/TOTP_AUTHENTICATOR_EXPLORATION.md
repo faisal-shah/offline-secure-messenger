@@ -129,12 +129,6 @@ OSM:TOTP:2:<host_id>:<nonce_b64url>:<ciphertext_b64url>
   `OSM:TOTP-GRANT-V1:<host_id>:<device_id>`). It is never the host auth token.
 - Additional authenticated data: `AAD = UTF-8("OSM:TOTP:2:" || host_id || ":" ||
   device_id)`; this binds the ciphertext to the host and OSM device ID.
-- **Legacy fallback:** `OSM:TOTP:1` (key `SHA-256("OSM:TOTP-KEY-V1:" ||
-  token)`, AAD `OSM:TOTP:1:<host_id>:<device_id>`) is accepted only for host
-  records loaded as `proto=1` (old `data_hosts.json` without v2 credentials)
-  and rejected with `bad_crypto` for upgraded `proto=2` hosts. The Companion
-  App uses v2 whenever the stored record has a v2 TOTP key; first v2 auth
-  generates one for migrated hosts.
 - Plaintext is a strict JSON object:
   `{"v":1,"title":"...","issuer":"...","account":"...","secret":"<canonical Base32>","algorithm":"SHA1|SHA256|SHA512","digits":6|7|8,"period":1..300}`
   (JSON escaping supported; unknown/duplicate/missing fields, invalid
@@ -180,11 +174,10 @@ Device responses (envelopes over the existing TX characteristic/queue):
   independent random per-host TOTP key (not the auth token), AAD bound to
   host/device IDs. The TOTP key is generated on-device and delivered only in
   the encrypted ECDH `PAIR_OK2` response or an authenticated `HELLO_OK2`
-  grant. BLE links require bonded encrypted connections (LE Secure
-  Connections); USB provisioning runs over the physical composite CDC link.
-  Legacy `OSM:TOTP:1`/token-derived keys and legacy clear-token `HELLO` remain
-  available only for pre-v2 `proto=1` host records and are upgraded on first
-  v2 auth. Residual risks: initial pairing uses host/OS Just Works verification
+  grant. BLE HOGP/FIDO require bonded encrypted connections (LE Secure
+  Connections); OSM GATT and USB provisioning rely on protocol v2
+  application-layer encryption over the link.
+  Residual risks: initial pairing uses host/OS Just Works verification
   on platforms without a passkey display (so an active MITM during first
   pairing is not prevented), a compromised host/browser or physical USB host
   can request provisioning once paired, and first-pairing approval remains the
@@ -277,21 +270,65 @@ Back from the list returns to Home (or Device & Hosts when opened there).
 
 ## 5. Validation performed
 
-- Current `./dev test standard`: passed tooling 12, Node 36 (protocol v2/transport/USB CDC/firmware/TOTP/RFC/QR), bridge 5, builtin 99 checks + 33 screenshots + smoke, touch 49 (incl. protocol_v2 and usb_cdc_client tests), firmware_update 10, fuzz 4, fido2 13, E2E 59, webui (16 browser flows incl. Web Serial USB CDC pairing/reconnect/TOTP/OTA + 7 Authenticator/QR scenarios).
-- Touch suites (43 tests in 144.77 s) include TOTP protocol/UI/data coverage: RFC 6238 SHA1/SHA256/SHA512 vectors through shared C code; URI percent-decoding/escaping/defaults/HOTP/unsupported/invalid secrets/errors; Base32 tolerance; authenticated provisioning success, idempotent duplicate, unauth/no-host denial, wrong token/tamper/AAD/crypto, malformed envelopes, invalid decrypted JSON, `\u0000`/control escapes, invalid UTF-8 and duplicate/missing/oversized fields, locked denial + unlock retry, capacity full; device UI add via raw Base32 and URI, duplicate rejection, live code/countdown tick, entry view metadata/masked secret, rename validation/save, delete cancel/confirm, persistence across reload, lock/modal wipe and swipe-leave cleanup; encrypted-at-rest scan for title/issuer/account/secret, log redaction, RAM wipe on lock/wrong PIN, restore after unlock, corrupt `data_totp.json` fail-closed + recovery erase, factory erase removing store.
-- Companion web UI (`companion-app/tests/totp_ui_test.py`): URI/Base32 preview, QR file/drop/paste decode with generated fixtures via vendored jsQR, invalid/non-QR feedback, failed-QR-after-valid-preview status (existing input explicitly left unchanged), rapid two-file decode race (newest started wins), send ACK `#N`, device entry verification, locked-device error and retry after unlock.
-- `./dev test asan` — passed in 238.9 s (built-in 99, touch/Home 30, 4 critical E2E, firmware_update 10, fuzz 4, fido2 13).
-- `tools/ci/static_analysis.py` — 63 simulator C sources and 25 firmware C sources, 0 analyzer findings.
-- Current firmware builds: dev **1,588,848 B (`0x183e70`)** — 24% free in each 2 MB ES3C35P OTA slot; QEMU **1,014,176 B (`0xf79d0`)** — ~3% free in its 1 MB factory slot; signed production **1,314,816 B (`0x141000`)** — `-Os` production build, ~196 KiB raw headroom in the 4 MB production slot. QEMU firmware tests (updated to v2 PAIR2/AUTH) passed 122/122. Shared firmware sources include `proto_crypto.c`, `totp.c`, `data/totp_store.c`, `scr_totp.c`, `scr_totp_entry.c`, `text_util.c`; sdkconfig defaults enable `CONFIG_MBEDTLS_ECDH_C`, SHA1/SHA512/GCM.
-- Physical dev board (pre-v2 0.3.0 dev image, no fuses burned, PIN `123456`): UI erase/fresh-setup 2/2; feature UI 1/1; storage/persistence 1/1; Companion web-app E2E over BLE 1/1 (encrypted TOTP provisioning, live on-device code verify, delete, message decrypt/ACK, unpair, locked pairing denial); recovery/watchdog 1/1 (destructive erase skipped). Bench BLE HOGP/FIDO raw transports also validated after the BLE phase; USB composite hardware validation is tracked in `USB_OTG_COMPOSITE.md`.
-- Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode generated PNG files through `vendor/jsQR.js` (including non-QR image). Screenshots inspected for device empty/list/entry/edit/fail-closed/erase states and Companion URI/QR/locked views.
-- Physical dev board (pre-v2 BLE phase, dev build, no fuses burned): BLE HOGP keyboard raw reports and BLE FIDO GATT CTAP2/U2F validated with on-device approval; Web Serial/USB composite provisioning validated in browser tests with a mock CDC port, and host USB hardware activation remains in `USB_OTG_COMPOSITE.md`. Not run: production-fuse provisioning, physical power-cut/fault injection, peripheral camera capture beyond synthetic file/drop/paste events.
+- `./dev test standard`: passed tooling 21, Node 43 (protocol v2/transport/USB
+  CDC/firmware/TOTP/RFC/QR), bridge 7, builtin 100 checks + 33 screenshots,
+  touch 52 (incl. protocol_v2 and usb_cdc_client tests), storage 12,
+  firmware_update 14, fuzz 5, fido2 18, E2E 20, webui 17 browser flows (incl.
+  Web Serial USB CDC pairing/reconnect/TOTP/OTA + 7 Authenticator/QR
+  scenarios), authsite 3.
+- Touch suites (52 tests in 141.4 s) include TOTP protocol/UI/data coverage:
+  RFC 6238 SHA1/SHA256/SHA512 vectors through shared C code; URI
+  percent-decoding/escaping/defaults/HOTP/unsupported/invalid secrets/errors;
+  Base32 tolerance; authenticated provisioning success, idempotent duplicate,
+  unauth/no-host denial, wrong token/tamper/AAD/crypto, malformed envelopes,
+  invalid decrypted JSON, `\u0000`/control escapes, invalid UTF-8 and
+  duplicate/missing/oversized fields, locked denial + unlock retry, capacity
+  full; device UI add via raw Base32 and URI, duplicate rejection, live
+  code/countdown tick, entry view metadata/masked secret, rename validation/save,
+  delete cancel/confirm, persistence across reload, lock/modal wipe and
+  swipe-leave cleanup; encrypted-at-rest scan for title/issuer/account/secret,
+  log redaction, RAM wipe on lock/wrong PIN, restore after unlock, corrupt
+  `data_totp.json` fail-closed + recovery erase, factory erase removing store.
+- Companion web UI (`companion-app/tests/totp_ui_test.py`): URI/Base32 preview,
+  QR file/drop/paste decode with generated fixtures via vendored jsQR,
+  invalid/non-QR feedback, failed-QR-after-valid-preview status (existing input
+  explicitly left unchanged), rapid two-file decode race (newest started wins),
+  send ACK `#N`, device entry verification, locked-device error and retry after
+  unlock.
+- `./dev test asan` passed in 276.1 s (built-in 100, touch/Home 30, storage 12,
+  4 critical E2E, firmware_update 14, fuzz 5, fido2 18).
+- `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
+  firmware C sources, 0 analyzer findings.
+- Firmware builds: dev **1,600,096 B (`0x186a60`)** — 24% free in each 2 MB
+  ES3C35P OTA slot; QEMU **1,022,416 B (`0xf99d0`)** — 2.5% free (26,160 B) in
+  its 1 MB factory slot; signed production **1,314,816 B (`0x141000`)** —
+  `-Os` production build, 192,512 B (~188 KiB) raw headroom in each 4 MB
+  `0x170000` slot. `./dev test qemu` passed 122/122 in 57.3 s. Shared firmware
+  sources include `proto_crypto.c`, `totp.c`, `data/totp_store.c`,
+  `scr_totp.c`, `scr_totp_entry.c`, `text_util.c`; sdkconfig defaults enable
+  `CONFIG_MBEDTLS_ECDH_C`, SHA1/SHA512/GCM. PBKDF2 pad-state precomputation
+  cut hardware unlock from ~7 s to ~4 s.
+- Physical dev board (final dev build `0x186a60`, 1,600,096 B, no fuses burned):
+  UI erase/fresh-setup 2/2 in 62.93 s; storage/persistence 1/1 in 22.14 s;
+  feature UI 1/1 in 20.52 s; Companion web-app E2E over BLE 1/1 in 22.61 s
+  (encrypted TOTP provisioning, live on-device code verify, delete, message
+  decrypt/ACK, unpair, locked pairing denial); recovery/watchdog 1/1 in
+  74.37 s (destructive erase skipped); USB composite 4/4 in 66.02 s;
+  hub power-fault 6/6 in 184.69 s; signed BLE OTA 1/1 — see `HARDENING.md`
+  and `FIRMWARE_UPDATE.md` for the complete validation table.
+- Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode
+  generated PNG files through `vendor/jsQR.js` (including non-QR image).
+  Screenshots inspected for device empty/list/entry/edit/fail-closed/erase
+  states and Companion URI/QR/locked views. Not run: production-fuse
+  provisioning, physical power-cut/fault injection, peripheral camera capture
+  beyond synthetic file/drop/paste events.
 ## 6. Known gaps / next steps
 
-- BLE links require bonded/encrypted connections (LE Secure Connections) and
-  protocol v2 uses ECDH-protected pairing + challenge-HMAC reconnects; first
-  pairing still relies on Just Works approval where the OS lacks passkey
-  verification, and physical USB access trusts the host cable.
+- BLE HOGP/FIDO require bonded/encrypted connections (LE Secure Connections);
+  OSM GATT relies on protocol v2 ECDH-protected pairing + challenge-HMAC
+  reconnects and accepts unbonded links. First pairing still relies on Just
+  Works approval where the OS lacks passkey verification, and physical USB
+  access trusts the host cable.
 - No physical confirmation prompt per provisioning request; a paired host can
   add entries whenever the vault is unlocked. Add a device approval modal
   (`OSM:TOTP_OK` after touch approve) if the threat model requires it.
@@ -304,9 +341,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   images with the 1400 px cap and 8 MB input limit.
 - Replayed captured provisioning envelopes can re-add a deleted entry while
   the host token remains valid; a replay cache/nonce ledger is not persisted.
-- TOTP v2 uses an independent random per-host key granted encrypted to the
-  host; legacy v1 token-derived keys remain only for pre-v2 host records
-  until upgraded.
+- TOTP uses an independent random per-host key granted encrypted to the host.
 - Clock accuracy depends on manual/Companion time sync and the device RTC (no
   battery-backed RTC); unset clock shows a warning instead of codes.
 - No anti-phishing verification of issuer/account (e.g. mismatch warnings),

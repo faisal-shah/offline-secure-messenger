@@ -11,7 +11,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -22,26 +21,19 @@ from .util import (
     ToolError,
     bold,
     build_env,
-    detail,
-    dim,
-    error,
     info,
     ok,
     pick_free_port,
     pick_free_ports,
     port_open,
-    print_cmd,
     proc_alive,
     proc_cmdline,
-    run_command,
     state_root,
     tail_file,
     terminate_process_group,
-    utc_stamp,
     verify_port_available,
     wait_for_port,
     warn,
-    which,
 )
 
 SIM_PORT_START = 19200
@@ -556,8 +548,17 @@ def run_single(
         pass
     if reset:
         info(f"Resetting simulator state in {workdir}")
-        run_command(["rm", "-rf", "osm_data.img", "device_root.bin", "sdcard",
-                     "screenshots"], cwd=workdir, check=False)
+        for entry_name in (
+            "osm_data.img", "device_root.bin", "sdcard", "screenshots",
+        ):
+            path = workdir / entry_name
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
     cmd = [str(binary), "--port", str(port)]
     if name:
         cmd += ["--name", name]

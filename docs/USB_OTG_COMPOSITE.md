@@ -112,12 +112,11 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved. On the bench dev board the full suite passed 4/4 in 80.22 s; the
-  1,598,080 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
-  in 19.64 s (20.55 s stream+verify/install, 76.0 KB/s).
-- Legacy manual harness: `tests/usb_hardware_test.py` remains gated by
-  `OSM_HARDWARE_USB_TEST=1` for raw CTAPHID INIT/PING/GetInfo/U2F checks and
-  optional interactive keyboard capture (`OSM_USB_KEYBOARD_MANUAL=1`).
+  preserved. On the bench dev board the full suite passed 4/4 in 66.02 s; the
+  1,600,096 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
+  in 19.76 s (20.66 s stream+verify/install, 75.6 KB/s).
+- Linux hidraw/evdev helpers live in `tests/usb_hid_helpers.py`; the
+  automated composite suite uses them for FIDO HID and keyboard capture.
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a
   socket-like adapter over a serial port compatible with `TcpClient`).
 - Bench validation (dev board, no fuses burned, battery-free power cycling via
@@ -154,7 +153,7 @@ provisioning and signed firmware update.
     composite and BLE (running slot, host records and storage remain intact),
     power loss during a pairing prompt (no phantom host record), and TOTP
     entry persistence across a sudden power loss. The final dev build passed
-    6/6 in 264.95 s.
+    6/6 in 184.69 s.
 - Remaining platform notes: real OS/browser Web Serial host behavior on
   Windows/macOS and live physical-touch testing remain manual; the dev board
   must never burn fuses or hold real data. BLE and USB HID keyboard outputs are

@@ -3,17 +3,15 @@
 export const SERVICE_UUID = "0000fe00-0000-1000-8000-00805f9b34fb";
 export const TX_CHAR_UUID = "0000fe02-0000-1000-8000-00805f9b34fb";
 export const RX_CHAR_UUID = "0000fe03-0000-1000-8000-00805f9b34fb";
-export const INFO_CHAR_UUID = "0000fe05-0000-1000-8000-00805f9b34fb";
-export const STATUS_CHAR_UUID = "0000fe04-0000-1000-8000-00805f9b34fb";
 
-export const FRAG_FLAG_START = 0x01;
-export const FRAG_FLAG_END = 0x02;
-export const FRAG_FLAG_ACK = 0x04;
-export const MTU = 200;
-export const MAX_MSG_SIZE = 4096;
+const FRAG_FLAG_START = 0x01;
+const FRAG_FLAG_END = 0x02;
+const FRAG_FLAG_ACK = 0x04;
+const MTU = 200;
+const MAX_MSG_SIZE = 4096;
 /* Device-side envelope buffer is MAX_CIPHER_LEN=2048 including NUL. */
 export const MAX_ENVELOPE_SIZE = 2047;
-export const ACK_ID_LEN = 8;
+const ACK_ID_LEN = 8;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -33,22 +31,9 @@ export function b64urlEncode(text) {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-export function b64urlDecode(value) {
+function decodeB64UrlBytes(value) {
   if (typeof value !== "string") throw new TypeError("base64url value must be a string");
   if (!/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) {
-    throw new Error("invalid base64url");
-  }
-  const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return utf8Decode(bytes);
-}
-
-export function b64urlToBytes(value) {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]*$/.test(value) ||
-      value.length % 4 === 1) {
     throw new Error("invalid base64url");
   }
   const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
@@ -59,7 +44,15 @@ export function b64urlToBytes(value) {
   return bytes;
 }
 
-export function hexToBytes(hex) {
+export function b64urlDecode(value) {
+  return utf8Decode(decodeB64UrlBytes(value));
+}
+
+export function b64urlToBytes(value) {
+  return decodeB64UrlBytes(value);
+}
+
+function hexToBytes(hex) {
   if (typeof hex !== "string" || hex.length % 2 !== 0 ||
       !/^[0-9a-fA-F]*$/.test(hex)) {
     throw new Error("invalid hex");
@@ -104,20 +97,11 @@ export async function sha512Short(bytes) {
 
 /* ---- Envelopes ---- */
 
-export function buildPairEnvelope(hostId, hostName) {
-  return `OSM:PAIR:${hostId}:${b64urlEncode(hostName)}`;
-}
-
-export function buildHelloEnvelope(hostId, token, hostName) {
-  return `OSM:HELLO:${hostId}:${token}:${b64urlEncode(hostName)}`;
-}
-
-export function buildUnpairEnvelope(hostId, token = null) {
-  if (token) return `OSM:UNPAIR:${hostId}:${token}`;
+export function buildUnpairEnvelope(hostId) {
   return `OSM:UNPAIR:${hostId}`;
 }
 
-/* Protocol v2: encrypted pairing, challenge-HMAC reconnect auth. */
+/* Encrypted pairing and challenge-HMAC reconnect auth. */
 export function buildPair2Envelope(hostId, hostName, hostPubBytes) {
   if (!(hostPubBytes instanceof Uint8Array) || hostPubBytes.length !== 65 ||
       hostPubBytes[0] !== 0x04) {
@@ -147,7 +131,7 @@ export async function createPairingKeypair() {
   return { privateKey: keyPair.privateKey, publicKey: keyPair.publicKey, pubBytes };
 }
 
-export async function derivePairingKey(privateKey, hostPubBytes, devicePubBytes) {
+async function derivePairingKey(privateKey, hostPubBytes, devicePubBytes) {
   if (!privateKey || !(hostPubBytes instanceof Uint8Array) ||
       hostPubBytes.length !== 65 || !(devicePubBytes instanceof Uint8Array) ||
       devicePubBytes.length !== 65) {
@@ -304,42 +288,6 @@ export function parseEnvelope(payload) {
     if (nonceBytes.length !== 16) return { type: "invalid", raw: payload };
     return { type: "auth_challenge", deviceId, hostId, nonce, nonceBytes };
   }
-  if (payload.startsWith("OSM:PAIR_OK:")) {
-    const parts = payload.slice("OSM:PAIR_OK:".length).split(":");
-    if (parts.length < 4) return { type: "invalid", raw: payload };
-    let deviceName;
-    try {
-      deviceName = b64urlDecode(parts[1]);
-    } catch {
-      return { type: "invalid", raw: payload };
-    }
-    return {
-      type: "pair_ok",
-      deviceId: parts[0],
-      deviceName,
-      token: parts[2],
-      hostId: parts[3],
-      version: parts[4] || "",
-      buildId: parts[5] || "",
-    };
-  }
-  if (payload.startsWith("OSM:HELLO_OK:")) {
-    const parts = payload.slice("OSM:HELLO_OK:".length).split(":");
-    if (parts.length < 2) return { type: "invalid", raw: payload };
-    let deviceName;
-    try {
-      deviceName = b64urlDecode(parts[1]);
-    } catch {
-      return { type: "invalid", raw: payload };
-    }
-    return {
-      type: "hello_ok",
-      deviceId: parts[0],
-      deviceName,
-      version: parts[2] || "",
-      buildId: parts[3] || "",
-    };
-  }
   if (payload.startsWith("OSM:UNPAIRED:")) {
     const parts = payload.slice("OSM:UNPAIRED:".length).split(":");
     return { type: "unpaired", hostId: parts[0] || "", reason: parts[1] || "unknown" };
@@ -378,47 +326,34 @@ export function parseEnvelope(payload) {
   }
   if (payload.startsWith("OSM:FW_READY:")) {
     const parts = payload.slice("OSM:FW_READY:".length).split(":");
-    /* Protocol 2 uses a dedicated binary stream:
-     * OSM:FW_READY:2:<max_frame>:<window>:<image_size>.
-     * The two-field form is kept for old firmware so a new companion can
-     * still install the first protocol-2 release over the legacy chunk path. */
-    if (parts.length === 4) {
-      if (parts[0] !== "2") return { type: "invalid", raw: payload };
-      const maxFrame = Number(parts[1]);
-      const windowSize = Number(parts[2]);
-      const imageSize = Number(parts[3]);
-      if (!Number.isInteger(maxFrame) || maxFrame <= 4 || maxFrame > 4096 ||
-          !Number.isInteger(windowSize) || windowSize <= 0 || windowSize > 1048576 ||
-          !Number.isInteger(imageSize) || imageSize <= 0) {
-        return { type: "invalid", raw: payload };
-      }
-      return {
-        type: "fw_ready", protocol: 2, maxFrame, windowSize, imageSize,
-      };
-    }
-    if (parts.length !== 2) return { type: "invalid", raw: payload };
-    const chunkMax = Number(parts[0]);
-    const imageSize = Number(parts[1]);
-    if (!Number.isInteger(chunkMax) || chunkMax <= 0 || chunkMax > 4096 ||
-        !Number.isInteger(imageSize) || imageSize <= 0) {
+    /* Binary firmware stream: OSM:FW_READY:2:<max_frame>:<window>:<image_size>. */
+    if (parts.length !== 4 || parts[0] !== "2") {
       return { type: "invalid", raw: payload };
     }
-    return { type: "fw_ready", chunkMax, imageSize };
+    const maxFrame = parseUnsignedInt(parts[1]);
+    const windowSize = parseUnsignedInt(parts[2]);
+    const imageSize = parseUnsignedInt(parts[3]);
+    if (maxFrame === null || maxFrame <= 4 || maxFrame > 4096 ||
+        windowSize === null || windowSize <= 0 || windowSize > 1048576 ||
+        imageSize === null || imageSize <= 0) {
+      return { type: "invalid", raw: payload };
+    }
+    return { type: "fw_ready", maxFrame, windowSize, imageSize };
   }
   if (payload.startsWith("OSM:FW_ACK:")) {
-    const received = Number(payload.slice("OSM:FW_ACK:".length));
-    if (!Number.isInteger(received) || received < 0) {
-      return { type: "invalid", raw: payload };
-    }
+    const received = parseUnsignedInt(payload.slice("OSM:FW_ACK:".length));
+    if (received === null) return { type: "invalid", raw: payload };
     return { type: "fw_ack", received };
   }
   if (payload.startsWith("OSM:FW_STATUS:")) {
     const parts = payload.slice("OSM:FW_STATUS:".length).split(":");
-    const stage = parts[0] || "";
+    if (parts.length > 2) return { type: "invalid", raw: payload };
+    const stage = parts[0];
+    if (!FW_STATUS_STAGES.has(stage)) return { type: "invalid", raw: payload };
     let value = null;
-    if (parts.length > 1 && parts[1] !== "") {
-      const n = Number(parts[1]);
-      value = Number.isFinite(n) ? n : parts[1];
+    if (parts.length === 2) {
+      value = parseUnsignedInt(parts[1]);
+      if (value === null) return { type: "invalid", raw: payload };
     }
     return { type: "fw_status", stage, value };
   }
@@ -447,6 +382,14 @@ export function parseEnvelope(payload) {
   return { type: "unknown", raw: payload };
 }
 
+const FW_STATUS_STAGES = new Set(["prompt", "preparing", "verifying", "installing"]);
+
+function parseUnsignedInt(text) {
+  if (typeof text !== "string" || !/^[0-9]+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 function parseDataEnvelope(payload, prefix, kind) {
   const rest = payload.slice(prefix.length);
   const sep = rest.indexOf(":");
@@ -458,7 +401,7 @@ function parseDataEnvelope(payload, prefix, kind) {
     try {
       recipient = b64urlDecode(encodedRecipient);
     } catch {
-      recipient = "";
+      return { type: "invalid", raw: payload };
     }
   }
   return {
@@ -510,14 +453,25 @@ export function normalizeOutboundPaste(text) {
   return { ok: true, envelope };
 }
 
-/* Binary firmware-stream frame: [u32 LE image offset][raw image bytes]. */
-export function buildFirmwareFrame(offset, chunk) {
+/* Binary firmware-stream frame: [u32 LE image offset][raw image bytes].
+ * Optional out reuses a scratch buffer after the previous frame is consumed. */
+export function buildFirmwareFrame(offset, chunk, out = null) {
   if (!Number.isInteger(offset) || offset < 0 ||
       !(chunk instanceof Uint8Array) || chunk.length === 0) {
     throw new Error("Invalid firmware stream frame");
   }
-  const frame = new Uint8Array(4 + chunk.length);
-  new DataView(frame.buffer).setUint32(0, offset, true);
+  const length = 4 + chunk.length;
+  let frame;
+  if (out !== null) {
+    if (!(out instanceof Uint8Array) || out.length < length) {
+      throw new Error("Invalid firmware stream frame buffer");
+    }
+    frame = out.subarray(0, length);
+  } else {
+    frame = new Uint8Array(length);
+  }
+  new DataView(frame.buffer, frame.byteOffset, frame.byteLength)
+    .setUint32(0, offset, true);
   frame.set(chunk, 4);
   return frame;
 }
@@ -561,6 +515,15 @@ export function buildAckFragment(msgId) {
 export class Reassembler {
   constructor() {
     this.buf = new Uint8Array(0);
+    this.offset = 0;
+    this.expectedSeq = 0;
+    this.expectedLen = 0;
+    this.active = false;
+  }
+
+  _clear() {
+    this.buf = new Uint8Array(0);
+    this.offset = 0;
     this.expectedSeq = 0;
     this.expectedLen = 0;
     this.active = false;
@@ -579,45 +542,39 @@ export class Reassembler {
     }
 
     if (flags & FRAG_FLAG_START) {
-      this.buf = new Uint8Array(0);
-      this.expectedSeq = 0;
-      this.expectedLen = 0;
-      this.active = false;
+      this._clear();
       if (payload.length < 2) return null;
       const total = payload[0] | (payload[1] << 8);
       if (total > MAX_MSG_SIZE) return null;
+      payload = payload.subarray(2);
+      if (seq !== 0) return null;
+      this.buf = new Uint8Array(total);
       this.expectedLen = total;
       this.active = true;
-      payload = payload.subarray(2);
     }
 
     if (!this.active || seq !== this.expectedSeq) {
-      this.active = false;
+      this._clear();
       return null;
     }
 
-    if (this.buf.length + payload.length > this.expectedLen ||
-        this.buf.length + payload.length > MAX_MSG_SIZE) {
-      this.active = false;
-      this.buf = new Uint8Array(0);
+    if (this.offset + payload.length > this.expectedLen ||
+        this.offset + payload.length > MAX_MSG_SIZE) {
+      this._clear();
       return null;
     }
 
-    const merged = new Uint8Array(this.buf.length + payload.length);
-    merged.set(this.buf, 0);
-    merged.set(payload, this.buf.length);
-    this.buf = merged;
+    this.buf.set(payload, this.offset);
+    this.offset += payload.length;
     this.expectedSeq++;
 
     if (flags & FRAG_FLAG_END) {
-      if (this.buf.length !== this.expectedLen) {
-        this.buf = new Uint8Array(0);
-        this.active = false;
+      if (this.offset !== this.expectedLen) {
+        this._clear();
         return null;
       }
       const data = this.buf;
-      this.buf = new Uint8Array(0);
-      this.active = false;
+      this._clear();
       return { kind: "message", data };
     }
     return null;

@@ -12,6 +12,12 @@
 #define DEVICE_FILE "data_device.json"
 #define HOSTS_FILE  "data_hosts.json"
 
+/* Never overwrite a corrupt device-tier file: mark corruption so the app
+ * fails closed to recovery instead of silently regenerating IDs/names or
+ * dropping paired hosts. */
+static bool s_device_file_corrupt;
+static bool s_hosts_file_corrupt;
+
 static bool json_get_string(const char *json, const char *key,
                             char *out, size_t out_len)
 {
@@ -130,6 +136,7 @@ static void default_device_name(const char *device_id, char *out, size_t out_len
 
 bool device_save(void)
 {
+    if (s_device_file_corrupt) return false;
     char buf[512];
     int len = snprintf(buf, sizeof(buf),
             "{\n  \"id\": \"%s\",\n  \"name\": \"%s\",\n  \"active_host\": \"%s\",\n"
@@ -156,12 +163,22 @@ void device_load(const char *override_name)
     bool has_brightness = false;
 
     size_t len = 0;
+    bool exists = secure_storage_exists(SEC_TIER_DEVICE, DEVICE_FILE);
     char *buf = secure_storage_read(SEC_TIER_DEVICE, DEVICE_FILE, &len);
-    if (buf) {
-        json_get_string(buf, "id", saved_id, sizeof(saved_id));
-        json_get_string(buf, "name", saved_name, sizeof(saved_name));
-        json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
+    if (exists && !buf) {
+        s_device_file_corrupt = true;
+        g_app.storage_corrupt = true;
+        g_app.storage_error = true;
+    } else if (buf) {
+        bool id_ok = json_get_string(buf, "id", saved_id, sizeof(saved_id));
+        bool name_ok = json_get_string(buf, "name", saved_name, sizeof(saved_name));
+        (void)json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
         has_brightness = json_get_u32(buf, "brightness", &saved_brightness);
+        if (!id_ok || !name_ok) {
+            s_device_file_corrupt = true;
+            g_app.storage_corrupt = true;
+            g_app.storage_error = true;
+        }
         secure_storage_free(buf, len);
     }
     if (has_brightness && saved_brightness >= HAL_POWER_BRIGHTNESS_MIN &&
@@ -200,8 +217,9 @@ void device_load(const char *override_name)
             changed = true;
         }
     }
-    if (!valid_device_id(saved_id) || !has_brightness) changed = true;
-    if (changed) device_save();
+    if (!s_device_file_corrupt && (!valid_device_id(saved_id) || !has_brightness))
+        changed = true;
+    if (changed && !s_device_file_corrupt) device_save();
 }
 
 bool device_set_name(const char *name)
@@ -284,7 +302,6 @@ paired_host_t *hosts_add(const char *host_id, const char *host_name,
     snprintf(h->host_name, sizeof(h->host_name), "%s", host_name);
     hosts_generate_token(h->token);
     hosts_generate_totp_key(h->totp_key);
-    h->proto = HOST_PROTO_V2;
     h->paired_at = hal_time_now();
     if (out_token) snprintf(out_token, HOST_TOKEN_LEN, "%s", h->token);
     return h;
@@ -306,6 +323,7 @@ bool hosts_remove(const char *host_id)
 
 bool hosts_save(void)
 {
+    if (s_hosts_file_corrupt) return false;
     size_t cap = 512;
     for (uint32_t i = 0; i < g_app.host_count; i++)
         cap += strlen(g_app.hosts[i].host_id) +
@@ -323,9 +341,9 @@ bool hosts_save(void)
         paired_host_t *h = &g_app.hosts[i];
         pos += (size_t)snprintf(buf + pos, cap - pos,
                 "  {\"id\":\"%s\",\"name\":\"%s\",\"token\":\"%s\","
-                "\"totp_key\":\"%s\",\"proto\":%u,\"paired\":%lld}%s\n",
+                "\"totp_key\":\"%s\",\"paired\":%lld}%s\n",
                 h->host_id, h->host_name, h->token, h->totp_key,
-                (unsigned)h->proto, (long long)h->paired_at,
+                (long long)h->paired_at,
                 (i + 1 < g_app.host_count) ? "," : "");
         if (pos + 1 >= cap) break;
     }
@@ -340,8 +358,17 @@ void hosts_load(void)
 {
     g_app.host_count = 0;
     size_t len = 0;
+    bool exists = secure_storage_exists(SEC_TIER_DEVICE, HOSTS_FILE);
     char *buf = secure_storage_read(SEC_TIER_DEVICE, HOSTS_FILE, &len);
-    if (!buf) return;
+    if (!buf) {
+        if (exists) {
+            s_hosts_file_corrupt = true;
+            g_app.storage_corrupt = true;
+            g_app.storage_error = true;
+            app_log("Hosts", "Hosts file unreadable — failing closed");
+        }
+        return;
+    }
 
     const char *p = buf;
     while (g_app.host_count < MAX_PAIRED_HOSTS) {
@@ -379,7 +406,6 @@ void hosts_load(void)
         const char *next_id = strstr(tend + 1, "\"id\":\"");
         const char *limit = next_id ? next_id : buf + len;
         char totp[HOST_TOTP_KEY_LEN] = "";
-        uint8_t proto = HOST_PROTO_LEGACY;
         const char *tkey = strstr(tend, "\"totp_key\":\"");
         if (tkey && tkey < limit) {
             tkey += 12;
@@ -393,21 +419,9 @@ void hosts_load(void)
                 }
             }
         }
-        const char *proto_key = strstr(tend, "\"proto\":");
-        if (proto_key && proto_key < limit) {
-            unsigned pv = 0;
-            if (sscanf(proto_key, "\"proto\":%u", &pv) == 1 &&
-                pv == HOST_PROTO_V2)
-                proto = HOST_PROTO_V2;
-        }
-        if (proto == HOST_PROTO_V2 && !valid_totp_key(totp)) {
-            /* Incomplete/corrupt v2 record: keep the host but require a v2
-             * auth upgrade before the TOTP key is regenerated. */
-            totp[0] = '\0';
-            proto = HOST_PROTO_LEGACY;
-        }
 
         if (valid_host_id(hid) && valid_token(tok) &&
+            valid_totp_key(totp) &&
             device_valid_name(hname, MAX_NAME_LEN - 1)) {
             paired_host_t *h = &g_app.hosts[g_app.host_count++];
             memset(h, 0, sizeof(*h));
@@ -415,7 +429,6 @@ void hosts_load(void)
             snprintf(h->host_name, sizeof(h->host_name), "%s", hname);
             snprintf(h->token, sizeof(h->token), "%s", tok);
             snprintf(h->totp_key, sizeof(h->totp_key), "%s", totp);
-            h->proto = proto;
             const char *paired_key = strstr(tend, "\"paired\":");
             if (paired_key && paired_key < limit) {
                 long long paired_ll = 0;
@@ -425,7 +438,20 @@ void hosts_load(void)
         }
         p = id_end + 1;
     }
+    bool empty_array = len > 2;
+    for (size_t i = 0; i < len; i++) {
+        char ch = buf[i];
+        if (ch == '[' || ch == ']' || ch == ',' || ch == '\n' ||
+            ch == '\r' || ch == ' ' || ch == '\t')
+            continue;
+        empty_array = false;
+        break;
+    }
     secure_storage_free(buf, len);
-    if (g_app.host_count == 0 && len > 2)
-        app_log("Hosts", "WARNING: hosts file had no valid entries");
+    if (g_app.host_count == 0 && len > 2 && !empty_array) {
+        s_hosts_file_corrupt = true;
+        g_app.storage_corrupt = true;
+        g_app.storage_error = true;
+        app_log("Hosts", "Hosts file has no valid entries — failing closed");
+    }
 }

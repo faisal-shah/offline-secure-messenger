@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -25,9 +23,7 @@ from .util import (
     detail,
     error,
     info,
-    run_command,
     state_root,
-    warn,
     which,
 )
 
@@ -129,8 +125,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=firmware_cli)
 
     p = fw_sub.add_parser("build", help="build firmware (dev default; --prod / --qemu profiles)")
-    p.add_argument("--prod", action="store_true", help="layered production Secure Boot + flash encryption build")
-    p.add_argument("--qemu", action="store_true", help="headless ESP32-S3 QEMU test profile build")
+    profile_group = p.add_mutually_exclusive_group()
+    profile_group.add_argument("--prod", action="store_true",
+                               help="layered production Secure Boot + flash encryption build")
+    profile_group.add_argument("--qemu", action="store_true",
+                               help="headless ESP32-S3 QEMU test profile build")
     p.add_argument("--signing-key", default=None, help="RSA3072 Secure Boot signing key PEM (production)")
     p.add_argument("--update-keys-file", default=None,
                    help="custom Ed25519 update public key table (label=64-hex lines)")

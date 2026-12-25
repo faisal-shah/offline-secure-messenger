@@ -161,8 +161,10 @@ static void delete_thread_yes_cb(lv_event_t *e)
     ui_modal_close(confirm_del_thread);
     ui_busy_show("Deleting conversation...");
     messages_delete_for_contact(g_app.selected_contact_id);
-    messages_save();
+    bool saved = messages_save();
+    if (!saved) (void)messages_load();
     ui_busy_hide();
+    if (!saved) show_feedback("Storage error — conversation not deleted");
     scr_conversation_refresh();
 }
 
@@ -185,8 +187,10 @@ static void delete_msg_yes_cb(lv_event_t *e)
     ui_modal_close(confirm_del_msg);
     ui_busy_show("Deleting message...");
     messages_delete_by_id(pending_del_msg_id);
-    messages_save();
+    bool saved = messages_save();
+    if (!saved) (void)messages_load();
     ui_busy_hide();
+    if (!saved) show_feedback("Storage error — message not deleted");
     scr_conversation_refresh();
 }
 
@@ -337,7 +341,11 @@ void scr_conversation_refresh(void)
     contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
     if (c) {
         lv_label_set_text_fmt(header_name, LV_SYMBOL_EYE_CLOSE " %s", c->name);
-        c->unread_count = 0;
+        if (c->unread_count > 0) {
+            uint32_t unread = c->unread_count;
+            c->unread_count = 0;
+            if (!contacts_save()) c->unread_count = unread;
+        }
     } else {
         lv_label_set_text(header_name, "Conversation");
     }

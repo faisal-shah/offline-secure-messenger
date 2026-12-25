@@ -85,10 +85,8 @@ sequenceDiagram
 
 The error code for malformed binary stream data is `FW_ERROR:bad_frame`.
 `FW_ERROR:not_receiving` is returned for a stream frame while no approved
-transfer is open. Legacy `OSM:FW_CHUNK` text envelopes are no longer accepted
-by current firmware (`FW_ERROR:unknown`); the current Companion App keeps the
-legacy upload sender only for updating old firmware that replies with the old
-two-field `FW_READY:<chunk_max>:<image_size>` message.
+transfer is open. Unrecognized firmware text commands return `FW_ERROR:unknown`;
+the Companion App streams only over the binary `0xFE06` data plane.
 
 ## 3. Receive ring and app-task ownership
 
@@ -116,21 +114,23 @@ and the flash driver yields between erase blocks.
 
 - Package header, signature, OTA slots, rollback and physical approval rules
   are unchanged.
-- Host control protocol v2 is unchanged except for the new four-field
-  `FW_READY:2:...` and binary data plane. New Companion App builds parse both
-  old two-field `FW_READY` (legacy chunk sender) and protocol 2 (binary
-  stream), so they can update older firmware to the first protocol-2 release.
-- Older Companion App caches cannot update protocol-2 firmware; reload the web
-  app when updating past this release.
+- Host control protocol v2 uses the four-field `FW_READY:2:...` and binary
+  data plane. There is no legacy chunk uploader or two-field `FW_READY`
+  fallback; the Companion App and firmware must be deployed together.
 
 ## 5. Hardware validation (dev board, final build)
 
 No eFuses were burned and no production provisioning was performed. Final
-dev build `0x186280` (1,598,080 B).
+dev build `0x186a60` (1,600,096 B).
 
 | Suite | Result | Measured detail |
 |---|---|---|
-| `OSM_HARDWARE_OTA_TEST=1 pytest tests/firmware_ota_test.py -v -s` | 1/1 in 1356.68 s (22:36) | BLE 4.0 CSR adapter, browser -> bridge -> BLE proxy -> dev board: transfers 565.8 s and 562.6 s (~2.8 KB/s, vs ~2.2 KB/s for the legacy base64/chunk path on the same adapter); negative/reset/boot-confirmation/reconnect/unpair checks passed. |
-| `OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py -q -s` | 4/4 in 80.22 s | CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth site (resident + U2F-style), HID keyboard evdev capture, and signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`): 19.64 s stream, 20.55 s stream+verify/install (76.0 KB/s). |
-| `OSM_HARDWARE_POWER_FAULT_TEST=1 pytest tests/hardware_power_fault_test.py -q -s` | 6/6 in 264.95 s | One-shot timeout recovery, cold power-cycle from composite, power cuts mid-OTA over BLE and USB preserve the running slot/hosts/storage, pairing-prompt power loss and TOTP persistence. |
-| Host suites on the final build | Passed | `./dev test standard` (tooling 12, Node 37, bridge 5, builtin 99 + 33 screenshots, touch 51, firmware_update 12, fuzz 4, FIDO2 13, E2E 59, webui 16 + 7, authsite 3), `./dev test asan` 235.4 s, `./dev test qemu` 122/122 in 85.7 s, GCC analyzer 64 simulator + 25 firmware sources 0 findings. |
+| `OSM_HARDWARE_OTA_TEST=1 pytest tests/firmware_ota_test.py -v -s` | 1/1 in 421.89 s (7:01) | BLE 4.0 CSR adapter, browser -> bridge -> BLE proxy -> dev board: transfers 143.2 s and 145.9 s (~10.8 KB/s); negative/reset/boot-confirmation/reconnect/unpair checks passed. |
+| `OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py -q -s` | 4/4 in 66.02 s | CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth site (resident + U2F-style), HID keyboard evdev capture, and signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`): 19.76 s stream, 20.66 s stream+verify/install (75.6 KB/s). |
+| `OSM_HARDWARE_POWER_FAULT_TEST=1 pytest tests/hardware_power_fault_test.py -q -s` | 6/6 in 184.69 s | One-shot timeout recovery, cold power-cycle from composite, power cuts mid-OTA over BLE and USB preserve the running slot/hosts/storage, pairing-prompt power loss and TOTP persistence. |
+| `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py` | 2/2 in 62.93 s | Fresh erase/flash/setup, PBKDF2 ~4 s progress, contact gestures, PIN mismatch/busy feedback and lock screen. |
+| `OSM_HARDWARE_STORAGE_TEST=1 ... firmware_storage_test.py` | 1/1 in 22.14 s | Reset persistence across locked boot/unlock/delete cycles. |
+| `OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py` | 1/1 in 20.52 s | Home tiles/edge swipe, Security Key status, Password Manager CRUD, TOTP local add/delete. |
+| `OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py` | 1/1 in 22.61 s | Browser pairing approval, TOTP provisioning, message delivery/ACK, unpair and locked pairing denial over BLE. |
+| `OSM_HARDWARE_RECOVERY_TEST=1 ... firmware_recovery_test.py` | 1/1 in 74.37 s (1 destructive test skipped) | Real Task WDT reset, crash counter/30 s clear, safe mode after 3 hangs, Retry preserves lock/storage, heap/stack floors. |
+| Host suites on the final build | Passed | `./dev test standard` (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5, FIDO2 18, E2E 20, webui 17 + 7, authsite 3), `./dev test asan` 276.1 s, `./dev test qemu` 122/122 in 57.3 s, GCC analyzer 64 simulator + 25 firmware sources 0 findings. |

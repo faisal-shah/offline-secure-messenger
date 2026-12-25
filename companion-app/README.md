@@ -43,11 +43,8 @@ OSM hardware screen.
   an independent 64-hex TOTP key encrypted under the ECDH-derived AES-256-GCM
   key (AAD bound to host/device IDs). Reconnects send `OSM:AUTH_REQ`, sign the
   device's 10-second nonce with HMAC-SHA256 using the token, and receive a
-  fresh `OSM:HELLO_OK2` TOTP grant. Legacy `OSM:HELLO`/`OSM:PAIR` is only
-  accepted for pre-v2 device host records while `proto=1`; the browser falls
-  back to legacy HELLO only for stored records without v2 credentials.
-  Unpairing uses the authenticated session without resending the token; host
-  renames use authenticated `OSM:HOST_NAME`.
+  fresh `OSM:HELLO_OK2` TOTP grant. Unpairing uses the authenticated session
+  without resending the token; host renames use authenticated `OSM:HOST_NAME`.
 - **USB composite pairing:** **Pair USB** uses the Web Serial CDC-ACM
   interface (OSM protocol v2 over `[u32 len][u16 uuid][fragment]` frames) for
   pairing, reconnect, TOTP provisioning and signed OTA exactly like BLE; USB
@@ -80,9 +77,7 @@ OSM hardware screen.
   algorithm, digits, period and a masked secret before **Send to OSM device**
   is enabled (requires a paired, connected device). The payload is sent as
   `OSM:TOTP:2:<host_id>:<nonce>:<ciphertext>` (AES-256-GCM under a key derived
-  from the independent per-host TOTP key, AAD bound to host + device IDs; v1
-  token-derived envelopes are accepted only for legacy `proto=1` host records
-  during migration); the device
+  from the independent per-host TOTP key, AAD bound to host + device IDs); the device
   replies `OSM:TOTP_OK:<id>` or `OSM:TOTP_ERR:<code>` and the UI shows ACK or
   a clear error (including locked/unauth/bad_crypto/invalid/full/storage).
   Pasted/QR secrets stay in page memory while editing and are never stored in
@@ -117,9 +112,7 @@ OSM hardware screen.
   inactive OTA slot and reboots after commit. The device requests a faster BLE
   connection interval and 2M PHY during the transfer when its central supports
   them; BLE 4.0 hosts still work within the device's 15-minute transfer limit
-  and progress stays visible in the modal. New companions keep a legacy
-  `OSM:FW_CHUNK` sender only for old firmware that replies with the two-field
-  `OSM:FW_READY:<chunk_max>:<image_size>`. Devices report their update-key
+  and progress stays visible in the modal. Devices report their update-key
   type as `dev`, `prod` or `custom` in diagnostics; the catalog latest-package
   lookup only matches `dev`/`prod`, so owner-signed `custom` builds use a local
   `.osmfw` file (see [`../docs/OWNERSHIP.md`](../docs/OWNERSHIP.md)).
@@ -140,7 +133,7 @@ OSM hardware screen.
     reports a mounted card (tooltip has free/total space); the Device tab
     microSD card shows mounted/not mounted, used, total and free.
   - Incoming notifications are processed strictly in arrival order (hash, ACK,
-    then envelope), so a key-exchange `OSM:KEY` queued right after `PAIR_OK`
+    then envelope), so a key-exchange `OSM:KEY` queued right after `PAIR_OK2`
     reaches the queue instead of being discarded.
   - Chromium keeps delivering GATT notifications to the first TX characteristic
     wrapper after reconnecting; the app keeps one notification listener per
@@ -219,8 +212,8 @@ decoding the generated QR PNG fixtures with vendored `jsQR`;
 also covers protocol v2 envelopes/crypto, USB CDC framing/decoder and
 `WebSerialLink`; `ui_test.py` exercises the mock Web Serial CDC pairing,
 reconnect, TOTP provisioning and OTA flows; `tests/protocol_v2_test.py`
-covers device-side encrypted pairing, challenge auth/expiry/replay,
-legacy-host migration and v2 TOTP provisioning. `firmware.test.mjs` covers `.osmfw` header parsing, hash
+covers device-side encrypted pairing, challenge auth/expiry/replay, locked
+behavior and v2 TOTP provisioning. `firmware.test.mjs` covers `.osmfw` header parsing, hash
 verification, base64url helpers and error/denial strings.
 
 ## Wire protocol additions
@@ -233,18 +226,17 @@ firmware; envelopes and stream frames handled by this app:
 
 | Envelope | Direction | Meaning |
 |---|---|---|
-| `OSM:PAIR2:<host_id>:<name_b64url>:<host_p256_pub65_b64url>` | host → device | Request pairing (legacy `OSM:PAIR:` denied with `PAIR_DENIED:legacy`) |
+| `OSM:PAIR2:<host_id>:<name_b64url>:<host_p256_pub65_b64url>` | host → device | Request pairing |
 | `OSM:PAIR_OK2:<device_id>:<device_name_b64>:<ver>:<build>:<host_id>:<dev_p256_pub65_b64url>:<nonce12_b64url>:<cipher_b64url>` | device → host | Pairing approved; AES-256-GCM encrypted `token:totp_key` under `SHA256("OSM:PAIR-KEY-V2:"||Z||host_pub||dev_pub)`, AAD `OSM:PAIR2:1:<host_id>:<device_id>` |
-| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`, `busy`, `crypto`, `invalid`, `legacy`) / 8-host limit |
+| `OSM:PAIR_DENIED:<reason>` / `OSM:PAIR_FULL` | device → host | Pairing rejected (`denied`, `locked`, `busy`, `crypto`, `invalid`) / 8-host limit |
 | `OSM:AUTH_REQ:<host_id>:<name_b64url>` | host → device | Start reconnect authentication |
 | `OSM:AUTH_CHALLENGE:<device_id>:<host_id>:<nonce16_b64url>` | device → host | 10-second random challenge |
 | `OSM:AUTH_RESPONSE:<host_id>:<nonce>:<mac_b64url>` | host → device | `HMAC-SHA256(token_bytes, "OSM:AUTH-V1:<host_id>:<device_id>:<nonce>")` |
 | `OSM:HELLO_OK2:<device_id>:<device_name_b64>:<ver>:<build>:<host_id>:<grant_b64url>` | device → host | Authenticated; sealed 92-byte nonce12+tag TOTP key grant under `SHA256("OSM:TOTP-GRANT-V1:"+token+":"+host_id+":"+device_id)`, AAD `OSM:TOTP-GRANT-V1:<host_id>:<device_id>` |
 | `OSM:HELLO_ERR:<code>` | device → host | Auth/grant failure (`storage`, `crypto`) |
-| `OSM:HELLO:<host_id>:<token>:<name_b64url>` / `OSM:HELLO_OK:` | both ways | Legacy reconnect accepted only while the device host record is `proto=1`; first v2 auth upgrades it and grants a random TOTP key |
 | `OSM:HOST_NAME:<name_b64url>` | host → device | Authenticated host rename update |
-| `OSM:UNPAIR:<host_id>[:<token>]` | host → device | Host removes pairing (authenticated session uses tokenless form; legacy token form only while `proto=1`) |
-| `OSM:TOTP:2:<host_id>:<nonce>:<cipher>` | host → device | Encrypted TOTP provisioning v2 (legacy `OSM:TOTP:1:` only for `proto=1`) |
+| `OSM:UNPAIR:<host_id>` | host → device | Authenticated host removes its pairing |
+| `OSM:TOTP:2:<host_id>:<nonce>:<cipher>` | host → device | Encrypted TOTP provisioning v2 |
 | `OSM:UNPAIRED:<host_id>:<reason>` | both ways | Pairing removed or token rejected |
 | `OSM:DEV_NAME:<name_b64url>` | device → hosts | Device renamed |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → device | Set device clock |
@@ -253,7 +245,6 @@ firmware; envelopes and stream frames handled by this app:
 | `OSM:MSG:<cipher_b64>` | host → device | Encrypted message to decrypt |
 | `OSM:FW_BEGIN:<header_b64url>` | host → device | Request signed firmware update (256-byte `.osmfw` header) |
 | `0xFE06` binary frame `[u32 LE offset][raw image bytes]` | host → device | Firmware image stream frame (≤ advertised `max_frame`; BLE up to 244 B, USB/TCP 1024 B); bypasses text/base64 |
-| `OSM:FW_CHUNK:<offset>:<image_b64url>` | host → device | Legacy firmware-only image chunk (still sent to old two-field `FW_READY` devices) |
 | `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
 | `OSM:FW_STATUS:prompt|preparing|verifying|installing:<pct>` | device → host | Update stage/progress (`installing:100` while validating/committing) |
 | `OSM:TOTP_OK:<entry_id>` | device → host | Authenticator entry stored (or idempotent duplicate) |
@@ -261,16 +252,15 @@ firmware; envelopes and stream frames handled by this app:
 | `OSM:FW_READY:2:<max_frame>:<window>:<image_size>` | device → host | Prompt approved; binary stream caps and receive window |
 | `OSM:FW_ACK:<processed>` | device → host | Cumulative bytes written to inactive OTA slot + hashed |
 | `OSM:FW_INSTALLED:<version>:<build>` | device → host | Image verified, installed and ready to reboot |
-| `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`; legacy firmware may send `no_sd`/`no_space`) |
-| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_frame`, `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`; legacy firmware may send `bad_chunk`/`sd_write`/`no_sd`/`no_space`) |
+| `OSM:FW_DENIED:<reason>` | device → host | Update refused/cancelled (`locked`, `busy`, `board`, `security`, `size`, `format`, `unsupported`, `user`, `cancelled`) |
+| `OSM:FW_ERROR:<code>` | device → host | Transfer/verification/install failure (`hash_mismatch`, `bad_signature`, `bad_image`, `bad_frame`, `ota_failed`, `low_battery`, `timeout`, `disconnected`, `aborted`, `locked`, `not_receiving`, `unknown`) |
 
-Pairing/auth control envelopes and the legacy `OSM:UNPAIR` path are handled
-before session authentication; messages that change state (diagnostics, clock,
-host rename, keys/messages, TOTP provisioning, firmware update) require an
-authenticated host session. AUTH challenges expire after 10 seconds and a
-failed response clears the pending session. Legacy `proto=1` host records are
-upgraded to `proto=2` on first successful v2 auth; tokenless unpair is accepted
-on an authenticated session. Firmware update messages additionally require an
-unlocked device and only the initiating host can drive a session. Names and
-update headers use unpadded base64url so colon-delimited parsing stays
-unambiguous; image bytes never enter the text/base64 path on current firmware.
+Pairing/auth control envelopes are handled before session authentication;
+messages that change state (diagnostics, clock, host rename, keys/messages,
+TOTP provisioning, firmware update) require an authenticated host session.
+AUTH challenges expire after 10 seconds and a failed response clears the
+pending session; tokenless unpair is accepted on an authenticated session.
+Firmware update messages additionally require an unlocked device and only the
+initiating host can drive a session. Names and update headers use unpadded
+base64url so colon-delimited parsing stays unambiguous; image bytes never
+enter the text/base64 path.

@@ -244,7 +244,6 @@ code, .mono { font-family: var(--mono); }
 .btn.small { height: 30px; padding: 0 10px; font-size: 11.5px; border-radius: 8px; }
 .btn.danger { color: #ffc2cd; background: rgba(255, 77, 109, 0.10); border-color: rgba(255, 77, 109, 0.4); }
 .btn.danger:hover { background: rgba(255, 77, 109, 0.18); }
-.btn.icon-only { width: 32px; padding: 0; }
 .btn .icon { width: 15px; height: 15px; }
 .btn.small .icon { width: 13px; height: 13px; }
 
@@ -494,8 +493,6 @@ code, .mono { font-family: var(--mono); }
 .fw-step { margin: 8px 0 0; color: var(--text); font-weight: 600; font-size: 13.5px; }
 .fw-step.failed { color: #ffb3c1; }
 .fw-step.ok { color: var(--green); }
-.fw-percent { margin-left: auto; font-size: 12px; color: var(--muted); }
-.fw-modal-head { display: flex; align-items: center; gap: 8px; }
 .fw-detail { margin-top: 4px; color: var(--muted); font-size: 12.5px; white-space: pre-line; }
 
 /* ---- Modals ---- */
@@ -614,7 +611,6 @@ code, .mono { font-family: var(--mono); }
   .queue-card { padding: 12px; }
   .btn { min-height: 40px; }
   .btn.small { min-height: 40px; height: 40px; padding: 0 12px; }
-  .btn.icon-only { width: 40px; }
   .tab { min-height: 42px; }
   .host-chip { min-height: 40px; }
   .danger-card { flex-direction: column; align-items: stretch; }

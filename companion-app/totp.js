@@ -1,6 +1,7 @@
 /* TOTP (RFC 6238 / RFC 4226) parsing, validation, code generation and
  * authenticated provisioning envelope helpers for the Companion App.
  * No runtime dependencies; uses WebCrypto only. */
+import { b64urlEncode, b64urlToBytes } from "./protocol.js";
 
 export const TOTP_MAX_SECRET_BYTES = 64;
 export const TOTP_MIN_SECRET_BYTES = 10;
@@ -434,35 +435,7 @@ export function totpRemainingSeconds(timestamp, period = TOTP_DEFAULT_PERIOD) {
 
 /* ---- Provisioning ciphertext/envelope ---- */
 
-function bytesToB64url(bytes) {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function b64urlToBytes(value) {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]*$/.test(value) ||
-      value.length % 4 === 1) {
-    throw new Error("Invalid base64url value");
-  }
-  const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
-async function deriveProvisionKey(token) {
-  if (typeof token !== "string" || !/^[0-9a-fA-F]{32}$/.test(token)) {
-    throw new Error("Invalid host pairing token");
-  }
-  if (!globalThis.crypto?.subtle) throw new Error("WebCrypto unavailable");
-  const material = new TextEncoder().encode(`OSM:TOTP-KEY-V1:${token}`);
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", material));
-}
-
-async function deriveProvisionKeyV2(totpKey) {
+async function deriveProvisionKey(totpKey) {
   if (typeof totpKey !== "string" || !/^[0-9a-f]{64}$/.test(totpKey)) {
     throw new Error("Invalid TOTP key");
   }
@@ -499,13 +472,10 @@ export function buildTotpProvisionPlaintext(entry) {
 }
 
 export async function buildTotpProvisionEnvelope({
-  token = null, totpKey = null, hostId, deviceId, entry, nonce = null,
+  totpKey, hostId, deviceId, entry, nonce = null,
 }) {
   validateIds(hostId, deviceId);
-  const version = totpKey ? 2 : 1;
-  const keyBytes = version === 2
-    ? await deriveProvisionKeyV2(totpKey)
-    : await deriveProvisionKey(token);
+  const keyBytes = await deriveProvisionKey(totpKey);
   const plaintext = buildTotpProvisionPlaintext(entry);
   let iv;
   if (nonce) {
@@ -518,11 +488,11 @@ export async function buildTotpProvisionEnvelope({
   const key = await crypto.subtle.importKey(
     "raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt"]);
   const aad = new TextEncoder().encode(
-    `OSM:TOTP:${version}:${hostId}:${deviceId}`);
+    `OSM:TOTP:2:${hostId}:${deviceId}`);
   const cipher = new Uint8Array(await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: aad, tagLength: 128 },
     key, new TextEncoder().encode(plaintext)));
-  const envelope = `OSM:TOTP:${version}:${hostId}:${bytesToB64url(iv)}:${bytesToB64url(cipher)}`;
+  const envelope = `OSM:TOTP:2:${hostId}:${b64urlEncode(iv)}:${b64urlEncode(cipher)}`;
   if (utf8Len(envelope) > MAX_TOTP_ENVELOPE) {
     throw new Error("Provisioning envelope is too large for the OSM device.");
   }
@@ -530,25 +500,22 @@ export async function buildTotpProvisionEnvelope({
 }
 
 export async function decryptTotpProvisionEnvelope(envelope, {
-  token = null, totpKey = null, hostId, deviceId,
+  totpKey, hostId, deviceId,
 }) {
   validateIds(hostId, deviceId);
-  const match = /^OSM:TOTP:([12]):([^:]+):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/.exec(String(envelope));
+  const match = /^OSM:TOTP:2:([^:]+):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/.exec(String(envelope));
   if (!match) throw new Error("Malformed TOTP provisioning envelope");
-  if (match[2] !== hostId) throw new Error("Envelope host ID mismatch");
-  const version = Number(match[1]);
-  const iv = b64urlToBytes(match[3]);
-  const cipher = b64urlToBytes(match[4]);
+  if (match[1] !== hostId) throw new Error("Envelope host ID mismatch");
+  const iv = b64urlToBytes(match[2]);
+  const cipher = b64urlToBytes(match[3]);
   if (iv.length !== 12 || cipher.length < 16) {
     throw new Error("Invalid TOTP provisioning ciphertext");
   }
-  const keyBytes = version === 2
-    ? await deriveProvisionKeyV2(totpKey)
-    : await deriveProvisionKey(token);
+  const keyBytes = await deriveProvisionKey(totpKey);
   const key = await crypto.subtle.importKey(
     "raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
   const aad = new TextEncoder().encode(
-    `OSM:TOTP:${version}:${hostId}:${deviceId}`);
+    `OSM:TOTP:2:${hostId}:${deviceId}`);
   try {
     const pt = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv, additionalData: aad, tagLength: 128 }, key, cipher);

@@ -60,7 +60,10 @@ static void action_cb(lv_event_t *e)
             snprintf(ctx, sizeof(ctx), "DH Key -> %s", c->name);
             app_log(ctx, our_b64);
             c->status = CONTACT_ESTABLISHED;
-            contacts_save();
+            if (!contacts_save()) {
+                c->status = CONTACT_PENDING_RECEIVED;
+                app_log("KeyExchange", "Could not persist key exchange state");
+            }
             ui_busy_hide();
             scr_key_exchange_refresh();
         }

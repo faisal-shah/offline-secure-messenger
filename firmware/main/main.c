@@ -27,7 +27,6 @@
 #include "hal/hal_storage.h"
 #include "version.h"
 #include "usb_mode.h"
-#include "app.h"
 #if CONFIG_OSM_DEBUG_UI
 #include "debug_ui.h"
 #endif

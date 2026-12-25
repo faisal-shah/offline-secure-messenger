@@ -111,8 +111,12 @@ static uint32_t s_next_generation = 1;
 static volatile bool s_state_dirty;
 static uint8_t s_own_addr_type;
 static uint16_t s_tx_val_handle;
-static bool s_running;
-static bool s_fast_link;
+static volatile bool s_running;
+static volatile bool s_fast_link;
+/* Protects s_slots/s_next_generation shared between the NimBLE host task
+ * (GAP/GATT callbacks) and the LVGL/app task (poll/send/stop). Critical
+ * sections only copy or update plain fields; NimBLE calls stay outside. */
+static portMUX_TYPE s_slot_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void ble_store_config_init(void);
 
@@ -120,26 +124,16 @@ void ble_store_config_init(void);
 
 static int slot_for_conn(uint16_t conn_handle)
 {
+    int found = -1;
+    taskENTER_CRITICAL(&s_slot_mux);
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
-        if (s_slots[i].used && s_slots[i].conn_handle == conn_handle) return i;
-    }
-    return -1;
-}
-
-static int alloc_slot(uint16_t conn_handle)
-{
-    for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
-        if (!s_slots[i].used) {
-            memset(&s_slots[i], 0, sizeof(s_slots[i]));
-            s_slots[i].used = true;
-            s_slots[i].conn_handle = conn_handle;
-            s_slots[i].generation = s_next_generation++;
-            if (s_next_generation == 0) s_next_generation = 1;
-            s_slots[i].mtu = 23;
-            return i;
+        if (s_slots[i].used && s_slots[i].conn_handle == conn_handle) {
+            found = i;
+            break;
         }
     }
-    return -1;
+    taskEXIT_CRITICAL(&s_slot_mux);
+    return found;
 }
 
 /* GAP connect/subscribe/MTU callbacks and GATT writes can arrive in any
@@ -150,9 +144,30 @@ static int alloc_slot(uint16_t conn_handle)
  * MTU/subscribe/write events are never dropped. */
 static int slot_ensure(uint16_t conn_handle)
 {
-    int slot = slot_for_conn(conn_handle);
-    if (slot >= 0) return slot;
-    return alloc_slot(conn_handle);
+    int found = -1;
+    taskENTER_CRITICAL(&s_slot_mux);
+    for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
+        if (s_slots[i].used && s_slots[i].conn_handle == conn_handle) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) {
+        for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
+            if (!s_slots[i].used) {
+                memset(&s_slots[i], 0, sizeof(s_slots[i]));
+                s_slots[i].used = true;
+                s_slots[i].conn_handle = conn_handle;
+                s_slots[i].generation = s_next_generation++;
+                if (s_next_generation == 0) s_next_generation = 1;
+                s_slots[i].mtu = 23;
+                found = i;
+                break;
+            }
+        }
+    }
+    taskEXIT_CRITICAL(&s_slot_mux);
+    return found;
 }
 
 static void queue_state_evt(uint8_t type, int slot, uint16_t conn_handle,
@@ -191,12 +206,22 @@ static void queue_data_evt(uint8_t type, int slot, uint16_t conn_handle,
 
 static void request_conn_params(int slot)
 {
-    if (slot < 0 || slot >= TRANSPORT_BLE_MAX_CLIENTS ||
-        !s_slots[slot].used || s_slots[slot].params_requested)
-        return;
+    bool proceed = false;
+    uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    taskENTER_CRITICAL(&s_slot_mux);
+    if (slot >= 0 && slot < TRANSPORT_BLE_MAX_CLIENTS &&
+        s_slots[slot].used && !s_slots[slot].params_requested) {
+        s_slots[slot].params_requested = true;
+        conn_handle = s_slots[slot].conn_handle;
+        proceed = true;
+    }
+    taskEXIT_CRITICAL(&s_slot_mux);
+    if (!proceed) return;
+
+    bool fast = s_fast_link;
     struct ble_gap_upd_params params;
     memset(&params, 0, sizeof(params));
-    if (s_fast_link) {
+    if (fast) {
         /* 7.5-15 ms interval while a firmware transfer is active. BLE 4.0
          * centrals without Data Length Extension deliver only a few LL
          * packets per interval, so the low-power 80-120 ms interval turns a
@@ -213,14 +238,17 @@ static void request_conn_params(int slot)
     params.supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(4000);
     params.min_ce_len = 0;
     params.max_ce_len = 0;
-    int rc = ble_gap_update_params(s_slots[slot].conn_handle, &params);
+    int rc = ble_gap_update_params(conn_handle, &params);
     if (rc == 0 || rc == BLE_HS_EALREADY) {
-        s_slots[slot].params_requested = true;
         char msg[64];
         snprintf(msg, sizeof(msg), "BLE %s conn params (slot %d)",
-                 s_fast_link ? "fast" : "low-power", slot);
+                 fast ? "fast" : "low-power", slot);
         hal_log(TAG, msg);
     } else {
+        taskENTER_CRITICAL(&s_slot_mux);
+        if (s_slots[slot].used && s_slots[slot].conn_handle == conn_handle)
+            s_slots[slot].params_requested = false;
+        taskEXIT_CRITICAL(&s_slot_mux);
         char msg[64];
         snprintf(msg, sizeof(msg), "BLE conn update failed rc=%d (slot %d)",
                  rc, slot);
@@ -234,14 +262,22 @@ void transport_set_fast_link(transport_t *t, bool enable)
     if (s_fast_link == enable) return;
     s_fast_link = enable;
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
-        if (!s_slots[i].used || !s_slots[i].subscribed) continue;
-        s_slots[i].params_requested = false;
+        bool active = false;
+        uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        taskENTER_CRITICAL(&s_slot_mux);
+        if (s_slots[i].used && s_slots[i].subscribed) {
+            s_slots[i].params_requested = false;
+            conn_handle = s_slots[i].conn_handle;
+            active = true;
+        }
+        taskEXIT_CRITICAL(&s_slot_mux);
+        if (!active) continue;
         request_conn_params(i);
         if (enable) {
             /* Prefer LE 2M PHY when the central supports it; BLE 4.0
              * centrals reject the LL PHY request and stay on 1M. */
             int rc = ble_gap_set_prefered_le_phy(
-                s_slots[i].conn_handle, BLE_GAP_LE_PHY_2M_MASK,
+                conn_handle, BLE_GAP_LE_PHY_2M_MASK,
                 BLE_GAP_LE_PHY_2M_MASK, 0);
             char msg[64];
             if (rc == 0) {
@@ -258,25 +294,40 @@ void transport_set_fast_link(transport_t *t, bool enable)
 
 static void maybe_notify_connected(int slot)
 {
-    if (slot < 0 || !s_slots[slot].used) return;
-    if (s_slots[slot].connected_notified) return;
-    if (!s_slots[slot].subscribed) return;
-    if (s_slots[slot].mtu < BLE_REQUIRED_MTU) return;
-    s_slots[slot].connected_notified = true;
-    queue_state_evt(BLE_EVT_CONNECT, slot, s_slots[slot].conn_handle,
-                    s_slots[slot].generation);
+    bool notify = false;
+    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+    uint32_t generation = 0;
+    taskENTER_CRITICAL(&s_slot_mux);
+    if (slot >= 0 && slot < TRANSPORT_BLE_MAX_CLIENTS &&
+        s_slots[slot].used && !s_slots[slot].connected_notified &&
+        s_slots[slot].subscribed && s_slots[slot].mtu >= BLE_REQUIRED_MTU) {
+        s_slots[slot].connected_notified = true;
+        handle = s_slots[slot].conn_handle;
+        generation = s_slots[slot].generation;
+        notify = true;
+    }
+    taskEXIT_CRITICAL(&s_slot_mux);
+    if (notify) queue_state_evt(BLE_EVT_CONNECT, slot, handle, generation);
 }
 
 static void notify_disconnected(int slot)
 {
-    if (slot < 0) return;
+    if (slot < 0 || slot >= TRANSPORT_BLE_MAX_CLIENTS) return;
+    bool notify = false;
+    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+    uint32_t generation = 0;
+    taskENTER_CRITICAL(&s_slot_mux);
     if (s_slots[slot].connected_notified) {
         s_slots[slot].connected_notified = false;
         s_slots[slot].params_requested = false;
-        queue_state_evt(BLE_EVT_DISCONNECT, slot, s_slots[slot].conn_handle,
-                        s_slots[slot].generation);
+        handle = s_slots[slot].conn_handle;
+        generation = s_slots[slot].generation;
+        notify = true;
     }
     s_slots[slot].subscribed = false;
+    taskEXIT_CRITICAL(&s_slot_mux);
+    if (notify)
+        queue_state_evt(BLE_EVT_DISCONNECT, slot, handle, generation);
 }
 
 /* Any valid RX write proves the ACL link is usable. Queue the transport
@@ -284,11 +335,19 @@ static void notify_disconnected(int slot)
  * never processed before its client slot is marked connected. */
 static void force_notify_connected(int slot)
 {
-    if (slot < 0 || !s_slots[slot].used) return;
-    if (s_slots[slot].connected_notified) return;
-    s_slots[slot].connected_notified = true;
-    queue_state_evt(BLE_EVT_CONNECT, slot, s_slots[slot].conn_handle,
-                    s_slots[slot].generation);
+    bool notify = false;
+    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
+    uint32_t generation = 0;
+    taskENTER_CRITICAL(&s_slot_mux);
+    if (slot >= 0 && slot < TRANSPORT_BLE_MAX_CLIENTS &&
+        s_slots[slot].used && !s_slots[slot].connected_notified) {
+        s_slots[slot].connected_notified = true;
+        handle = s_slots[slot].conn_handle;
+        generation = s_slots[slot].generation;
+        notify = true;
+    }
+    taskEXIT_CRITICAL(&s_slot_mux);
+    if (notify) queue_state_evt(BLE_EVT_CONNECT, slot, handle, generation);
 }
 
 static void advertise(void);
@@ -318,11 +377,14 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
                 int early = slot_for_conn(event->connect.conn_handle);
                 if (early >= 0) {
                     notify_disconnected(early);
+                    taskENTER_CRITICAL(&s_slot_mux);
                     s_slots[early].used = false;
                     s_slots[early].subscribed = false;
                     s_slots[early].connected_notified = false;
+                    s_slots[early].params_requested = false;
                     s_slots[early].mtu = 23;
                     s_slots[early].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                    taskEXIT_CRITICAL(&s_slot_mux);
                 }
                 advertise();
                 break;
@@ -350,12 +412,14 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         int slot = slot_for_conn(ch);
         if (slot >= 0) {
             notify_disconnected(slot);
+            taskENTER_CRITICAL(&s_slot_mux);
             s_slots[slot].used = false;
             s_slots[slot].subscribed = false;
             s_slots[slot].connected_notified = false;
             s_slots[slot].params_requested = false;
             s_slots[slot].mtu = 23;
             s_slots[slot].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            taskEXIT_CRITICAL(&s_slot_mux);
             char msg[64];
             snprintf(msg, sizeof(msg), "BLE disconnected (slot %d, reason 0x%x)",
                      slot, event->disconnect.reason);
@@ -369,7 +433,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             int slot = slot_ensure(event->subscribe.conn_handle);
             if (slot < 0) break;
             if (event->subscribe.cur_notify) {
+                taskENTER_CRITICAL(&s_slot_mux);
                 s_slots[slot].subscribed = true;
+                taskEXIT_CRITICAL(&s_slot_mux);
                 char msg[48];
                 snprintf(msg, sizeof(msg), "BLE TX subscribed (slot %d)", slot);
                 hal_log(TAG, msg);
@@ -384,7 +450,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_MTU: {
         int slot = slot_ensure(event->mtu.conn_handle);
         if (slot >= 0) {
+            taskENTER_CRITICAL(&s_slot_mux);
             s_slots[slot].mtu = event->mtu.value;
+            taskEXIT_CRITICAL(&s_slot_mux);
             char msg[64];
             snprintf(msg, sizeof(msg), "BLE MTU %u (slot %d)",
                      event->mtu.value, slot);
@@ -437,10 +505,12 @@ static void advertise(void)
     /* If all client slots are occupied there is no point advertising. */
     bool free_slot = false;
     bool any_connected = false;
+    taskENTER_CRITICAL(&s_slot_mux);
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
         if (s_slots[i].used) any_connected = true;
         else free_slot = true;
     }
+    taskEXIT_CRITICAL(&s_slot_mux);
     if (!free_slot) {
         ble_gap_adv_stop();
         return;
@@ -481,10 +551,17 @@ static void advertise(void)
     memset(&rsp, 0, sizeof(rsp));
     const char *full = (s_transport && s_transport->device_name[0])
         ? s_transport->device_name : "OSM";
+    size_t full_len = strlen(full);
+    size_t rsp_len = full_len > 29 ? 29 : full_len; /* 31 B AD limit */
     rsp.name = (const uint8_t *)full;
-    rsp.name_len = (uint8_t)strlen(full);
-    rsp.name_is_complete = 1;
-    ble_gap_adv_rsp_set_fields(&rsp);
+    rsp.name_len = (uint8_t)rsp_len;
+    rsp.name_is_complete = (rsp_len == full_len) ? 1 : 0;
+    int rsp_rc = ble_gap_adv_rsp_set_fields(&rsp);
+    if (rsp_rc != 0) {
+        char msg[48];
+        snprintf(msg, sizeof(msg), "adv_rsp_set_fields failed rc=%d", rsp_rc);
+        hal_log(TAG, msg);
+    }
 
     struct ble_gap_adv_params params;
     memset(&params, 0, sizeof(params));
@@ -526,9 +603,11 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         }
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_status_uuid.u) == 0) {
             uint8_t status = 0;
+            taskENTER_CRITICAL(&s_slot_mux);
             for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
                 if (s_slots[i].used && s_slots[i].connected_notified) status++;
             }
+            taskEXIT_CRITICAL(&s_slot_mux);
             int rc = os_mbuf_append(ctxt->om, &status, 1);
             return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         }
@@ -554,8 +633,12 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         uint8_t payload[BLE_WRITE_MAX];
         if (ble_hs_mbuf_to_flat(ctxt->om, payload, sizeof(payload), NULL) != 0)
             return BLE_ATT_ERR_UNLIKELY;
+        uint32_t generation;
+        taskENTER_CRITICAL(&s_slot_mux);
+        generation = s_slots[slot].generation;
+        taskEXIT_CRITICAL(&s_slot_mux);
         queue_data_evt(is_fw ? BLE_EVT_STREAM : BLE_EVT_RX, slot, conn_handle,
-                       s_slots[slot].generation, payload, len);
+                       generation, payload, len);
         return 0;
     }
 
@@ -681,18 +764,21 @@ void transport_init(transport_t *t, uint16_t port)
     s_transport = t;
     s_running = false;
     s_fast_link = false;
+    taskENTER_CRITICAL(&s_slot_mux);
     memset(s_slots, 0, sizeof(s_slots));
-    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
-        t->clients[i].state = CLIENT_DISCONNECTED;
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
         s_slots[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_client_handle[i] = BLE_HS_CONN_HANDLE_NONE;
         s_client_generation[i] = 0;
     }
+    s_next_generation = 1;
+    taskEXIT_CRITICAL(&s_slot_mux);
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
+        t->clients[i].state = CLIENT_DISCONNECTED;
     usb_osm_init(t, TRANSPORT_USB_CLIENT_IDX);
     if (!s_evt_q) s_evt_q = xQueueCreate(48, sizeof(ble_evt_t));
     if (!s_state_q) s_state_q = xQueueCreate(16, sizeof(ble_state_evt_t));
-    s_state_dirty = false;
+    __atomic_store_n(&s_state_dirty, false, __ATOMIC_RELEASE);
 }
 
 bool transport_start(transport_t *t)
@@ -745,13 +831,21 @@ void transport_stop(transport_t *t)
     }
     s_running = false;
     ble_gap_adv_stop();
+    uint16_t terminate[TRANSPORT_BLE_MAX_CLIENTS];
+    int terminate_count = 0;
+    taskENTER_CRITICAL(&s_slot_mux);
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
-        if (s_slots[i].used) {
-            ble_gap_terminate(s_slots[i].conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-            s_slots[i].used = false;
-            s_slots[i].subscribed = false;
-            s_slots[i].connected_notified = false;
-        }
+        if (s_slots[i].used)
+            terminate[terminate_count++] = s_slots[i].conn_handle;
+        s_slots[i].used = false;
+        s_slots[i].subscribed = false;
+        s_slots[i].connected_notified = false;
+        s_slots[i].params_requested = false;
+    }
+    taskEXIT_CRITICAL(&s_slot_mux);
+    for (int i = 0; i < terminate_count; i++)
+        ble_gap_terminate(terminate[i], BLE_ERR_REM_USER_CONN_TERM);
+    for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
         t->clients[i].state = CLIENT_DISCONNECTED;
         t->clients[i].rx_active = false;
         t->clients[i].rx_len = 0;
@@ -800,7 +894,10 @@ static void apply_state_evt(transport_t *t, const ble_state_evt_t *evt)
         s_client_handle[slot] = evt->conn_handle;
         s_client_generation[slot] = evt->generation;
         t->clients[slot].state = CLIENT_CONNECTED;
-        size_t mtu = s_slots[slot].mtu;
+        size_t mtu;
+        taskENTER_CRITICAL(&s_slot_mux);
+        mtu = s_slots[slot].mtu;
+        taskEXIT_CRITICAL(&s_slot_mux);
         size_t max_frame = mtu > 3 ? mtu - 3 : TRANSPORT_MTU;
         if (max_frame > BLE_WRITE_MAX) max_frame = BLE_WRITE_MAX;
         if (max_frame < TRANSPORT_MTU) max_frame = TRANSPORT_MTU;
@@ -832,9 +929,14 @@ static void apply_state_evt(transport_t *t, const ble_state_evt_t *evt)
 static void reconcile_state(transport_t *t)
 {
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
-        bool active = s_slots[i].used && s_slots[i].connected_notified;
-        uint16_t handle = s_slots[i].conn_handle;
-        uint32_t generation = s_slots[i].generation;
+        bool active;
+        uint16_t handle;
+        uint32_t generation;
+        taskENTER_CRITICAL(&s_slot_mux);
+        active = s_slots[i].used && s_slots[i].connected_notified;
+        handle = s_slots[i].conn_handle;
+        generation = s_slots[i].generation;
+        taskEXIT_CRITICAL(&s_slot_mux);
         ble_state_evt_t evt = { .slot = (uint8_t)i };
         if (active) {
             if (t->clients[i].state == CLIENT_CONNECTED &&
@@ -900,12 +1002,18 @@ bool transport_send_raw(transport_t *t, int client_idx,
     if (char_uuid != CHAR_UUID_TX) return false;
     if (client_idx < 0 || client_idx >= TRANSPORT_BLE_MAX_CLIENTS) return false;
     if (t->clients[client_idx].state != CLIENT_CONNECTED) return false;
-    if (!s_slots[client_idx].used || !s_slots[client_idx].subscribed) return false;
-    if (!s_slots[client_idx].connected_notified) return false;
     if (len > TRANSPORT_MTU) return false;
-    if (s_slots[client_idx].mtu < len + 3) return false;
-
-    uint16_t conn_handle = s_slots[client_idx].conn_handle;
+    uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    bool ready = false;
+    taskENTER_CRITICAL(&s_slot_mux);
+    if (s_slots[client_idx].used && s_slots[client_idx].subscribed &&
+        s_slots[client_idx].connected_notified &&
+        s_slots[client_idx].mtu >= len + 3) {
+        conn_handle = s_slots[client_idx].conn_handle;
+        ready = true;
+    }
+    taskEXIT_CRITICAL(&s_slot_mux);
+    if (!ready) return false;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
     if (!om) {
         char msg[64];

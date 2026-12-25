@@ -72,7 +72,6 @@ class TcpClient:
         self.host_id = host_id or str(uuid.uuid4())
         self.token = None
         self.totp_key = None
-        self.protocol = 0
         self._pair_key = None
         self.device_id = None
         self.last_error = ""
@@ -129,15 +128,10 @@ class TcpClient:
             f"{proto_b64url_encode(self._pair_key.pub_bytes)}".encode())
 
     def _match_auth_prefix(self, prefix: bytes, data: bytes) -> bool:
-        if data.startswith(prefix):
-            return True
-        # Existing tests use the pre-v2 prefix constant when awaiting PAIR_OK.
-        if prefix == b"OSM:PAIR_OK:" and data.startswith(b"OSM:PAIR_OK2:"):
-            return True
-        return False
+        return data.startswith(prefix)
 
-    def _parse_auth(self, data):
-        text = data.decode(errors="replace") if isinstance(data, bytes) else data
+    def _parse_auth(self, data: bytes) -> bool:
+        text = data.decode(errors="replace")
         if text.startswith("OSM:PAIR_OK2:"):
             if not self._pair_key:
                 return False
@@ -152,21 +146,8 @@ class TcpClient:
             self.device_name = info["device_name"]
             self.token = info["token"]
             self.totp_key = info["totp_key"]
-            self.protocol = 2
             self.fw_version = info["version"]
             self.build_id = info["build_id"]
-            return True
-        if text.startswith("OSM:PAIR_OK:"):
-            parts = text[len("OSM:PAIR_OK:"):].split(":")
-            if len(parts) < 4:
-                return False
-            self.device_id = parts[0]
-            self.device_name = b64url_decode(parts[1])
-            self.token = parts[2]
-            self.protocol = 1
-            if len(parts) >= 6:
-                self.fw_version = parts[4]
-                self.build_id = parts[5]
             return True
         if text.startswith("OSM:HELLO_OK2:"):
             try:
@@ -185,18 +166,6 @@ class TcpClient:
             self.device_name = info["device_name"]
             self.fw_version = info["version"]
             self.build_id = info["build_id"]
-            self.protocol = 2
-            return True
-        if text.startswith("OSM:HELLO_OK:"):
-            parts = text[len("OSM:HELLO_OK:"):].split(":")
-            if len(parts) < 2:
-                return False
-            self.device_id = parts[0]
-            self.device_name = b64url_decode(parts[1])
-            self.protocol = 1
-            if len(parts) >= 4:
-                self.fw_version = parts[2]
-                self.build_id = parts[3]
             return True
         return False
 
@@ -228,18 +197,12 @@ class TcpClient:
 
     def pair(self, host_name=None, timeout=3.0):
         self.pair_request(host_name=host_name)
-        return self._wait_auth(b"OSM:PAIR_OK:", timeout)
+        return self._wait_auth(b"OSM:PAIR_OK2:", timeout)
 
-    def hello(self, host_name=None, timeout=3.0, legacy=False):
+    def hello(self, host_name=None, timeout=3.0):
         name = host_name or self.name
         if not self.token:
             return False
-        if legacy:
-            self.send_message(
-                CHAR_UUID_RX,
-                f"OSM:HELLO:{self.host_id}:{self.token}:"
-                f"{b64url_encode(name)}".encode())
-            return self._wait_auth(b"OSM:HELLO_OK:", timeout)
         self.send_message(
             CHAR_UUID_RX,
             f"OSM:AUTH_REQ:{self.host_id}:{b64url_encode(name)}".encode())
@@ -274,7 +237,7 @@ class TcpClient:
                         f"{mac}".encode())
                     sent_response = True
                     continue
-                if text.startswith(("OSM:HELLO_OK2:", "OSM:HELLO_OK:")):
+                if text.startswith("OSM:HELLO_OK2:"):
                     if self._parse_auth(d):
                         ok = True
                     continue
@@ -288,9 +251,6 @@ class TcpClient:
         if extras:
             self._queued = extras + self._queued
         return ok is True
-
-    def hello_legacy(self, host_name=None, timeout=3.0):
-        return self.hello(host_name=host_name, timeout=timeout, legacy=True)
 
     def disconnect(self):
         if self.sock:
@@ -1006,4 +966,4 @@ def pair_host_via_ui(device, ca, name=None, approve=True):
             timeout=2)
         assert any(d.startswith(b"OSM:PAIR_DENIED:") for _, d in msgs)
         return False
-    return ca._wait_auth(b"OSM:PAIR_OK:", 3.0)
+    return ca._wait_auth(b"OSM:PAIR_OK2:", 3.0)

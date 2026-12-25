@@ -41,6 +41,26 @@ static lv_obj_t *delete_prompt_lbl;
 static uint32_t s_entry_id;
 static bool s_editing;
 
+typedef struct {
+    bool     valid;
+    uint32_t entry_id;
+    uint8_t  algorithm;
+    uint8_t  digits;
+    uint16_t period;
+    uint64_t counter;
+    uint32_t code;
+    char     code_text[16];
+} totp_live_cache_t;
+static totp_live_cache_t s_live_cache;
+
+static void label_set_if_changed(lv_obj_t *lbl, const char *text)
+{
+    if (!lbl || !text) return;
+    const char *cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, text) == 0) return;
+    lv_label_set_text(lbl, text);
+}
+
 static void wipe_ta_set(lv_obj_t *ta, const char *text)
 {
     if (!ta) return;
@@ -90,30 +110,65 @@ static void update_live(const totp_entry_t *entry)
     if (!entry || !code_lbl) return;
     time_t now = hal_time_now();
     bool clock_ok = hal_time_is_set();
-    uint32_t code = 0;
-    char code_buf[16];
-    if (clock_ok && totp_generate_entry(entry, (uint64_t)now, &code)) {
-        totp_code_format(code, entry->digits, code_buf, sizeof(code_buf));
-    } else {
-        snprintf(code_buf, sizeof(code_buf), "------");
-        clock_ok = false;
-    }
-    lv_label_set_text(code_lbl, code_buf);
-    uint32_t rem = clock_ok
-        ? totp_remaining_seconds((uint64_t)now, entry->period)
-        : 0;
-    lv_bar_set_range(progress_bar, 0, entry->period);
-    lv_bar_set_value(progress_bar, (int32_t)rem, LV_ANIM_OFF);
+    uint64_t ts = clock_ok ? (uint64_t)now : 0;
+    const char *code_text = "------";
     if (clock_ok) {
-        lv_label_set_text_fmt(remaining_lbl, "Refreshes in %u s",
-                              (unsigned)rem);
-        lv_obj_add_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
+        uint32_t period = entry->period >= TOTP_PERIOD_MIN
+            ? entry->period : TOTP_DEFAULT_PERIOD;
+        uint64_t counter = ts / (uint64_t)period;
+        bool hit = entry->period >= TOTP_PERIOD_MIN &&
+                   s_live_cache.valid &&
+                   s_live_cache.entry_id == entry->id &&
+                   s_live_cache.algorithm == entry->algorithm &&
+                   s_live_cache.digits == entry->digits &&
+                   s_live_cache.period == entry->period &&
+                   s_live_cache.counter == counter;
+        if (!hit) {
+            uint32_t code = 0;
+            s_live_cache.valid = false;
+            s_live_cache.code_text[0] = '\0';
+            if (totp_generate_entry(entry, ts, &code)) {
+                totp_code_format(code, entry->digits,
+                                 s_live_cache.code_text,
+                                 sizeof(s_live_cache.code_text));
+                s_live_cache.entry_id = entry->id;
+                s_live_cache.algorithm = entry->algorithm;
+                s_live_cache.digits = entry->digits;
+                s_live_cache.period = entry->period;
+                s_live_cache.counter = counter;
+                s_live_cache.code = code;
+                s_live_cache.valid = true;
+            }
+        }
+        if (s_live_cache.valid) code_text = s_live_cache.code_text;
     } else {
-        lv_label_set_text(remaining_lbl, "Clock not set");
-        lv_label_set_text(clock_warn_lbl,
-                          "Device clock is not set. Set date/time in Date & "
-                          "Time before relying on codes.");
-        lv_obj_clear_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
+        s_live_cache.valid = false;
+    }
+    label_set_if_changed(code_lbl, code_text);
+
+    /* Preserve the entry screen's display behavior when code generation is
+     * unavailable: treat it like an unset clock for countdown/warnings. */
+    bool clock_display_ok = clock_ok && s_live_cache.valid;
+    uint32_t rem = clock_display_ok
+        ? totp_remaining_seconds(ts, entry->period)
+        : 0;
+    if (lv_bar_get_max_value(progress_bar) != (int32_t)entry->period)
+        lv_bar_set_range(progress_bar, 0, entry->period);
+    if (lv_bar_get_value(progress_bar) != (int32_t)rem)
+        lv_bar_set_value(progress_bar, (int32_t)rem, LV_ANIM_OFF);
+    if (clock_display_ok) {
+        char rem_buf[48];
+        snprintf(rem_buf, sizeof(rem_buf), "Refreshes in %u s", (unsigned)rem);
+        label_set_if_changed(remaining_lbl, rem_buf);
+        if (!lv_obj_has_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_add_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        label_set_if_changed(remaining_lbl, "Clock not set");
+        label_set_if_changed(clock_warn_lbl,
+                             "Device clock is not set. Set date/time in Date & "
+                             "Time before relying on codes.");
+        if (lv_obj_has_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_clear_flag(clock_warn_lbl, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -458,6 +513,7 @@ void scr_totp_entry_open(uint32_t entry_id)
     if (!totp_find(entry_id)) return;
     s_entry_id = entry_id;
     s_editing = false;
+    memset(&s_live_cache, 0, sizeof(s_live_cache));
     app_navigate_to(SCR_TOTP_ENTRY);
     scr_totp_entry_refresh();
 }
@@ -470,6 +526,7 @@ void scr_totp_entry_leave(void)
     ui_modal_close(delete_modal);
     s_entry_id = 0;
     s_editing = false;
+    memset(&s_live_cache, 0, sizeof(s_live_cache));
     if (edit_btn) lv_obj_add_flag(edit_btn, LV_OBJ_FLAG_HIDDEN);
     if (done_btn) lv_obj_add_flag(done_btn, LV_OBJ_FLAG_HIDDEN);
     if (rename_btn) lv_obj_add_flag(rename_btn, LV_OBJ_FLAG_HIDDEN);
@@ -484,6 +541,7 @@ void scr_totp_entry_refresh(void)
     if (g_app.locked || !secure_storage_vault_ready()) {
         s_entry_id = 0;
         s_editing = false;
+        memset(&s_live_cache, 0, sizeof(s_live_cache));
         wipe_modals();
         ui_modal_close(rename_modal);
         ui_modal_close(delete_modal);
@@ -507,6 +565,7 @@ void scr_totp_entry_refresh(void)
     if (!entry) {
         s_entry_id = 0;
         s_editing = false;
+        memset(&s_live_cache, 0, sizeof(s_live_cache));
         wipe_modals();
         ui_modal_close(rename_modal);
         ui_modal_close(delete_modal);
@@ -612,4 +671,5 @@ void scr_totp_entry_destroy(void)
     delete_prompt_lbl = NULL;
     s_entry_id = 0;
     s_editing = false;
+    memset(&s_live_cache, 0, sizeof(s_live_cache));
 }

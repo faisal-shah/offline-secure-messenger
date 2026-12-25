@@ -20,7 +20,6 @@ bool hal_boot_guard_begin(void)
             if (v > 0 && v <= 100000) count = v;
         }
         s_state.safe_mode = true;
-        s_state.abnormal_reset = true;
         s_state.count = (uint32_t)count;
     }
     return s_state.safe_mode;
@@ -36,11 +35,9 @@ void hal_boot_guard_mark_stable(void)
 {
     if (s_state.safe_mode) return;
     s_state.count = 0;
-    s_state.abnormal_reset = false;
 }
 
 void hal_boot_guard_clear(void)
 {
     s_state.count = 0;
-    s_state.abnormal_reset = false;
 }

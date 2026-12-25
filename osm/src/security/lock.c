@@ -189,7 +189,25 @@ bool lock_init(void)
         hal_log("Lock", "Storage unavailable - locking device");
         return false;
     }
-    if (!secure_storage_exists(SEC_TIER_DEVICE, LOCK_FILE)) return true;
+    if (!secure_storage_exists(SEC_TIER_DEVICE, LOCK_FILE)) {
+        /* A missing lock config is only a fresh device when no vault data
+         * exists. Otherwise fail closed and offer recovery erase instead of
+         * letting Setup create a new vault next to orphaned data. */
+        static const char *const vault_files[] = {
+            "data_identity.json", "data_contacts.json", "data_messages.json",
+            "data_outbox.json", "data_pending_keys.json",
+            "data_passwords.json", "data_totp.json", "data_fido.dat",
+        };
+        for (size_t i = 0; i < sizeof(vault_files) / sizeof(vault_files[0]); i++) {
+            if (secure_storage_raw_exists(vault_files[i])) {
+                s_has_pin = true;
+                s_corrupt = true;
+                hal_log("Lock", "Lock config missing but vault data exists — failing closed");
+                return false;
+            }
+        }
+        return true;
+    }
     s_has_pin = true; /* file presence fails closed even if corrupt */
 
     size_t len = 0;
@@ -372,70 +390,4 @@ void lock_wipe_sensitive(void)
     s_cooldown_until_ms = 0;
     s_progress_cb = NULL;
     s_progress_ctx = NULL;
-}
-
-lock_result_t lock_change_pin(const char *old_pin, const char *new_pin)
-{
-    if (!lock_pin_valid_format(new_pin) || !lock_pin_valid_format(old_pin))
-        return LOCK_ERROR;
-    if (!secure_storage_vault_ready()) return LOCK_ERROR;
-    /* Verify old PIN by unwrapping, then rewrap the existing vault key. */
-    if (!s_has_pin || s_corrupt) return LOCK_ERROR;
-    if (lock_cooldown_remaining_s() > 0) return LOCK_COOLDOWN;
-    uint8_t wrap[32];
-    if (!derive_wrap_key(old_pin, s_salt, s_iterations, wrap)) {
-        register_failure();
-        return LOCK_ERROR;
-    }
-    uint8_t vault_key[32];
-    if (!crypto_sealedbox_open(s_wrapped, 48, wrap, s_nonce, vault_key)) {
-        crypto_wipe(wrap, sizeof(wrap));
-        crypto_wipe(vault_key, sizeof(vault_key));
-        register_failure();
-        return LOCK_WRONG_PIN;
-    }
-    crypto_wipe(wrap, sizeof(wrap));
-    uint8_t salt[16], nonce[24], wrapped[64];
-    hal_random_bytes(salt, sizeof(salt));
-    hal_random_bytes(nonce, sizeof(nonce));
-    bool ok = derive_wrap_key(new_pin, salt, LOCK_KDF_ITERATIONS, wrap);
-    if (ok) ok = crypto_sealedbox_seal(vault_key, 32, wrap, nonce, wrapped);
-    crypto_wipe(wrap, sizeof(wrap));
-    crypto_wipe(vault_key, sizeof(vault_key));
-    if (!ok) {
-        crypto_wipe(salt, sizeof(salt));
-        crypto_wipe(nonce, sizeof(nonce));
-        crypto_wipe(wrapped, sizeof(wrapped));
-        return LOCK_ERROR;
-    }
-    /* Persist before mutating live state so a failed write leaves the old PIN
-     * and old wrapped key intact on disk and in RAM. */
-    uint8_t old_salt[16], old_nonce[24], old_wrapped[64];
-    uint32_t old_iterations = s_iterations;
-    uint32_t old_failed = s_failed;
-    memcpy(old_salt, s_salt, sizeof(old_salt));
-    memcpy(old_nonce, s_nonce, sizeof(old_nonce));
-    memcpy(old_wrapped, s_wrapped, sizeof(old_wrapped));
-    memcpy(s_salt, salt, 16);
-    memcpy(s_nonce, nonce, 24);
-    memcpy(s_wrapped, wrapped, 48);
-    s_iterations = LOCK_KDF_ITERATIONS;
-    s_failed = 0;
-    bool saved = save_config();
-    if (!saved) {
-        memcpy(s_salt, old_salt, sizeof(s_salt));
-        memcpy(s_nonce, old_nonce, sizeof(s_nonce));
-        memcpy(s_wrapped, old_wrapped, sizeof(s_wrapped));
-        s_iterations = old_iterations;
-        s_failed = old_failed;
-    }
-    crypto_wipe(old_salt, sizeof(old_salt));
-    crypto_wipe(old_nonce, sizeof(old_nonce));
-    crypto_wipe(old_wrapped, sizeof(old_wrapped));
-    crypto_wipe(salt, sizeof(salt));
-    crypto_wipe(nonce, sizeof(nonce));
-    crypto_wipe(wrapped, sizeof(wrapped));
-    if (!saved) return LOCK_ERROR;
-    s_cooldown_active = false;
-    return LOCK_OK;
 }

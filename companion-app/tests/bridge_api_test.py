@@ -200,6 +200,38 @@ def test_bridge_rejects_foreign_host_origin_and_non_json(http_server):
     assert status == 200
 
 
+def test_static_files_allowlist_matches_stage_web(bridge_module):
+    stage_web = Path(__file__).resolve().parents[2] / "tools" / "ci" / "stage_web.py"
+    spec = importlib.util.spec_from_file_location("osm_stage_web", stage_web)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert tuple(bridge_module.STATIC_FILES) == tuple(mod.WEB_FILES)
+
+
+def test_static_server_serves_only_allowlisted_app_files(http_server):
+    mod, port = http_server
+    for path in (
+        "/", "/index.html", "/styles.css", "/app.js", "/protocol.js",
+        "/transports.js", "/firmware.js", "/totp.js", "/vendor/jsQR.js",
+        "/vendor/JSQR_LICENSE.txt", "/vendor/README.md",
+    ):
+        status, body = request(port, "GET", path)
+        assert status == 200, (path, status)
+        assert body, path
+    status, body = request(port, "GET", "/")
+    assert b"OSM Companion" in body
+    for path in (
+        "/run_local.py", "/README.md", "/tests/ui_test.py",
+        "/tests/protocol.test.mjs", "/__pycache__/run_local.cpython-312.pyc",
+        "/firmware/manifest.json",
+        "/firmware/releases/v0.2.0/osm_firmware-dev.osmfw",
+        "/../run_local.py", "/vendor/../app.js", "/%2e%2e/run_local.py",
+        "/..%2frun_local.py",
+    ):
+        status, _ = request(port, "GET", path)
+        assert status == 404, (path, status)
+
+
 def test_bridge_caps_sessions_and_reports_overflow(http_server, monkeypatch):
     mod, port = http_server
     sess = FakeSession()

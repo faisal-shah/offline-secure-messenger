@@ -21,7 +21,6 @@
 #define FIDO_UP_TIMEOUT_DEFAULT_MS 30000
 #define FIDO_KEEPALIVE_INTERVAL_MS 100
 
-#define FIDO_KEEPALIVE_PROCESSING 0x01
 #define FIDO_KEEPALIVE_UP_NEEDED  0x02
 
 /* CTAP2 status codes (CTAP 2.1 section 8.2). */
@@ -95,7 +94,6 @@ void fido_on_transport_reset(const void *origin);
 /* Load/wipe the credential store after vault unlock/lock. */
 fido_store_load_result_t fido_load(void);
 void fido_wipe(void);
-bool fido_is_unlocked(void);
 
 /* Handle one complete CTAPHID CBOR payload (command byte + CBOR), one U2F
  * APDU (raw request APDU) or one BLE MSG payload (auto-detects CTAP2 vs APDU
