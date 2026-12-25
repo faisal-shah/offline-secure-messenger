@@ -32,6 +32,27 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from osm_dev.hw_ui import FirmwareUi  # noqa: E402
 
+
+def _pin_key_layout(ui: FirmwareUi):
+    pos = {}
+    for d in "0123456789":
+        r = ui.key_pos(d)
+        assert r, f"PIN keypad is missing digit {d!r}"
+        pos[d] = (r["cx"], r["cy"])
+    assert len(set(pos.values())) == 10, pos
+    return tuple(pos[d] for d in "0123456789")
+
+
+def _assert_pin_keypad(ui: FirmwareUi):
+    assert ui.kb_mode == "num"
+    for key in ("q", "Shift", "123", "#+=", "ABC", "Space",
+                "[", ":", "-", "_", ",", "@"):
+        assert ui.key_pos(key) is None, f"PIN keypad exposes key {key!r}"
+    assert ui.key_pos("BKSP") is not None
+    assert ui.key_pos("ENTER") is not None
+    return _pin_key_layout(ui)
+
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSM_HARDWARE_UI_TEST") != "1",
     reason="set OSM_HARDWARE_UI_TEST=1 to run tests against a connected board",
@@ -53,7 +74,7 @@ def test_debug_console_reports_state(ui):
     assert ui.cmd("CMD:BATTERY").startswith("CMD:BATTERY:valid=")
     assert ui.cmd("CMD:SD").startswith("CMD:SD:mounted=")
     assert ui.cmd("CMD:STATE").startswith("CMD:STATE:contacts=")
-    kat = ui.cmd("CMD:PBKDF2_KAT", timeout=15.0)
+    kat = ui.cmd("CMD:PBKDF2_KAT", timeout=30.0)
     assert "vectors_ok=1" in kat and "bench_ok=1" in kat, kat
     st = ui.ui_state()
     assert st["screen"] in {
@@ -114,10 +135,12 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         st = client.ui_state()
         assert st["screen"] == "SETUP" and st["modals"] == "1", st
         client.open_textarea("setup_pin_input")
-        assert client.kb_mode == "num"
+        layout_pin = _assert_pin_keypad(client)
         client.type_text("123456")
         assert client.text("setup_pin_input") == "123456"
         client.open_textarea("setup_pin_confirm")
+        layout_confirm = _assert_pin_keypad(client)
+        assert layout_confirm != layout_pin
         client.type_text("12345")
         client.tap_obj("setup_pin_save_btn")
         err = client.text("setup_pin_error")
@@ -129,7 +152,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert client.text("setup_pin_confirm") == "123456"
 
         # Vault creation shows cooperative progress through the hardware
-        # SHA-512 PBKDF2 (~0.3 s KDF plus vault config/identity writes).
+        # SHA-512 PBKDF2 (~2.3 s for 96,000 iterations plus vault writes).
         client.reset_busy()
         t0 = time.time()
         client.tap_obj("setup_pin_save_btn", timeout=60.0)
@@ -151,7 +174,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert busy["visible"] == 0 and busy["shows"] == 1, busy
         assert busy["has_progress"] == 1 and busy["max_pct"] == 100, busy
         assert busy["label"] == "Creating encrypted vault...", busy
-        assert busy["last_ms"] > 300 and dt > 0.4, (busy, dt)
+        assert busy["last_ms"] > 1500 and dt > 2.0, (busy, dt)
         assert client.find_rect("busy_overlay") is None
 
         # Contact add modal + keyboard callout/slide-to-correct on hardware.
@@ -210,7 +233,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         st = client.ui_state()
         assert st["screen"] == "LOCK" and st["locked"] == "1", st
         client.open_textarea("lock_pin_input")
-        assert client.kb_mode == "num"
+        layout_wrong = _assert_pin_keypad(client)
         client.type_text("000000")
         client.reset_busy()
         client.tap_obj("unlock_btn", timeout=60.0)
@@ -219,6 +242,8 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert busy["shows"] == 1 and busy["max_pct"] == 100, busy
         assert busy["label"] == "Unlocking device...", busy
         client.open_textarea("lock_pin_input")
+        layout_retry = _assert_pin_keypad(client)
+        assert layout_retry != layout_wrong
         client.type_text("1")
         assert client.text("lock_error") == ""
         client.backspace(1)
@@ -238,7 +263,7 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert lk["identity"] == 1 and lk["pin"] == 1, lk
         assert busy["shows"] == 1 and busy["max_pct"] == 100, busy
         assert busy["label"] == "Unlocking device...", busy
-        assert busy["last_ms"] > 500, busy
+        assert busy["last_ms"] > 2000, busy
 
         # Leave the board locked for manual testing with PIN 123456.
         client.tap_obj("settings_btn")

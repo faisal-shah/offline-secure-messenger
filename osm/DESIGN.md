@@ -46,7 +46,7 @@ All screens created once at boot in `g_app.screens[]`; navigation via
 | Device & Hosts tabs | 52 px bar at y=80 — three 96x44 buttons (Device/Settings/Hosts), panels y=132..480 |
 | Tab bar | 56 px — Contacts / Inbox (148x46 buttons) |
 | List row | 68 px (Contacts) / 72 px (Inbox) |
-| On-screen keyboard | custom `lv_buttonmatrix`, 208 px on `lv_layer_top()` (top y=272), 3 full-width key rows + function row |
+| On-screen keyboard | custom `lv_buttonmatrix`, 208 px on `lv_layer_top()` (top y=272), 3 full-width key rows + function row; PIN fields show a large 3x4 digit-only keypad with CSPRNG-scrambled digits |
 | Touch targets | >= 44 px list/icon controls, 52-56 px primary buttons |
 
 ### Screens
@@ -72,8 +72,15 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
   callout (40 px glyph, 24 px for multi-char labels) above finger, allows
   slide-to-correct, hides on release/loss; sliding off cancels.
 - `ui_keyboard_set_visibility_cb()` lets Conversation move reply bar from y=420
-  to y=212 and shrink message list. Numeric fields use
-  `ui_textarea_set_numeric()` to open number page.
+  to y=212 and shrink message list. Numeric time/date fields use
+  `ui_textarea_set_numeric()` to open the number page. Digit-only PIN fields
+  use `ui_textarea_set_pin_keypad()`: `KB_MODE_PIN` renders three ~103 px
+  columns x four ~48 px rows (24 px digits, Backspace/Enter fixed at bottom
+  corners), and `kb_pin_build_map()` Fisher-Yates shuffles 0-9 with
+  `hal_random_bytes()` on every fresh show/field switch (guaranteeing a
+  different layout). The Setup PIN modal has an opaque `UI_COL_BG` backdrop so
+  the underlying Setup screen/public key/status bar cannot show through the
+  card/keypad gap.
 - Modals: full-screen dimmed overlay `ui_modal_create` swallows touches;
   opening hides keyboard. Confirmation dialogs are **compact icon-only**:
   delete message card 292x118, delete thread 292x136, unpair host 292x124,
@@ -105,7 +112,9 @@ PIN modal (`setup_pin_input`/`setup_pin_confirm`) after Continue.
 - Lock screen shows title, large clock, date/"Clock not set", waiting
   ciphertext count, numeric password PIN field, error line and green Unlock
   button; fits above keyboard (y<=254). Setup PIN modal is 300x228 at y=14
-  with two numeric password fields and icon Cancel/Save.
+  with two numeric password fields on the large scrambled numeric keypad and
+  icon Cancel/Save; its backdrop is opaque `UI_COL_BG` so underlying Setup
+  content/status bar cannot show through around the card or keypad gap.
 - Diagnostics screen refreshes once per second while active
   (`scr_diag_tick()` from `app_transport_poll`), showing version/build/built,
   reset reason, uptime, heap min/free/total, PSRAM, app/storage flash usage and
@@ -181,7 +190,7 @@ header with no plaintext length, atomic temp+rename, zeroed buffers). Tiers:
 - **Device root:** `hal_device_root_key()` returns eFuse HMAC_UP-derived root
   in production (`CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`), or dev random NVS root
   `osmdev/root`; desktop `device_root.bin`. `K_device` = `SHA-512` label
-  derive; `K_wrap` = PBKDF2-HMAC-SHA512(PIN, salt, 12000) + device root;
+  derive; `K_wrap` = PBKDF2-HMAC-SHA512(PIN, salt, 96000) + device root;
   random `K_vault` wrapped by XSalsa20-Poly1305 in `data_lock.json`.
 - **Lock lifecycle:** `app_lock_device()` wipes vault structs with volatile
   writes, masks/clears text buffers/UI lists/modals, zeroes `K_vault`, shows
@@ -308,7 +317,7 @@ returns TX fragments). Same `OsmConnection` and UI for both.
   physically authenticates new hosts. Plaintext never leaves OSM.
 - At-rest security: `crypto_sealedbox_seal/open` (XSalsa20-Poly1305 with
   zero-padded TweetNaCl secretbox API), `crypto_pbkdf2_sha512` (HMAC-SHA512
-  PBKDF2; hardware-accelerated on ESP32-S3, ~0.3 s for 12,000 iterations),
+  PBKDF2; hardware-accelerated on ESP32-S3, ~2.3 s for 96,000 iterations),
   per-file salts, chunk nonces, zeroized plaintext/key buffers. PIN
   numeric 6–12 digits; wrapped random vault key in device tier. Plaintext log
   lines are redacted. Locked pairing denied (`OSM:PAIR_DENIED:locked`).

@@ -222,12 +222,14 @@ static void request_conn_params(int slot)
     struct ble_gap_upd_params params;
     memset(&params, 0, sizeof(params));
     if (fast) {
-        /* 7.5-15 ms interval while a firmware transfer is active. BLE 4.0
+        /* 7.5 ms interval while a firmware transfer is active. BLE 4.0
          * centrals without Data Length Extension deliver only a few LL
          * packets per interval, so the low-power 80-120 ms interval turns a
-         * 1.4 MB signed update into an hour-long transfer. */
+         * 1.4 MB signed update into an hour-long transfer. Requesting the
+         * BLE minimum lets centrals that would otherwise pick the upper bound
+         * of a range sustain the fast binary stream. */
         params.itvl_min = 6;   /* 7.5 ms */
-        params.itvl_max = 12;  /* 15 ms */
+        params.itvl_max = 6;   /* 7.5 ms */
     } else {
         /* 80-120 ms connection interval: keeps web-app traffic responsive
          * while cutting radio/CPU wakeups to ~8-12 Hz when connected. */

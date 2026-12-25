@@ -103,7 +103,7 @@ say 240x320 are incorrect.
 | MCU | ESP32-S3R8, 240 MHz, BLE 5.0, 16 MB QSPI flash, 8 MB octal PSRAM |
 | Display | ST77922 QSPI TFT, 320x480 native portrait, RGB565, 40 MHz, backlight GPIO41 |
 | Touch | Sitronix ST7123 capacitive touch controller on I2C `0x55`, factory calibrated; no user calibration needed |
-| UI | Touch-only portrait interface with built-in on-screen keyboard |
+| UI | Touch-only portrait interface with built-in full on-screen keyboard and a large CSPRNG-scrambled numeric PIN keypad |
 | USB-C | ESP32-S3 native USB PHY. Dev builds default to USB-Serial/JTAG (`303a:1001`) for flashing, serial monitor, JTAG and the debug console, and can enter a one-shot self-recovering USB-OTG composite mode (`303a:8053`: CDC-ACM OSM + HID keyboard + FIDO HID); production builds boot the composite device by default. See [`docs/USB_OTG_COMPOSITE.md`](docs/USB_OTG_COMPOSITE.md) |
 | microSD | Optional FAT card on the SDMMC slot, mounted at `/sdcard` |
 | Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected), Companion App telemetry and <=15% warning/OTA/factory-erase gating; no charger-status signal is connected |
@@ -132,7 +132,7 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
   HOGP keyboard and FIDO services require a bonded encrypted link; OSM GATT
   uses protocol v2 application-layer encryption and authentication.
 - **PIN vault:** the 6-12 digit numeric PIN is processed with
-  hardware-accelerated PBKDF2-HMAC-SHA512 (12,000 iterations and a per-vault
+  hardware-accelerated PBKDF2-HMAC-SHA512 (96,000 iterations and a per-vault
   salt) and combined with the device root secret to wrap a random 32-byte
   vault key. Stored files and
   the microSD mirror use chunked authenticated XSalsa20-Poly1305 (`OSM2`)
@@ -170,11 +170,14 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
    screen.
 2. Tap **Generate Keypair** to create its X25519 identity keypair, then tap
    **Continue**.
-3. Enter and confirm a **6-12 digit numeric PIN** and tap the green save
-   button. The vault is created with PBKDF2-HMAC-SHA512 and the UI shows
-   progress while it runs.
+3. Enter and confirm a **6-12 digit numeric PIN** on the large scrambled
+   numeric keypad (digit positions are re-shuffled with CSPRNG randomness
+   each time the keypad opens or you switch fields to disperse smudges) and
+   tap the green save button. The vault is created with PBKDF2-HMAC-SHA512
+   and the UI shows progress while it runs.
 4. Once a PIN exists the device always boots **locked** and requires the PIN
-   to unlock. All text fields use the built-in on-screen keyboard.
+   to unlock. Text fields use the built-in on-screen keyboard; PIN fields use
+   the dedicated digit-only keypad.
 
 ### Pair with the Companion App
 
@@ -448,12 +451,12 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   tied to `SECURITY_VERSION` (`1`); this is documented provisioning and not
   burned or tested on this development board.
 - **BLE transfer behavior:** during an active transfer the device requests a
-  faster BLE connection interval (7.5-15 ms) and requests LE 2M PHY when the
+  faster BLE connection interval (7.5 ms) and requests LE 2M PHY when the
   central supports it, returning to the 80-120 ms low-power interval after
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  (~10.3-10.9 KB/s, 2.5 min for the 1.6 MB dev image),
+  (~10.8-10.9 KB/s, 2.5 min for the 1.6 MB dev image),
   within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
   [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
@@ -566,7 +569,7 @@ side effects. The local password/TOTP/WebAuthn test site is described in
 
 Firmware notes relevant to the update path: updates use a dedicated binary
 data plane (`0xFE06`, `[u32 LE offset][raw bytes]`) with a windowed ring buffer
-and cumulative durable ACKs; BLE link adaptation requests 7.5-15 ms intervals
+and cumulative durable ACKs; BLE link adaptation requests a 7.5 ms interval
 and LE 2M PHY during signed transfers and restores the low-power interval on
 completion/failure; `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` provides
 notification buffer headroom; the inactive image region is block-erased up

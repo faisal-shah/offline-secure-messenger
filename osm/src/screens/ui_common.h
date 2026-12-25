@@ -128,7 +128,11 @@ bool ui_busy_is_visible(void);
  * ui_textarea_attach() to open the keyboard when tapped. */
 void ui_keyboard_init(void);
 void ui_textarea_attach(lv_obj_t *ta);
+/* Numeric text fields (time/date) open the full keyboard on its number page. */
 void ui_textarea_set_numeric(lv_obj_t *ta, bool numeric);
+/* Digit-only PIN fields open a large numeric keypad whose digits are
+ * re-scrambled every time the keypad is shown or the field changes. */
+void ui_textarea_set_pin_keypad(lv_obj_t *ta);
 void ui_keyboard_show(lv_obj_t *ta);
 void ui_keyboard_hide(void);
 bool ui_keyboard_is_visible(void);

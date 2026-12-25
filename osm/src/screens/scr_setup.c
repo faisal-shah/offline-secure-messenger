@@ -184,8 +184,12 @@ void scr_setup_create(void)
     lv_obj_add_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(continue_btn, "setup_continue_btn");
 
-    /* PIN setup dialog (shown after Continue; keyboard clears below it) */
+    /* PIN setup dialog (shown after Continue; keyboard clears below it).
+     * Use an opaque backdrop so the underlying Setup screen (public key,
+     * status bar and buttons) cannot show through around the card/keyboard. */
     pin_modal = ui_modal_create(scr);
+    lv_obj_set_style_bg_color(pin_modal, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_set_style_bg_opa(pin_modal, LV_OPA_COVER, 0);
     lv_obj_t *card = ui_modal_card(pin_modal, 300, 228, 14);
     lv_obj_t *ptitle = lv_label_create(card);
     lv_label_set_text(ptitle, "Set Device PIN");
@@ -206,7 +210,7 @@ void scr_setup_create(void)
     lv_textarea_set_password_mode(pin_ta, true);
     lv_textarea_set_max_length(pin_ta, LOCK_PIN_MAX_LEN);
     lv_textarea_set_accepted_chars(pin_ta, "0123456789");
-    ui_textarea_set_numeric(pin_ta, true);
+    ui_textarea_set_pin_keypad(pin_ta);
     ui_textarea_attach(pin_ta);
 
     pin_confirm_ta = ui_textarea_create(card, 272, 42, "Confirm PIN",
@@ -217,7 +221,7 @@ void scr_setup_create(void)
     lv_textarea_set_password_mode(pin_confirm_ta, true);
     lv_textarea_set_max_length(pin_confirm_ta, LOCK_PIN_MAX_LEN);
     lv_textarea_set_accepted_chars(pin_confirm_ta, "0123456789");
-    ui_textarea_set_numeric(pin_confirm_ta, true);
+    ui_textarea_set_pin_keypad(pin_confirm_ta);
     ui_textarea_attach(pin_confirm_ta);
 
     pin_error_lbl = lv_label_create(card);

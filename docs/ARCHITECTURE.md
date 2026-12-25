@@ -115,7 +115,7 @@ flowchart TD
     DEV["Development: NVS random root<br/>or desktop device_root.bin<br/>(no eFuse protection)"] --> ROOT
     ROOT -->|"SHA-512 label osm-device-store-v1"| KDEV["K_device (device tier key)"]
     ROOT -->|"SHA-512('osm-pin-wrap-v1' + NUL + root)"| BASE["K_wrap base"]
-    PIN["User PIN (6-12 digits)"] -->|"PBKDF2-HMAC-SHA512 (hardware SHA on S3)<br/>12,000 iterations, per-vault salt"| KPIN["PIN key"]
+    PIN["User PIN (6-12 digits)"] -->|"PBKDF2-HMAC-SHA512 (hardware SHA on S3)<br/>96,000 iterations, per-vault salt"| KPIN["PIN key"]
     BASE --> MIX["Wrapping key = SHA-512('osm-pin-wrap-v1' || base || PIN key)"]
     KPIN --> MIX
     MIX -->|"XSalsa20-Poly1305 unwrap"| KVAULT["K_vault (RAM while unlocked)"]
@@ -318,7 +318,7 @@ sends `FW_ERROR:aborted`; a binary frame sent outside a receiving session gets
 Companion App streams image bytes only over `0xFE06`; unrecognized firmware
 text commands return `FW_ERROR:unknown`.
 
-During an active transfer the device requests a 7.5-15 ms BLE connection
+During an active transfer the device requests a 7.5 ms BLE connection
 interval and LE 2M PHY (best-effort: BLE 4.0 centrals stay on 1M/use the faster
 interval), advertises the transport's binary max frame/window (BLE MTU-derived
 up to 244 B/8 KiB, USB/TCP 1 KiB/32 KiB) and restores the 80-120 ms
@@ -457,7 +457,9 @@ abnormal resets and enters the minimal safe screen before storage/root/BLE
 initialization after 3; Retry clears the count and restarts, while confirmed
 erase runs the same internal storage/NVS wipe + boot recovery (microSD/eFuse
 untouched). A healthy 30 s boot clears the reset streak. The UI is portrait
-320x480 and touch-only with a shared on-screen keyboard.
+320x480 and touch-only with a shared on-screen keyboard (text/time/date
+fields) and a large scrambled digit-only PIN keypad whose digit positions are
+reshuffled with CSPRNG randomness on each keypad open/field switch.
 
 ## 7. Companion App structure
 

@@ -182,7 +182,7 @@ void scr_lock_create(void)
     lv_textarea_set_password_mode(pin_ta, true);
     lv_textarea_set_max_length(pin_ta, LOCK_PIN_MAX_LEN);
     lv_obj_align(pin_ta, LV_ALIGN_TOP_MID, 0, 132);
-    ui_textarea_set_numeric(pin_ta, true);
+    ui_textarea_set_pin_keypad(pin_ta);
     lv_textarea_set_accepted_chars(pin_ta, "0123456789");
     ui_textarea_attach(pin_ta);
     lv_obj_add_event_cb(pin_ta, pin_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);

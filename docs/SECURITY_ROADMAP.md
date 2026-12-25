@@ -154,7 +154,7 @@ on physical samples.
 | Property | Secure-element-class hardware wallet | OSM on current ES3C35P | Gap / roadmap |
 |---|---|---|---|
 | Secure element / key isolation | Keys/seeds held in an isolated SE; key-use happens inside; secrets never export | eFuse `HMAC_UP` root is read-protected at rest and used via HMAC peripheral, but identity private key and `K_vault` sit in RAM while unlocked; any running firmware can invoke the HMAC oracle and derive root/device keys | No isolated keystore; G1; hard ceiling §4; stage c |
-| PIN and attempt throttling | SE verifies PIN with hardware attempt counter and hard lockout/wipe policy; key derivation in SE | Hardware-accelerated PBKDF2-HMAC-SHA512, 12,000 iterations (~0.29 s KDF, ~1.5 s end-to-end unlock), 16-byte salt, 6–12 digit numeric PIN; software failure counter/cooldown persisted in device tier and re-armed at boot; no hardware attempt counter | G5; software cooldown is DoS-able and not an offline bound; PIN entropy critical; stage a/c |
+| PIN and attempt throttling | SE verifies PIN with hardware attempt counter and hard lockout/wipe policy; key derivation in SE | Hardware-accelerated PBKDF2-HMAC-SHA512, 96,000 iterations (~2.3 s KDF, ~3.1 s end-to-end unlock), 16-byte salt, 6–12 digit numeric PIN entered on a large CSPRNG-scrambled numeric keypad (re-shuffled each open/field switch to disperse smudges); software failure counter/cooldown persisted in device tier and re-armed at boot; no hardware attempt counter | G5; software cooldown is DoS-able and not an offline bound; PIN entropy critical; stage a/c |
 | Display, confirmation, anti-phishing | Some SE-bound trusted display/buttons; transaction details verified independently of main MCU | Touch UI (ST77922/ST7123) driven by same MCU; on-device confirmation of pairing and firmware metadata/version/size; PIN entered over I2C touch bus to MCU; malicious signed firmware or MCU compromise can observe/forge prompts | No SE-bound trusted display/PIN path; stage c/e |
 | Secure boot, signed update, rollback | SE-assisted secure boot; signed firmware; rollback/anti-rollback | Secure Boot v2 bootloader+app; Ed25519-signed `.osmfw` with SHA-512, board/version/descriptor/`secure_version`; physical approval; A/B slots; `esp_ota_end`; boot-confirm rollback; 16-bit eFuse anti-rollback | Implemented in production config; physical validation pending (G4/G7); finite anti-rollback bumps; update verifier is same MCU; stage b |
 | Flash / at-rest encryption | SE-wrapped keys and/or encrypted storage | Release flash encryption (AES-XTS eFuse key) over flash partitions plus app-layer `OSM2` chunked XSalsa20-Poly1305 AEAD (per-file salt, authenticated length, atomic temp+rename); locked vault/RAM/UI wiped | PSRAM/RAM plaintext while unlocked not encrypted; invasive extraction unaddressed; stage a/c |
@@ -198,7 +198,7 @@ must never hold real data.
     it; absent/failing root fails closed; development NVS fallback is rejected
     by `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`.
   - `K_vault` random 256-bit, wrapped by PBKDF2-HMAC-SHA512(PIN, per-vault
-    16-byte salt, 12,000 iterations) combined with the device root; `OSM2`
+    16-byte salt, 96,000 iterations) combined with the device root; `OSM2`
     chunked AEAD storage under `K_device`/`K_vault`; vault plaintext, keys and
     UI text wiped on lock; corrupt/missing storage/root/lock fails closed.
   - Persistent failed-attempt counter and cooldown: five failures start 30 s,
@@ -291,7 +291,7 @@ opportunistic or next revision; **P3** future hardware.
    through normal APIs (including `data_lock.json` with salt/iterations/
    wrapped `K_vault`), read plaintext while unlocked, or bypass the screen
    PIN gate and call update/erase paths. With the wrapped vault key and root,
-   the 12,000-iteration PBKDF2 is offline-guessable on commodity hardware; a
+   the 96,000-iteration PBKDF2 is offline-guessable on commodity hardware; a
    6-digit PIN is ~20 bits. The software cooldown never applies to an offline
    attacker.
 3. **No hardware attempt counter or monotonic state.** Failed-attempt count

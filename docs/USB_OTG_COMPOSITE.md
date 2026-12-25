@@ -112,9 +112,9 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved. On the bench dev board the full suite passed 4/4 in 58.27 s; the
-  1,601,040 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
-  in 20.08 s (20.99 s stream+verify/install, 74.5 KB/s).
+  preserved. On the bench dev board the full suite passed 4/4 in 53.58 s; the
+  1,601,648 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
+  in 19.91 s (20.82 s stream+verify/install, 75.1 KB/s).
 - Linux hidraw/evdev helpers live in `tests/usb_hid_helpers.py`; the
   automated composite suite uses them for FIDO HID and keyboard capture.
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a

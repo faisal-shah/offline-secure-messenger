@@ -76,7 +76,22 @@ pytestmark = pytest.mark.skipif(
 
 
 def _diag(ui) -> dict:
-    raw = ui.cmd("CMD:DIAG")
+    # USB-Serial/JTAG can briefly drop a command right after a reset/re-enum;
+    # retry once after draining, matching firmware_ota_test's command helper.
+    raw = ""
+    for attempt in range(2):
+        try:
+            raw = ui.cmd("CMD:DIAG", 3.0)
+            break
+        except TimeoutError:
+            if attempt:
+                raise
+            time.sleep(0.3)
+            try:
+                ui._drain(0.2)
+            except Exception:
+                pass
+            ui.buf = b""
     return json.loads(raw.split("CMD:DIAG:", 1)[1])
 
 

@@ -13,7 +13,7 @@ typedef enum {
 
 #define LOCK_PIN_MIN_LEN 6
 #define LOCK_PIN_MAX_LEN 12
-#define LOCK_KDF_ITERATIONS 12000
+#define LOCK_KDF_ITERATIONS 96000
 
 bool lock_init(void);
 bool lock_has_pin(void);

@@ -9,6 +9,7 @@
 #include "scr_time.h"
 #include "scr_hosts.h"
 #include "scr_outbox.h"
+#include "../hal/hal_rng.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_sd.h"
 #include "../app.h"
@@ -1096,12 +1097,14 @@ typedef enum {
     KB_MODE_UPPER,
     KB_MODE_NUM,
     KB_MODE_SYM,
+    KB_MODE_PIN,
 } kb_mode_t;
 
 #define KB_C     (LV_BUTTONMATRIX_CTRL_WIDTH_1 | LV_BUTTONMATRIX_CTRL_CLICK_TRIG | LV_BUTTONMATRIX_CTRL_NO_REPEAT)
 #define KB_W(w)  ((w) | LV_BUTTONMATRIX_CTRL_CLICK_TRIG | LV_BUTTONMATRIX_CTRL_NO_REPEAT)
 #define KB_BKSP  (LV_BUTTONMATRIX_CTRL_WIDTH_4 | LV_BUTTONMATRIX_CTRL_CLICK_TRIG)
 #define KB_ENTER (LV_BUTTONMATRIX_CTRL_WIDTH_5 | LV_BUTTONMATRIX_CTRL_CLICK_TRIG | LV_BUTTONMATRIX_CTRL_NO_REPEAT)
+#define KB_PIN_REPEAT (LV_BUTTONMATRIX_CTRL_WIDTH_1 | LV_BUTTONMATRIX_CTRL_CLICK_TRIG)
 
 static const char *kb_map_lower[] = {
     "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
@@ -1262,12 +1265,77 @@ static void kb_pointer_update(lv_obj_t *kb, bool allow_show)
     }
 }
 
+/* Dedicated 3x4 PIN keypad (3 large columns x 4 rows, no letters or mode
+ * switches). The 10 digit labels are shuffled across the 10 digit slots
+ * with a fresh CSPRNG permutation every time the keypad opens/field changes;
+ * Backspace stays bottom-left and Enter bottom-right. */
+static const char *const kb_pin_digits[10] = {
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+};
+static const char *kb_map_pin[16];
+static const lv_buttonmatrix_ctrl_t kb_ctrl_pin[] = {
+    KB_C, KB_C, KB_C, KB_C, KB_C, KB_C, KB_C, KB_C, KB_C,
+    KB_PIN_REPEAT, KB_C, KB_C,
+};
+static uint8_t g_kb_pin_order[10];
+static bool g_kb_pin_order_valid;
+
+static uint32_t kb_pin_random_below(uint32_t n)
+{
+    if (n <= 1) return 0;
+    uint32_t limit = UINT32_MAX - (UINT32_MAX % n);
+    uint32_t r;
+    do {
+        hal_random_bytes(&r, sizeof(r));
+    } while (r >= limit);
+    return r % n;
+}
+
+static void kb_pin_build_map(void)
+{
+    uint8_t next[10];
+    for (uint8_t i = 0; i < 10; i++) next[i] = i;
+    for (uint8_t i = 9; i > 0; i--) {
+        uint8_t j = (uint8_t)kb_pin_random_below((uint32_t)i + 1u);
+        uint8_t t = next[i];
+        next[i] = next[j];
+        next[j] = t;
+    }
+    if (g_kb_pin_order_valid &&
+        memcmp(next, g_kb_pin_order, sizeof(next)) == 0) {
+        /* Make every open visibly different, even against a freak repeat. */
+        uint8_t t = next[0];
+        next[0] = next[9];
+        next[9] = t;
+    }
+    memcpy(g_kb_pin_order, next, sizeof(next));
+    g_kb_pin_order_valid = true;
+
+    kb_map_pin[0] = kb_pin_digits[next[0]];
+    kb_map_pin[1] = kb_pin_digits[next[1]];
+    kb_map_pin[2] = kb_pin_digits[next[2]];
+    kb_map_pin[3] = "\n";
+    kb_map_pin[4] = kb_pin_digits[next[3]];
+    kb_map_pin[5] = kb_pin_digits[next[4]];
+    kb_map_pin[6] = kb_pin_digits[next[5]];
+    kb_map_pin[7] = "\n";
+    kb_map_pin[8] = kb_pin_digits[next[6]];
+    kb_map_pin[9] = kb_pin_digits[next[7]];
+    kb_map_pin[10] = kb_pin_digits[next[8]];
+    kb_map_pin[11] = "\n";
+    kb_map_pin[12] = LV_SYMBOL_BACKSPACE;
+    kb_map_pin[13] = kb_pin_digits[next[9]];
+    kb_map_pin[14] = LV_SYMBOL_NEW_LINE;
+    kb_map_pin[15] = "";
+}
+
 static void kb_apply_mode(kb_mode_t mode)
 {
     if (!g_kb) return;
     g_kb_mode = mode;
     const char * const *map;
     const lv_buttonmatrix_ctrl_t *ctrl;
+    const lv_font_t *font = &lv_font_montserrat_16;
     switch (mode) {
     case KB_MODE_UPPER:
         map = kb_map_upper; ctrl = kb_ctrl_upper; break;
@@ -1275,10 +1343,16 @@ static void kb_apply_mode(kb_mode_t mode)
         map = kb_map_num; ctrl = kb_ctrl_num; break;
     case KB_MODE_SYM:
         map = kb_map_sym; ctrl = kb_ctrl_sym; break;
+    case KB_MODE_PIN:
+        kb_pin_build_map();
+        map = kb_map_pin; ctrl = kb_ctrl_pin;
+        font = &lv_font_montserrat_24;
+        break;
     case KB_MODE_LOWER:
     default:
         map = kb_map_lower; ctrl = kb_ctrl_lower; break;
     }
+    lv_obj_set_style_text_font(g_kb, font, LV_PART_ITEMS);
     lv_buttonmatrix_set_map(g_kb, map);
     lv_buttonmatrix_set_ctrl_map(g_kb, ctrl);
     lv_buttonmatrix_set_selected_button(g_kb, LV_BUTTONMATRIX_BUTTON_NONE);
@@ -1434,21 +1508,46 @@ void ui_textarea_attach(lv_obj_t *ta)
     lv_obj_add_event_cb(ta, ta_clicked_cb, LV_EVENT_CLICKED, NULL);
 }
 
+enum {
+    UI_TA_KIND_TEXT = 0,
+    UI_TA_KIND_NUMERIC = 1,
+    UI_TA_KIND_PIN = 2,
+};
+
 void ui_textarea_set_numeric(lv_obj_t *ta, bool numeric)
 {
     if (!ta) return;
-    lv_obj_set_user_data(ta, (void *)(uintptr_t)(numeric ? 1 : 0));
+    lv_obj_set_user_data(ta, (void *)(uintptr_t)(numeric
+                                                     ? UI_TA_KIND_NUMERIC
+                                                     : UI_TA_KIND_TEXT));
+}
+
+void ui_textarea_set_pin_keypad(lv_obj_t *ta)
+{
+    if (!ta) return;
+    lv_obj_set_user_data(ta, (void *)(uintptr_t)UI_TA_KIND_PIN);
 }
 
 void ui_keyboard_show(lv_obj_t *ta)
 {
     if (!g_kb || !ta) return;
+    uintptr_t kind = (uintptr_t)lv_obj_get_user_data(ta);
+    bool was_visible = g_kb_visible;
+    lv_obj_t *prev_ta = g_kb_ta;
     g_kb_ta = ta;
-    kb_apply_mode(lv_obj_get_user_data(ta) == (void *)1 ? KB_MODE_NUM : KB_MODE_LOWER);
+    if (kind == UI_TA_KIND_PIN) {
+        /* Reshuffle for every fresh keypad appearance or field change, but
+         * keep the layout stable while the user re-taps the same PIN field. */
+        if (!was_visible || prev_ta != ta || g_kb_mode != KB_MODE_PIN)
+            kb_apply_mode(KB_MODE_PIN);
+    } else {
+        kb_apply_mode(kind == UI_TA_KIND_NUMERIC ? KB_MODE_NUM
+                                                 : KB_MODE_LOWER);
+    }
     lv_obj_clear_flag(g_kb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(g_kb);
     lv_obj_update_layout(g_kb);
-    bool changed = !g_kb_visible;
+    bool changed = !was_visible;
     g_kb_visible = true;
     if (changed && g_kb_cb) g_kb_cb(true);
 }

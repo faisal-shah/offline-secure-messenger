@@ -276,7 +276,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   firmware_update 14, fuzz 5, fido2 18, E2E 20, webui 17 browser flows (incl.
   Web Serial USB CDC pairing/reconnect/TOTP/OTA + 7 Authenticator/QR
   scenarios), authsite 3.
-- Touch suites (52 tests in 142.1 s) include TOTP protocol/UI/data coverage:
+- Touch suites (52 tests in 146.7 s) include TOTP protocol/UI/data coverage:
   RFC 6238 SHA1/SHA256/SHA512 vectors through shared C code; URI
   percent-decoding/escaping/defaults/HOTP/unsupported/invalid secrets/errors;
   Base32 tolerance; authenticated provisioning success, idempotent duplicate,
@@ -295,29 +295,29 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   explicitly left unchanged), rapid two-file decode race (newest started wins),
   send ACK `#N`, device entry verification, locked-device error and retry after
   unlock.
-- `./dev test asan` passed in 247.8 s (built-in 100, touch/Home 30, storage 12,
+- `./dev test asan` passed in 264.3 s (built-in 100, touch/Home 30, storage 12,
   4 critical E2E, firmware_update 14, fuzz 5, fido2 18).
 - `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
   firmware C sources, 0 analyzer findings.
-- Firmware builds: dev **1,601,040 B (`0x186e10`)** — 24% free in each 2 MB
-  ES3C35P OTA slot; QEMU **1,022,640 B (`0xf9ab0`)** — 2.5% free (25,936 B) in
+- Firmware builds: dev **1,601,648 B (`0x187070`)** — 23.6% free in each 2 MB
+  ES3C35P OTA slot; QEMU **1,023,248 B (`0xf9d10`)** — 2.4% free (25,328 B) in
   its 1 MB factory slot; signed production **1,314,816 B (`0x141000`)** —
   `-Os` production build, 192,512 B (~188 KiB) raw headroom in each 4 MB
-  `0x170000` slot. `./dev test qemu` passed 123/123 in 58.2 s. Shared firmware
+  `0x170000` slot. `./dev test qemu` passed 123/123 in 64.8 s. Shared firmware
   sources include `proto_crypto.c`, `totp.c`, `data/totp_store.c`,
   `scr_totp.c`, `scr_totp_entry.c`, `text_util.c`; sdkconfig defaults enable
   `CONFIG_MBEDTLS_ECDH_C`, SHA1/SHA512/GCM. PBKDF2 pad-state precomputation
   plus direct hardware SHA-512 block state resume (one hardware lock per
-  128-iteration batch) cut the 12,000-iteration KDF to ~0.29 s and full
-  hardware unlock to ~1.5 s.
-- Physical dev board (final dev build `0x186e10`, 1,601,040 B, no fuses burned):
-  UI erase/fresh-setup 2/2 in 43.51 s; storage/persistence 1/1 in 14.61 s;
-  feature UI 1/1 in 19.19 s; Companion web-app E2E over BLE 1/1 in 13.92 s
+  128-iteration batch) cut the 96,000-iteration KDF to ~2.3 s and full
+  hardware unlock to ~3.1 s.
+- Physical dev board (final dev build `0x187070`, 1,601,648 B, no fuses burned):
+  UI erase/fresh-setup 2/2 in 50.15 s; storage/persistence 1/1 in 21.01 s;
+  feature UI 1/1 in 26.04 s; Companion web-app E2E over BLE 1/1 in 26.02 s
   (encrypted TOTP provisioning, live on-device code verify, delete, message
   decrypt/ACK, unpair, locked pairing denial); recovery/watchdog 1/1 in
-  69.57 s; destructive safe-mode erase 1/1 in 33.64 s; USB composite
-  4/4 in 58.27 s;
-  hub power-fault 10/10 in 338.69 s; signed BLE OTA 1/1 — see `HARDENING.md`
+  70.20 s; destructive safe-mode erase 1/1 in 31.15 s; USB composite
+  4/4 in 53.58 s;
+  hub power-fault 10/10 in 368.10 s; signed BLE OTA 1/1 — see `HARDENING.md`
   and `FIRMWARE_UPDATE.md` for the complete validation table.
 - Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode
   generated PNG files through `vendor/jsQR.js` (including non-QR image).
