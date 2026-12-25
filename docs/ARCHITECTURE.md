@@ -127,9 +127,13 @@ flowchart TD
 
 All stored files and the microSD mirror use chunked authenticated encryption
 (`OSM2`: 4096-byte chunks with XSalsa20-Poly1305, per-file salt, chunk-index
-nonces and authenticated total length, atomic temp+rename writes). The device
-tier stays readable while locked so encrypted locked-inbox envelopes and lock
-config work; vault files load only after a successful PIN unlock.
+nonces and authenticated total length, atomic temp+rename writes). Whole-file
+helpers and large JSON stores share streaming writer/reader APIs with 4 KiB
+chunk buffers and a buffered line reader, so message history, outbox, locked
+inbox and password save/load do not materialize the full JSON file in RAM.
+The device tier stays readable while locked so encrypted locked-inbox
+envelopes and lock config work; vault files load only after a successful PIN
+unlock.
 
 ```mermaid
 stateDiagram-v2

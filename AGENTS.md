@@ -110,7 +110,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `.github/workflows/` | `ci.yml` (web/node/bridge, simulator quick+firmware_update+fuzz, firmware dev/prod builds+signing, tag Release publication + catalog workflow dispatch), `catalog.yml` (master/main push + dispatch: stage web app, fetch stable GitHub Releases, verify SHA256SUMS, publish Pages), and `soak.yml` (scheduled fuzz/reconnect soak). |
 | `osm/src/` | Shared C11 app/UI/crypto/data/transport compiled by both simulator and firmware: `main.c` (desktop main + stdin `CMD:` protocol), `app.c/.h` (state, routing, transport poll, lock/erase flow, diagnostics JSON), `crypto.c/.h` + `tweetnacl.*`, `fw_update.c/.h`, `fw_update_pubkey.h`, `version.c/.h`. |
 | `osm/src/screens/` | LVGL 9 screens/widgets: `scr_home` (Apps launcher tiles, live clock, unread badge, bottom-edge swipe return), `scr_contacts`, `scr_conversation`, `scr_inbox`, `scr_key_exchange`, `scr_assign_key`, `scr_hosts` (Device/Settings/Hosts tabs + pairing/lock/reset controls; Password Manager and Authenticator entries on Device tab), `scr_passwords` (encrypted entry list), `scr_pm_entry` (entry view/edit + HID send), `scr_totp` (TOTP list with live codes/countdown + add modal), `scr_totp_entry` (live code view/edit rename/delete), `scr_fido` (Security Key status/credential counts), `scr_fido_prompt` (top-layer UP prompt), `scr_setup`, `scr_lock`, `scr_safe`, `scr_sd`, `scr_outbox`, `scr_diag`, `scr_time`, `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar, tap guard + bottom-edge Home swipe). |
-| `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON), `totp_store.c` (vault-tier `data_totp.json` entries, fail-closed JSON); `totp.c` (RFC 6238/4226 TOTP, Base32, otpauth URI parser, AES-GCM provisioning crypto via mbedTLS); `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption). |
+| `osm/src/data/`, `security/` | `device.c`, `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON), `totp_store.c` (vault-tier `data_totp.json` entries, fail-closed JSON); `totp.c` (RFC 6238/4226 TOTP, Base32, otpauth URI parser, AES-GCM provisioning crypto via mbedTLS); `lock.c` (PIN KDF/wrap/backoff/auto-lock), `secure_storage.c` (`OSM2` chunked encryption with streaming writer/reader and line reader), `json_stream.c/.h` (buffered JSON fragment emitter shared by streaming stores). |
 | `osm/src/transport/` | `transport.h` (5 client slots: 4 BLE + 1 USB CDC), `transport_common.c` (fragmentation/ACK/broadcast/routing), `transport_tcp.c`, `transport_ble_bluez.c`, plus firmware-only `transport_ble_nimble.c`. |
 | `osm/src/hal/` | Platform HAL headers and desktop implementations (`hal_storage_filebd.c`, `hal_secret_posix.c`, `hal_sd_posix.c`, `hal_power_posix.c`, `hal_ota_posix.c`, `hal_time_posix.c`+`hal_time_util.c`, `hal_battery_posix.c`, `hal_diag_posix.c`, `hal_id_posix.c`, `hal_rng_posix.c`, `hal_log_posix.c`, `hal_coop_posix.c`, `hal_hid.h` + `hal_hid_sim.c` fake keyboard sink). Cooperative slicing/Task WDT interface in `hal_coop.h`; firmware implementation `firmware/main/hal_coop_esp.c`; firmware HID routing `firmware/main/hal_hid_esp.c` (BLE HOGP + USB HID). `security/proto_crypto.c/.h` implements shared P-256 ECDH, HMAC-SHA256 and AES-256-GCM for protocol v2. |
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`, `osm/tests/smoke_test.py`. Build dirs: `osm/build*` (gitignored). |
@@ -177,7 +177,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   Companion web-app E2E (including TOTP provisioning) and recovery suites (see
   Bench/test state). A pass still requires a completed fresh run log.
 - **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
-  `-fanalyzer` with each build's compile flags over the 63 first-party
+  `-fanalyzer` with each build's compile flags over the 64 first-party
   simulator C sources (`--scope simulator`, vendored TweetNaCl excluded) and
   25 firmware C sources (`--scope firmware`: `firmware/main` and the
   `osm_board` component), wired into the `simulator` job after
@@ -433,9 +433,14 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `salt || chunk idx LE`; every chunk authenticates total length so
   truncation/reorder/tamper fails closed. Header exposes no plaintext length;
   writes use temp file + rename; plaintext/cipher buffers are zeroed before
-  free. Max file 2 MB. Message history JSON carries an authenticated revision;
-  load chooses the newest authenticated internal/SD copy (internal on ties,
-  one decrypted buffer in RAM at a time). LittleFS auto-formats only an
+  free. Max file 2 MB. Whole-file helpers and large JSON stores share
+  streaming OSM2 writer/reader APIs (exact total length up front, 4 KiB
+  plaintext/sealed chunk buffers, buffered line reader; `reader_finish()`
+  drains/authenticates unread chunks), so message history, outbox, locked
+  inbox and password save/load peak heap is bounded by chunk/line buffers
+  instead of full-file JSON size. Message history JSON carries an
+  authenticated revision; load chooses the newest authenticated internal/SD
+  copy (internal on ties). LittleFS auto-formats only an
   erased/blank partition or when NVS `osmfmt/format_pending` marks an
   interrupted first-boot format (written before `lfs_format`, cleared only
   after post-format mount); a corrupt non-blank image without that marker
@@ -451,6 +456,15 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   `data_identity.json`, `data_contacts.json`, `data_messages.json`,
   `data_outbox.json`, `data_pending_keys.json`. Internal files live in
   LittleFS; `osm_messages.dat` on `/sdcard` is the encrypted vault mirror.
+  `message_t` stores plaintext + a 16-byte SHA-512/128 ciphertext digest
+  (no ciphertext copy); sent/received send paths compute ciphertext/
+  digest (`messages_make_ciphertext`), the digest is persisted as optional
+  `"ch":"<32 hex>"` in message JSON, and replay/outbox resend dedupe works
+  across reloads. Outbox, locked inbox and password stores stream their JSON
+  through the same writer/reader APIs; `app_send_diag_to_client()` allocates
+  its 2 KiB envelope on the heap, and `fw_update.c` parses the transport
+  receive slice directly via `crypto_b64url_decode_n()` (no static 4 KiB
+  envelope copy).
 - **Lifecycle:** `lock_init()` loads config; if a PIN exists the UI boots on
   `SCR_LOCK`. `app_lock_device()` wipes vault structs (`app_clear_vault`),
   masks/clears text buffers and UI lists/modals, zeroes `K_vault` via
@@ -533,11 +547,12 @@ connection per host (new HELLO kicks old session). Desktop simulator tests set
   ~64,064 B minimum) so runtime remount/format and SD writes work; PSRAM has
   ~6.88 MiB free of ~7.08 MiB. Stack protection plus the low-battery,
   NimBLE-liveness, crash-guard, safe-mode and feature code produce the
-  current dev 1,588,848 B (`0x183e70`) app / `-Os` production 1,314,816 B
-  (`0x141000`). `messages_save()` always writes the internal vault copy first
-  and also writes `osm_messages.dat` under `K_vault`; if the SD archive is
-  valid and newer at boot, `messages_load()` adopts it and immediately copies
-  it back to internal storage (single source of truth). The Device tab
+  current dev 1,594,432 B (`0x185440`) app / `-Os` production 1,314,816 B
+  (`0x141000`). `messages_save()`
+  always writes the internal vault copy first and also streams
+  `osm_messages.dat` under `K_vault`; if the SD archive is valid and newer at
+  boot, `messages_load()` adopts it and immediately copies it back to internal
+  storage (single source of truth). The Device tab
   microSD Card row (`sd_btn` + live mount/free `sd_btn_status`) and Outbox
   row (`outbox_btn` + live `outbox_btn_count`) open `SCR_SD` / `SCR_OUTBOX`
   (`scr_sd.c` / `scr_outbox.c`) — card status/free space,
@@ -1075,7 +1090,8 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   comparisons are constant-time; `app_load_vault()` fails closed on a
   corrupt/missing identity when vault data exists; lock/write/key buffers use
   volatile `crypto_wipe()`; duplicate `OSM:MSG` ciphertexts are ignored
-  against stored messages (replay/outbox resend protection).
+  against stored messages via the persisted 128-bit SHA-512 digest
+  (replay/outbox resend protection survives reloads).
 - Tests: `tests/fw_update_test.py` (10; includes irregular chunk splits, commit preservation, transfer deadline, approval/mid-transfer low-battery refusal and whole-KB progress),
   `tests/fuzz_soak_test.py` (4; parser + device FW/protocol + random header
   mutation fuzz, reconnect soak, lock cooldown persists across reboot),
@@ -1639,8 +1655,9 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - Python tests: `python3`, `uv run --with ... --no-project`, PEP 723 metadata.
   Desktop tests set `SDL_VIDEODRIVER=dummy`.
 - Persistent storage (LittleFS encrypted tiers): vault = `data_identity.json`,
-  `data_contacts.json`, `data_messages.json`, `data_outbox.json` (includes
-  `"host"`), `data_pending_keys.json`, `data_fido.dat`, `data_passwords.json`,
+  `data_contacts.json`, `data_messages.json` (optional `"ch"` 32-hex
+  ciphertext digest), `data_outbox.json` (includes `"host"`),
+  `data_pending_keys.json`, `data_fido.dat`, `data_passwords.json`,
   `data_totp.json`; device = `data_device.json` (includes
   `brightness`), `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json`.
   microSD encrypted mirror: `/sdcard/osm_messages.dat`; firmware updates
@@ -1771,7 +1788,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - Firmware build sizes (IDF 5.5.5, dev defaults with USB-OTG composite,
   protocol v2 crypto, crash guard/safe mode, password manager, FIDO2/U2F,
   TOTP authenticator, Home launcher and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  dev app binary **1,588,848 B (`0x183e70`, 24% free in each 2 MB OTA slot)**,
+  dev app binary **1,594,432 B (`0x185440`, 24% free in each 2 MB OTA slot)**,
   larger than the optional FH4R2 4 MB layout's `0x170000` OTA slots (trim or
   adjust partitions before using that layout); QEMU profile app **1,014,176 B
   (`0xf79d0`, ~3% free in its 1 MB factory slot)** with software crypto
@@ -1794,8 +1811,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,588,848 B
-  (`0x183e70`) exceeds the optional dev `0x170000` slot; the `-Os` signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,594,432 B
+  (`0x185440`) exceeds the optional dev `0x170000` slot; the `-Os` signed
   production image is 1,314,816 B (`0x141000`, 1,310,720 B unsigned plus 4 KiB
   signature) and fits `0x170000` with ~196 KiB raw headroom; production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static
