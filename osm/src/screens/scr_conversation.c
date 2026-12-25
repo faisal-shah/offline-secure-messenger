@@ -91,7 +91,13 @@ static void send_reply_cb(lv_event_t *e)
         return;
     }
     if (g_app.message_count >= MAX_MESSAGES) {
-        show_feedback("Message list is full (256)");
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_MESSAGES, &cap);
+        char fb[80];
+        snprintf(fb, sizeof(fb),
+                 "Message list full (%u) - delete old messages",
+                 (unsigned)cap.total);
+        show_feedback(fb);
         return;  /* keep draft so the user does not lose it */
     }
     char ciphertext[MAX_CIPHER_LEN];
@@ -337,6 +343,23 @@ void scr_conversation_refresh(void)
     if (!msg_list) return;
     ui_status_bar_refresh(status_bar);
     hide_feedback();
+    {
+        app_capacity_t mcap;
+        app_capacity_get(APP_CAP_MESSAGES, &mcap);
+        if (app_capacity_near_full(&mcap)) {
+            char fb[128];
+            if (app_capacity_is_full(&mcap))
+                snprintf(fb, sizeof(fb),
+                         "Messages full (%u) - delete old messages",
+                         (unsigned)mcap.total);
+            else
+                snprintf(fb, sizeof(fb),
+                         "Messages %u/%u (%u left) - delete old messages",
+                         (unsigned)mcap.used, (unsigned)mcap.total,
+                         (unsigned)(mcap.total - mcap.used));
+            show_feedback(fb);
+        }
+    }
 
     contact_t *c = contacts_find_by_id(g_app.selected_contact_id);
     if (c) {

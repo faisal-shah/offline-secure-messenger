@@ -16,11 +16,17 @@ static lv_obj_t *date_lbl;
 static lv_obj_t *waiting_lbl;
 static lv_obj_t *pin_ta;
 static lv_obj_t *error_lbl;
+static lv_obj_t *attempt_lbl;
 static lv_obj_t *unlock_btn;
 static lv_obj_t *recovery_btn;
 static lv_obj_t *recovery_modal;
 static lv_obj_t *recovery_error_lbl;
 static bool     s_cooldown_msg;
+static uint32_t s_tick_last_ms;
+static time_t   s_tick_last_minute;
+static uint32_t s_tick_last_inbox;
+static uint32_t s_tick_last_failed;
+static bool     s_tick_have_last;
 
 static const char *const WEEKDAYS[] =
     { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -48,6 +54,44 @@ static void set_cooldown_error(uint32_t wait)
     }
 }
 
+/* Persistent attempt/cooldown warning below the Unlock button. Counts come
+ * from the persisted lock config; displaying them never mutates the failure
+ * counter or cooldown schedule. */
+static void refresh_attempt_warning(void)
+{
+    if (!attempt_lbl) return;
+    if (app_recovery_available()) {
+        lv_label_set_text(attempt_lbl, "");
+        lv_obj_add_flag(attempt_lbl, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    uint32_t wait = lock_cooldown_remaining_s();
+    uint32_t failed = lock_failed_attempts();
+    if (wait > 0 || failed == 0) {
+        lv_label_set_text(attempt_lbl, "");
+        lv_obj_add_flag(attempt_lbl, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    char buf[96];
+    if (failed < LOCK_COOLDOWN_THRESHOLD) {
+        snprintf(buf, sizeof(buf),
+                 "%u failed attempt%s - %u left before lockout",
+                 (unsigned)failed, failed == 1 ? "" : "s",
+                 (unsigned)(LOCK_COOLDOWN_THRESHOLD - failed));
+        lv_obj_set_style_text_color(attempt_lbl,
+                                    lv_color_hex(UI_COL_AMBER), 0);
+    } else {
+        uint32_t next_wait = lock_next_cooldown_seconds();
+        snprintf(buf, sizeof(buf),
+                 "%u failed attempts - next wrong PIN waits %us",
+                 (unsigned)failed, (unsigned)next_wait);
+        lv_obj_set_style_text_color(attempt_lbl,
+                                    lv_color_hex(UI_COL_RED), 0);
+    }
+    lv_label_set_text(attempt_lbl, buf);
+    lv_obj_clear_flag(attempt_lbl, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void clear_pin_entry(void)
 {
     if (!pin_ta) return;
@@ -61,12 +105,12 @@ static void clear_pin_entry(void)
 static void pin_changed_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_cooldown_msg) {
-        s_cooldown_msg = false;
+    /* Keep a live cooldown countdown visible while typing; clear only
+     * transient feedback. */
+    if (lock_cooldown_remaining_s() > 0) return;
+    s_cooldown_msg = false;
+    if (error_lbl && lv_label_get_text(error_lbl)[0] != '\0')
         set_error("");
-    } else if (error_lbl && lv_label_get_text(error_lbl)[0] != '\0') {
-        set_error("");
-    }
 }
 
 static void unlock_attempt_cb(lv_event_t *e)
@@ -156,6 +200,8 @@ void scr_lock_create(void)
     lv_label_set_text(clock_lbl, "09:45");
     lv_obj_set_style_text_color(clock_lbl, lv_color_white(), 0);
     lv_obj_set_style_text_font(clock_lbl, &lv_font_montserrat_40, 0);
+    lv_obj_set_width(clock_lbl, DEVICE_HOR_RES - 24);
+    lv_obj_set_style_text_align(clock_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(clock_lbl, LV_ALIGN_TOP_MID, 0, 36);
     ui_set_name(clock_lbl, "lock_clock");
 
@@ -204,6 +250,18 @@ void scr_lock_create(void)
     ui_button_set_font(unlock_btn, &lv_font_montserrat_16);
     lv_obj_align(unlock_btn, LV_ALIGN_TOP_MID, 0, 210);
     ui_set_name(unlock_btn, "unlock_btn");
+
+    attempt_lbl = lv_label_create(scr);
+    lv_label_set_text(attempt_lbl, "");
+    lv_obj_set_style_text_color(attempt_lbl, lv_color_hex(UI_COL_AMBER), 0);
+    lv_obj_set_style_text_font(attempt_lbl, &lv_font_montserrat_10, 0);
+    lv_obj_set_width(attempt_lbl, DEVICE_HOR_RES - 24);
+    lv_obj_set_style_text_align(attempt_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(attempt_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(attempt_lbl, 12);
+    lv_obj_align(attempt_lbl, LV_ALIGN_TOP_MID, 0, 257);
+    lv_obj_add_flag(attempt_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(attempt_lbl, "lock_attempt_warning");
 
     /* Shown only when persistent lock/storage/vault integrity failed; offers
      * an explicit confirmed recovery wipe without requiring the lost vault. */
@@ -271,13 +329,22 @@ void scr_lock_refresh(void)
         if (unlock_btn) lv_obj_clear_flag(unlock_btn, LV_OBJ_FLAG_HIDDEN);
         if (recovery_btn) lv_obj_add_flag(recovery_btn, LV_OBJ_FLAG_HIDDEN);
     }
-    if (recovery && error_lbl)
-        set_error("Storage data damaged - recovery required");
+    if (recovery) {
+        if (error_lbl) set_error("Storage data damaged - recovery required");
+    } else {
+        uint32_t wait = lock_cooldown_remaining_s();
+        if (wait > 0) {
+            set_cooldown_error(wait);
+        } else if (s_cooldown_msg) {
+            s_cooldown_msg = false;
+            set_error("");
+        }
+    }
     if (hal_time_is_set()) {
         struct tm lt;
         hal_time_localtime(hal_time_now(), &lt);
-        char tbuf[8], dbuf[32];
-        snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+        char tbuf[16], dbuf[32];
+        ui_format_clock_12h(lt.tm_hour, lt.tm_min, tbuf, sizeof(tbuf));
         snprintf(dbuf, sizeof(dbuf), "%s %d %s %04d",
                  WEEKDAYS[lt.tm_wday % 7], lt.tm_mday,
                  MONTHS[lt.tm_mon % 12], lt.tm_year + 1900);
@@ -288,19 +355,36 @@ void scr_lock_refresh(void)
         lv_label_set_text(date_lbl, "Clock not set");
     }
 
-    if (s_cooldown_msg)
-        set_cooldown_error(lock_cooldown_remaining_s());
+    refresh_attempt_warning();
 
     uint32_t n = g_app.locked_inbox_count;
     if (n == 0) {
         lv_label_set_text(waiting_lbl, "No encrypted messages waiting");
         lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_MUTED), 0);
     } else {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "%u encrypted message%s waiting",
-                 (unsigned)n, n == 1 ? "" : "s");
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_LOCKED_INBOX, &cap);
+        char buf[96];
+        bool full = app_capacity_is_full(&cap);
+        bool near = app_capacity_near_full(&cap);
+        if (full) {
+            snprintf(buf, sizeof(buf),
+                     "Locked inbox full (%u/%u) - unlock to clear",
+                     (unsigned)n, (unsigned)cap.total);
+            lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_RED), 0);
+        } else if (near) {
+            snprintf(buf, sizeof(buf),
+                     "Locked inbox %u/%u - unlock soon to clear",
+                     (unsigned)n, (unsigned)cap.total);
+            lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_AMBER), 0);
+        } else {
+            snprintf(buf, sizeof(buf), "%u encrypted message%s waiting",
+                     (unsigned)n, n == 1 ? "" : "s");
+            lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_AMBER), 0);
+        }
+        lv_label_set_long_mode(waiting_lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(waiting_lbl, 16);
         lv_label_set_text(waiting_lbl, buf);
-        lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_AMBER), 0);
     }
 }
 
@@ -314,20 +398,24 @@ void scr_lock_clear_input(void)
 void scr_lock_tick(void)
 {
     if (!g_app.locked || !clock_lbl) return;
-    /* The lock screen shows minute-resolution clock/date; only rebuild the
-     * labels when the minute/count changes or a cooldown countdown is live. */
-    static uint32_t last_ms;
-    static time_t last_minute = (time_t)-1;
-    static uint32_t last_inbox = 0xFFFFFFFFu;
+    /* Rebuild labels once per second while a cooldown countdown is live;
+     * otherwise only when the displayed minute, inbox count or failure
+     * state changes. */
     uint32_t now = hal_get_ms();
-    if (now - last_ms < 1000u) return;
-    last_ms = now;
+    if (s_tick_have_last && now - s_tick_last_ms < 1000u) return;
+    s_tick_last_ms = now;
     time_t minute = hal_time_now() / 60;
     uint32_t inbox = g_app.locked_inbox_count;
-    if (!s_cooldown_msg && minute == last_minute && inbox == last_inbox)
+    uint32_t failed = lock_failed_attempts();
+    bool live_cooldown = lock_cooldown_remaining_s() > 0;
+    if (!live_cooldown && !s_cooldown_msg && s_tick_have_last &&
+        minute == s_tick_last_minute && inbox == s_tick_last_inbox &&
+        failed == s_tick_last_failed)
         return;
-    last_minute = minute;
-    last_inbox = inbox;
+    s_tick_have_last = true;
+    s_tick_last_minute = minute;
+    s_tick_last_inbox = inbox;
+    s_tick_last_failed = failed;
     scr_lock_refresh();
 }
 
@@ -344,9 +432,15 @@ void scr_lock_destroy(void)
     waiting_lbl = NULL;
     pin_ta = NULL;
     error_lbl = NULL;
+    attempt_lbl = NULL;
     unlock_btn = NULL;
     recovery_btn = NULL;
     recovery_modal = NULL;
     recovery_error_lbl = NULL;
     s_cooldown_msg = false;
+    s_tick_last_ms = 0;
+    s_tick_last_minute = 0;
+    s_tick_last_inbox = 0;
+    s_tick_last_failed = 0;
+    s_tick_have_last = false;
 }

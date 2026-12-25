@@ -5,6 +5,7 @@
 
 void scr_time_create(void);
 void scr_time_refresh(void);
+bool scr_time_is_editing(void);
 void scr_time_open(screen_id_t back_screen);
 void scr_time_leave(void);
 

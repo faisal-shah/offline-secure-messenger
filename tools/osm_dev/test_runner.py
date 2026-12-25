@@ -34,7 +34,7 @@ SUITE_DESCRIPTIONS = {
     "fuzz": "Fuzz/soak protocol + package parser + lock cooldown regressions",
     "fido2": "FIDO2/U2F security-key protocol, ES256, CTAPHID/BLE framing + touch prompt",
     "e2e": "TCP protocol / adversarial / lock / SD integration",
-    "webui": "Playwright browser UI flows (BLE/simulator/Web Serial CDC pairing, messages, firmware, authenticator) against live simulators",
+    "webui": "Playwright browser UI/PWA flows (offline shell, BLE/simulator/Web Serial CDC pairing, messages, firmware, authenticator) against live simulators",
     "authsite": "Local password/TOTP/WebAuthn test site browser flows (Playwright virtual authenticator)",
     "asan": "ASan/UBSan build: built-in + touch + critical E2E subset + fw-update + fuzz",
     "qemu": "ESP32-S3 firmware under QEMU: boot, A/B OTA, storage, erase, lock, protocol",
@@ -193,7 +193,7 @@ class Runner:
 
     def _clean_sim_runtime(self, workdir: Path) -> None:
         workdir.mkdir(parents=True, exist_ok=True)
-        for name in ("osm_data.img", "device_root.bin"):
+        for name in ("osm_data.img", "device_root.bin", "device_clock.json"):
             (workdir / name).unlink(missing_ok=True)
         for name in ("sdcard", "screenshots"):
             path = workdir / name
@@ -370,6 +370,17 @@ class Runner:
         )
         if "TOTP WEB UI TEST PASSED" not in (self.artifacts / "totp-webui.log").read_text(errors="replace"):
             raise ToolError("TOTP browser UI test did not print TOTP WEB UI TEST PASSED")
+        self.run_checked(
+            "pwa-webui",
+            ["uv", "run", "--with", "playwright", "--with", "pynacl",
+             "--no-project", "python", "companion-app/tests/pwa_test.py"],
+            cwd=REPO_ROOT,
+            env=self.base_env({
+                "OSM_SCREENSHOT_DIR": str(self.artifacts / "pwa-screenshots"),
+            }),
+        )
+        if "PWA TEST PASSED" not in (self.artifacts / "pwa-webui.log").read_text(errors="replace"):
+            raise ToolError("PWA browser test did not print PWA TEST PASSED")
 
     def suite_asan(self) -> None:
         if self.no_build:

@@ -33,7 +33,13 @@ and web-app captures with annotated architecture slides and voice-over.
   any channel.
 - **PIN-locked encrypted storage:** identity, contacts, messages, outbox and
   pending keys live in an authenticated encrypted vault unlocked by a 6-12
-  digit PIN. Locking wipes vault plaintext and keys from RAM.
+  digit PIN. Locking wipes vault plaintext and keys from RAM. **Change PIN**
+  (Device & Hosts → Settings) verifies the current PIN under the normal failure
+  and cooldown rules (an internal KDF failure reports an error without
+  consuming an attempt, while a wrong current PIN counts as a failed unlock),
+  rewraps the existing vault key with a fresh salt/nonce at
+  `max(96,000, stored iterations)`, and rolls back atomically on save failure
+  while preserving vault data, hosts and the microSD mirror.
 - **Multi-host and multi-device pairing:** each OSM supports up to 8 paired
   hosts with device-approved pairing, per-host routing and protocol v2
   security; the Companion App can manage multiple OSM devices. BLE HOGP
@@ -47,11 +53,28 @@ and web-app captures with annotated architecture slides and voice-over.
   US-layout keyboard reports over BLE HOGP and/or the USB HID keyboard
   interface when connected.
 - **FIDO2/U2F security key:** CTAP2/U2F credentials live in the encrypted
-  vault; CTAPHID/KEEPALIVE/prompts are exposed over BLE FIDO GATT (`0xFFFD`)
-  and USB FIDO HID (usage page `0xF1D0`).
+  vault with an independent FIDO PIN/UV, credential management, multi-account
+  picker and an on-device Security Key list; CTAPHID/KEEPALIVE/prompts are
+  exposed over BLE FIDO GATT (`0xFFFD`) and USB FIDO HID (usage page `0xF1D0`).
 - **Companion App queue and send:** recipient-tagged received ciphertext,
   copy/paste send, offline queueing, diagnostics, clock sync and battery and
   microSD status.
+- **Offline/PWA Companion shell:** a web app manifest, icons and a service
+  worker cache only the versioned static shell assets so the app launches from
+  cache after the first successful load; firmware catalog/packages, bridge API
+  calls and browser storage stay out of the service-worker cache. The manifest
+  declares three icon entries (192 `any`, 512 `any`, 512 `maskable`), and shell
+  requests are network-first with a 3-second timeout so a stalled connection
+  falls back to the cached shell.
+- **Capacity visibility:** Device and Diagnostics list counts for contacts,
+  messages, outbox, locked inbox, pending keys, paired hosts, Password Manager
+  and Authenticator against fixed limits, with near-full/full warnings and
+  cleanup guidance on those screens and in add/edit flows.
+- **Configurable screen timeouts and lock clarity:** Device & Hosts → Settings
+  persists dim and screen-off timeouts (defaults 20 s / 60 s) alongside
+  brightness and auto-lock; the lock screen shows failed-attempt warnings and a
+  live cooldown countdown from boot without changing the failure counter or
+  cooldown policy.
 - **Outbox visibility:** inspect or drop queued encrypted envelopes without
   decrypting them or exposing payload text.
 - **Locked receive:** already-paired hosts can deliver encrypted envelopes
@@ -87,7 +110,10 @@ and web-app captures with annotated architecture slides and voice-over.
   logging.
 - **On-device diagnostics and clock:** firmware/build ID, reset reason,
   uptime, heap/PSRAM, flash usage, battery percent/voltage (or not detected),
-  microSD status and clock synchronization.
+  microSD status, capacity counts/guidance, configured screen timeout fields
+  (`screen_dim_ms`/`screen_off_ms` in `OSM:DIAG`) and a unified 12-hour
+  `H:MM AM/PM` clock (status bar, Home, lock screen, Date & Time display and
+  input, conversation bubbles and Inbox).
 - **Desktop simulator:** the same shared C application, LVGL UI and protocol
   code runs in a 320x480 SDL2 window over TCP for evaluation and development.
 
@@ -108,14 +134,18 @@ say 240x320 are incorrect.
 | microSD | Optional FAT card on the SDMMC slot, mounted at `/sdcard` |
 | Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected), Companion App telemetry and <=15% warning/OTA/factory-erase gating; no charger-status signal is connected |
 | Status LED | WS2812 RGB on GPIO40: blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full |
-| Clock | No battery-backed RTC; the ESP32-S3 internal RTC is restored from NVS `osmclock` and synced by the Companion App or set on-device |
+| Clock | No battery-backed RTC; the ESP32-S3 internal RTC is restored from NVS `osmclock` and synced by the Companion App or set on-device in 12-hour `H:MM` + AM/PM format. The desktop simulator persists its clock offset and timezone override in `device_clock.json` in its data directory (malformed/out-of-range files fall back to host time; save failures are logged without changing the in-memory clock) |
 | Identity | Unique device ID `OSM-<12 hex>` derived from the ESP32-S3 eFuse base MAC; user-editable device name |
 
-The display dims after 20 s and turns off after 60 s of inactivity; the first
-touch while off wakes the screen and is consumed. Incoming pairing prompts
-wake the screen. Active brightness is adjustable from 5% to 100% (default
-65%) and the dim level scales with it. When the display is off, the device
-uses automatic light sleep, BLE modem sleep and a slower touch poll.
+The display dims after 20 s and turns off after 60 s of inactivity by default;
+both timeouts are persisted in `data_device.json` and adjustable from Device &
+Hosts → Settings (`Dim after` presets 5/10/20/30 s and 1/2/5 min; `Screen off`
+presets 10/20/30 s and 1/2/5/10 min; raising dim past off bumps off
+automatically). The first touch while off wakes the screen and is consumed.
+Incoming pairing prompts wake the screen. Active brightness is adjustable from
+5% to 100% (default 65%) and the dim level scales with it. When the display is
+off, the device uses automatic light sleep, BLE modem sleep and a slower touch
+poll.
 
 ## Security and ownership essentials
 
@@ -139,7 +169,13 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
   encryption with atomic writes. The device tier (name, active host, host
   records/tokens, lock config, locked inbox) stays available while locked so
   encrypted receive and host authentication work; vault data loads only after
-  unlock.
+  unlock. **Change PIN** requires the current PIN (wrong current entries count
+  as failed unlocks and obey the existing cooldown; an internal KDF failure
+  reports an error without counting as an attempt), generates a fresh 16-byte
+  salt and 24-byte nonce, rewraps the same vault key at
+  `max(96,000, stored iterations)`, and rolls back the old lock config if
+  the atomic save fails; vault data, hosts and the microSD mirror are
+  unchanged.
 - **Development builds are not theft-resistant:** this development board burns
   no eFuses and keeps a random device-root key in NVS namespace `osmdev` (the
   desktop simulator uses `device_root.bin`). JTAG and the dev debug console are
@@ -149,7 +185,11 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
   eFuse HMAC_UP device root, Secure Boot v2, flash encryption, anti-rollback,
   ROM-download/JTAG lockdown and factory acceptance checks. Production
   eFuses, Secure Boot, flash encryption and anti-rollback have not been burned
-  or tested on this development board.
+  or tested on this development board; 0.6.0 local production build/sign/package
+  were validated with a local signing key (signed image 1,511,424 B /
+  `0x171000`, package 1,511,680 B), and CI publishes production assets only
+  when repository `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets
+  are configured.
 - **Ownership:** owners can build firmware with their own Ed25519 update key
   table (up to 8 keys, supporting bridge-release key rotation) and provision
   their own blank hardware. Factory-provisioned security keys are one-way
@@ -249,7 +289,8 @@ directly:
 Open `http://127.0.0.1:8787/`, click **Pair** next to a simulator in the
 sidebar, and approve **Pair new host?** on the simulator screen. The first
 simulator boot starts at Setup; a simulator's `osm_data.img`, emulated
-`device_root.bin` and `sdcard/` live in its device data directory. See
+`device_root.bin`, `device_clock.json` (persisted clock offset/timezone),
+`sdcard/` and `screenshots/` live in its device data directory. See
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the full simulator walkthrough
 and environment options.
 
@@ -263,6 +304,7 @@ locally by `companion-app/run_local.py` (which binds only `127.0.0.1`).
 |---|---|
 | Real OSM hardware | Chrome or Edge on desktop or Android with Web Bluetooth, served over HTTPS (GitHub Pages) or `localhost` |
 | Local simulator | Any Chromium browser via `./companion-app/run_local.py`; no Bluetooth adapter required |
+| Offline/PWA shell | Web app manifest (`manifest.webmanifest`) + service worker (`sw.js`) + icons; service workers require HTTPS or `localhost`, registration is best-effort, and insecure contexts keep working online |
 | Safari/iOS and Firefox | No Web Bluetooth support; the app shows a compatibility banner and cannot connect to real hardware over BLE |
 
 The Companion App has three main areas:
@@ -280,6 +322,20 @@ The Companion App has three main areas:
   **Firmware update** card. Diagnostics are queried automatically after
   authentication. The top bar shows a battery chip and a microSD chip when a
   mounted card is reported.
+
+The app also registers a service worker that caches only the versioned static
+shell (`index.html`, styles, scripts, vendored `jsQR`, manifest and icons) in
+a versioned Cache Storage bucket. Shell requests are network-first with a
+3-second `AbortController` timeout before cache fallback, so a stalled
+connection still opens the cached shell; the manifest declares three icon
+entries (192 `any`, 512 `any`, 512 `maskable`). The firmware catalog/packages
+(`./firmware/...`), simulator bridge API calls (`/api/*`) and browser
+`localStorage` are never cached, so offline launches restore the UI and
+locally queued ciphertext but firmware downloads still need the network and
+keep their existing checksum verification. Bump `SHELL_VERSION` in `sw.js`
+when the shell asset list changes; a new worker purges older shell caches. All
+URLs stay relative for GitHub Pages project subpaths, and
+`run_local.py`/`stage_web.py` serve the same fourteen static app files.
 
 Pairing state, unpairing from either side, host renaming and device rename
 broadcasts follow the same rules on hardware and simulator. If you clear site
@@ -308,12 +364,21 @@ The main screen has two bottom tabs: **Contacts** and **Inbox**.
   percentage.
 - **Device & Hosts:** open from the Contacts gear (starts on the **Device**
   tab) or the status-bar host indicator (starts on the **Hosts** tab). The
-  **Device** tab renames the device and shows its full ID, firmware/build,
-  **Diagnostics**, **Outbox** and **microSD Card** rows. The **Settings** tab
-  has **Lock now**, the **Auto-lock** cycle (5 min, 15 min, Off, 1 min; default
-  5 min), the **Brightness** slider and **RESET → Erase all data**. The
-  **Hosts** tab lists paired hosts with connection state and lets you select
-  the active host or unpair a host (with confirmation).
+  **Device** tab renames the device and shows its full ID, firmware/build, a
+  **CAPACITY** card (contacts/messages, outbox/locked inbox, pending
+  keys/hosts, passwords/authenticator used/total counts with near-full/full
+  warnings and cleanup hints), **Diagnostics**, **Outbox** and **microSD Card**
+  rows. The **Settings** tab has **Lock now**, the **Auto-lock** cycle (5 min,
+  15 min, Off, 1 min; default 5 min), **Change PIN** (current PIN plus new
+  6-12 digit PIN and confirmation, with "PIN updated" feedback), the
+  **Brightness** slider, the **SCREEN TIMEOUT** row (side-by-side **Dim
+  after** and **Screen off** cycle buttons: dim 5/10/20/30 s, 1/2/5 min; off
+  10/20/30 s, 1/2/5/10 min; raising dim past off bumps off automatically) and
+  **RESET → Erase all data**. The **Hosts** tab lists paired hosts with
+  connection state, shows a hosts capacity hint (`Paired hosts N/8`, with
+  amber near-full guidance from 7/8 and red full guidance at 8/8) that updates
+  in place after pairing or unpairing, and lets you select the active host or
+  unpair a host (with confirmation).
 - **Outbox:** tap the status-bar outbox pill or the Device tab row. Rows show
   `Message to <contact>` or `Key exchange to <contact>`, envelope size,
   target/active-host routing and queued or sent-awaiting-ACK state, without
@@ -323,11 +388,22 @@ The main screen has two bottom tabs: **Contacts** and **Inbox**.
   on the Key Exchange screen.
 - **Date & Time:** the Companion App automatically sends `OSM:TIME` after
   pairing/reconnect. To set the clock manually, tap the status-bar clock and
-  enter 24-hour `HH:MM` and `YYYY-MM-DD`; the last epoch and UTC offset persist
-  in NVS `osmclock`. A device with no set clock shows `--:--`.
+  enter 12-hour `H:MM` (hour 1-12 with one or two digits, two minute digits), toggle **AM/PM**, and
+  enter `YYYY-MM-DD`; all device surfaces (status bar, Home clock tile, lock
+  screen, conversation bubbles and Inbox metadata) use the same 12-hour
+  formatting. The last epoch and UTC offset persist in NVS `osmclock` on
+  firmware and in `device_clock.json` in the simulator data directory, so
+  manual changes and host sync survive restarts. A host sync updates the clock
+  and refreshes Date & Time fields unless you have an unsaved edit in progress
+  (typed input or toggled AM/PM, even after the keyboard is closed). Save
+  applies your edited time; leaving without saving and reopening Date & Time
+  shows the synced clock. A device with no set clock shows `--:--`.
 - **Diagnostics:** the Device tab opens a live view of firmware/build time,
   reset reason, uptime, internal heap, PSRAM, app/storage flash usage, battery
-  percent/voltage or not detected, and per-task stack high-water marks.
+  percent/voltage or not detected, per-task stack high-water marks, and a
+  **Capacity** card with all eight capacity counts and cleanup hints.
+  `OSM:DIAG` also carries `screen_dim_ms` and `screen_off_ms` (along with
+  `screen`, `brightness` and `screen_level`).
 
 Unpairing a host from the OSM notifies the connected Companion App and removes
 the pairing (the app shows **Unpaired on device** with options to pair again or
@@ -344,7 +420,15 @@ re-paired from the same browser.
   PIN field.
 - **Wrong PIN handling:** five wrong attempts start a 30 s cooldown; each
   extra failure doubles it up to 5 minutes. The failed-attempt counter and
-  cooldown persist across power cycles.
+  cooldown persist across power cycles. After 1-4 failures the lock screen
+  shows a persistent warning (`N failed attempts - X left before lockout`);
+  while a cooldown is active `lock_error` shows a live one-second `Too many
+  attempts. Wait Ns` countdown immediately at boot and keeps it visible while
+  typing. After expiry the warning shows the failure count and next cooldown
+  (`N failed attempts - next wrong PIN waits 60s`); a successful unlock clears
+  the persisted failure state. Displaying these warnings never changes the
+  counter or cooldown schedule; an internal KDF error reports a failure
+  without incrementing the counter.
 - **While locked:** paired hosts can still authenticate, sync the clock and
   query diagnostics. Incoming `OSM:MSG`/`OSM:KEY` envelopes are stored in the
   encrypted device-tier locked inbox (up to 32) and processed after unlock. New
@@ -456,8 +540,9 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  (~10.8-10.9 KB/s, 2.5 min for the 1.6 MB dev image),
-  within the 15-minute total transfer budget. The receive path also aborts
+  ~5.8-5.9 KB/s on BLE 4.0 on the final 0.6.0 run: 278.1 s / 279.1 s full
+  signed transfers for the 1,639,424 B dev image, 698.28 s / 11:38 for the
+  full two-way browser test), within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
   [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
 - **Errors:** denial and error messages shown in the Companion App identify
@@ -479,13 +564,15 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 
 | Symptom | What to check |
 |---|---|
-| Screen is black or unresponsive | Tap once to wake; check brightness is not at minimum and battery level; connect the Companion App and inspect Diagnostics |
+| Screen is black or unresponsive | Tap once to wake; check brightness is not at minimum, screen timeout settings (Device & Hosts → Settings → SCREEN TIMEOUT), and battery level; connect the Companion App and inspect Diagnostics |
 | Pairing prompt does not appear | Unlock the device, make sure no firmware update is active, and confirm fewer than 8 hosts are paired |
 | Browser cannot pair over Bluetooth | Use Chrome or Edge desktop/Android over HTTPS or `localhost`; Safari/iOS and Firefox lack Web Bluetooth. For simulators start `./companion-app/run_local.py` or `./dev up`. For USB serial use Chrome/Edge desktop with Web Serial on a board booted into the composite mode |
 | Companion App shows a compatibility banner | The browser lacks Web Bluetooth and Web Serial; use Chrome or Edge for real hardware, or the local simulator bridge with Chromium |
 | Outbox count does not clear | The target host is offline or disconnected. Open **Outbox** to see the target and `Queued` / `Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host affects new/unassigned envelopes only |
 | Key exchange stays pending | Use **Resend key** on the Key Exchange screen; make sure the Companion App queue delivered your `OSM:KEY`, paste the peer's key in **Send**, then assign it on **Assign Key** |
-| Wrong PIN or cooldown message | Wait for the displayed cooldown; power-cycling does not clear it. Five wrong attempts start 30 s, doubling up to 5 min |
+| Wrong PIN or cooldown message | The lock screen shows failed-attempt warnings and a live `Too many attempts. Wait Ns` countdown from the moment a persisted cooldown is active (including at boot); typing does not clear it and power-cycling does not reset the counter or cooldown. Five wrong attempts start 30 s, doubling up to 5 min; a successful unlock clears the counter |
+| Capacity warning or add rejected | Check the Device tab **CAPACITY** card or **Diagnostics** Capacity card for used/total counts and cleanup guidance (delete contacts/messages/entries, assign or dismiss pending keys, drop outbox envelopes, unpair unused hosts, unlock to process the locked inbox). Conversation sends preserve the draft while the message list is full |
+| Change PIN fails | Verify the current PIN within the cooldown rules and use a new 6-12 digit PIN confirmed in the second field; `Could not change PIN` means the save failed (the old config is restored and can be retried) or an internal KDF error occurred without counting an attempt |
 | Forgot PIN | No PIN recovery from the device UI or lock screen. Normal on-device **Erase all data** requires unlock; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework removes internal data. The microSD card is not an identity backup |
 | Lock screen shows `Storage data damaged - recovery required` | Lock config or vault files failed integrity checks; PIN entry is hidden. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup (microSD and eFuse keys untouched). This is not a PIN bypass; it erases the vault |
 | Erase all data missing or fails | The action requires an unlocked device with a PIN, ready vault and no active firmware update. Cancel leaves data untouched; confirm restarts to Setup (desktop simulator exits). Check the on-screen error and retry; an interrupted flash erase is finished on next boot |
@@ -498,7 +585,7 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 | Document | Contents |
 |---|---|
 | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Complete device and Companion App usage, pairing, messaging, Outbox, microSD, firmware updates, lock/theft behavior, defaults and troubleshooting |
-| [`docs/WORK_QUEUE.md`](docs/WORK_QUEUE.md) | Agreed pending user-facing work items with implementation expectations and test requirements |
+| [`docs/WORK_QUEUE.md`](docs/WORK_QUEUE.md) | Completed user-facing work queue items with test coverage and validation notes |
 | [`docs/OWNERSHIP.md`](docs/OWNERSHIP.md) | Self-owned builds, custom update keys, key rotation, provisioning workflow and eFuse ownership limits |
 | [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md) | Dedicated binary firmware data plane, control protocol, windowed flow control, transport limits and compatibility |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System, runtime, security key hierarchy, lock states, update flow, outbox routing, screens and Companion App architecture |
@@ -535,7 +622,7 @@ simulator BLE build. `./dev doctor` checks the environment and prints fixes;
 ./dev up                      # two simulators + web bridge + browser
 ./dev build                   # simulator build
 ./dev test quick              # tooling + Node + bridge + built-in + FIDO2 checks
-./dev test                    # standard suite (including touch, update, fuzz, E2E, web UI)
+./dev test                    # standard suite (touch, update, fuzz, E2E, web UI incl. PWA shell)
 ./dev test firmware_update    # signed firmware update protocol/policy/UI tests
 ./dev test fuzz               # fuzz/soak and lock cooldown persistence
 ./dev test asan               # ASan/UBSan build and critical suites
@@ -556,16 +643,41 @@ OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
 
 Other gated hardware suites are `tests/firmware_ui_test.py`
 (`OSM_HARDWARE_UI_TEST=1`), `tests/firmware_storage_test.py`
-(`OSM_HARDWARE_STORAGE_TEST=1`), `tests/firmware_webapp_test.py`
-(`OSM_HARDWARE_WEBAPP_TEST=1`), `tests/usb_composite_hardware_test.py`
-(`OSM_HARDWARE_USB_TEST=1`), `tests/hardware_power_fault_test.py`
-(`OSM_HARDWARE_POWER_FAULT_TEST=1` with the hub udev rule, plus destructive
-`OSM_HARDWARE_POWER_FAULT_ERASE=1`),
+(`OSM_HARDWARE_STORAGE_TEST=1`), `tests/firmware_features_test.py`
+(`OSM_HARDWARE_FEATURES_TEST=1`; Home/Security Key/PM/TOTP plus clock,
+Change PIN, screen timeouts, capacity visibility and lock-warning/cooldown
+coverage), `tests/firmware_webapp_test.py` (`OSM_HARDWARE_WEBAPP_TEST=1`),
+`tests/usb_composite_hardware_test.py` (`OSM_HARDWARE_USB_TEST=1`),
+`tests/hardware_power_fault_test.py` (`OSM_HARDWARE_POWER_FAULT_TEST=1` with
+the hub udev rule, plus destructive `OSM_HARDWARE_POWER_FAULT_ERASE=1`),
 `tests/auth_site_hardware_test.py` (`OSM_HARDWARE_AUTH_SITE_TEST=1`) and
-`tests/firmware_recovery_test.py`
-(`OSM_HARDWARE_RECOVERY_TEST=1` and destructive
-`OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for their setup and
-side effects. The local password/TOTP/WebAuthn test site is described in
+`tests/firmware_recovery_test.py` (`OSM_HARDWARE_RECOVERY_TEST=1` and
+destructive `OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for
+their setup and side effects. The simulator `touch` suite contains 61
+tests (including unified 12-hour clock entry, Change PIN, persisted screen
+timeouts, lock warning/countdown and capacity visibility), the `fido2` suite
+contains 29 tests, and `webui` includes the PWA offline-shell browser test
+(`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
+icon purposes, stalled-request cache fallback, offline reload, cache versioning
+and blocked-service-worker tolerance. Final 0.6.0 validation passed: standard
+all 12 groups (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots,
+touch 61, storage 12, firmware_update 14, fuzz 5, FIDO2 29, E2E 20, webui 17
+UI flows + 7 TOTP/QR flows + `pwa-webui`, authsite 3), ASan/UBSan (263.7 s;
+builtin 100, touch/Home 39, storage 12, 4 critical E2E, firmware_update 14,
+fuzz 5, FIDO2 29), extended 120-iteration soak (`0x5eed` 16.50 s normal /
+17.59 s ASan/UBSan, `0xC0FFEE` 16.63 s normal), GCC analyzer 65 simulator + 25
+firmware sources with 0 findings, QEMU 123/123 across 3 boots in 73.1 s (app
+928,528 B / `0xe2b10`, 120,048 B / `0x1d4f0` ~11% free in its 1 MB factory
+slot), and gated hardware suites on the 0.6.0 dev build `5ef36c7-dirty`
+(1,639,424 B; no eFuses burned, production never flashed): UI erase/fresh-setup
+2/2 in 53.20 s, features 3/3 in 192.73 s, storage 1/1 in 21.16 s, web-app E2E
+1/1 in 19.03 s, auth-site BLE 3/3 in 50.63 s, BLE HOGP HID 1/1 in 19.29 s,
+USB composite 4/4 in 70.53 s, power-fault 10/10 in 387.98 s, recovery +
+safe-mode erase 2/2 in 101.06 s, and signed BLE OTA 1/1 in 698.28 s (11:38;
+transfers 278.1 s / 279.1 s, ~5.8-5.9 KB/s). Final bench state: locked on
+`LOCK`, PIN `123456`, no test data, battery 96% / 4.16 V, `crash_count=0`,
+`safe_mode=0`, reset reason USB; full matrix in `docs/HARDENING.md`. The local
+password/TOTP/WebAuthn test site is described in
 [`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md).
 
 Firmware notes relevant to the update path: updates use a dedicated binary

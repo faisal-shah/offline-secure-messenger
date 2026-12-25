@@ -46,9 +46,12 @@ static void add_cb(lv_event_t *e)
 {
     (void)e;
     wipe_and_set_ta(new_ta, "");
-    lv_label_set_text(new_error_lbl,
-                      g_app.password_count >= MAX_PM_ENTRIES
-                          ? "Password manager is full (16)" : "");
+    if (g_app.password_count >= MAX_PM_ENTRIES)
+        lv_label_set_text_fmt(new_error_lbl,
+            "Full (%u) - delete an entry first",
+            (unsigned)MAX_PM_ENTRIES);
+    else
+        lv_label_set_text(new_error_lbl, "");
     ui_modal_open(new_modal);
 }
 
@@ -77,7 +80,9 @@ static void new_save_cb(lv_event_t *e)
         return;
     }
     if (g_app.password_count >= MAX_PM_ENTRIES) {
-        lv_label_set_text(new_error_lbl, "Password manager is full (16)");
+        lv_label_set_text_fmt(new_error_lbl,
+            "Full (%u) - delete an entry first",
+            (unsigned)MAX_PM_ENTRIES);
         return;
     }
     pm_entry_t *entry = passwords_add(title);
@@ -221,6 +226,33 @@ void scr_passwords_refresh(void)
         lv_obj_set_style_pad_top(lbl, 50, 0);
         ui_set_name(lbl, "pm_empty");
         return;
+    }
+
+    {
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_PASSWORDS, &cap);
+        if (app_capacity_near_full(&cap)) {
+            lv_obj_t *warn = lv_label_create(list_cont);
+            char wbuf[128];
+            if (app_capacity_is_full(&cap))
+                snprintf(wbuf, sizeof(wbuf),
+                    "Password Manager full (%u) - delete an entry first",
+                    (unsigned)cap.total);
+            else
+                snprintf(wbuf, sizeof(wbuf),
+                    "Password Manager %u/%u (%u left) - delete unused entries",
+                    (unsigned)cap.used, (unsigned)cap.total,
+                    (unsigned)(cap.total - cap.used));
+            lv_label_set_text(warn, wbuf);
+            lv_obj_set_style_text_color(warn,
+                lv_color_hex(app_capacity_is_full(&cap) ? UI_COL_RED
+                                                        : UI_COL_AMBER), 0);
+            lv_obj_set_style_text_font(warn, &lv_font_montserrat_12, 0);
+            lv_obj_set_width(warn, 300);
+            lv_obj_set_height(warn, 32);
+            lv_label_set_long_mode(warn, LV_LABEL_LONG_WRAP);
+            ui_set_name(warn, "pm_capacity_warning");
+        }
     }
 
     for (uint32_t i = 0; i < g_app.password_count; i++) {

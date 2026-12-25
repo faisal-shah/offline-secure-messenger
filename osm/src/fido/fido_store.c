@@ -11,11 +11,32 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STORE_MAGIC "OSMFIDO 1"
+#define STORE_MAGIC_V1 "OSMFIDO 1"
+#define STORE_MAGIC_V2 "OSMFIDO 2"
+#define STORE_MAGIC STORE_MAGIC_V2
 #define STORE_LINE_MAX 1024
 #define STORE_MAX_BYTES (FIDO_MAX_CREDENTIALS * STORE_LINE_MAX + 64)
+#define COUNTER_MAGIC "OSMFIDOCNT 1"
+#define COUNTER_LINE_MAX 128
+#define COUNTER_MAX_BYTES (FIDO_MAX_CREDENTIALS * COUNTER_LINE_MAX + 64)
 
 static FIDO_EXT_RAM_BSS fido_credential_t s_creds[FIDO_MAX_CREDENTIALS];
+static uint32_t s_cred_writes;
+static uint32_t s_counter_writes;
+
+static uint32_t store_used_count(void)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++)
+        if (s_creds[i].used) n++;
+    return n;
+}
+
+void fido_store_get_write_stats(uint32_t *cred_writes, uint32_t *counter_writes)
+{
+    if (cred_writes) *cred_writes = s_cred_writes;
+    if (counter_writes) *counter_writes = s_counter_writes;
+}
 
 static void cred_wipe(fido_credential_t *c)
 {
@@ -301,17 +322,102 @@ static bool parse_credential_line(char *line, fido_credential_t *c)
     return ok;
 }
 
+static bool store_save_credentials_file(void);
+
+static bool store_load_counters_file(void)
+{
+    bool present = secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
+    if (!present) {
+        /* Fail closed when credentials exist but the counter file vanished:
+         * falling back to the structural snapshot could roll back counters. */
+        if (store_used_count() > 0) return false;
+        return true;
+    }
+    size_t len = 0;
+    char *buf = secure_storage_read(SEC_TIER_VAULT, FIDO_COUNTERS_FILE, &len);
+    if (!buf) return false;
+
+    bool ok = true;
+    size_t pos = 0;
+    bool first = true;
+    uint32_t parsed = 0;
+    uint8_t seen[FIDO_MAX_CREDENTIALS][FIDO_CRED_ID_LEN];
+    char line[COUNTER_LINE_MAX + 1];
+    while (ok && pos < len) {
+        size_t line_start = pos;
+        size_t nl = pos;
+        while (nl < len && buf[nl] != '\n') nl++;
+        size_t ll = nl - line_start;
+        if (ll > COUNTER_LINE_MAX) { ok = false; break; }
+        if (ll > 0 && buf[line_start + ll - 1] == '\r') ll--;
+        if (memchr(buf + line_start, '\0', nl - line_start) != NULL) {
+            ok = false;
+            break;
+        }
+        memcpy(line, buf + line_start, ll);
+        line[ll] = '\0';
+        pos = (nl < len) ? nl + 1 : len;
+
+        if (first) {
+            if (strcmp(line, COUNTER_MAGIC) != 0) { ok = false; break; }
+            first = false;
+            continue;
+        }
+        if (line[0] == '\0') continue;
+        if (strncmp(line, "C ", 2) != 0) { ok = false; break; }
+        char *cur = line + 2;
+        char *cnt_tok = next_token(&cur);
+        char *id_tok = next_token(&cur);
+        while (*cur == ' ') cur++;
+        if (!cnt_tok || !id_tok || *cur != '\0') { ok = false; break; }
+        if (parsed >= FIDO_MAX_CREDENTIALS) { ok = false; break; }
+        uint32_t count = 0;
+        if (!parse_u32(cnt_tok, &count)) { ok = false; break; }
+        uint8_t id[FIDO_CRED_ID_LEN];
+        size_t id_len = 0;
+        if (!decode_field(id_tok, id, sizeof(id), &id_len) ||
+            id_len != FIDO_CRED_ID_LEN) {
+            ok = false;
+            break;
+        }
+        bool dup = false;
+        for (uint32_t i = 0; i < parsed; i++) {
+            if (fido_bytes_equal(seen[i], id, FIDO_CRED_ID_LEN)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) { ok = false; break; }
+        memcpy(seen[parsed++], id, FIDO_CRED_ID_LEN);
+        fido_credential_t *c = fido_store_find_by_id(id, sizeof(id));
+        if (c && count > c->sign_count)
+            c->sign_count = count;
+    }
+    crypto_wipe(line, sizeof(line));
+    crypto_wipe(seen, sizeof(seen));
+    secure_storage_free(buf, len);
+    if (first) ok = false;
+    return ok;
+}
+
 fido_store_load_result_t fido_store_load(void)
 {
     fido_store_clear_ram();
     if (!secure_storage_vault_ready()) return FIDO_STORE_LOAD_CORRUPT;
-    if (!secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE))
+    bool have_store = secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE);
+    if (!have_store) {
+        if (!store_load_counters_file()) {
+            fido_store_clear_ram();
+            return FIDO_STORE_LOAD_CORRUPT;
+        }
         return FIDO_STORE_LOAD_MISSING;
+    }
     size_t len = 0;
     char *buf = secure_storage_read(SEC_TIER_VAULT, FIDO_STORE_FILE, &len);
     if (!buf) return FIDO_STORE_LOAD_CORRUPT;
 
     bool ok = true;
+    bool legacy_v1 = false;
     size_t pos = 0;
     bool first = true;
     uint32_t parsed = 0;
@@ -332,7 +438,11 @@ fido_store_load_result_t fido_store_load(void)
         pos = (nl < len) ? nl + 1 : len;
 
         if (first) {
-            if (strcmp(line, STORE_MAGIC) != 0) {
+            if (strcmp(line, STORE_MAGIC_V2) == 0) {
+                legacy_v1 = false;
+            } else if (strcmp(line, STORE_MAGIC_V1) == 0) {
+                legacy_v1 = true;
+            } else {
                 ok = false;
                 break;
             }
@@ -384,14 +494,60 @@ fido_store_load_result_t fido_store_load(void)
     crypto_wipe(line, sizeof(line));
     if (first) ok = false; /* empty file/missing header */
     secure_storage_free(buf, len);
+    if (ok) {
+        /* v2 requires the separate counter overlay once credentials exist.
+         * A pre-v2 (0.5.0) store had no counter file; its structural snapshot
+         * is authoritative and is merged with a counter file only if present
+         * (for example after an interrupted migration). */
+        if (!legacy_v1 || secure_storage_exists(SEC_TIER_VAULT,
+                                                FIDO_COUNTERS_FILE))
+            ok = store_load_counters_file();
+    }
     if (!ok) {
         fido_store_clear_ram();
         return FIDO_STORE_LOAD_CORRUPT;
     }
+    if (legacy_v1) {
+        /* One-time best-effort migration to v2: seed counters from the
+         * snapshot before rewriting the credential header. If either write
+         * fails, the v1 store stays usable and migration retries next load. */
+        if (fido_store_save_counters())
+            (void)store_save_credentials_file();
+    }
     return FIDO_STORE_LOAD_OK;
 }
 
-bool fido_store_save(void)
+bool fido_store_save_counters(void)
+{
+    if (!secure_storage_vault_ready()) return false;
+    char out[COUNTER_MAX_BYTES];
+    int pos = snprintf(out, sizeof(out), "%s\n", COUNTER_MAGIC);
+    if (pos < 0 || (size_t)pos >= sizeof(out)) {
+        crypto_wipe(out, sizeof(out));
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS && ok; i++) {
+        fido_credential_t *c = &s_creds[i];
+        if (!c->used) continue;
+        char id_b64[64];
+        encode_field(c->cred_id, FIDO_CRED_ID_LEN, id_b64, sizeof(id_b64));
+        int n = snprintf(out + pos, sizeof(out) - (size_t)pos,
+                         "C %u %s\n", (unsigned)c->sign_count, id_b64);
+        if (n < 0 || (size_t)n >= sizeof(out) - (size_t)pos) {
+            ok = false;
+            break;
+        }
+        pos += n;
+    }
+    if (ok) ok = secure_storage_write(SEC_TIER_VAULT, FIDO_COUNTERS_FILE,
+                                      out, (size_t)pos);
+    crypto_wipe(out, sizeof(out));
+    if (ok) s_counter_writes++;
+    return ok;
+}
+
+static bool store_save_credentials_file(void)
 {
     if (!secure_storage_vault_ready()) return false;
     size_t cap = STORE_MAX_BYTES;
@@ -443,5 +599,27 @@ bool fido_store_save(void)
                                   out, (size_t)pos);
     crypto_wipe(out, cap);
     free(out);
+    if (ok) s_cred_writes++;
     return ok;
+}
+
+bool fido_store_save(void)
+{
+    bool have_counters = secure_storage_exists(SEC_TIER_VAULT,
+                                               FIDO_COUNTERS_FILE);
+    if (!have_counters) {
+        /* First structural save: create the mandatory counter file before the
+         * credential file so a successful store never exists without it.
+         * Extra counter entries are ignored by load if the credential write
+         * then fails. */
+        if (!fido_store_save_counters()) return false;
+        return store_save_credentials_file();
+    }
+    /* Existing counter file: write the credential snapshot first. The
+     * credential file carries current sign counts, so load's
+     * max(snapshot, counter) stays monotonic even if the counter sync below
+     * fails or power is lost between the two atomic renames. */
+    if (!store_save_credentials_file()) return false;
+    (void)fido_store_save_counters();
+    return true;
 }

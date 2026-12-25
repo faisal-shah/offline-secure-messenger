@@ -137,13 +137,20 @@ static void default_device_name(const char *device_id, char *out, size_t out_len
 bool device_save(void)
 {
     if (s_device_file_corrupt) return false;
-    char buf[512];
+    uint32_t dim_ms = g_app.screen_dim_ms ? g_app.screen_dim_ms
+                                          : APP_SCREEN_DIM_DEFAULT_MS;
+    uint32_t off_ms = g_app.screen_off_ms ? g_app.screen_off_ms
+                                          : APP_SCREEN_OFF_DEFAULT_MS;
+    if (off_ms < dim_ms) off_ms = dim_ms;
+    char buf[640];
     int len = snprintf(buf, sizeof(buf),
             "{\n  \"id\": \"%s\",\n  \"name\": \"%s\",\n  \"active_host\": \"%s\",\n"
-            "  \"brightness\": %u\n}\n",
+            "  \"brightness\": %u,\n  \"screen_dim_ms\": %u,\n"
+            "  \"screen_off_ms\": %u\n}\n",
             g_app.device_id, g_app.device_name, g_app.active_host_id,
             (unsigned)(g_app.screen_brightness ? g_app.screen_brightness
-                                               : HAL_POWER_BRIGHTNESS_DEFAULT));
+                                               : HAL_POWER_BRIGHTNESS_DEFAULT),
+            (unsigned)dim_ms, (unsigned)off_ms);
     bool ok = secure_storage_write(SEC_TIER_DEVICE, DEVICE_FILE, buf,
                                    (size_t)len);
     if (!ok) g_app.storage_error = true;
@@ -161,6 +168,8 @@ void device_load(const char *override_name)
     char saved_active[HOST_ID_LEN] = "";
     uint32_t saved_brightness = 0;
     bool has_brightness = false;
+    uint32_t saved_dim_ms = 0, saved_off_ms = 0;
+    bool has_dim = false, has_off = false;
 
     size_t len = 0;
     bool exists = secure_storage_exists(SEC_TIER_DEVICE, DEVICE_FILE);
@@ -174,6 +183,8 @@ void device_load(const char *override_name)
         bool name_ok = json_get_string(buf, "name", saved_name, sizeof(saved_name));
         (void)json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
         has_brightness = json_get_u32(buf, "brightness", &saved_brightness);
+        has_dim = json_get_u32(buf, "screen_dim_ms", &saved_dim_ms);
+        has_off = json_get_u32(buf, "screen_off_ms", &saved_off_ms);
         if (!id_ok || !name_ok) {
             s_device_file_corrupt = true;
             g_app.storage_corrupt = true;
@@ -187,6 +198,20 @@ void device_load(const char *override_name)
     } else {
         g_app.screen_brightness = HAL_POWER_BRIGHTNESS_DEFAULT;
         has_brightness = false;
+    }
+    if (has_dim && has_off &&
+        saved_dim_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+        saved_dim_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+        saved_off_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+        saved_off_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+        saved_off_ms >= saved_dim_ms) {
+        g_app.screen_dim_ms = saved_dim_ms;
+        g_app.screen_off_ms = saved_off_ms;
+    } else {
+        g_app.screen_dim_ms = APP_SCREEN_DIM_DEFAULT_MS;
+        g_app.screen_off_ms = APP_SCREEN_OFF_DEFAULT_MS;
+        has_dim = false;
+        has_off = false;
     }
 
     if (valid_device_id(saved_id)) {
@@ -217,7 +242,8 @@ void device_load(const char *override_name)
             changed = true;
         }
     }
-    if (!s_device_file_corrupt && (!valid_device_id(saved_id) || !has_brightness))
+    if (!s_device_file_corrupt &&
+        (!valid_device_id(saved_id) || !has_brightness || !has_dim || !has_off))
         changed = true;
     if (changed && !s_device_file_corrupt) device_save();
 }
@@ -238,6 +264,26 @@ bool device_set_brightness(int percent)
     if (g_app.screen_brightness == (uint8_t)percent) return true;
     g_app.screen_brightness = (uint8_t)percent;
     device_save();
+    return true;
+}
+
+bool device_set_screen_timeouts(uint32_t dim_ms, uint32_t off_ms)
+{
+    if (dim_ms < APP_SCREEN_TIMEOUT_MIN_MS ||
+        dim_ms > APP_SCREEN_TIMEOUT_MAX_MS ||
+        off_ms < APP_SCREEN_TIMEOUT_MIN_MS ||
+        off_ms > APP_SCREEN_TIMEOUT_MAX_MS ||
+        off_ms < dim_ms)
+        return false;
+    uint32_t prev_dim = g_app.screen_dim_ms;
+    uint32_t prev_off = g_app.screen_off_ms;
+    g_app.screen_dim_ms = dim_ms;
+    g_app.screen_off_ms = off_ms;
+    if (!device_save()) {
+        g_app.screen_dim_ms = prev_dim;
+        g_app.screen_off_ms = prev_off;
+        return false;
+    }
     return true;
 }
 

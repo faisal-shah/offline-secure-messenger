@@ -59,6 +59,18 @@ static lv_obj_t *reset_section;
 static lv_obj_t *name_error_lbl;
 static lv_obj_t *brightness_slider;
 static lv_obj_t *brightness_value_lbl;
+static lv_obj_t *device_capacity_rows[4];
+static lv_obj_t *device_capacity_warning;
+static lv_obj_t *change_pin_status_lbl;
+static lv_obj_t *dim_timeout_btn;
+static lv_obj_t *off_timeout_btn;
+static lv_obj_t *timeout_status_lbl;
+
+static lv_obj_t *change_pin_modal;
+static lv_obj_t *change_pin_current_ta;
+static lv_obj_t *change_pin_new_ta;
+static lv_obj_t *change_pin_confirm_ta;
+static lv_obj_t *change_pin_error_lbl;
 
 static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
@@ -419,6 +431,211 @@ static void brightness_released_cb(lv_event_t *e)
     app_note_activity();
 }
 
+/* ---- Change PIN modal ---- */
+static void clear_change_pin_fields(void)
+{
+    ui_wipe_text_tree(change_pin_current_ta);
+    ui_wipe_text_tree(change_pin_new_ta);
+    ui_wipe_text_tree(change_pin_confirm_ta);
+    if (change_pin_current_ta) lv_textarea_set_text(change_pin_current_ta, "");
+    if (change_pin_new_ta) lv_textarea_set_text(change_pin_new_ta, "");
+    if (change_pin_confirm_ta)
+        lv_textarea_set_text(change_pin_confirm_ta, "");
+}
+
+static void change_pin_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    if (change_pin_error_lbl) lv_label_set_text(change_pin_error_lbl, "");
+}
+
+static void change_pin_ask_cb(lv_event_t *e)
+{
+    (void)e;
+    if (change_pin_status_lbl) {
+        lv_label_set_text(change_pin_status_lbl, "");
+        lv_obj_add_flag(change_pin_status_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (change_pin_error_lbl) lv_label_set_text(change_pin_error_lbl, "");
+    clear_change_pin_fields();
+    ui_modal_open(change_pin_modal);
+}
+
+static void change_pin_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    clear_change_pin_fields();
+    if (change_pin_error_lbl) lv_label_set_text(change_pin_error_lbl, "");
+    ui_keyboard_hide();
+    ui_modal_close(change_pin_modal);
+}
+
+static void change_pin_save_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *cur = lv_textarea_get_text(change_pin_current_ta);
+    const char *pin = lv_textarea_get_text(change_pin_new_ta);
+    const char *confirm = lv_textarea_get_text(change_pin_confirm_ta);
+    if (!lock_pin_valid_format(cur)) {
+        lv_label_set_text(change_pin_error_lbl,
+                          "Current PIN must be 6-12 digits");
+        return;
+    }
+    if (!lock_pin_valid_format(pin)) {
+        lv_label_set_text(change_pin_error_lbl,
+                          "New PIN must be 6-12 digits");
+        return;
+    }
+    if (strcmp(pin, confirm) != 0) {
+        size_t plen = strlen(pin), clen = strlen(confirm);
+        if (plen != clen) {
+            lv_label_set_text_fmt(change_pin_error_lbl,
+                                  "PINs do not match (%u vs %u digits)",
+                                  (unsigned)plen, (unsigned)clen);
+        } else {
+            lv_label_set_text(change_pin_error_lbl, "PINs do not match");
+        }
+        return;
+    }
+
+    ui_keyboard_hide();
+    ui_busy_show_progress("Changing PIN...");
+    lock_set_progress_callback(ui_busy_progress, NULL);
+    lock_result_t res = app_change_device_pin(cur, pin);
+    lock_set_progress_callback(NULL, NULL);
+    ui_busy_hide();
+
+    if (res == LOCK_OK) {
+        clear_change_pin_fields();
+        lv_label_set_text(change_pin_error_lbl, "");
+        ui_modal_close(change_pin_modal);
+        if (change_pin_status_lbl) {
+            lv_label_set_text(change_pin_status_lbl, "PIN updated");
+            lv_obj_clear_flag(change_pin_status_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
+        scr_hosts_refresh();
+        return;
+    }
+    clear_change_pin_fields();
+    if (res == LOCK_WRONG_PIN) {
+        uint32_t wait = lock_cooldown_remaining_s();
+        if (wait > 0)
+            lv_label_set_text_fmt(change_pin_error_lbl,
+                                  "Too many attempts. Wait %us",
+                                  (unsigned)wait);
+        else
+            lv_label_set_text(change_pin_error_lbl, "Incorrect current PIN");
+    } else if (res == LOCK_COOLDOWN) {
+        lv_label_set_text_fmt(change_pin_error_lbl,
+                              "Too many attempts. Wait %us",
+                              (unsigned)lock_cooldown_remaining_s());
+    } else {
+        lv_label_set_text(change_pin_error_lbl, "Could not change PIN");
+    }
+}
+
+/* ---- Persisted dim/screen-off timeout settings ---- */
+static const uint32_t DIM_TIMEOUT_PRESETS[] = {
+    5000u, 10000u, 20000u, 30000u, 60000u, 120000u, 300000u
+};
+static const uint32_t OFF_TIMEOUT_PRESETS[] = {
+    10000u, 20000u, 30000u, 60000u, 120000u, 300000u, 600000u
+};
+
+static void format_timeout_ms(uint32_t ms, char *out, size_t out_len)
+{
+    if (ms < 1000u || (ms % 1000u) != 0u) {
+        snprintf(out, out_len, "%u ms", (unsigned)ms);
+        return;
+    }
+    uint32_t sec = ms / 1000u;
+    if (sec < 60u)
+        snprintf(out, out_len, "%u s", (unsigned)sec);
+    else if ((sec % 60u) == 0u)
+        snprintf(out, out_len, "%u min", (unsigned)(sec / 60u));
+    else
+        snprintf(out, out_len, "%u s", (unsigned)sec);
+}
+
+static uint32_t next_timeout_preset(const uint32_t *values, size_t n,
+                                    uint32_t cur, uint32_t floor, bool *ok)
+{
+    *ok = false;
+    for (size_t i = 0; i < n; i++) {
+        if (values[i] > cur && values[i] > floor) {
+            *ok = true;
+            return values[i];
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (values[i] > floor) {
+            *ok = true;
+            return values[i];
+        }
+    }
+    return cur;
+}
+
+static void timeout_save(uint32_t dim_ms, uint32_t off_ms)
+{
+    if (timeout_status_lbl) {
+        lv_label_set_text(timeout_status_lbl, "");
+        lv_obj_add_flag(timeout_status_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!app_screen_set_timeout_settings(dim_ms, off_ms)) {
+        if (timeout_status_lbl) {
+            lv_label_set_text(timeout_status_lbl, "Could not save timeout");
+            lv_obj_clear_flag(timeout_status_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    scr_hosts_refresh();
+}
+
+static void dim_timeout_cycle_cb(lv_event_t *e)
+{
+    (void)e;
+    uint32_t dim = 0, off = 0;
+    app_screen_get_timeouts(&dim, &off);
+    bool ok = false;
+    uint32_t next_dim = next_timeout_preset(
+        DIM_TIMEOUT_PRESETS,
+        sizeof(DIM_TIMEOUT_PRESETS) / sizeof(DIM_TIMEOUT_PRESETS[0]),
+        dim, 0, &ok);
+    if (!ok) {
+        timeout_save(dim, off);
+        return;
+    }
+    uint32_t next_off = off;
+    if (next_off <= next_dim) {
+        next_off = next_timeout_preset(
+            OFF_TIMEOUT_PRESETS,
+            sizeof(OFF_TIMEOUT_PRESETS) / sizeof(OFF_TIMEOUT_PRESETS[0]),
+            0, next_dim, &ok);
+        if (!ok) {
+            timeout_save(dim, off);
+            return;
+        }
+    }
+    timeout_save(next_dim, next_off);
+}
+
+static void off_timeout_cycle_cb(lv_event_t *e)
+{
+    (void)e;
+    uint32_t dim = 0, off = 0;
+    app_screen_get_timeouts(&dim, &off);
+    bool ok = false;
+    uint32_t next_off = next_timeout_preset(
+        OFF_TIMEOUT_PRESETS,
+        sizeof(OFF_TIMEOUT_PRESETS) / sizeof(OFF_TIMEOUT_PRESETS[0]),
+        off, dim, &ok);
+    if (!ok) {
+        timeout_save(dim, off);
+        return;
+    }
+    timeout_save(dim, next_off);
+}
+
 static void fmt_capacity(uint64_t bytes, char *out, size_t out_len)
 {
     if (bytes >= 1024ULL * 1024ULL * 1024ULL)
@@ -429,6 +646,30 @@ static void fmt_capacity(uint64_t bytes, char *out, size_t out_len)
         snprintf(out, out_len, "%.0f KB", (double)bytes / 1024.0);
     else
         snprintf(out, out_len, "%llu B", (unsigned long long)bytes);
+}
+
+static void update_hosts_hint(void)
+{
+    if (!hint_lbl) return;
+    app_capacity_t hcap;
+    app_capacity_get(APP_CAP_PAIRED_HOSTS, &hcap);
+    uint32_t left = hcap.total > hcap.used ? hcap.total - hcap.used : 0;
+    if (app_capacity_is_full(&hcap)) {
+        lv_label_set_text_fmt(hint_lbl,
+            "Paired hosts full (%u/%u) - unpair unused hosts first.",
+            (unsigned)hcap.used, (unsigned)hcap.total);
+        lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_RED), 0);
+    } else if (app_capacity_near_full(&hcap)) {
+        lv_label_set_text_fmt(hint_lbl,
+            "Paired hosts %u/%u (%u left) - unpair unused hosts.",
+            (unsigned)hcap.used, (unsigned)hcap.total, (unsigned)left);
+        lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_AMBER), 0);
+    } else {
+        lv_label_set_text_fmt(hint_lbl,
+            "Paired hosts %u/%u. Tap a host to make it active for sending.",
+            (unsigned)hcap.used, (unsigned)hcap.total);
+        lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_MUTED), 0);
+    }
 }
 
 void scr_hosts_create(void)
@@ -668,6 +909,50 @@ void scr_hosts_create(void)
     lv_obj_align(totpchev, LV_ALIGN_RIGHT_MID, -10, 0);
     ui_set_name(totp_btn, "totp_btn");
 
+    /* Capacity summary (device + diagnostics mirror the same counts). */
+    lv_obj_t *cap_card = lv_obj_create(device_panel);
+    lv_obj_set_size(cap_card, 300, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(cap_card, lv_color_hex(UI_COL_PANEL), 0);
+    lv_obj_set_style_radius(cap_card, 10, 0);
+    lv_obj_set_style_border_width(cap_card, 0, 0);
+    lv_obj_set_style_pad_all(cap_card, 10, 0);
+    lv_obj_set_style_pad_row(cap_card, 4, 0);
+    lv_obj_set_layout(cap_card, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(cap_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(cap_card, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(cap_card, "device_capacity_card");
+
+    lv_obj_t *cap_title = lv_label_create(cap_card);
+    lv_label_set_text(cap_title, "CAPACITY");
+    lv_obj_set_style_text_color(cap_title, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(cap_title, &lv_font_montserrat_10, 0);
+    ui_set_name(cap_title, "device_capacity_title");
+
+    for (int i = 0; i < 4; i++) {
+        device_capacity_rows[i] = lv_label_create(cap_card);
+        lv_label_set_text(device_capacity_rows[i], "");
+        lv_obj_set_style_text_color(device_capacity_rows[i],
+                                    lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_text_font(device_capacity_rows[i],
+                                   &lv_font_montserrat_12, 0);
+        lv_obj_set_width(device_capacity_rows[i], 280);
+        lv_obj_set_height(device_capacity_rows[i], 16);
+        lv_label_set_long_mode(device_capacity_rows[i], LV_LABEL_LONG_DOT);
+        ui_set_name_fmt(device_capacity_rows[i], "device_capacity_row:%d", i);
+    }
+
+    device_capacity_warning = lv_label_create(cap_card);
+    lv_label_set_text(device_capacity_warning, "");
+    lv_obj_set_style_text_color(device_capacity_warning,
+                                lv_color_hex(UI_COL_AMBER), 0);
+    lv_obj_set_style_text_font(device_capacity_warning,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(device_capacity_warning, 280);
+    lv_label_set_long_mode(device_capacity_warning, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(device_capacity_warning, 3, 0);
+    lv_obj_add_flag(device_capacity_warning, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(device_capacity_warning, "device_capacity_warning");
+
     /* Settings tab: security + display */
     lv_obj_t *settings_panel = hosts_panel_create(scr, "settings_panel");
     tab_panels[HOSTS_TAB_SETTINGS] = settings_panel;
@@ -679,10 +964,13 @@ void scr_hosts_create(void)
     ui_set_name(sec_cap, "security_caption");
 
     lock_section = lv_obj_create(settings_panel);
-    lv_obj_set_size(lock_section, 300, 44);
+    lv_obj_set_size(lock_section, 300, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(lock_section, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(lock_section, 0, 0);
     lv_obj_set_style_pad_all(lock_section, 0, 0);
+    lv_obj_set_style_pad_row(lock_section, 4, 0);
+    lv_obj_set_layout(lock_section, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(lock_section, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(lock_section, LV_OBJ_FLAG_SCROLLABLE);
     ui_set_name(lock_section, "lock_section");
 
@@ -710,6 +998,25 @@ void scr_hosts_create(void)
     ui_button_set_font(lock_now, &lv_font_montserrat_14);
     lv_obj_set_pos(lock_now, 0, 0);
     ui_set_name(lock_now, "lock_now_btn");
+
+    lv_obj_t *change_pin_btn = ui_button_create(lock_section,
+                                                LV_SYMBOL_SETTINGS " Change PIN",
+                                                300, 44, UI_COL_CARD,
+                                                change_pin_ask_cb, NULL);
+    ui_button_set_font(change_pin_btn, &lv_font_montserrat_14);
+    ui_set_name(change_pin_btn, "change_pin_btn");
+
+    change_pin_status_lbl = lv_label_create(lock_section);
+    lv_label_set_text(change_pin_status_lbl, "");
+    lv_obj_set_style_text_color(change_pin_status_lbl,
+                                lv_color_hex(UI_COL_GREEN_TXT), 0);
+    lv_obj_set_style_text_font(change_pin_status_lbl,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(change_pin_status_lbl, 300);
+    lv_obj_set_height(change_pin_status_lbl, 16);
+    lv_label_set_long_mode(change_pin_status_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_add_flag(change_pin_status_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(change_pin_status_lbl, "change_pin_status");
 
     lv_obj_t *display_cap = lv_label_create(settings_panel);
     lv_label_set_text(display_cap, "DISPLAY");
@@ -743,32 +1050,6 @@ void scr_hosts_create(void)
     lv_obj_set_pos(brightness_value_lbl, 224, 6);
     ui_set_name(brightness_value_lbl, "brightness_value");
 
-    /* Reset / release ownership: destructive data erase, no eFuse changes */
-    reset_section = lv_obj_create(settings_panel);
-    lv_obj_set_size(reset_section, 300, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(reset_section, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(reset_section, 0, 0);
-    lv_obj_set_style_pad_all(reset_section, 0, 0);
-    lv_obj_set_style_pad_row(reset_section, 6, 0);
-    lv_obj_set_layout(reset_section, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(reset_section, LV_FLEX_FLOW_COLUMN);
-    lv_obj_remove_flag(reset_section, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(reset_section, LV_OBJ_FLAG_HIDDEN);
-    ui_set_name(reset_section, "reset_section");
-
-    lv_obj_t *reset_cap = lv_label_create(reset_section);
-    lv_label_set_text(reset_cap, "RESET");
-    lv_obj_set_style_text_color(reset_cap, lv_color_hex(UI_COL_MUTED), 0);
-    lv_obj_set_style_text_font(reset_cap, &lv_font_montserrat_10, 0);
-    ui_set_name(reset_cap, "reset_caption");
-
-    lv_obj_t *erase_btn = ui_button_create(reset_section,
-                                           LV_SYMBOL_TRASH " Erase all data",
-                                           300, 44, UI_COL_RED,
-                                           erase_ask_cb, NULL);
-    ui_button_set_font(erase_btn, &lv_font_montserrat_14);
-    ui_set_name(erase_btn, "erase_device_btn");
-
     brightness_slider = lv_slider_create(display_card);
     lv_obj_set_size(brightness_slider, 276, 18);
     lv_obj_set_pos(brightness_slider, 12, 25);
@@ -797,6 +1078,73 @@ void scr_hosts_create(void)
                         LV_EVENT_RELEASED, NULL);
     ui_set_name(brightness_slider, "brightness_slider");
 
+    lv_obj_t *timeout_cap = lv_label_create(settings_panel);
+    lv_label_set_text(timeout_cap, "SCREEN TIMEOUT");
+    lv_obj_set_style_text_color(timeout_cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(timeout_cap, &lv_font_montserrat_10, 0);
+    ui_set_name(timeout_cap, "timeout_caption");
+
+    lv_obj_t *timeout_row = lv_obj_create(settings_panel);
+    lv_obj_set_size(timeout_row, 300, 44);
+    lv_obj_set_style_bg_opa(timeout_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(timeout_row, 0, 0);
+    lv_obj_set_style_pad_all(timeout_row, 0, 0);
+    lv_obj_set_style_pad_column(timeout_row, 8, 0);
+    lv_obj_set_layout(timeout_row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(timeout_row, LV_FLEX_FLOW_ROW);
+    lv_obj_remove_flag(timeout_row, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(timeout_row, "timeout_row");
+
+    dim_timeout_btn = ui_button_create(timeout_row, "", 146, 44,
+                                       UI_COL_CARD, dim_timeout_cycle_cb,
+                                       NULL);
+    ui_button_set_font(dim_timeout_btn, &lv_font_montserrat_12);
+    ui_set_name(dim_timeout_btn, "dim_timeout_btn");
+
+    off_timeout_btn = ui_button_create(timeout_row, "", 146, 44,
+                                       UI_COL_CARD, off_timeout_cycle_cb,
+                                       NULL);
+    ui_button_set_font(off_timeout_btn, &lv_font_montserrat_12);
+    ui_set_name(off_timeout_btn, "off_timeout_btn");
+
+    timeout_status_lbl = lv_label_create(settings_panel);
+    lv_label_set_text(timeout_status_lbl, "");
+    lv_obj_set_style_text_color(timeout_status_lbl,
+                                lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(timeout_status_lbl,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(timeout_status_lbl, 300);
+    lv_obj_set_height(timeout_status_lbl, 16);
+    lv_label_set_long_mode(timeout_status_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_add_flag(timeout_status_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(timeout_status_lbl, "timeout_status");
+
+    /* Reset / release ownership: destructive data erase, no eFuse changes */
+    reset_section = lv_obj_create(settings_panel);
+    lv_obj_set_size(reset_section, 300, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(reset_section, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(reset_section, 0, 0);
+    lv_obj_set_style_pad_all(reset_section, 0, 0);
+    lv_obj_set_style_pad_row(reset_section, 6, 0);
+    lv_obj_set_layout(reset_section, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(reset_section, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(reset_section, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(reset_section, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(reset_section, "reset_section");
+
+    lv_obj_t *reset_cap = lv_label_create(reset_section);
+    lv_label_set_text(reset_cap, "RESET");
+    lv_obj_set_style_text_color(reset_cap, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(reset_cap, &lv_font_montserrat_10, 0);
+    ui_set_name(reset_cap, "reset_caption");
+
+    lv_obj_t *erase_btn = ui_button_create(reset_section,
+                                           LV_SYMBOL_TRASH " Erase all data",
+                                           300, 44, UI_COL_RED,
+                                           erase_ask_cb, NULL);
+    ui_button_set_font(erase_btn, &lv_font_montserrat_14);
+    ui_set_name(erase_btn, "erase_device_btn");
+
     /* Hosts tab: paired Companion App hosts */
     lv_obj_t *hosts_panel = hosts_panel_create(scr, "hosts_panel");
     tab_panels[HOSTS_TAB_HOSTS] = hosts_panel;
@@ -809,11 +1157,10 @@ void scr_hosts_create(void)
     ui_set_name(hosts_cap, "hosts_caption");
 
     hint_lbl = lv_label_create(hosts_panel);
-    lv_label_set_text(hint_lbl, "Tap a host to make it active for sending.");
-    lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_MUTED), 0);
     lv_obj_set_style_text_font(hint_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_width(hint_lbl, 300);
     ui_set_name(hint_lbl, "hosts_hint");
+    update_hosts_hint();
 
     hosts_list = lv_obj_create(hosts_panel);
     lv_obj_set_width(hosts_list, 300);
@@ -828,6 +1175,81 @@ void scr_hosts_create(void)
     ui_set_name(hosts_list, "hosts_list");
 
     hosts_select_tab(active_tab);
+
+    /* Change PIN modal (three dedicated scrambled numeric PIN fields) */
+    change_pin_modal = ui_modal_create(scr);
+    lv_obj_t *cpcard = ui_modal_card(change_pin_modal, 300, 248, 8);
+    lv_obj_t *cptitle = lv_label_create(cpcard);
+    lv_label_set_text(cptitle, "Change Device PIN");
+    lv_obj_set_style_text_color(cptitle, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(cptitle, &lv_font_montserrat_16, 0);
+    lv_obj_set_pos(cptitle, 14, 8);
+
+    change_pin_current_ta = ui_textarea_create(cpcard, 272, 38,
+                                               "Current PIN (6-12 digits)",
+                                               "change_pin_current");
+    lv_obj_set_pos(change_pin_current_ta, 14, 34);
+    lv_obj_set_style_text_font(change_pin_current_ta,
+                               &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(change_pin_current_ta, 6, 0);
+    lv_textarea_set_password_mode(change_pin_current_ta, true);
+    lv_textarea_set_max_length(change_pin_current_ta, LOCK_PIN_MAX_LEN);
+    lv_textarea_set_accepted_chars(change_pin_current_ta, "0123456789");
+    ui_textarea_set_pin_keypad(change_pin_current_ta);
+    ui_textarea_attach(change_pin_current_ta);
+
+    change_pin_new_ta = ui_textarea_create(cpcard, 272, 38,
+                                           "New PIN (6-12 digits)",
+                                           "change_pin_new");
+    lv_obj_set_pos(change_pin_new_ta, 14, 78);
+    lv_obj_set_style_text_font(change_pin_new_ta,
+                               &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(change_pin_new_ta, 6, 0);
+    lv_textarea_set_password_mode(change_pin_new_ta, true);
+    lv_textarea_set_max_length(change_pin_new_ta, LOCK_PIN_MAX_LEN);
+    lv_textarea_set_accepted_chars(change_pin_new_ta, "0123456789");
+    ui_textarea_set_pin_keypad(change_pin_new_ta);
+    ui_textarea_attach(change_pin_new_ta);
+
+    change_pin_confirm_ta = ui_textarea_create(cpcard, 272, 38,
+                                               "Confirm new PIN",
+                                               "change_pin_confirm");
+    lv_obj_set_pos(change_pin_confirm_ta, 14, 122);
+    lv_obj_set_style_text_font(change_pin_confirm_ta,
+                               &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(change_pin_confirm_ta, 6, 0);
+    lv_textarea_set_password_mode(change_pin_confirm_ta, true);
+    lv_textarea_set_max_length(change_pin_confirm_ta, LOCK_PIN_MAX_LEN);
+    lv_textarea_set_accepted_chars(change_pin_confirm_ta, "0123456789");
+    ui_textarea_set_pin_keypad(change_pin_confirm_ta);
+    ui_textarea_attach(change_pin_confirm_ta);
+
+    change_pin_error_lbl = lv_label_create(cpcard);
+    lv_label_set_text(change_pin_error_lbl, "");
+    lv_obj_set_style_text_color(change_pin_error_lbl, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(change_pin_error_lbl,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(change_pin_error_lbl, 272);
+    lv_obj_set_height(change_pin_error_lbl, 16);
+    lv_label_set_long_mode(change_pin_error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(change_pin_error_lbl, 14, 164);
+    ui_set_name(change_pin_error_lbl, "change_pin_error");
+
+    lv_obj_t *cpcancel = ui_icon_button_create(cpcard, LV_SYMBOL_CLOSE, 64, 42,
+                                               0x424242, change_pin_cancel_cb,
+                                               NULL, "change_pin_cancel_btn");
+    lv_obj_set_pos(cpcancel, 14, 196);
+    lv_obj_t *cpsave = ui_icon_button_create(cpcard, LV_SYMBOL_OK, 64, 42,
+                                             UI_COL_GREEN, change_pin_save_cb,
+                                             NULL, "change_pin_save_btn");
+    lv_obj_set_pos(cpsave, 222, 196);
+
+    lv_obj_add_event_cb(change_pin_current_ta, change_pin_changed_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(change_pin_new_ta, change_pin_changed_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(change_pin_confirm_ta, change_pin_changed_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
 
     /* Rename device modal (compact) */
     name_modal = ui_modal_create(scr);
@@ -954,6 +1376,50 @@ void scr_hosts_refresh(void)
     lv_label_set_text_fmt(device_version_lbl, "v%s  (build %s)",
                           osm_get_version(), osm_get_build_id());
 
+    if (device_capacity_rows[0]) {
+        app_capacity_t c[APP_CAP_COUNT];
+        for (int i = 0; i < APP_CAP_COUNT; i++)
+            app_capacity_get((app_capacity_id_t)i, &c[i]);
+        char sum[96];
+        snprintf(sum, sizeof(sum), "Contacts %u/%u   Messages %u/%u",
+            (unsigned)c[APP_CAP_CONTACTS].used,
+            (unsigned)c[APP_CAP_CONTACTS].total,
+            (unsigned)c[APP_CAP_MESSAGES].used,
+            (unsigned)c[APP_CAP_MESSAGES].total);
+        lv_label_set_text(device_capacity_rows[0], sum);
+        snprintf(sum, sizeof(sum), "Outbox %u/%u   Locked inbox %u/%u",
+            (unsigned)c[APP_CAP_OUTBOX].used,
+            (unsigned)c[APP_CAP_OUTBOX].total,
+            (unsigned)c[APP_CAP_LOCKED_INBOX].used,
+            (unsigned)c[APP_CAP_LOCKED_INBOX].total);
+        lv_label_set_text(device_capacity_rows[1], sum);
+        snprintf(sum, sizeof(sum), "Pending keys %u/%u   Hosts %u/%u",
+            (unsigned)c[APP_CAP_PENDING_KEYS].used,
+            (unsigned)c[APP_CAP_PENDING_KEYS].total,
+            (unsigned)c[APP_CAP_PAIRED_HOSTS].used,
+            (unsigned)c[APP_CAP_PAIRED_HOSTS].total);
+        lv_label_set_text(device_capacity_rows[2], sum);
+        snprintf(sum, sizeof(sum), "Passwords %u/%u   Authenticator %u/%u",
+            (unsigned)c[APP_CAP_PASSWORDS].used,
+            (unsigned)c[APP_CAP_PASSWORDS].total,
+            (unsigned)c[APP_CAP_TOTP].used,
+            (unsigned)c[APP_CAP_TOTP].total);
+        lv_label_set_text(device_capacity_rows[3], sum);
+    }
+    if (device_capacity_warning) {
+        char ws[320];
+        if (app_capacity_warning_summary(ws, sizeof(ws))) {
+            lv_label_set_text(device_capacity_warning, ws);
+            lv_obj_set_style_text_color(device_capacity_warning,
+                lv_color_hex(app_capacity_any_full() ? UI_COL_RED : UI_COL_AMBER),
+                0);
+            lv_obj_clear_flag(device_capacity_warning, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_label_set_text(device_capacity_warning, "");
+            lv_obj_add_flag(device_capacity_warning, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     if (outbox_btn_count) {
         uint32_t ob = g_app.outbox_count;
         char obuf[24];
@@ -1000,6 +1466,23 @@ void scr_hosts_refresh(void)
         else snprintf(abuf, sizeof(abuf), LV_SYMBOL_SETTINGS " Auto-lock: %d h", m / 60);
         lv_label_set_text(auto_lock_lbl, abuf);
     }
+    {
+        uint32_t dim_ms = 0, off_ms = 0;
+        app_screen_get_timeouts(&dim_ms, &off_ms);
+        char ds[20], os[20], buf[64];
+        format_timeout_ms(dim_ms, ds, sizeof(ds));
+        format_timeout_ms(off_ms, os, sizeof(os));
+        if (dim_timeout_btn) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_EYE_OPEN " Dim after: %s", ds);
+            ui_button_set_text(dim_timeout_btn, buf);
+        }
+        if (off_timeout_btn) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_POWER " Screen off: %s", os);
+            ui_button_set_text(off_timeout_btn, buf);
+        }
+    }
+
+    update_hosts_hint();
 
     lv_obj_clean(hosts_list);
     if (g_app.host_count == 0) {
@@ -1132,6 +1615,17 @@ void scr_hosts_destroy(void)
     name_error_lbl = NULL;
     brightness_slider = NULL;
     brightness_value_lbl = NULL;
+    memset(device_capacity_rows, 0, sizeof(device_capacity_rows));
+    device_capacity_warning = NULL;
+    change_pin_status_lbl = NULL;
+    dim_timeout_btn = NULL;
+    off_timeout_btn = NULL;
+    timeout_status_lbl = NULL;
+    change_pin_modal = NULL;
+    change_pin_current_ta = NULL;
+    change_pin_new_ta = NULL;
+    change_pin_confirm_ta = NULL;
+    change_pin_error_lbl = NULL;
     name_modal = NULL;
     name_ta = NULL;
     remove_modal = NULL;

@@ -24,6 +24,7 @@
 static lv_obj_t *status_bar;
 static lv_obj_t *body_cont;
 static lv_obj_t *summary_lbl;
+static lv_obj_t *capacity_warning_lbl;
 static lv_obj_t *list_cont;
 static lv_obj_t *remove_modal;
 static lv_obj_t *remove_prompt;
@@ -236,6 +237,18 @@ void scr_outbox_create(void)
     lv_obj_set_style_text_line_space(note, 3, 0);
     ui_set_name(note, "outbox_note");
 
+    capacity_warning_lbl = lv_label_create(summary);
+    lv_label_set_text(capacity_warning_lbl, "");
+    lv_obj_set_style_text_color(capacity_warning_lbl,
+                                lv_color_hex(UI_COL_AMBER), 0);
+    lv_obj_set_style_text_font(capacity_warning_lbl,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(capacity_warning_lbl, 276);
+    lv_label_set_long_mode(capacity_warning_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(capacity_warning_lbl, 3, 0);
+    lv_obj_add_flag(capacity_warning_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(capacity_warning_lbl, "outbox_capacity_warning");
+
     list_cont = lv_obj_create(body_cont);
     lv_obj_set_width(list_cont, 300);
     lv_obj_set_height(list_cont, LV_SIZE_CONTENT);
@@ -292,6 +305,30 @@ void scr_outbox_refresh(void)
                                   (unsigned)n);
             lv_obj_set_style_text_color(summary_lbl,
                 lv_color_hex(UI_COL_PRIMARY), 0);
+        }
+    }
+
+    if (capacity_warning_lbl) {
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_OUTBOX, &cap);
+        if (app_capacity_is_full(&cap)) {
+            lv_label_set_text_fmt(capacity_warning_lbl,
+                "Outbox full (%u/%u) - connect a host or drop envelopes.",
+                (unsigned)cap.used, (unsigned)cap.total);
+            lv_obj_set_style_text_color(capacity_warning_lbl,
+                                        lv_color_hex(UI_COL_RED), 0);
+            lv_obj_clear_flag(capacity_warning_lbl, LV_OBJ_FLAG_HIDDEN);
+        } else if (app_capacity_near_full(&cap)) {
+            lv_label_set_text_fmt(capacity_warning_lbl,
+                "Outbox %u/%u (%u left) - connect a host or drop envelopes.",
+                (unsigned)cap.used, (unsigned)cap.total,
+                (unsigned)(cap.total - cap.used));
+            lv_obj_set_style_text_color(capacity_warning_lbl,
+                                        lv_color_hex(UI_COL_AMBER), 0);
+            lv_obj_clear_flag(capacity_warning_lbl, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_label_set_text(capacity_warning_lbl, "");
+            lv_obj_add_flag(capacity_warning_lbl, LV_OBJ_FLAG_HIDDEN);
         }
     }
 
@@ -382,6 +419,7 @@ void scr_outbox_destroy(void)
     status_bar = NULL;
     body_cont = NULL;
     summary_lbl = NULL;
+    capacity_warning_lbl = NULL;
     list_cont = NULL;
     remove_modal = NULL;
     remove_prompt = NULL;

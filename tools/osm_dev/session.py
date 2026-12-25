@@ -549,7 +549,7 @@ def run_single(
     if reset:
         info(f"Resetting simulator state in {workdir}")
         for entry_name in (
-            "osm_data.img", "device_root.bin", "sdcard", "screenshots",
+            "osm_data.img", "device_root.bin", "device_clock.json", "sdcard", "screenshots",
         ):
             path = workdir / entry_name
             try:

@@ -27,8 +27,11 @@ static lv_obj_t *status_bar;
 static lv_obj_t *display_lbl;
 static lv_obj_t *message_lbl;
 static lv_obj_t *time_ta;
+static lv_obj_t *ampm_btn;
 static lv_obj_t *date_ta;
 static lv_obj_t *save_btn;
+static bool s_time_pm;
+static bool s_time_dirty;
 static screen_id_t back_screen = SCR_CONTACTS;
 
 static const char *const WEEKDAYS[] =
@@ -69,14 +72,34 @@ static int days_in_month(int y, int m)
     return dm[m - 1];
 }
 
-static bool parse_time_and_date(const char *ts, const char *ds,
+static bool parse_time_12h(const char *ts, int *hour12, int *mm)
+{
+    if (!ts) return false;
+    size_t len = strlen(ts);
+    const char *colon = strchr(ts, ':');
+    if (!colon || (colon - ts != 1 && colon - ts != 2)) return false;
+    size_t hlen = (size_t)(colon - ts);
+    if (len != hlen + 3) return false;
+    int h = 0;
+    for (size_t i = 0; i < hlen; i++) {
+        if (ts[i] < '0' || ts[i] > '9') return false;
+        h = h * 10 + (ts[i] - '0');
+    }
+    int m = 0;
+    if (!parse_digits(ts, (int)hlen + 1, 2, &m)) return false;
+    if (h < 1 || h > 12 || m < 0 || m > 59) return false;
+    *hour12 = h;
+    *mm = m;
+    return true;
+}
+
+static bool parse_time_and_date(const char *ts, const char *ds, bool pm,
                                 int *hh, int *mm, int *y, int *mo, int *d)
 {
     if (!ts || !ds) return false;
-    if (strlen(ts) != 5 || ts[2] != ':') return false;
-    if (!parse_digits(ts, 0, 2, hh) || !parse_digits(ts, 3, 2, mm))
-        return false;
-    if (*hh < 0 || *hh > 23 || *mm < 0 || *mm > 59) return false;
+    int hour12 = 0;
+    if (!parse_time_12h(ts, &hour12, mm)) return false;
+    *hh = (hour12 % 12) + (pm ? 12 : 0);
 
     if (strlen(ds) != 10 || ds[4] != '-' || ds[7] != '-') return false;
     if (!parse_digits(ds, 0, 4, y) || !parse_digits(ds, 5, 2, mo) ||
@@ -96,28 +119,42 @@ static void update_display(void)
     }
     struct tm lt;
     hal_time_localtime(hal_time_now(), &lt);
-    char buf[64];
-    snprintf(buf, sizeof(buf), "%s %d %s %04d   %02d:%02d",
+    char clock[16], buf[80];
+    ui_format_clock_12h(lt.tm_hour, lt.tm_min, clock, sizeof(clock));
+    snprintf(buf, sizeof(buf), "%s %d %s %04d   %s",
              WEEKDAYS[lt.tm_wday % 7], lt.tm_mday, MONTHS[lt.tm_mon % 12],
-             lt.tm_year + 1900, lt.tm_hour, lt.tm_min);
+             lt.tm_year + 1900, clock);
     lv_label_set_text(display_lbl, buf);
+}
+
+static void update_ampm_btn(void)
+{
+    if (ampm_btn) ui_button_set_text(ampm_btn, s_time_pm ? "PM" : "AM");
 }
 
 static void fill_inputs(void)
 {
+    s_time_dirty = false;
     if (!hal_time_is_set()) {
         lv_textarea_set_text(time_ta, "");
         lv_textarea_set_text(date_ta, "");
+        s_time_pm = false;
+        update_ampm_btn();
         return;
     }
     struct tm lt;
     hal_time_localtime(hal_time_now(), &lt);
     char buf[32];
-    snprintf(buf, sizeof(buf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+    int hour12 = lt.tm_hour % 12;
+    if (hour12 == 0) hour12 = 12;
+    s_time_pm = lt.tm_hour >= 12;
+    update_ampm_btn();
+    snprintf(buf, sizeof(buf), "%d:%02d", hour12, lt.tm_min);
     lv_textarea_set_text(time_ta, buf);
     snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
              lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
     lv_textarea_set_text(date_ta, buf);
+    s_time_dirty = false;
 }
 
 static void back_cb(lv_event_t *e)
@@ -136,13 +173,27 @@ static void ta_cursor_end_cb(lv_event_t *e)
     lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
 }
 
+static void ta_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    s_time_dirty = true;
+}
+
+static void ampm_toggle_cb(lv_event_t *e)
+{
+    (void)e;
+    s_time_pm = !s_time_pm;
+    s_time_dirty = true;
+    update_ampm_btn();
+}
+
 static void save_cb(lv_event_t *e)
 {
     (void)e;
     int hh, mm, y, mo, d;
     const char *ts = lv_textarea_get_text(time_ta);
     const char *ds = lv_textarea_get_text(date_ta);
-    if (!parse_time_and_date(ts, ds, &hh, &mm, &y, &mo, &d)) {
+    if (!parse_time_and_date(ts, ds, s_time_pm, &hh, &mm, &y, &mo, &d)) {
         set_message("Invalid date or time", UI_COL_RED);
         return;
     }
@@ -172,9 +223,15 @@ static void save_cb(lv_event_t *e)
 void scr_time_leave(void)
 {
     ui_keyboard_hide();
+    s_time_dirty = false;
     if (time_ta) lv_textarea_set_text(time_ta, "");
     if (date_ta) lv_textarea_set_text(date_ta, "");
     if (message_lbl) lv_label_set_text(message_lbl, "");
+}
+
+bool scr_time_is_editing(void)
+{
+    return s_time_dirty;
 }
 
 void scr_time_create(void)
@@ -212,7 +269,7 @@ void scr_time_create(void)
     ui_set_name(message_lbl, "time_message");
 
     lv_obj_t *tcap = lv_label_create(scr);
-    lv_label_set_text(tcap, "Time (HH:MM)");
+    lv_label_set_text(tcap, "Time (12h)");
     lv_obj_set_style_text_color(tcap, lv_color_hex(UI_COL_MUTED), 0);
     lv_obj_set_style_text_font(tcap, &lv_font_montserrat_12, 0);
     lv_obj_set_pos(tcap, 14, 134);
@@ -220,29 +277,39 @@ void scr_time_create(void)
     lv_obj_t *dcap = lv_label_create(scr);
     lv_label_set_text(dcap, "Date (YYYY-MM-DD)");
     lv_obj_set_style_text_color(dcap, lv_color_hex(UI_COL_MUTED), 0);
-    lv_obj_set_style_text_font(dcap, &lv_font_montserrat_12, 0);
-    lv_obj_set_pos(dcap, 152, 134);
+    lv_obj_set_style_text_font(dcap, &lv_font_montserrat_10, 0);
+    lv_obj_set_pos(dcap, 178, 136);
 
-    time_ta = ui_textarea_create(scr, 132, 52, "HH:MM", "time_input");
+    time_ta = ui_textarea_create(scr, 102, 52, "H:MM", "time_input");
     lv_obj_set_pos(time_ta, 12, 152);
     lv_obj_set_style_text_font(time_ta, &lv_font_montserrat_20, 0);
     lv_obj_set_style_pad_ver(time_ta, 8, 0);
+    lv_obj_set_style_pad_hor(time_ta, 6, 0);
     lv_obj_set_style_text_align(time_ta, LV_TEXT_ALIGN_CENTER, 0);
     ui_textarea_attach(time_ta);
     lv_obj_add_event_cb(time_ta, ta_cursor_end_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(time_ta, ta_cursor_end_cb, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(time_ta, ta_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_textarea_set_max_length(time_ta, 5);
     lv_textarea_set_accepted_chars(time_ta, "0123456789:");
     ui_textarea_set_numeric(time_ta, true);
 
-    date_ta = ui_textarea_create(scr, 156, 52, "YYYY-MM-DD", "date_input");
-    lv_obj_set_pos(date_ta, 152, 152);
-    lv_obj_set_style_text_font(date_ta, &lv_font_montserrat_20, 0);
+    ampm_btn = ui_button_create(scr, "AM", 52, 44, UI_COL_CARD,
+                                ampm_toggle_cb, NULL);
+    lv_obj_set_pos(ampm_btn, 120, 156);
+    ui_button_set_font(ampm_btn, &lv_font_montserrat_16);
+    ui_set_name(ampm_btn, "time_ampm_btn");
+
+    date_ta = ui_textarea_create(scr, 130, 52, "YYYY-MM-DD", "date_input");
+    lv_obj_set_pos(date_ta, 178, 152);
+    lv_obj_set_style_text_font(date_ta, &lv_font_montserrat_16, 0);
     lv_obj_set_style_pad_ver(date_ta, 8, 0);
+    lv_obj_set_style_pad_hor(date_ta, 4, 0);
     lv_obj_set_style_text_align(date_ta, LV_TEXT_ALIGN_CENTER, 0);
     ui_textarea_attach(date_ta);
     lv_obj_add_event_cb(date_ta, ta_cursor_end_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(date_ta, ta_cursor_end_cb, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(date_ta, ta_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_textarea_set_max_length(date_ta, 10);
     lv_textarea_set_accepted_chars(date_ta, "0123456789-");
     ui_textarea_set_numeric(date_ta, true);
@@ -285,6 +352,9 @@ void scr_time_destroy(void)
     display_lbl = NULL;
     message_lbl = NULL;
     time_ta = NULL;
+    ampm_btn = NULL;
     date_ta = NULL;
     save_btn = NULL;
+    s_time_pm = false;
+    s_time_dirty = false;
 }

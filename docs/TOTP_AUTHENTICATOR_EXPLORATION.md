@@ -270,13 +270,13 @@ Back from the list returns to Home (or Device & Hosts when opened there).
 
 ## 5. Validation performed
 
-- `./dev test standard`: passed tooling 21, Node 43 (protocol v2/transport/USB
-  CDC/firmware/TOTP/RFC/QR), bridge 7, builtin 100 checks + 33 screenshots,
-  touch 52 (incl. protocol_v2 and usb_cdc_client tests), storage 12,
-  firmware_update 14, fuzz 5, fido2 18, E2E 20, webui 17 browser flows (incl.
-  Web Serial USB CDC pairing/reconnect/TOTP/OTA + 7 Authenticator/QR
-  scenarios), authsite 3.
-- Touch suites (52 tests in 146.7 s) include TOTP protocol/UI/data coverage:
+- `./dev test standard --no-build` (final 0.6.0): passed all 12 groups —
+  tooling 21 (5.1 s), Node 43 (0.3 s), bridge 7 (2.8 s), builtin 100 + 33
+  screenshots (5.0 s), touch 61 (193.5 s), storage 12 (11.5 s),
+  firmware_update 14 (24.4 s), fuzz 5 (15.3 s), FIDO2 29 (32.8 s), E2E 20
+  (27.2 s), webui 20.1 s (17 UI flows + 7 TOTP/QR flows + `pwa-webui`),
+  authsite 3 (3.1 s).
+- Touch suites (61 tests in 193.5 s) include TOTP protocol/UI/data coverage:
   RFC 6238 SHA1/SHA256/SHA512 vectors through shared C code; URI
   percent-decoding/escaping/defaults/HOTP/unsupported/invalid secrets/errors;
   Base32 tolerance; authenticated provisioning success, idempotent duplicate,
@@ -295,37 +295,53 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   explicitly left unchanged), rapid two-file decode race (newest started wins),
   send ACK `#N`, device entry verification, locked-device error and retry after
   unlock.
-- `./dev test asan` passed in 264.3 s (built-in 100, touch/Home 30, storage 12,
-  4 critical E2E, firmware_update 14, fuzz 5, fido2 18).
-- `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
-  firmware C sources, 0 analyzer findings.
-- Firmware builds: dev **1,601,648 B (`0x187070`)** — 23.6% free in each 2 MB
-  ES3C35P OTA slot; QEMU **1,023,248 B (`0xf9d10`)** — 2.4% free (25,328 B) in
-  its 1 MB factory slot; signed production **1,314,816 B (`0x141000`)** —
-  `-Os` production build, 192,512 B (~188 KiB) raw headroom in each 4 MB
-  `0x170000` slot. `./dev test qemu` passed 123/123 in 64.8 s. Shared firmware
+- `./dev test asan --no-build` (final 0.6.0) passed in 263.7 s: built-in 100,
+  touch/Home 39 in 144.65 s, storage 12 in 14.45 s, 4 critical E2E in
+  16.75 s, firmware_update 14 in 27.26 s, fuzz 5 in 15.64 s, FIDO2 29 in
+  38.42 s. Extended 120-iteration soak (5 passed each) ran seed `0x5eed` in
+  16.50 s normal / 17.59 s ASan/UBSan and `0xC0FFEE` in 16.63 s normal.
+- `tools/ci/static_analysis.py`: final 65 first-party simulator C sources and
+  25 firmware C sources, 0 analyzer findings.
+- Firmware builds: final 0.6.0 dev `5ef36c7-dirty` **1,639,424 B
+  (`0x190400`)** — `0x6fc00` B = 457,728 B / ~22% free in each 2 MB ES3C35P
+  OTA slot; final QEMU **928,528 B (`0xe2b10`)** — 120,048 B (`0x1d4f0`,
+  ~11%) free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
+  in `sdkconfig.qemu.defaults`; regenerate stale `sdkconfig.qemu` with
+  `--fresh-config`), 123/123 checks across 3 boots in 73.1 s; locally built
+  signed production **1,511,424 B (`0x171000`)** — `0x170000` unsigned + 4 KiB
+  signature, 585,728 B (`0x8f000`, ~28%) free in each 2 MB ES3C35P OTA slot
+  (does not fit the optional 4 MB `0x170000` slot; local `.osmfw` package
+  1,511,680 B; CI publishes production assets only when repository signing
+  secrets are configured). Shared firmware
   sources include `proto_crypto.c`, `totp.c`, `data/totp_store.c`,
   `scr_totp.c`, `scr_totp_entry.c`, `text_util.c`; sdkconfig defaults enable
   `CONFIG_MBEDTLS_ECDH_C`, SHA1/SHA512/GCM. PBKDF2 pad-state precomputation
   plus direct hardware SHA-512 block state resume (one hardware lock per
   128-iteration batch) cut the 96,000-iteration KDF to ~2.3 s and full
   hardware unlock to ~3.1 s.
-- Physical dev board (final dev build `0x187070`, 1,601,648 B, no fuses burned):
-  UI erase/fresh-setup 2/2 in 50.15 s; storage/persistence 1/1 in 21.01 s;
-  feature UI 1/1 in 26.04 s; Companion web-app E2E over BLE 1/1 in 26.02 s
+- Physical dev board (final 0.6.0 dev build `5ef36c7-dirty`, 1,639,424 B, no
+  fuses burned, production never flashed): UI erase/fresh-setup 2/2 in
+  53.20 s; storage/persistence 1/1 in 21.16 s; feature UI 3/3 in 192.73 s
+  (original feature tests + clock/Change PIN/timeouts/capacity and lock
+  warnings/cooldown); Companion web-app E2E over BLE 1/1 in 19.03 s
   (encrypted TOTP provisioning, live on-device code verify, delete, message
-  decrypt/ACK, unpair, locked pairing denial); recovery/watchdog 1/1 in
-  70.20 s; destructive safe-mode erase 1/1 in 31.15 s; USB composite
-  4/4 in 53.58 s;
-  hub power-fault 10/10 in 368.10 s; signed BLE OTA 1/1 — see `HARDENING.md`
-  and `FIRMWARE_UPDATE.md` for the complete validation table.
+  decrypt/ACK, unpair, locked pairing denial); auth-site BLE 3/3 in 50.63 s
+  (device TOTP code login, BLE FIDO resident/U2F-style, Reset); recovery +
+  destructive safe-mode erase 2/2 in 101.06 s; USB composite 4/4 in 70.53 s;
+  BLE HOGP HID keyboard 1/1 in 19.29 s; hub power-fault 10/10 in 387.98 s
+  (6:27; 9 tests without ERASE gate) including TOTP persistence across a hub
+  VBUS cut; signed BLE OTA 1/1 in 698.28 s (11:38). Final bench state locked
+  on `LOCK`, PIN `123456`, no test data, default 20 s/60 s timeouts, battery
+  96% / 4.16 V, `app_used=1,639,424 B`; see `HARDENING.md` and
+  `FIRMWARE_UPDATE.md` for the complete final validation matrix.
 - Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode
   generated PNG files through `vendor/jsQR.js` (including non-QR image).
   Screenshots inspected for device empty/list/entry/edit/fail-closed/erase
   states and Companion URI/QR/locked views. Not run: production-fuse
-  provisioning, exhaustive physical power-cut/fault injection (TOTP
+  provisioning and production hardware sample acceptance; exhaustive physical
+  power-cut/fault injection beyond the covered hub power-cut tests (TOTP
   persistence across a hub VBUS cut is covered by
-  `hardware_power_fault_test.py`), peripheral camera capture beyond synthetic
+  `hardware_power_fault_test.py`); peripheral camera capture beyond synthetic
   file/drop/paste events.
 ## 6. Known gaps / next steps
 

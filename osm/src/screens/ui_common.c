@@ -259,7 +259,7 @@ lv_obj_t *ui_icon_button_create(lv_obj_t *parent, const char *symbol,
 
 /* ---- Shared 12-hour clock formatting ---- */
 
-static void format_clock_12h(int hour, int minute, char *out, size_t out_len)
+void ui_format_clock_12h(int hour, int minute, char *out, size_t out_len)
 {
     int h = hour % 12;
     if (h == 0) h = 12;
@@ -282,7 +282,7 @@ void ui_format_timestamp(time_t ts, char *out, size_t out_len)
     bool same_year = lt.tm_year == now.tm_year;
     bool same_day = same_year && lt.tm_yday == now.tm_yday;
     char timebuf[16];
-    format_clock_12h(lt.tm_hour, lt.tm_min, timebuf, sizeof(timebuf));
+    ui_format_clock_12h(lt.tm_hour, lt.tm_min, timebuf, sizeof(timebuf));
     if (same_day) {
         snprintf(out, out_len, "%s", timebuf);
     } else if (same_year) {
@@ -645,7 +645,7 @@ void ui_status_bar_refresh(lv_obj_t *bar)
                 struct tm lt;
                 hal_time_localtime(hal_time_now(), &lt);
                 char tbuf[16];
-                format_clock_12h(lt.tm_hour, lt.tm_min, tbuf, sizeof(tbuf));
+                ui_format_clock_12h(lt.tm_hour, lt.tm_min, tbuf, sizeof(tbuf));
                 lv_label_set_text(clock_lbl, tbuf);
             }
         }

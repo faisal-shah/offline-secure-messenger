@@ -2,6 +2,7 @@
  * authenticated provisioning payload crypto. Shared between the desktop
  * simulator and ESP32-S3 firmware. */
 #include "totp.h"
+#include "data/totp_store.h"
 #include "crypto.h"
 #include "text_util.h"
 #include <stdio.h>
@@ -15,6 +16,8 @@
 
 #define TOTP_KEY_PREFIX "OSM:TOTP-KEY-V2:"
 #define TOTP_MAX_CLEAN_B32 512
+#define TOTP_STRINGIFY_(x) #x
+#define TOTP_STRINGIFY(x) TOTP_STRINGIFY_(x)
 
 const char *totp_err_str(totp_err_t err)
 {
@@ -47,7 +50,9 @@ const char *totp_err_str(totp_err_t err)
     case TOTP_ERR_LENGTH: return "Value is too long";
     case TOTP_ERR_CRYPTO: return "Invalid encrypted provisioning payload";
     case TOTP_ERR_STORAGE: return "Could not save authenticated entry";
-    case TOTP_ERR_FULL: return "Authenticator is full (16 entries)";
+    case TOTP_ERR_FULL:
+        return "Authenticator is full (" TOTP_STRINGIFY(MAX_TOTP_ENTRIES)
+               " entries)";
     case TOTP_ERR_DUPLICATE: return "Entry already exists";
     case TOTP_ERR_CLOCK: return "Device clock is not set";
     }

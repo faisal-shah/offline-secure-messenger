@@ -212,14 +212,16 @@ def test_static_server_serves_only_allowlisted_app_files(http_server):
     mod, port = http_server
     for path in (
         "/", "/index.html", "/styles.css", "/app.js", "/protocol.js",
-        "/transports.js", "/firmware.js", "/totp.js", "/vendor/jsQR.js",
-        "/vendor/JSQR_LICENSE.txt", "/vendor/README.md",
+        "/transports.js", "/firmware.js", "/totp.js", "/manifest.webmanifest",
+        "/sw.js", "/icons/icon-192.png", "/icons/icon-512.png",
+        "/vendor/jsQR.js", "/vendor/JSQR_LICENSE.txt", "/vendor/README.md",
     ):
         status, body = request(port, "GET", path)
         assert status == 200, (path, status)
         assert body, path
     status, body = request(port, "GET", "/")
     assert b"OSM Companion" in body
+    assert b'rel="manifest" href="./manifest.webmanifest"' in body
     for path in (
         "/run_local.py", "/README.md", "/tests/ui_test.py",
         "/tests/protocol.test.mjs", "/__pycache__/run_local.cpython-312.pyc",

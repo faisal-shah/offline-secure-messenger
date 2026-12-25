@@ -235,7 +235,10 @@ static void add_field_cb(lv_event_t *e)
     pm_entry_t *entry = passwords_find(s_entry_id);
     if (!entry) return;
     if (entry->field_count >= MAX_PM_FIELDS) {
-        set_status_msg("Field limit reached (8)", UI_COL_RED);
+        char msg[48];
+        snprintf(msg, sizeof(msg), "Field limit reached (%u)",
+                 (unsigned)MAX_PM_FIELDS);
+        set_status_msg(msg, UI_COL_RED);
         return;
     }
     ui_modal_open(type_modal);

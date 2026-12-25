@@ -207,15 +207,21 @@ def sync_clock(ui: FirmwareUi):
         time.sleep(0.2)
     target = int(time.time()) // 60 * 60
     local = time.gmtime(target + tz_min * 60)
+    hour12 = local.tm_hour % 12 or 12
+    time_value = f"{hour12}:{local.tm_min:02d}"
     for field, value in (
             ("date_input", time.strftime("%Y-%m-%d", local)),
-            ("time_input", time.strftime("%H:%M", local))):
+            ("time_input", time_value)):
         old = ui.text(field) or ""
         ui.open_textarea(field)
         if old:
             ui.backspace(len(old))
         ui.type_text(value)
         assert ui.text(field) == value, (field, ui.text(field), value)
+    want_ampm = "AM" if local.tm_hour < 12 else "PM"
+    if ui.text("time_ampm_btn") != want_ampm:
+        ui.tap_obj("time_ampm_btn")
+    assert ui.text("time_ampm_btn") == want_ampm
     ui.tap_obj("time_save_btn")
     ui.wait_for(lambda: ui.text("time_message") == "Clock updated",
                 timeout=5.0, desc="clock updated")

@@ -2830,6 +2830,17 @@ document.addEventListener("paste", (e) => {
   }
 });
 
+/* ---- Offline shell (PWA) ---- */
+function registerOfflineShell() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
+      .catch(() => { /* Service workers unavailable; app still works online. */ });
+  } catch {
+    /* Insecure context or disabled storage; app still works online. */
+  }
+}
+
 function closeAllConnectionsOnUnload() {
   for (const r of runtime.values()) {
     try { r.conn?.close(true); } catch { /* ignore */ }
@@ -2841,6 +2852,7 @@ window.addEventListener("beforeunload", closeAllConnectionsOnUnload);
 /* ---- Boot ---- */
 if (storageWarning) showToast(storageWarning, "error");
 renderAll();
+registerOfflineShell();
 refreshBridge();
 loadFirmwareManifest(false);
 if (isLocalHost) {

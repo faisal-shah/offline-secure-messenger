@@ -77,9 +77,9 @@ app_state_t g_app;
 static void secure_zero(void *p, size_t n);
 static bool b64url_encode_text(const char *text, char *out, size_t out_len);
 
-#define SCREEN_DIM_DEFAULT_MS  20000u
-#define SCREEN_OFF_DEFAULT_MS  60000u
-#define SCREEN_TIMEOUT_MIN_MS  100u
+#define SCREEN_DIM_DEFAULT_MS  APP_SCREEN_DIM_DEFAULT_MS
+#define SCREEN_OFF_DEFAULT_MS  APP_SCREEN_OFF_DEFAULT_MS
+#define SCREEN_TIMEOUT_MIN_MS  APP_SCREEN_TIMEOUT_MIN_MS
 #define SCREEN_OFF_TOUCH_POLL_MS 50u
 
 /* Screen power manager state (only touched on the LVGL/app task). */
@@ -1192,6 +1192,136 @@ static void handle_unpair_request(int client_idx, const char *arg)
     send_envelope_to_client(client_idx, env);
 }
 
+/*---------- Capacity reporting ----------*/
+static const char *const s_capacity_names[APP_CAP_COUNT] = {
+    "Contacts", "Messages", "Outbox", "Locked inbox",
+    "Pending keys", "Paired hosts", "Passwords", "Authenticator"
+};
+static const char *const s_capacity_hints[APP_CAP_COUNT] = {
+    "delete unused contacts",
+    "delete old messages or threads",
+    "connect a host or drop envelopes",
+    "unlock to process or clear messages",
+    "assign or dismiss pending keys",
+    "unpair unused hosts",
+    "delete unused Password Manager entries",
+    "delete unused Authenticator entries"
+};
+
+static uint32_t capacity_total(app_capacity_id_t id)
+{
+    switch (id) {
+    case APP_CAP_CONTACTS: return MAX_CONTACTS;
+    case APP_CAP_MESSAGES: return MAX_MESSAGES;
+    case APP_CAP_OUTBOX: return MAX_OUTBOX;
+    case APP_CAP_LOCKED_INBOX: return MAX_LOCKED_INBOX;
+    case APP_CAP_PENDING_KEYS: return MAX_PENDING_KEYS;
+    case APP_CAP_PAIRED_HOSTS: return MAX_PAIRED_HOSTS;
+    case APP_CAP_PASSWORDS: return MAX_PM_ENTRIES;
+    case APP_CAP_TOTP: return MAX_TOTP_ENTRIES;
+    default: return 0;
+    }
+}
+
+static uint32_t capacity_used(app_capacity_id_t id)
+{
+    switch (id) {
+    case APP_CAP_CONTACTS: return g_app.contact_count;
+    case APP_CAP_MESSAGES: return g_app.message_count;
+    case APP_CAP_OUTBOX: return g_app.outbox_count;
+    case APP_CAP_LOCKED_INBOX: return g_app.locked_inbox_count;
+    case APP_CAP_PENDING_KEYS: return g_app.pending_key_count;
+    case APP_CAP_PAIRED_HOSTS: return g_app.host_count;
+    case APP_CAP_PASSWORDS: return g_app.password_count;
+    case APP_CAP_TOTP: return g_app.totp_count;
+    default: return 0;
+    }
+}
+
+void app_capacity_get(app_capacity_id_t id, app_capacity_t *out)
+{
+    if (!out) return;
+    if (id < 0 || id >= APP_CAP_COUNT) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    out->name = s_capacity_names[id];
+    out->cleanup_hint = s_capacity_hints[id];
+    out->total = capacity_total(id);
+    out->used = capacity_used(id);
+    if (out->used > out->total) out->used = out->total;
+}
+
+bool app_capacity_is_full(const app_capacity_t *cap)
+{
+    return cap && cap->total > 0 && cap->used >= cap->total;
+}
+
+bool app_capacity_near_full(const app_capacity_t *cap)
+{
+    if (!cap || cap->total == 0) return false;
+    if (app_capacity_is_full(cap)) return true;
+    uint32_t threshold = cap->total / 10u;
+    if (threshold < 1u) threshold = 1u;
+    return (cap->total - cap->used) <= threshold;
+}
+
+bool app_capacity_any_full(void)
+{
+    for (int i = 0; i < APP_CAP_COUNT; i++) {
+        app_capacity_t cap;
+        app_capacity_get((app_capacity_id_t)i, &cap);
+        if (app_capacity_is_full(&cap)) return true;
+    }
+    return false;
+}
+
+bool app_capacity_warning_summary(char *out, size_t out_len)
+{
+    if (!out || out_len == 0) return false;
+    out[0] = '\0';
+    size_t pos = 0;
+    int shown = 0, extra = 0;
+    for (int i = 0; i < APP_CAP_COUNT; i++) {
+        app_capacity_t cap;
+        app_capacity_get((app_capacity_id_t)i, &cap);
+        if (!app_capacity_near_full(&cap)) continue;
+        if (shown >= 2) {
+            extra++;
+            continue;
+        }
+        bool full = app_capacity_is_full(&cap);
+        char item[160];
+        int n;
+        if (full) {
+            n = snprintf(item, sizeof(item),
+                         "Full: %s %u/%u - %s", cap.name,
+                         (unsigned)cap.used, (unsigned)cap.total,
+                         cap.cleanup_hint);
+        } else {
+            n = snprintf(item, sizeof(item),
+                         "Near full: %s %u/%u (%u left) - %s", cap.name,
+                         (unsigned)cap.used, (unsigned)cap.total,
+                         (unsigned)(cap.total - cap.used), cap.cleanup_hint);
+        }
+        if (n <= 0) continue;
+        const char *sep = shown ? "; " : "";
+        int avail = (int)(out_len - pos);
+        int m = snprintf(out + pos, (size_t)avail, "%s%.*s", sep,
+                         (int)(sizeof(item) - 1), item);
+        if (m <= 0 || (size_t)m >= (size_t)avail) {
+            out[out_len - 1] = '\0';
+            break;
+        }
+        pos += (size_t)m;
+        shown++;
+    }
+    if (extra > 0 && pos + 16 < out_len) {
+        snprintf(out + pos, out_len - pos, "; +%d more", extra);
+    }
+    return shown > 0;
+}
+
 /*---------- Lock / vault lifecycle ----------*/
 static bool handle_key_exchange_msg(const char *pubkey_b64);
 static bool handle_encrypted_msg(const char *ciphertext);
@@ -1229,10 +1359,22 @@ void app_screen_set_brightness(int percent, bool persist)
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms)
 {
     if (dim_ms < SCREEN_TIMEOUT_MIN_MS) dim_ms = SCREEN_TIMEOUT_MIN_MS;
+    if (dim_ms > APP_SCREEN_TIMEOUT_MAX_MS) dim_ms = APP_SCREEN_TIMEOUT_MAX_MS;
     if (off_ms < dim_ms) off_ms = dim_ms;
+    if (off_ms > APP_SCREEN_TIMEOUT_MAX_MS)
+        off_ms = APP_SCREEN_TIMEOUT_MAX_MS;
     s_screen_dim_ms = dim_ms;
     s_screen_off_ms = off_ms;
     s_screen_activity_ms = hal_get_ms();
+}
+
+bool app_screen_set_timeout_settings(uint32_t dim_ms, uint32_t off_ms)
+{
+    if (!device_set_screen_timeouts(dim_ms, off_ms)) return false;
+    s_screen_dim_ms = dim_ms;
+    s_screen_off_ms = off_ms;
+    app_note_activity();
+    return true;
 }
 
 void app_screen_get_timeouts(uint32_t *dim_ms, uint32_t *off_ms)
@@ -1448,7 +1590,9 @@ bool app_load_vault(void)
             secure_storage_exists(SEC_TIER_VAULT, "data_pending_keys.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_passwords.json") ||
             secure_storage_exists(SEC_TIER_VAULT, "data_totp.json") ||
-            secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE);
+            secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE) ||
+            secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE) ||
+            secure_storage_exists(SEC_TIER_VAULT, FIDO_PIN_FILE);
         if (has_identity_file || has_vault_data) {
             g_app.storage_corrupt = true;
             g_app.storage_error = true;
@@ -1687,6 +1831,18 @@ lock_result_t app_unlock_device(const char *pin)
     ui_status_bar_refresh_all();
     app_log("Lock", "Device unlocked");
     return LOCK_OK;
+}
+
+lock_result_t app_change_device_pin(const char *current_pin,
+                                    const char *new_pin)
+{
+    if (g_app.locked || !secure_storage_vault_ready() || !lock_has_pin())
+        return LOCK_ERROR;
+    if (!lock_pin_valid_format(new_pin)) return LOCK_ERROR;
+    lock_result_t res = lock_change_pin(current_pin, new_pin);
+    if (res == LOCK_OK)
+        app_log("Lock", "Device PIN changed");
+    return res;
 }
 
 /*---------- Transport callbacks ----------*/
@@ -1957,7 +2113,8 @@ static void handle_time_msg(const char *arg)
              lt.tm_hour, lt.tm_min, tz_min);
     app_log("CA->OSM", msg);
     ui_status_bar_refresh_all();
-    if (g_app.current_screen == SCR_TIME && !ui_keyboard_is_visible())
+    if (g_app.current_screen == SCR_TIME && !ui_keyboard_is_visible() &&
+        !scr_time_is_editing())
         scr_time_refresh();
     if (g_app.current_screen == SCR_TOTP)
         scr_totp_refresh();
@@ -2001,6 +2158,7 @@ void app_build_diag_json(char *out, size_t out_len)
         "\"storage_used\":%u,\"storage_total\":%u,"
         "\"app_used\":%u,\"app_total\":%u,"
         "\"locked\":%d,\"screen\":\"%s\","
+        "\"screen_dim_ms\":%u,\"screen_off_ms\":%u,"
         "\"brightness\":%d,\"screen_level\":%d,"
         "\"board\":\"%s\",\"ota_supported\":%d,\"fw_slot\":\"%s\","
         "\"update_key\":\"%s\",\"sd_mounted\":%d,"
@@ -2015,6 +2173,7 @@ void app_build_diag_json(char *out, size_t out_len)
         (unsigned)d.storage_used, (unsigned)d.storage_total,
         (unsigned)d.app_used, (unsigned)d.app_total,
         g_app.locked ? 1 : 0, hal_power_screen_name(app_screen_get_state()),
+        (unsigned)s_screen_dim_ms, (unsigned)s_screen_off_ms,
         app_screen_brightness_setting(), app_screen_brightness_percent(),
         hal_ota_board_id(), hal_ota_supported() ? 1 : 0,
         hal_ota_running_slot(), fw_update_key_type(),
@@ -2396,19 +2555,6 @@ void app_init(lv_display_t *disp,
     s_screen_state = HAL_SCREEN_ON;
     s_screen_dim_ms = SCREEN_DIM_DEFAULT_MS;
     s_screen_off_ms = SCREEN_OFF_DEFAULT_MS;
-#ifndef OSM_MCU_BUILD
-    const char *dim_env = getenv("OSM_SCREEN_DIM_MS");
-    const char *off_env = getenv("OSM_SCREEN_OFF_MS");
-    if (dim_env && dim_env[0]) {
-        unsigned long v = strtoul(dim_env, NULL, 10);
-        if (v >= SCREEN_TIMEOUT_MIN_MS) s_screen_dim_ms = (uint32_t)v;
-    }
-    if (off_env && off_env[0]) {
-        unsigned long v = strtoul(off_env, NULL, 10);
-        if (v >= SCREEN_TIMEOUT_MIN_MS) s_screen_off_ms = (uint32_t)v;
-    }
-    if (s_screen_off_ms < s_screen_dim_ms) s_screen_off_ms = s_screen_dim_ms;
-#endif
     g_app.dev_disp = disp;
     g_app.mouse = mouse;
     g_app.keyboard = kb;
@@ -2486,6 +2632,27 @@ void app_init(lv_display_t *disp,
     /* Device unique ID/name, paired host records, lock config, locked inbox */
     device_load(name);
     hosts_load();
+    s_screen_dim_ms = g_app.screen_dim_ms ? g_app.screen_dim_ms
+                                          : SCREEN_DIM_DEFAULT_MS;
+    s_screen_off_ms = g_app.screen_off_ms ? g_app.screen_off_ms
+                                          : SCREEN_OFF_DEFAULT_MS;
+#ifndef OSM_MCU_BUILD
+    /* Desktop test overrides apply after persisted settings and stay
+     * in-memory (not persisted) for deterministic hardware-state tests. */
+    const char *dim_env = getenv("OSM_SCREEN_DIM_MS");
+    const char *off_env = getenv("OSM_SCREEN_OFF_MS");
+    if (dim_env && dim_env[0]) {
+        unsigned long v = strtoul(dim_env, NULL, 10);
+        if (v >= SCREEN_TIMEOUT_MIN_MS && v <= APP_SCREEN_TIMEOUT_MAX_MS)
+            s_screen_dim_ms = (uint32_t)v;
+    }
+    if (off_env && off_env[0]) {
+        unsigned long v = strtoul(off_env, NULL, 10);
+        if (v >= SCREEN_TIMEOUT_MIN_MS && v <= APP_SCREEN_TIMEOUT_MAX_MS)
+            s_screen_off_ms = (uint32_t)v;
+    }
+    if (s_screen_off_ms < s_screen_dim_ms) s_screen_off_ms = s_screen_dim_ms;
+#endif
     bool device_tier_corrupt = g_app.storage_corrupt;
     if (!device_tier_corrupt) normalize_active_host();
     lock_init();
@@ -2734,6 +2901,8 @@ static bool app_erase_impl(bool recovery)
     wipe_mem(g_app.device_id, sizeof(g_app.device_id));
     wipe_mem(g_app.device_name, sizeof(g_app.device_name));
     g_app.screen_brightness = 0;
+    g_app.screen_dim_ms = APP_SCREEN_DIM_DEFAULT_MS;
+    g_app.screen_off_ms = APP_SCREEN_OFF_DEFAULT_MS;
     app_clear_vault();
     lock_wipe_sensitive();
     secure_storage_wipe_keys();
@@ -3996,6 +4165,45 @@ static void process_stdin_command(char *cmd)
         }
         fflush(stdout);
     }
+    else if (strcmp(cmd, "CMD:TEST_FAIL_FIDO_PIN_SAVE") == 0) {
+        fido_pin_test_fail_next_save();
+        printf("CMD:OK:fido_pin_save_fail_armed\n");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:TEST_FIDO_LEGACY_STORE") == 0) {
+        size_t flen = 0;
+        char *fbuf = secure_storage_read(SEC_TIER_VAULT, FIDO_STORE_FILE,
+                                         &flen);
+        static const char v2hdr[] = "OSMFIDO 2\n";
+        static const char v1hdr[] = "OSMFIDO 1\n";
+        bool ok = fbuf && flen >= sizeof(v2hdr) - 1 &&
+                  memcmp(fbuf, v2hdr, sizeof(v2hdr) - 1) == 0;
+        if (ok) {
+            memcpy(fbuf, v1hdr, sizeof(v1hdr) - 1);
+            ok = secure_storage_write(SEC_TIER_VAULT, FIDO_STORE_FILE,
+                                      fbuf, flen);
+        }
+        if (fbuf) secure_storage_free(fbuf, flen);
+        if (ok && secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE))
+            ok = secure_storage_remove(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
+        printf("CMD:%s:fido_legacy_store\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:TEST_FIDO_REMOVE_COUNTERS") == 0) {
+        bool ok = !secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE) ||
+                  secure_storage_remove(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
+        printf("CMD:%s:fido_remove_counters\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:TEST_FAIL_LOCK_SAVE") == 0) {
+#ifndef OSM_MCU_BUILD
+        lock_test_fail_next_save();
+        printf("CMD:OK:lock_save_fail_armed\n");
+#else
+        printf("CMD:ERR:unsupported\n");
+#endif
+        fflush(stdout);
+    }
     else if (strncmp(cmd, "CMD:TEST_CORRUPT:", 17) == 0) {
         /* Desktop test harness only: overwrite a LittleFS file with garbage
          * to exercise fail-closed load and recovery-erase paths. */
@@ -4836,25 +5044,39 @@ static void process_stdin_command(char *cmd)
         fido_state_t st;
         fido_get_state(&st);
         printf("CMD:FIDO_STATE:unlocked=%d,pending=%d,storage_error=%d,"
-               "creds=%u,resident=%u\n",
+               "creds=%u,resident=%u,pin_set=%d,pin_retries=%u,"
+               "pin_blocked=%d,pin_power_cycle=%d,pin_storage_error=%d,"
+               "cred_writes=%u,counter_writes=%u\n",
                st.loaded ? 1 : 0, st.pending ? 1 : 0,
                st.storage_error ? 1 : 0, (unsigned)st.cred_count,
-               (unsigned)st.resident_count);
+               (unsigned)st.resident_count,
+               st.pin_set ? 1 : 0, (unsigned)st.pin_retries,
+               st.pin_blocked ? 1 : 0, st.pin_power_cycle ? 1 : 0,
+               st.pin_storage_error ? 1 : 0,
+               (unsigned)st.cred_writes, (unsigned)st.counter_writes);
         fflush(stdout);
     }
     else if (strcmp(cmd, "CMD:FIDO_CREDS") == 0) {
         for (uint32_t i = 0; i < FIDO_MAX_CREDENTIALS; i++) {
             fido_credential_t *c = fido_store_get(i);
             if (!c || !c->used) continue;
-            char rp_b64[200], un_b64[100];
+            char rp_b64[200], rpn_b64[100], un_b64[100], ud_b64[100];
             size_t rplen = crypto_b64url_encode((const uint8_t *)c->rp_id,
                                                 strlen(c->rp_id),
                                                 rp_b64, sizeof(rp_b64));
             if (rplen == 0) snprintf(rp_b64, sizeof(rp_b64), "~");
+            size_t rpnlen = crypto_b64url_encode((const uint8_t *)c->rp_name,
+                                                 strlen(c->rp_name),
+                                                 rpn_b64, sizeof(rpn_b64));
+            if (rpnlen == 0) snprintf(rpn_b64, sizeof(rpn_b64), "~");
             size_t unlen = crypto_b64url_encode((const uint8_t *)c->user_name,
                                                 strlen(c->user_name),
                                                 un_b64, sizeof(un_b64));
             if (unlen == 0) snprintf(un_b64, sizeof(un_b64), "~");
+            size_t udlen = crypto_b64url_encode((const uint8_t *)c->user_display,
+                                                strlen(c->user_display),
+                                                ud_b64, sizeof(ud_b64));
+            if (udlen == 0) snprintf(ud_b64, sizeof(ud_b64), "~");
             printf("CMD:FIDO_CRED:%u:%d:%u:%s:%s:",
                    (unsigned)i, c->resident ? 1 : 0,
                    (unsigned)c->sign_count, rp_b64, un_b64);
@@ -4867,7 +5089,7 @@ static void process_stdin_command(char *cmd)
             if (c->user_id_len == 0) printf("-");
             else for (uint8_t j = 0; j < c->user_id_len; j++)
                 printf("%02x", c->user_id[j]);
-            printf("\n");
+            printf(":%s:%s\n", rpn_b64, ud_b64);
         }
         printf("CMD:FIDO_CREDS:END\n");
         fflush(stdout);

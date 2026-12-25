@@ -89,9 +89,12 @@ static void add_cb(lv_event_t *e)
     (void)e;
     wipe_and_set_ta(new_title_ta, "");
     wipe_and_set_ta(new_uri_ta, "");
-    lv_label_set_text(new_error_lbl,
-                      g_app.totp_count >= MAX_TOTP_ENTRIES
-                          ? "Authenticator is full (16)" : "");
+    if (g_app.totp_count >= MAX_TOTP_ENTRIES)
+        lv_label_set_text_fmt(new_error_lbl,
+            "Authenticator full (%u) - delete an entry first",
+            (unsigned)MAX_TOTP_ENTRIES);
+    else
+        lv_label_set_text(new_error_lbl, "");
     ui_modal_open(new_modal);
 }
 
@@ -128,7 +131,9 @@ static void new_save_cb(lv_event_t *e)
         return;
     }
     if (g_app.totp_count >= MAX_TOTP_ENTRIES) {
-        lv_label_set_text(new_error_lbl, "Authenticator is full (16)");
+        lv_label_set_text_fmt(new_error_lbl,
+            "Authenticator full (%u) - delete an entry first",
+            (unsigned)MAX_TOTP_ENTRIES);
         return;
     }
 
@@ -442,6 +447,33 @@ void scr_totp_refresh(void)
         lv_obj_set_height(warn, 32);
         lv_label_set_long_mode(warn, LV_LABEL_LONG_WRAP);
         ui_set_name(warn, "totp_clock_warning");
+    }
+
+    {
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_TOTP, &cap);
+        if (app_capacity_near_full(&cap)) {
+            lv_obj_t *warn = lv_label_create(list_cont);
+            char wbuf[128];
+            if (app_capacity_is_full(&cap))
+                snprintf(wbuf, sizeof(wbuf),
+                    "Authenticator full (%u) - delete an entry first",
+                    (unsigned)cap.total);
+            else
+                snprintf(wbuf, sizeof(wbuf),
+                    "Authenticator %u/%u (%u left) - delete unused entries",
+                    (unsigned)cap.used, (unsigned)cap.total,
+                    (unsigned)(cap.total - cap.used));
+            lv_label_set_text(warn, wbuf);
+            lv_obj_set_style_text_color(warn,
+                lv_color_hex(app_capacity_is_full(&cap) ? UI_COL_RED
+                                                        : UI_COL_AMBER), 0);
+            lv_obj_set_style_text_font(warn, &lv_font_montserrat_12, 0);
+            lv_obj_set_width(warn, 300);
+            lv_obj_set_height(warn, 32);
+            lv_label_set_long_mode(warn, LV_LABEL_LONG_WRAP);
+            ui_set_name(warn, "totp_capacity_warning");
+        }
     }
 
     for (uint32_t i = 0; i < g_app.totp_count && i < MAX_TOTP_ENTRIES; i++) {

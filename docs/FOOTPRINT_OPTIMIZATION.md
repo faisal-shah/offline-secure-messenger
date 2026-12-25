@@ -1,5 +1,13 @@
 # Footprint Optimization (Structural / Algorithmic)
 
+Historical v0.4.0 optimization snapshot: the sizes, symbol metrics and
+validation runs below describe the branch baseline recorded there. Current
+dev/production/QEMU image sizes, PSRAM budgets and partition limits are in
+[`firmware/README.md`](../firmware/README.md) and
+[`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md); the optional 4 MB
+FH4R2 `0x170000` OTA slots do not fit current images without trimming or
+partition changes.
+
 Scope: structural and algorithmic memory reductions on the v0.4.0
 firmware/desktop shared code, followed on the same branch by the dedicated
 binary firmware-transfer data plane (a deliberate firmware-update protocol

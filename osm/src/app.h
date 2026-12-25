@@ -37,10 +37,43 @@
  * telemetry; <= this percent blocks flash-writing operations when a battery is
  * reported). */
 #define APP_BATTERY_FLASH_MIN_PCT 15
+/* Persisted display dim/off timeouts (milliseconds). */
+#define APP_SCREEN_DIM_DEFAULT_MS 20000u
+#define APP_SCREEN_OFF_DEFAULT_MS 60000u
+#define APP_SCREEN_TIMEOUT_MIN_MS 100u
+#define APP_SCREEN_TIMEOUT_MAX_MS 86400000u
 
 /*====================
    DATA TYPES
 ====================*/
+/* Fixed-capacity stores surfaced in Device/Diagnostics and near-full hints. */
+typedef enum {
+    APP_CAP_CONTACTS = 0,
+    APP_CAP_MESSAGES,
+    APP_CAP_OUTBOX,
+    APP_CAP_LOCKED_INBOX,
+    APP_CAP_PENDING_KEYS,
+    APP_CAP_PAIRED_HOSTS,
+    APP_CAP_PASSWORDS,
+    APP_CAP_TOTP,
+    APP_CAP_COUNT
+} app_capacity_id_t;
+
+typedef struct {
+    const char *name;
+    const char *cleanup_hint;
+    uint32_t    used;
+    uint32_t    total;
+} app_capacity_t;
+
+void app_capacity_get(app_capacity_id_t id, app_capacity_t *out);
+bool app_capacity_is_full(const app_capacity_t *cap);
+/* True when within the last ~10% of capacity (or at the limit). */
+bool app_capacity_near_full(const app_capacity_t *cap);
+bool app_capacity_any_full(void);
+/* Compact "Full:/Near full:" guidance lines; returns false when all healthy. */
+bool app_capacity_warning_summary(char *out, size_t out_len);
+
 typedef enum {
     CONTACT_PENDING_SENT,
     CONTACT_PENDING_RECEIVED,
@@ -177,6 +210,8 @@ typedef struct {
     char              device_id[DEVICE_ID_LEN];   /* OSM-XXXXXXXXXXXX */
     char              device_name[32];
     uint8_t           screen_brightness;          /* HAL_POWER_BRIGHTNESS_MIN..MAX */
+    uint32_t          screen_dim_ms;              /* persisted dim timeout */
+    uint32_t          screen_off_ms;              /* persisted screen-off timeout */
 
     /* Host pairing (multi-host) */
     char              active_host_id[HOST_ID_LEN];
@@ -271,6 +306,7 @@ bool device_valid_name(const char *name, size_t max_len);
 bool device_set_name(const char *name);
 bool device_set_active_host(const char *host_id);
 bool device_set_brightness(int percent);
+bool device_set_screen_timeouts(uint32_t dim_ms, uint32_t off_ms);
 void hosts_load(void);
 bool hosts_save(void);
 paired_host_t *hosts_find_by_id(const char *host_id);
@@ -293,6 +329,7 @@ bool app_setup_device_pin(const char *pin);
 void app_lock_device(void);
 void app_refresh_screen(screen_id_t scr);
 lock_result_t app_unlock_device(const char *pin);
+lock_result_t app_change_device_pin(const char *current_pin, const char *new_pin);
 bool app_load_vault(void);
 void app_clear_vault(void);
 void app_process_locked_inbox(void);
@@ -317,6 +354,7 @@ void app_screen_set_brightness(int percent, bool persist);
 void app_screen_wake(void);
 void app_screen_force_state(hal_screen_state_t state);
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms);
+bool app_screen_set_timeout_settings(uint32_t dim_ms, uint32_t off_ms);
 void app_screen_get_timeouts(uint32_t *dim_ms, uint32_t *off_ms);
 
 bool app_pairing_has_prompt(void);

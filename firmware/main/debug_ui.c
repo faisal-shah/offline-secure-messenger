@@ -925,10 +925,16 @@ static void handle_command(char *cmd)
         fido_state_t st;
         fido_get_state(&st);
         reply("CMD:FIDO_STATE:unlocked=%d,pending=%d,storage_error=%d,"
-              "creds=%u,resident=%u",
+              "creds=%u,resident=%u,pin_set=%d,pin_retries=%u,"
+              "pin_blocked=%d,pin_power_cycle=%d,pin_storage_error=%d,"
+              "cred_writes=%u,counter_writes=%u",
               st.loaded ? 1 : 0, st.pending ? 1 : 0,
               st.storage_error ? 1 : 0, (unsigned)st.cred_count,
-              (unsigned)st.resident_count);
+              (unsigned)st.resident_count,
+              st.pin_set ? 1 : 0, (unsigned)st.pin_retries,
+              st.pin_blocked ? 1 : 0, st.pin_power_cycle ? 1 : 0,
+              st.pin_storage_error ? 1 : 0,
+              (unsigned)st.cred_writes, (unsigned)st.counter_writes);
     } else if (strncmp(cmd, "FIDO_UP:", 8) == 0) {
         const char *what = cmd + 8;
         bool ok = false;

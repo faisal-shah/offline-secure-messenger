@@ -176,8 +176,8 @@ static void refresh_clock_tile(void)
     s_last_clock_set = 1;
     s_last_hour = lt.tm_hour;
     s_last_min = lt.tm_min;
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+    char buf[16];
+    ui_format_clock_12h(lt.tm_hour, lt.tm_min, buf, sizeof(buf));
     lv_label_set_text(clock_tile_lbl, buf);
 }
 

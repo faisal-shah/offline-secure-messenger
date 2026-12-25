@@ -16,7 +16,9 @@ Deletes all entries it creates and leaves the board locked.
 """
 from __future__ import annotations
 
+import base64
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -148,10 +150,18 @@ def test_home_swipe_and_encrypted_feature_ui():
         assert ui.text("pm_field_value:0") == "alice"
         assert ui.text("pm_field_type:1") == "Password"
         assert ui.text("pm_field_value:1") == "s3cret"
-        # Firmware HID backend is a stub: long-press reports no keyboard.
+        # Long-press sends to an active HID sink, or reports no keyboard when
+        # no BLE HOGP/USB HID host is connected.
+        hid_state = ui.cmd("CMD:HID_STATE")
+        hid_available = "available=1" in hid_state
         ui.long_press_obj("pm_field_row:1")
-        ui.wait_for(lambda: "No keyboard" in ui.text("pm_send_status"),
-                    timeout=5.0, desc="No keyboard connected feedback")
+        if hid_available:
+            ui.wait_for(lambda: "Sent to keyboard (6 chars)" in
+                        (ui.text("pm_send_status") or ""),
+                        timeout=10.0, desc="HID send feedback")
+        else:
+            ui.wait_for(lambda: "No keyboard" in (ui.text("pm_send_status") or ""),
+                        timeout=5.0, desc="No keyboard connected feedback")
         ui.tap_obj("back_btn")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "PASSWORDS",
                     timeout=5.0, desc="PASSWORDS list")
@@ -236,6 +246,372 @@ def test_home_swipe_and_encrypted_feature_ui():
         ui.wait_for(lambda: ui.ui_state()["screen"] == "LOCK",
                     timeout=5.0, desc="final LOCK")
         assert ui.lock_state()["locked"] == 1
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+
+def _open_settings(ui: FirmwareUi) -> None:
+    if ui.ui_state().get("screen") != "HOME":
+        _swipe_home(ui)
+    ui.tap_obj("home_app_settings")
+    ui.wait_for(lambda: ui.ui_state().get("screen") == "HOSTS",
+                timeout=5.0, desc="HOSTS from Home Settings")
+    if ui.find_rect("lock_now_btn") is None:
+        ui.tap_obj("hosts_tab_settings")
+        ui.wait_for(lambda: ui.find_rect("lock_now_btn"),
+                    timeout=5.0, desc="Settings tab")
+
+
+def _clear_and_type(ui: FirmwareUi, field: str, value: str) -> None:
+    ui.open_textarea(field)
+    old = ui.text(field) or ""
+    if old:
+        ui.backspace(len(old))
+    if value:
+        ui.type_text(value)
+
+
+def _fill_change_pin_hw(ui: FirmwareUi, current, new, confirm) -> None:
+    for field, value in (
+            ("change_pin_current", current),
+            ("change_pin_new", new),
+            ("change_pin_confirm", confirm)):
+        if value is not None:
+            _clear_and_type(ui, field, value)
+
+
+def _clock_12h_from_local(local: str) -> str:
+    hh = int(local[11:13])
+    mm = int(local[14:16])
+    return f"{hh % 12 or 12}:{mm:02d} {'AM' if hh < 12 else 'PM'}"
+
+
+def _reset_and_reopen(ui: FirmwareUi, port: str | None) -> FirmwareUi:
+    ui.reset()
+    ui.close()
+    time.sleep(0.8)
+    return _open_board(port)
+
+
+def _change_pin_hw(ui: FirmwareUi, current: str, new: str) -> None:
+    ui.tap_obj_scroll("change_pin_btn", top=132, bottom=476)
+    ui.wait_for(lambda: ui.ui_state()["modals"] == "1",
+                timeout=5.0, desc="change PIN modal")
+    _fill_change_pin_hw(ui, current, new, new)
+    ui.tap_obj("change_pin_save_btn", timeout=60.0)
+    ui.wait_for(lambda: ui.ui_state()["modals"] == "0",
+                timeout=15.0, desc="change PIN success")
+    assert ui.text("change_pin_status") == "PIN updated"
+    lk = ui.lock_state()
+    assert lk["failed"] == 0 and lk["cooldown"] == 0, lk
+
+
+def _cycle_timeout_hw(ui: FirmwareUi, button: str, wanted: str) -> None:
+    for _ in range(10):
+        if wanted in (ui.text(button) or ""):
+            return
+        ui.tap_obj_scroll(button, top=132, bottom=476)
+    assert wanted in (ui.text(button) or ""), (button, ui.text(button))
+
+
+def test_work_queue_clock_change_pin_timeouts_and_capacity():
+    pin = os.environ.get("OSM_HW_PIN", "123456")
+    port = os.environ.get("OSM_PORT")
+    temp_pin = "654321" if pin != "654321" else "123456"
+    ui = _open_board(port)
+    current_pin = pin
+    created_contacts: list[str] = []
+    try:
+        lk = ui.lock_state()
+        if lk["pin"] == 0:
+            pytest.skip("hardware board has no provisioned PIN")
+        _unlock_to_home(ui, current_pin)
+        assert _open_board is not None
+        base_lk = ui.lock_state()
+        peer_pk = base64.b64encode(os.urandom(32)).decode()
+        ui.add_contact("WQPinPeer", 2, peer_pk)
+        ui.send_message("WQPinPeer", "pin-change-preserve")
+        seeded = ui.lock_state()
+        assert seeded["contacts"] == base_lk["contacts"] + 1, seeded
+        assert seeded["messages"] >= base_lk["messages"] + 1, seeded
+
+        # 12-hour Date & Time entry and Home/status display.
+        ui.tap_obj("home_app_time")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "TIME",
+                    timeout=5.0, desc="TIME screen")
+        clock0 = ui.clock()
+        assert clock0 is not None
+        target = int(time.time()) + clock0["tz"] * 60
+        local = time.gmtime(target)
+        hour12 = local.tm_hour % 12 or 12
+        time_value = f"{hour12}:{local.tm_min:02d}"
+        _clear_and_type(ui, "date_input", time.strftime("%Y-%m-%d", local))
+        assert ui.text("date_input") == time.strftime("%Y-%m-%d", local)
+        _clear_and_type(ui, "time_input", time_value)
+        assert ui.text("time_input") == time_value
+        want_ampm = "AM" if local.tm_hour < 12 else "PM"
+        if ui.text("time_ampm_btn") != want_ampm:
+            ui.tap_obj("time_ampm_btn")
+        assert ui.text("time_ampm_btn") == want_ampm
+        ui.tap_obj("time_save_btn")
+        ui.wait_for(lambda: ui.text("time_message") == "Clock updated",
+                    timeout=5.0, desc="clock updated")
+        clock1 = ui.clock()
+        assert clock1 is not None
+        expected_clock = _clock_12h_from_local(clock1["local"])
+        assert ui.text("status_clock") == expected_clock
+        _swipe_home(ui)
+        assert ui.text("home_clock_tile") == expected_clock
+
+        # Persisted timeout controls drive dim/off and wake over the overlay.
+        _open_settings(ui)
+        _cycle_timeout_hw(ui, "dim_timeout_btn", "Dim after: 5 s")
+        _cycle_timeout_hw(ui, "off_timeout_btn", "Screen off: 10 s")
+        pwr = ui.power()
+        assert pwr["dim_ms"] == 5000 and pwr["off_ms"] == 10000, pwr
+        ui.wait_for(lambda: ui.power()["state"] == "dim", timeout=8.0,
+                    desc="hardware dim by persisted timeout")
+        ui.wait_for(lambda: ui.power()["state"] == "off", timeout=8.0,
+                    desc="hardware off by persisted timeout")
+        pwr = ui.power()
+        assert pwr["overlay"] == 1 and pwr["level"] == 0, pwr
+        ui.tap(160, 120)
+        ui.wait_for(lambda: ui.power()["state"] == "on", timeout=3.0,
+                    desc="hardware wake over off overlay")
+        pwr = ui.power()
+        assert pwr["overlay"] == 0, pwr
+        assert ui.ui_state()["screen"] == "HOSTS"
+
+        # Change PIN modal: mismatch, wrong current under failure rules, success.
+        ui.tap_obj_scroll("change_pin_btn", top=132, bottom=476)
+        ui.wait_for(lambda: ui.ui_state()["modals"] == "1",
+                    timeout=5.0, desc="change PIN modal")
+        bad_confirm = temp_pin[:-1] + ("0" if temp_pin[-1] != "0" else "1")
+        _fill_change_pin_hw(ui, current_pin, temp_pin, bad_confirm)
+        ui.tap_obj("change_pin_save_btn")
+        assert "do not match" in (ui.text("change_pin_error") or "")
+        ui.tap_obj("change_pin_cancel_btn")
+        ui.wait_for(lambda: ui.ui_state()["modals"] == "0",
+                    timeout=5.0, desc="cancel change PIN modal")
+
+        ui.tap_obj_scroll("change_pin_btn", top=132, bottom=476)
+        ui.wait_for(lambda: ui.ui_state()["modals"] == "1",
+                    timeout=5.0, desc="change PIN modal reopen")
+        _fill_change_pin_hw(ui, "000000", temp_pin, temp_pin)
+        ui.tap_obj("change_pin_save_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.text("change_pin_error") == "Incorrect current PIN",
+                    timeout=10.0, desc="wrong current PIN on hardware")
+        assert ui.lock_state()["failed"] == 1
+        assert ui.text("change_pin_current") == ""
+        _fill_change_pin_hw(ui, current_pin, temp_pin, temp_pin)
+        ui.tap_obj("change_pin_save_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.ui_state()["modals"] == "0",
+                    timeout=15.0, desc="PIN changed on hardware")
+        assert ui.text("change_pin_status") == "PIN updated"
+        current_pin = temp_pin
+        lk = ui.lock_state()
+        assert lk["failed"] == 0 and lk["cooldown"] == 0, lk
+
+        # Reboot: locked 12h clock, new PIN unlock and persisted timeouts.
+        ui = _reset_and_reopen(ui, port)
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
+                    timeout=8.0, desc="LOCK after reset")
+        clock2 = ui.clock()
+        assert clock2 is not None
+        assert ui.text("lock_clock") == _clock_12h_from_local(clock2["local"])
+        _unlock_to_home(ui, current_pin)
+        preserved = ui.lock_state()
+        assert preserved["contacts"] == seeded["contacts"], preserved
+        assert preserved["messages"] == seeded["messages"], preserved
+        pwr = ui.power()
+        assert pwr["dim_ms"] == 5000 and pwr["off_ms"] == 10000, pwr
+
+        # Restore default timeouts and original PIN, verify old PIN works.
+        _open_settings(ui)
+        _cycle_timeout_hw(ui, "dim_timeout_btn", "Dim after: 20 s")
+        _cycle_timeout_hw(ui, "off_timeout_btn", "Screen off: 1 min")
+        pwr = ui.power()
+        assert pwr["dim_ms"] == 20000 and pwr["off_ms"] == 60000, pwr
+        _change_pin_hw(ui, current_pin, pin)
+        current_pin = pin
+        ui.tap_obj_scroll("lock_now_btn", top=132, bottom=476)
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
+                    timeout=5.0, desc="LOCK after restore")
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(temp_pin)
+        ui.tap_obj("unlock_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.text("lock_error") == "Incorrect PIN",
+                    timeout=5.0, desc="temporary PIN rejected")
+        _unlock_to_home(ui, pin)
+        restored = ui.lock_state()
+        assert restored["contacts"] == seeded["contacts"], restored
+        assert restored["messages"] == seeded["messages"], restored
+        ui.delete_contact("WQPinPeer")
+        assert ui.lock_state()["contacts"] == base_lk["contacts"]
+
+        # Capacity visibility: device rows, near/full warnings and Diagnostics.
+        ui.tap_obj("home_app_settings")
+        ui.tap_obj("hosts_tab_device")
+        assert "Contacts " in (ui.text("device_capacity_row:0") or "")
+        assert "Messages " in (ui.text("device_capacity_row:0") or "")
+        base = ui.lock_state()
+        assert f"Contacts {base['contacts']}/32" in (
+            ui.text("device_capacity_row:0") or "")
+        idx = 0
+        while ui.lock_state()["contacts"] < 29 and idx < 40:
+            name = f"WQCap{idx:02d}"
+            idx += 1
+            if ui.find_rect(f"contact_row:{name}"):
+                continue
+            pub = __import__("base64").b64encode(os.urandom(32)).decode()
+            ui.add_contact(name, 2, pub)
+            created_contacts.append(name)
+        ui.tap_obj("back_btn")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "HOME",
+                    timeout=5.0, desc="HOME after contact fill")
+        ui.tap_obj("home_app_settings")
+        ui.tap_obj("hosts_tab_device")
+        warn = ui.text("device_capacity_warning") or ""
+        assert "Near full: Contacts 29/32 (3 left)" in warn, warn
+        assert "delete unused contacts" in warn
+        while ui.lock_state()["contacts"] < 32:
+            name = f"WQCap{idx:02d}"
+            idx += 1
+            pub = __import__("base64").b64encode(os.urandom(32)).decode()
+            ui.add_contact(name, 2, pub)
+            created_contacts.append(name)
+        ui.tap_obj("back_btn")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "HOME",
+                    timeout=5.0, desc="HOME before full check")
+        ui.tap_obj("home_app_settings")
+        ui.tap_obj("hosts_tab_device")
+        warn = ui.text("device_capacity_warning") or ""
+        assert "Full: Contacts 32/32" in warn, warn
+        ui.tap_obj_scroll("diag_btn", top=132, bottom=476)
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "DIAG",
+                    timeout=5.0, desc="DIAG capacity")
+        assert ui.text("diag_capacity:0") == (
+            "Contacts 32/32 FULL - delete unused contacts")
+        assert ui.text("diag_capacity:1") == (
+            f"Messages {ui.lock_state()['messages']}/256 "
+            f"({256 - ui.lock_state()['messages']} left)")
+        ui.tap_obj("back_btn")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "HOSTS",
+                    timeout=5.0, desc="HOSTS after diag")
+
+        # Clean up temp contacts and leave the board locked on the bench PIN.
+        for name in list(created_contacts):
+            ui.delete_contact(name)
+        created_contacts.clear()
+        ui.lock_device()
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
+                    timeout=5.0, desc="final LOCK")
+        assert ui.lock_state()["locked"] == 1
+    finally:
+        # Best effort: remove temp contacts and leave the original PIN/locked.
+        try:
+            if ui.lock_state()["locked"]:
+                if ui.text("lock_error") == "" or "Incorrect" not in (
+                        ui.text("lock_error") or ""):
+                    pass
+            # Only attempt cleanup while already unlocked.
+            if ui.ui_state().get("screen") != "LOCK":
+                for name in list(created_contacts):
+                    try:
+                        ui.delete_contact(name)
+                    except Exception:
+                        pass
+                created_contacts.clear()
+        except Exception:
+            pass
+        try:
+            ui.close()
+        except Exception:
+            pass
+
+
+def test_work_queue_lock_attempt_warnings_cooldown_reboot_and_expiry():
+    pin = os.environ.get("OSM_HW_PIN", "123456")
+    port = os.environ.get("OSM_PORT")
+    ui = _open_board(port)
+    try:
+        lk = ui.lock_state()
+        if lk["pin"] == 0:
+            pytest.skip("hardware board has no provisioned PIN")
+        _unlock_to_home(ui, pin)
+        assert ui.lock_state()["failed"] == 0
+        ui.lock_device()
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
+                    timeout=5.0, desc="LOCK for clarity test")
+        assert ui.find_rect("lock_attempt_warning") is None
+        for attempt in range(1, 5):
+            ui.open_textarea("lock_pin_input")
+            ui.type_text("000000")
+            ui.tap_obj("unlock_btn", timeout=60.0)
+            ui.wait_for(lambda: ui.text("lock_error") == "Incorrect PIN",
+                        timeout=5.0, desc=f"wrong PIN {attempt}")
+            warn = ui.text("lock_attempt_warning") or ""
+            assert f"{attempt} failed attempt" in warn, warn
+            assert f"{5 - attempt} left before lockout" in warn, warn
+            assert ui.lock_state()["failed"] == attempt
+        ui.open_textarea("lock_pin_input")
+        ui.type_text("000000")
+        ui.tap_obj("unlock_btn", timeout=60.0)
+        ui.wait_for(lambda: "Too many attempts" in (ui.text("lock_error") or ""),
+                    timeout=5.0, desc="cooldown start on hardware")
+        err = ui.text("lock_error") or ""
+        m = re.search(r"Wait (\d+)s", err)
+        assert m and 28 <= int(m.group(1)) <= 30, err
+        wait1 = int(m.group(1))
+        assert ui.find_rect("lock_attempt_warning") is None
+        lk = ui.lock_state()
+        assert lk["failed"] == 5 and lk["cooldown"] > 0, lk
+        def _hw_wait_seconds():
+            mm = re.search(r"Wait (\d+)s", ui.text("lock_error") or "")
+            return int(mm.group(1)) if mm else -1
+
+        ui.wait_for(lambda: 0 <= _hw_wait_seconds() < wait1, timeout=4.0,
+                    desc="hardware cooldown countdown decrement")
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(pin)
+        assert "Too many attempts" in (ui.text("lock_error") or "")
+        ui.tap_obj("unlock_btn", timeout=10.0)
+        ui.wait_for(lambda: "Too many attempts" in (ui.text("lock_error") or ""),
+                    timeout=5.0, desc="cooldown still visible")
+        lk = ui.lock_state()
+        assert lk["failed"] == 5 and lk["cooldown"] > 0, lk
+
+        # Reboot persists cooldown and shows it immediately at boot.
+        ui = _reset_and_reopen(ui, port)
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
+                    timeout=8.0, desc="LOCK after cooldown reset")
+        ui.wait_for(lambda: "Too many attempts" in (ui.text("lock_error") or ""),
+                    timeout=5.0, desc="boot cooldown shown on hardware")
+        err = ui.text("lock_error") or ""
+        m = re.search(r"Wait (\d+)s", err)
+        assert m and 28 <= int(m.group(1)) <= 30, err
+        assert ui.find_rect("lock_attempt_warning") is None
+        lk = ui.lock_state()
+        assert lk["failed"] == 5 and lk["cooldown"] > 0, lk
+
+        ui.wait_for(lambda: "Too many attempts" not in (ui.text("lock_error") or ""),
+                    timeout=33.0, interval=0.5, desc="hardware cooldown expiry")
+        warn = ui.text("lock_attempt_warning") or ""
+        assert "5 failed attempts" in warn, warn
+        assert "next wrong PIN waits 60s" in warn, warn
+        lk = ui.lock_state()
+        assert lk["failed"] == 5 and lk["cooldown"] == 0, lk
+
+        _unlock_to_home(ui, pin)
+        lk = ui.lock_state()
+        assert lk["locked"] == 0 and lk["failed"] == 0 and lk["cooldown"] == 0, lk
+        ui.lock_device()
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
+                    timeout=5.0, desc="clean LOCK")
+        assert ui.find_rect("lock_attempt_warning") is None
+        assert (ui.text("lock_error") or "") == ""
     finally:
         try:
             ui.close()

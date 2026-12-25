@@ -33,6 +33,11 @@ TILES = (
 )
 
 
+def clock_12h(hh, mm):
+    hour = hh % 12 or 12
+    return f"{hour}:{mm:02d} {'AM' if hh < 12 else 'PM'}"
+
+
 def _wait_screen(o, screen, desc=None):
     o.wait_for(lambda: o.ui_state().get("screen") == screen,
                desc=desc or f"{screen} screen")
@@ -178,10 +183,11 @@ def test_home_live_clock_and_unread_badge():
         o.wait_for(lambda: abs(o.clock()["epoch"] - epoch) <= 3,
                    desc="device clock synced")
         local = o.clock()["local"]
-        expected = local[11:16]
+        expected = clock_12h(int(local[11:13]), int(local[14:16]))
         o.wait_for(lambda: o.text("home_clock_tile") == expected,
                    timeout=3.0, desc="home clock tile update")
-        assert expected != "--:--" and len(expected) == 5
+        assert expected != "--:--" and expected.endswith((" AM", " PM"))
+        assert o.text("status_clock") == expected
 
         # Incoming message increments unread and refreshes the Chats badge.
         peer_sk, peer_pk = make_peer_keys()

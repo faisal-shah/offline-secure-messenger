@@ -398,7 +398,7 @@ class OsmProc:
             self._owns_dir = False
         self.work_dir = work_dir
         if clean:
-            for f in ("osm_data.img", "device_root.bin"):
+            for f in ("osm_data.img", "device_root.bin", "device_clock.json"):
                 path = os.path.join(self.work_dir, f)
                 if os.path.exists(path):
                     os.remove(path)
@@ -467,7 +467,8 @@ class OsmProc:
         self.p.stdin.write((c + "\n").encode())
         self.p.stdin.flush()
         prefixes = ("CMD:OK:", "CMD:ERR:", "CMD:RECT:", "CMD:UI:", "CMD:TEXT:",
-                    "CMD:IDENTITY:", "CMD:TIME:", "CMD:DEVICE:", "CMD:DIAG:")
+                    "CMD:IDENTITY:", "CMD:TIME:", "CMD:DEVICE:", "CMD:DIAG:",
+                    "CMD:LOCK_STATE:", "CMD:RECOVERY:")
         return self._read_until(lambda s: s.startswith(prefixes), timeout)
 
     def state_lines(self, timeout=3.0):

@@ -19,6 +19,7 @@ architecture diagrams: [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 | Real OSM hardware (USB composite) | Web Serial in Chrome/Edge desktop (`303a:8053` CDC-ACM interface), over HTTPS or `localhost` |
 | Local simulator | Any Chromium browser via `run_local.py`; no Bluetooth adapter required |
 | Clipboard | `navigator.clipboard` (with fallback); HTTPS or localhost |
+| Offline shell (PWA) | Web app manifest + service worker; service workers require HTTPS or `localhost`. Registration is best-effort: insecure contexts still run the app online |
 | Local persistence | `localStorage` under the key `osm.companion.v1` |
 
 Safari/iOS and Firefox do not implement Web Bluetooth; the app shows a clear
@@ -30,6 +31,27 @@ OSM hardware screen.
 
 ## Features
 
+- **Offline/PWA shell:** `manifest.webmanifest`, `sw.js` and `icons/` let the
+  static app install and relaunch from cache after the first successful load
+  without a server or network. All manifest, service-worker, icon and asset
+  URLs are relative to the app directory so GitHub Pages project paths keep
+  working. The service worker caches only the named static shell assets
+  (`index.html`, styles, scripts, `vendor/jsQR.js`, manifest and icons) in a
+  versioned `osm-companion-shell-*` Cache Storage bucket; it does not cache
+  `localStorage` state, plaintext, simulator bridge `/api/*` calls, or the
+  firmware catalog/packages (`./firmware/...`), which continue to go to the
+  network with the existing SHA-256/SHA-512 verification. Shell requests are
+  network-first using a 3-second `AbortController` timeout so a stalled
+  connection falls back to the cache quickly, the cache is refreshed from
+  successful network responses, and a new service worker version activates
+  immediately, claims clients and deletes older shell caches so a stale shell
+  is not pinned. Bump `SHELL_VERSION` in `sw.js` when changing the shell asset
+  list. The manifest declares three icon entries — 192x192 `any`, 512x512
+  `any` and 512x512 `maskable` (the 512 PNG is declared separately for `any`
+  and `maskable` rather than a combined purpose) — so a launcher crop is
+  controlled explicitly. Registration failures (for example an insecure
+  context or blocked service workers) are ignored and never break the online
+  app or local bridge.
 - **Multiple devices:** pair and switch between any number of OSM devices;
   each has its own received queue, pending outbound queue, firmware/build
   info and diagnostics snapshot.
@@ -164,11 +186,12 @@ session without a display; `./dev down` stops a background session
 (`./dev up -d`). See [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for the
 full UI walkthrough and debugging tools.
 
-The bridge binds only `127.0.0.1`; it serves the ten staged static app files
-(`index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`,
-`firmware.js`, `totp.js`, `vendor/jsQR.js`, `vendor/JSQR_LICENSE.txt`,
-`vendor/README.md`) plus `/api/devices`, `/api/connect`,
-`/api/session/<id>/send|poll|disconnect`. Requests must carry a loopback
+The bridge binds only `127.0.0.1`; it serves the fourteen staged static app
+files (`index.html`, `styles.css`, `app.js`, `protocol.js`, `transports.js`,
+`firmware.js`, `totp.js`, `manifest.webmanifest`, `sw.js`,
+`icons/icon-192.png`, `icons/icon-512.png`, `vendor/jsQR.js`,
+`vendor/JSQR_LICENSE.txt`, `vendor/README.md`) plus `/api/devices`,
+`/api/connect`, `/api/session/<id>/send|poll|disconnect`. Requests must carry a loopback
 `Host` and loopback `Origin`/`Referer` on the bridge port when present; POSTs require
 `Content-Type: application/json`, active sessions are capped, and sessions
 report `overflow: true` if a slow client's replay buffer was pruned so the app
@@ -178,6 +201,7 @@ reconnects instead of silently losing fragments.
 
 ```bash
 # Runs node protocol tests + bridge API tests + Playwright browser flows
+# (webui includes the PWA offline-shell test as pwa-webui)
 ./dev test node bridge webui
 
 # Or directly:
@@ -191,6 +215,9 @@ SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
 
 SDL_VIDEODRIVER=dummy uv run --with playwright --with cryptography --with pillow \
     --no-project python companion-app/tests/totp_ui_test.py
+
+uv run --with playwright --with pynacl --no-project \
+    python companion-app/tests/pwa_test.py
 ```
 
 `ui_test.py` covers pairing approval, pre-pair pending key-exchange delivery,
@@ -208,8 +235,19 @@ unsupported-browser banner. `totp_ui_test.py` covers Authenticator provisioning
 `totp.test.mjs` covers RFC 4226/6238 vectors, Base32/URI parsing and limits,
 protocol responses, v2 key/AAD derivation, provisioning envelope crypto and
 decoding the generated QR PNG fixtures with vendored `jsQR`;
-`make_qr_fixtures.py` regenerates the committed fixtures. `protocol.test.mjs`
-also covers protocol v2 envelopes/crypto, USB CDC framing/decoder and
+`make_qr_fixtures.py` regenerates the committed fixtures. The PWA test also
+runs in `./dev test webui` as `pwa-webui`. `pwa_test.py` runs
+the staged app from a temporary static server under a GitHub Pages project
+subpath, checks the manifest link, its three icons and their `any`/`maskable`
+purposes, verifies service worker registration and the exact versioned shell
+cache, delays a stylesheet request to verify the 3 s timeout falls back to the
+cached copy, verifies an offline reload restores the shell and
+localStorage-backed queue, confirms catalog/firmware downloads still use the
+network and SHA-256 verification without being cached, updates the shell to a
+new service-worker version and proves old caches are invalidated, and checks
+the app still loads when service workers are unavailable or blocked.
+`protocol.test.mjs` also covers protocol v2 envelopes/crypto, USB CDC
+framing/decoder and
 `WebSerialLink`; `ui_test.py` exercises the mock Web Serial CDC pairing,
 reconnect, TOTP provisioning and OTA flows; `tests/protocol_v2_test.py`
 covers device-side encrypted pairing, challenge auth/expiry/replay, locked
