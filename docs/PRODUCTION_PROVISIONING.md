@@ -48,9 +48,9 @@ flowchart TD
   impose a 30 s cooldown that doubles per additional failure up to 5 minutes.
   The counter is persisted in the device-tier lock config and `lock_init()`
   re-arms the computed cooldown after boot, so power-cycling cannot clear the
-  lockout. The 12,000-iteration PBKDF2-HMAC-SHA512 KDF takes about 4 s on the ESP32-S3
-  on the ESP32-S3 (with busy progress UI); see Section 8 for the offline PIN
-  guessing threat model.
+  lockout. The 12,000-iteration hardware-accelerated PBKDF2-HMAC-SHA512 KDF
+  takes about 0.29 s on the ESP32-S3 (~1.5 s end-to-end unlock with vault load
+  and progress UI); see Section 8 for the offline PIN guessing threat model.
 - **Storage format** (`osm/src/security/secure_storage.c`): chunked
   XSalsa20-Poly1305 (`crypto_sealedbox_seal/open`) over 4096-byte plaintext
   chunks. Each file has a random 16-byte salt, a `"OSM2"` header, and a nonce
@@ -320,7 +320,7 @@ app `0x141000` with `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and
 `0x10000`, OTA data at `0x17000`, app at `0x20000`). The signed production app
 is 1,314,816 B (`0x141000`; 1,310,720 B / `0x140000` unsigned plus 4 KiB
 signature), fits the 4 MB layout's `0x170000` OTA slot with ~188 KiB raw
-headroom; the current dev image is 1,600,096 B (`0x186a60`, over the optional
+headroom; the current dev image is 1,601,040 B (`0x186e10`, over the optional
 dev 4 MB slot, 24% free in the 2 MB ES3C35P slot); re-check size before new
 features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
@@ -588,7 +588,8 @@ physical unit.
   counter + exponential cooldown (30 s after 5 failures, doubling to 5 min,
   re-armed on boot from persisted `failed`). Wrong PINs never unlock or expose
   plaintext. The PIN is 6–12 numeric digits; the KDF is 12,000-iteration
-  PBKDF2-HMAC-SHA512 (~4 s on the ESP32-S3, with progress UI).
+  hardware-accelerated PBKDF2-HMAC-SHA512 (~0.29 s KDF, ~1.5 s end-to-end
+  unlock on the ESP32-S3 with progress UI).
 - **microSD card:** optional; contains only the encrypted history mirror under
   `K_vault` (no identity, host tokens or plaintext). Firmware updates stream
   directly into the inactive OTA slot and do not use the card. A cloned or stolen card is useless on another

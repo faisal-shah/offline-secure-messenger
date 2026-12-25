@@ -381,14 +381,25 @@ uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py cycle
 OSM_HARDWARE_POWER_FAULT_TEST=1 uv run --with pytest --with pyserial \
     --with pynacl --with cryptography --with pillow --with bleak --with pyusb \
     --no-project pytest tests/hardware_power_fault_test.py -q -s
+# Also cut power during the in-app factory erase and PIN vault creation
+# (destructive; ends by provisioning the board again with PIN 123456):
+OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_HARDWARE_POWER_FAULT_ERASE=1 \
+    uv run --with pytest --with pyserial --with pynacl \
+    --with cryptography --with pillow --with bleak --with pyusb \
+    --no-project pytest tests/hardware_power_fault_test.py -q -s
 ```
 
 The power-fault suite verifies one-shot inactivity timeout recovery (30 s
-minimum), cold power-cycle recovery from composite mode, cutting power mid-OTA
-over BLE and USB composite (running slot and host records remain intact),
-power loss during a pairing prompt, and TOTP entry persistence across a sudden
-power loss. Only run it with the battery disconnected (or on a board whose
-3.3 V rail drops with VBUS).
+minimum), cold power-cycle recovery from composite mode, cutting power
+mid-OTA over BLE and USB composite (running slot and host records remain
+intact), power cuts after the final image ACK (verify/commit) and after package
+commit (bootloader boots and confirms the new slot on the cold boot),
+persisted PIN-cooldown survival across a cold power cut, power loss during a
+pairing prompt, TOTP entry persistence, and with
+`OSM_HARDWARE_POWER_FAULT_ERASE=1` interrupted factory-erase boot recovery and
+interrupted PIN-setup recovery (the test completes normal Setup and unlock
+afterwards, restoring PIN `123456`). Only run it with the battery disconnected
+(or on a board whose 3.3 V rail drops with VBUS).
 
 ### Build, flash, monitor
 
@@ -447,8 +458,9 @@ automatically without the USB-Serial/JTAG console.
 | `CMD:KEYPOS:key` | keyboard key rectangle by legend (`a`, `1`, `Shift`, `Space`, `BKSP`, `ENTER`, ...) |
 | `CMD:TEXT:name` | textarea/label/button text (`CMD:TEXT:...`) |
 | `CMD:UI_STATE` | `CMD:UI:screen=...,keyboard=...,ta=...,text=...,modals=...,locked=...,busy=...,busy_pct=...` |
-| `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity/hosts/connected_hosts flags |
+| `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity/hosts/connected_hosts/cooldown flags |
 | `CMD:IDENTITY` | device identity public key (`CMD:IDENTITY:<base64>`) |
+| `CMD:PBKDF2_KAT` | Run PBKDF2-HMAC-SHA512 known-answer vectors plus a timed 12,000-iteration KDF (`CMD:PBKDF2_KAT:vectors_ok=1,bench_ok=1,ms=<n>`) |
 | `CMD:ADD_CONTACT:<name>:<status>:<pubkey>` | test setup: add contact (status `0` pending sent, `1` pending received, `2` established) |
 | `CMD:SEND:<name>:<text>` | encrypt and queue a message to an established contact |
 | `CMD:RECV_COUNT:<name>` | count received messages for a contact (`CMD:OK:recv_count:<name>:<n>`) |
@@ -484,8 +496,8 @@ automatic light sleep resumes when the screen is off.
 
 `ui_busy_show()` / `ui_busy_show_progress()` / `ui_busy_progress()` feed the
 debug telemetry so a host can confirm the progress overlay appeared and moved
-during multi-second PBKDF2 work without looking at the panel (hardware PBKDF2
-for PIN setup/unlock measured ~7.3-7.6 s; the overlay reports 100%).
+during PIN-vault work without looking at the panel (the overlay reports 100%;
+see `HARDENING.md` for the measured hardware PBKDF2 and unlock times).
 
 Low-power bench measurements use the dev-only `low_power.c` commands
 (`CMD:PM:STATS`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, etc.) described in
@@ -568,7 +580,7 @@ debug console:
 
 ```bash
 OSM_HARDWARE_WEBAPP_TEST=1 uv run --with pytest --with playwright \
-    --with pynacl --with bleak --no-project \
+    --with pynacl --with cryptography --with bleak --no-project \
     pytest tests/firmware_webapp_test.py -v
 ```
 
@@ -592,7 +604,7 @@ gated and slow on BLE 4.0 hardware:
 
 ```bash
 OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
-    uv run --with pytest --with playwright --with pynacl --with bleak \
+    uv run --with pytest --with playwright --with pynacl --with cryptography --with bleak \
     --no-project pytest tests/firmware_ota_test.py -v -s
 ```
 
@@ -606,10 +618,10 @@ the stored host token. It leaves hosts removed and the board unlocked. The
 firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, the final 1,600,096 B dev image completed
-the two signed transfers in 143.2 s and 145.9 s
-(421.89 s / 7:01 for the whole two-way
-test, ~10.8 KB/s); a modern DLE/2M adapter should be substantially
+4.0 CSR adapter used for bench tests, the final 1,601,040 B dev image completed
+the two signed transfers in 143.6 s and 151.5 s
+(405.38 s / 6:45 for the whole two-way
+test, ~10.3-10.9 KB/s); a modern DLE/2M adapter should be substantially
 faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
@@ -732,9 +744,9 @@ The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
 (1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
 ~188 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
-ES3C35P slots. The merged dev image is 1,600,096 B (`0x186a60`, 24% free in
-the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,022,416 B
-(`0xf99d0`, ~2% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+ES3C35P slots. The merged dev image is 1,601,040 B (`0x186e10`, 24% free in
+the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,022,640 B
+(`0xf9ab0`, ~2.5% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,
@@ -767,7 +779,7 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
   at `0x620000` so QEMU exercises real A/B OTA switching, boot confirmation
   and rollback-enabled boot; the shared dev defaults enable
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s) and cooperative `hal_cooperate()` slices,
-  so the 122-check run validates PBKDF2, saves, erase/format recovery and OTA
+  so the 123-check run validates PBKDF2, saves, erase/format recovery and OTA
   copying without false watchdog resets,
 - headless LVGL display buffer (screens are created lazily on navigation; timers
   run) and an in-memory loopback transport harness,
@@ -792,7 +804,7 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   broadcast, `OSM:TIME` clock/timezone sync, fragmented `OSM:MSG` transmit plus
   host ACK clearing the outbox, pre-staging a locked-inbox envelope in NVS, and
   streaming/copying the running factory image into `ota_0` through the real
-  ESP-IDF OTA HAL with boot-slot commit (46 phase-1 checks).
+  ESP-IDF OTA HAL with boot-slot commit (47 phase-1 checks).
 - **Phase 2 (after reboot):** boots committed `ota_0`, PIN persisted, device
   boots locked, vault absent from RAM, device-tier name/host persisted, NVS
   clock/timezone restored, challenge authentication while locked, locked pairing
@@ -810,7 +822,7 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   RAM state, hardware device ID and committed `ota_1` slot preserved, old
   vault/device files and NVS namespace/marker gone, no old plaintext in flash
   storage, and storage writable with a regenerated dev root (12 phase-3
-  checks; 122 total).
+  checks; 123 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

@@ -32,7 +32,7 @@ Covered on physical hardware:
 Gated so normal test runs skip it:
 
     OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
-    uv run --with pytest --with playwright --with pynacl --with bleak \
+    uv run --with pytest --with playwright --with pynacl --with cryptography --with bleak \
         --no-project pytest tests/firmware_ota_test.py -v -s
 
 Environment overrides:

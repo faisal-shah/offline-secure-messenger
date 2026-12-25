@@ -391,7 +391,7 @@ physical confirmation on its touchscreen.
   production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
   signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
   unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~188 KiB
-  raw headroom. The merged dev image is 1,600,096 B (`0x186a60`), over the
+  raw headroom. The merged dev image is 1,601,040 B (`0x186e10`), over the
   optional dev 4 MB slot but 24% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
@@ -430,9 +430,10 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   and `lock_init()` re-arms the computed cooldown from the persisted failed
   count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
   to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts → Settings).
-  Firmware boots locked once a PIN exists. The 12,000-iteration KDF takes
-  about 4 s on the ESP32-S3 (with busy progress UI and cooperative
-  yields every 128-iteration block); see the threat-model notes in
+  Firmware boots locked once a PIN exists. The 12,000-iteration KDF uses the
+  ESP32-S3 SHA accelerator (~0.29 s) with busy progress UI and cooperative
+  yields every 128-iteration block; unlock takes about 1.5 s end-to-end
+  including vault loading. See the threat-model notes in
   `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
   considerations.
 - **Durable ACK/storage ordering:** `messages_save`, `contacts_save`,
@@ -669,20 +670,20 @@ offset, no `TZ` dependency.
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
   stacks and per-SD-card FatFs/VFS state. Measured on the ES3C35P dev board
-  after OTA cycles (stack protection enabled) this leaves 83,823 B (~81.9 KiB)
-  internal heap free and 49,280 B (~48.1 KiB) minimum free, with 7,829,220 B
+  on the final dev build (stack protection enabled) this leaves 84,003 B (~82.0 KiB)
+  internal heap free and 51,616 B (~50.4 KiB) minimum free, with 7,836,244 B
   (~7.47 MiB) of 7,891,304 B (~7.53 MiB) PSRAM heap free; runtime
   `hal_sd_format()`/remount and SD archive writes were verified on real
   hardware. The internal pool is 339,227 B (~331 KiB) after static
   RAM/task/heap setup; tasks use roughly 50 KiB, NimBLE buffers and
-  LVGL/driver allocations use the rest, so ~83 KiB free and ~49 KiB minimum
+  LVGL/driver allocations use the rest, so ~82 KiB free and ~50 KiB minimum
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
-  Home launcher): **1,600,096 B app binary (`0x186a60`, 24% free in each 2 MB
-  ES3C35P OTA slot)**; QEMU profile app 1,022,416 B (`0xf99d0`, ~2% free in
+  Home launcher): **1,601,040 B app binary (`0x186e10`, 24% free in each 2 MB
+  ES3C35P OTA slot)**; QEMU profile app 1,022,640 B (`0xf9ab0`, ~2.5% free in
   its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
   console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`, building a signed
@@ -764,7 +765,8 @@ brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 (PM configuration and profiling), `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`
 (low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
 state), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
-(one-shot USB-OTG mode) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
+(one-shot USB-OTG mode), `CMD:PBKDF2_KAT` (PBKDF2-HMAC-SHA512 known-answer
+vectors plus timed 12,000-iteration KDF) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
 `tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. In a dev
 one-shot USB-OTG composite boot the same `CMD:` lines are multiplexed on the
 OSM CDC serial interface. Use
@@ -789,7 +791,7 @@ replaces the ES3C35P display/touch with a headless LVGL display and replaces
 NimBLE with an in-memory loopback transport harness. It runs real ESP-IDF NVS,
 LittleFS, PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox
 ACK and encrypted-at-rest raw-flash checks across a software reboot
-(46 phase-1 + 64 phase-2 + 12 phase-3 checks, 122 total; real A/B OTA copies
+(47 phase-1 + 64 phase-2 + 12 phase-3 checks, 123 total; real A/B OTA copies
 run factory→`ota_0` then `ota_0`→`ota_1` through `hal_ota_begin/write/finish/
 commit`, with boot confirmation and committed-slot verification; phase 2 runs
 `hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,
@@ -845,7 +847,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,600,096 B (`0x186a60`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~188 KiB raw headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,601,040 B (`0x186e10`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~188 KiB raw headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -880,7 +882,7 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   signature overhead. With `-Os`, the signed production app is `0x141000`
   (1,314,816 B), leaving ~188 KiB raw slot headroom; Secure Boot v2 pads to
   64 KiB before appending the 4 KiB signature sector. The merged dev app is
-  1,600,096 B (`0x186a60`, over the optional dev 4 MB slot). Re-check build
+  1,601,040 B (`0x186e10`, over the optional dev 4 MB slot). Re-check build
   size before adding features or committing a custom PCB batch; update both
   4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
 
@@ -970,7 +972,11 @@ remaining:
    `OSM_HARDWARE_POWER_FAULT_TEST=1 pytest tests/hardware_power_fault_test.py`
    uses the switchable hub port (`tools/osm_dev/usb_power.py`) to verify
    one-shot timeout recovery, cold composite power-cycle recovery, power cuts
-   mid-OTA (BLE and USB), pairing-prompt power loss and TOTP persistence.
+   mid-OTA (BLE and USB), after final image ACK (verify/commit), after
+   `FW_INSTALLED` before cold boot, persisted PIN cooldown, pairing-prompt
+   power loss, TOTP persistence, and with `OSM_HARDWARE_POWER_FAULT_ERASE=1`
+   interrupted factory-erase recovery and interrupted PIN vault creation
+   (then completes normal Setup/unlock and restores PIN `123456`).
    `tests/auth_site_hardware_test.py` covers BLE FIDO against the local auth
    test site; see `../docs/USB_OTG_COMPOSITE.md` and
    `../docs/AUTH_TEST_SITE.md`.
@@ -1038,8 +1044,8 @@ remaining:
     descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
     signed updates in both A/B directions, boot-confirmation resets and
     token-authenticated reconnection. On a BLE 4.0 adapter the final
-    1,600,096 B dev image took 143.2 s and 145.9 s per
-    transfer (~10.8 KB/s; 421.89 s / 7:01 for the full two-way browser test); the device logs `BLE fast
+    1,601,040 B dev image took 143.6 s and 151.5 s per
+    transfer (~10.3-10.9 KB/s; 405.38 s / 6:45 for the full two-way browser test); the device logs `BLE fast
     conn params`, requests
     LE 2M PHY (`BLE fast PHY request ...`; old centrals report unsupported and
     stay on 1M), and logs `BLE low-power conn params` after failures. On a

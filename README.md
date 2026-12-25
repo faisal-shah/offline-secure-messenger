@@ -132,8 +132,9 @@ uses automatic light sleep, BLE modem sleep and a slower touch poll.
   HOGP keyboard and FIDO services require a bonded encrypted link; OSM GATT
   uses protocol v2 application-layer encryption and authentication.
 - **PIN vault:** the 6-12 digit numeric PIN is processed with
-  PBKDF2-HMAC-SHA512 (12,000 iterations and a per-vault salt) and combined with
-  the device root secret to wrap a random 32-byte vault key. Stored files and
+  hardware-accelerated PBKDF2-HMAC-SHA512 (12,000 iterations and a per-vault
+  salt) and combined with the device root secret to wrap a random 32-byte
+  vault key. Stored files and
   the microSD mirror use chunked authenticated XSalsa20-Poly1305 (`OSM2`)
   encryption with atomic writes. The device tier (name, active host, host
   records/tokens, lock config, locked inbox) stays available while locked so
@@ -452,7 +453,7 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  (~10.8 KB/s, 2.4 min for the 1.6 MB dev image),
+  (~10.3-10.9 KB/s, 2.5 min for the 1.6 MB dev image),
   within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
   [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
@@ -545,7 +546,7 @@ The signed-update hardware test uses `OSM_HARDWARE_OTA_TEST=1`:
 
 ```bash
 OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
-    uv run --with pytest --with playwright --with pynacl --with bleak \
+    uv run --with pytest --with playwright --with pynacl --with cryptography --with bleak \
     --no-project pytest tests/firmware_ota_test.py -v -s
 ```
 
@@ -554,7 +555,8 @@ Other gated hardware suites are `tests/firmware_ui_test.py`
 (`OSM_HARDWARE_STORAGE_TEST=1`), `tests/firmware_webapp_test.py`
 (`OSM_HARDWARE_WEBAPP_TEST=1`), `tests/usb_composite_hardware_test.py`
 (`OSM_HARDWARE_USB_TEST=1`), `tests/hardware_power_fault_test.py`
-(`OSM_HARDWARE_POWER_FAULT_TEST=1` with the hub udev rule),
+(`OSM_HARDWARE_POWER_FAULT_TEST=1` with the hub udev rule, plus destructive
+`OSM_HARDWARE_POWER_FAULT_ERASE=1`),
 `tests/auth_site_hardware_test.py` (`OSM_HARDWARE_AUTH_SITE_TEST=1`) and
 `tests/firmware_recovery_test.py`
 (`OSM_HARDWARE_RECOVERY_TEST=1` and destructive

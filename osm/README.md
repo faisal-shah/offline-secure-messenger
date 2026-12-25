@@ -48,11 +48,12 @@ transport to the browser. User-facing instructions are in
 
 ### Blocking-operation feedback
 
-- PIN setup and unlock derive the wrapping key with PBKDF2-HMAC-SHA512
-  (12,000 iterations, roughly a second or more on hardware). They show a
-  top-layer dimmed busy overlay with a progress bar/percentage driven by
-  chunked PBKDF2 callbacks (`crypto_pbkdf2_sha512_ex` + `lock_set_progress_callback`)
-  so the screen visibly moves during derivation and taps are swallowed.
+- PIN setup and unlock derive the wrapping key with hardware-accelerated
+  PBKDF2-HMAC-SHA512 (12,000 iterations, about 0.3 s for the KDF and 1.5 s
+  end-to-end for unlock on the ESP32-S3). They show a top-layer dimmed busy
+  overlay with a progress bar/percentage driven by chunked PBKDF2 callbacks
+  (`crypto_pbkdf2_sha512_ex` + `lock_set_progress_callback`) so the screen
+  visibly moves during derivation and taps are swallowed.
 - Setup PIN mismatch shows entered digit counts when the fields differ in
   length (e.g. `PINs do not match (6 vs 5 digits)`); validation errors clear
   as soon as either field is edited. The active text field has a bright focus

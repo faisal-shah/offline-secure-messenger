@@ -16,6 +16,7 @@
 #if CONFIG_OSM_DEBUG_UI
 
 #include "app.h"
+#include "crypto.h"
 #include "data/contacts.h"
 #include "data/messages.h"
 #include "screens/ui_common.h"
@@ -358,6 +359,48 @@ static void synth_longpress(int x, int y, int hold_ms)
     debug_refr_if_awake();
 }
 
+static bool hex_digest_matches(const uint8_t digest[32], const char *hex)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        char hi = hex[i * 2];
+        char lo = hex[i * 2 + 1];
+        if (hi >= 'A' && hi <= 'F') hi = (char)(hi - 'A' + 'a');
+        if (lo >= 'A' && lo <= 'F') lo = (char)(lo - 'A' + 'a');
+        if (hi != digits[digest[i] >> 4] || lo != digits[digest[i] & 0x0f])
+            return false;
+    }
+    return hex[64] == '\0';
+}
+
+static bool debug_pbkdf2_kat(void)
+{
+    static const struct {
+        const char *password;
+        const char *salt;
+        uint32_t iterations;
+        const char *expected;
+    } vectors[] = {
+        {"password", "salt", 1,
+         "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252"},
+        {"password", "salt", 2,
+         "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53c"},
+        {"password", "salt", 4096,
+         "d197b1b33db0143e018b12f3d1d1479e6cdebdcc97c5c0f87f6902e072f457b5"},
+    };
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+        uint8_t out[32];
+        bool matched = crypto_pbkdf2_sha512(
+            vectors[i].password, (const uint8_t *)vectors[i].salt,
+            strlen(vectors[i].salt), vectors[i].iterations, out) &&
+            hex_digest_matches(out, vectors[i].expected);
+        crypto_wipe(out, sizeof(out));
+        ok = ok && matched;
+    }
+    return ok;
+}
+
 /* ---- Command processing (runs on the LVGL task) ---- */
 
 static void handle_command(char *cmd)
@@ -537,13 +580,15 @@ static void handle_command(char *cmd)
               modals, g_app.locked ? 1 : 0, busy ? 1 : 0, busy_pct);
     } else if (strcmp(cmd, "LOCK_STATE") == 0) {
         reply("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,failed=%u,"
-              "contacts=%u,messages=%u,identity=%d,hosts=%u,connected_hosts=%d",
+              "contacts=%u,messages=%u,identity=%d,hosts=%u,connected_hosts=%d,"
+              "cooldown=%u",
               g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
               lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
               (unsigned)lock_failed_attempts(), (unsigned)g_app.contact_count,
               (unsigned)g_app.message_count,
               g_app.identity.valid ? 1 : 0, (unsigned)g_app.host_count,
-              app_connected_host_count());
+              app_connected_host_count(),
+              (unsigned)lock_cooldown_remaining_s());
     } else if (strcmp(cmd, "BUSY") == 0) {
         uint32_t elapsed = s_busy_visible
                                ? (hal_get_ms() - s_busy_show_ms)
@@ -568,6 +613,20 @@ static void handle_command(char *cmd)
             crypto_pubkey_to_b64(g_app.identity.pubkey, b64, sizeof(b64));
             reply("CMD:IDENTITY:%s", b64);
         }
+    } else if (strcmp(cmd, "PBKDF2_KAT") == 0) {
+        uint8_t salt[16] = {0};
+        uint8_t out[32];
+        uint32_t t0 = hal_get_ms();
+        bool bench_ok = crypto_pbkdf2_sha512(
+                            "123456", salt, sizeof(salt), 12000, out) &&
+                        hex_digest_matches(
+                            out,
+                            "d75a126c3e20c111130c2636f2c2f66060b0410379be768a0c7db48b1b38adfd");
+        uint32_t elapsed = hal_get_ms() - t0;
+        crypto_wipe(out, sizeof(out));
+        reply("CMD:PBKDF2_KAT:vectors_ok=%d,bench_ok=%d,ms=%u",
+              debug_pbkdf2_kat() ? 1 : 0, bench_ok ? 1 : 0,
+              (unsigned)elapsed);
     } else if (strncmp(cmd, "ADD_CONTACT:", 12) == 0) {
         const char *rest = cmd + 12;
         const char *c1 = strchr(rest, ':');

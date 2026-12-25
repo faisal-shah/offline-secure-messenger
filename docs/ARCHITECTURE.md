@@ -115,7 +115,7 @@ flowchart TD
     DEV["Development: NVS random root<br/>or desktop device_root.bin<br/>(no eFuse protection)"] --> ROOT
     ROOT -->|"SHA-512 label osm-device-store-v1"| KDEV["K_device (device tier key)"]
     ROOT -->|"SHA-512('osm-pin-wrap-v1' + NUL + root)"| BASE["K_wrap base"]
-    PIN["User PIN (6-12 digits)"] -->|"PBKDF2-HMAC-SHA512<br/>12,000 iterations, per-vault salt"| KPIN["PIN key"]
+    PIN["User PIN (6-12 digits)"] -->|"PBKDF2-HMAC-SHA512 (hardware SHA on S3)<br/>12,000 iterations, per-vault salt"| KPIN["PIN key"]
     BASE --> MIX["Wrapping key = SHA-512('osm-pin-wrap-v1' || base || PIN key)"]
     KPIN --> MIX
     MIX -->|"XSalsa20-Poly1305 unwrap"| KVAULT["K_vault (RAM while unlocked)"]

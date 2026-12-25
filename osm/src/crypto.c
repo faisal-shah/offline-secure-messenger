@@ -2,9 +2,18 @@
 #include "tweetnacl.h"
 #include "hal/hal_rng.h"
 #include "hal/hal_coop.h"
+#include <mbedtls/sha512.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#ifdef OSM_MCU_BUILD
+#include "sdkconfig.h"
+#if defined(CONFIG_MBEDTLS_HARDWARE_SHA)
+#include <sha/sha_core.h>
+#define CRYPTO_PBKDF2_HW_SHA512 1
+#endif
+#endif
 
 /* ---- randombytes (required by TweetNaCl) — delegates to HAL ---- */
 void randombytes(unsigned char *buf, unsigned long long len)
@@ -372,12 +381,110 @@ bool crypto_sealedbox_open(const uint8_t *cipher, size_t cipher_len,
 }
 
 /* ---- PBKDF2-HMAC-SHA512 ---- */
+/* Precomputing the HMAC inner/outer pad states once keeps each PBKDF2
+ * iteration to two SHA-512 compression blocks. On the ESP32-S3 firmware the
+ * blocks run directly on the SHA accelerator with one hardware lock per
+ * batch; desktop and QEMU builds use the same pad reuse through mbedTLS. */
+#ifdef CRYPTO_PBKDF2_HW_SHA512
 typedef struct {
-    crypto_sha512_ctx_t inner;
-    crypto_sha512_ctx_t outer;
+    uint64_t inner[8];
+    uint64_t outer[8];
 } hmac_sha512_state_t;
 
-static void hmac_sha512_init(hmac_sha512_state_t *st,
+static void hmac_sha512_begin(void)
+{
+    esp_sha_acquire_hardware();
+    esp_sha_set_mode(SHA2_512);
+}
+
+static void hmac_sha512_end(void)
+{
+    esp_sha_release_hardware();
+}
+
+static void hmac_sha512_cleanup(hmac_sha512_state_t *st)
+{
+    crypto_wipe(st, sizeof(*st));
+}
+
+static bool hmac_sha512_init(hmac_sha512_state_t *st,
+                             const uint8_t *key, size_t key_len)
+{
+    uint8_t kpad[128];
+    uint8_t pad[128] __attribute__((aligned(8)));
+    memset(kpad, 0, sizeof(kpad));
+    if (key_len > sizeof(kpad)) {
+        crypto_hash_sha512(kpad, key, (unsigned long long)key_len);
+    } else if (key_len > 0) {
+        memcpy(kpad, key, key_len);
+    }
+    hmac_sha512_begin();
+    for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x36;
+    esp_sha_block(SHA2_512, pad, true);
+    esp_sha_read_digest_state(SHA2_512, st->inner);
+    for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x5c;
+    esp_sha_block(SHA2_512, pad, true);
+    esp_sha_read_digest_state(SHA2_512, st->outer);
+    hmac_sha512_end();
+    crypto_wipe(kpad, sizeof(kpad));
+    crypto_wipe(pad, sizeof(pad));
+    return true;
+}
+
+/* Must be called between hmac_sha512_begin()/hmac_sha512_end(). The message
+ * must fit with SHA-512 padding in one block after the preabsorbed pad
+ * block (at most 111 bytes). */
+static bool hmac_sha512_mac(const hmac_sha512_state_t *st,
+                            const uint8_t *msg, size_t msg_len,
+                            uint8_t out[64])
+{
+    if (msg_len > 111) return false;
+    uint64_t block_words[16] __attribute__((aligned(8)));
+    uint8_t *block = (uint8_t *)block_words;
+    uint64_t state[8];
+
+    memset(block, 0, 128);
+    memcpy(block, msg, msg_len);
+    block[msg_len] = 0x80;
+    uint64_t bits = (uint64_t)(128 + msg_len) * 8;
+    for (int i = 0; i < 8; i++)
+        block[127 - i] = (uint8_t)(bits >> (i * 8));
+    memcpy(state, st->inner, sizeof(state));
+    esp_sha_write_digest_state(SHA2_512, state);
+    esp_sha_block(SHA2_512, block, false);
+    esp_sha_read_digest_state(SHA2_512, state);
+
+    memset(block, 0, 128);
+    memcpy(block, state, 64);
+    block[64] = 0x80;
+    block[126] = 0x06; /* (128 + 64) * 8 bits = 1536 = 0x0600 */
+    memcpy(state, st->outer, sizeof(state));
+    esp_sha_write_digest_state(SHA2_512, state);
+    esp_sha_block(SHA2_512, block, false);
+    esp_sha_read_digest_state(SHA2_512, state);
+    memcpy(out, state, 64);
+
+    crypto_wipe(block_words, sizeof(block_words));
+    crypto_wipe(state, sizeof(state));
+    return true;
+}
+#else
+typedef struct {
+    mbedtls_sha512_context inner;
+    mbedtls_sha512_context outer;
+} hmac_sha512_state_t;
+
+static void hmac_sha512_begin(void) {}
+static void hmac_sha512_end(void) {}
+
+static void hmac_sha512_cleanup(hmac_sha512_state_t *st)
+{
+    mbedtls_sha512_free(&st->inner);
+    mbedtls_sha512_free(&st->outer);
+    crypto_wipe(st, sizeof(*st));
+}
+
+static bool hmac_sha512_init(hmac_sha512_state_t *st,
                              const uint8_t *key, size_t key_len)
 {
     uint8_t kpad[128];
@@ -388,31 +495,42 @@ static void hmac_sha512_init(hmac_sha512_state_t *st,
     } else if (key_len > 0) {
         memcpy(kpad, key, key_len);
     }
+    mbedtls_sha512_init(&st->inner);
+    mbedtls_sha512_init(&st->outer);
     for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x36;
-    memset(st, 0, sizeof(*st));
-    crypto_sha512_init(&st->inner);
-    crypto_sha512_update(&st->inner, pad, sizeof(pad));
+    bool ok = mbedtls_sha512_starts(&st->inner, 0) == 0 &&
+              mbedtls_sha512_update(&st->inner, pad, sizeof(pad)) == 0;
     for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x5c;
-    crypto_sha512_init(&st->outer);
-    crypto_sha512_update(&st->outer, pad, sizeof(pad));
+    ok = ok && mbedtls_sha512_starts(&st->outer, 0) == 0 &&
+         mbedtls_sha512_update(&st->outer, pad, sizeof(pad)) == 0;
     crypto_wipe(kpad, sizeof(kpad));
     crypto_wipe(pad, sizeof(pad));
+    return ok;
 }
 
-static void hmac_sha512_mac(const hmac_sha512_state_t *st,
+static bool hmac_sha512_mac(const hmac_sha512_state_t *st,
                             const uint8_t *msg, size_t msg_len,
                             uint8_t out[64])
 {
     uint8_t inner_hash[64];
-    crypto_sha512_ctx_t ctx = st->inner;
-    crypto_sha512_update(&ctx, msg, msg_len);
-    crypto_sha512_final(&ctx, inner_hash);
-    ctx = st->outer;
-    crypto_sha512_update(&ctx, inner_hash, sizeof(inner_hash));
-    crypto_sha512_final(&ctx, out);
+    mbedtls_sha512_context ctx;
+    mbedtls_sha512_init(&ctx);
+    mbedtls_sha512_clone(&ctx, &st->inner);
+    bool ok = mbedtls_sha512_update(&ctx, msg, msg_len) == 0 &&
+              mbedtls_sha512_finish(&ctx, inner_hash) == 0;
+    mbedtls_sha512_free(&ctx);
+    if (ok) {
+        mbedtls_sha512_init(&ctx);
+        mbedtls_sha512_clone(&ctx, &st->outer);
+        ok = mbedtls_sha512_update(&ctx, inner_hash, sizeof(inner_hash)) == 0 &&
+             mbedtls_sha512_finish(&ctx, out) == 0;
+        mbedtls_sha512_free(&ctx);
+    }
     crypto_wipe(&ctx, sizeof(ctx));
     crypto_wipe(inner_hash, sizeof(inner_hash));
+    return ok;
 }
+#endif
 
 bool crypto_pbkdf2_sha512_ex(const char *password,
                              const uint8_t *salt, size_t salt_len,
@@ -429,32 +547,42 @@ bool crypto_pbkdf2_sha512_ex(const char *password,
     msg[salt_len + 2] = 0;
     msg[salt_len + 3] = 1;
     hmac_sha512_state_t hm;
-    hmac_sha512_init(&hm, (const uint8_t *)password, password_len);
     uint8_t u[64], t[64];
-    hmac_sha512_mac(&hm, msg, salt_len + 4, u);
-    memcpy(t, u, 64);
-    uint32_t i = 1;
-    const uint32_t step = 128;
-    while (i < iterations) {
-        uint32_t remaining = iterations - i;
-        uint32_t count = remaining < step ? remaining : step;
-        uint32_t end = i + count;
-        for (; i < end; i++) {
-            hmac_sha512_mac(&hm, u, sizeof(u), u);
-            for (int j = 0; j < 64; j++) t[j] ^= u[j];
-        }
-        /* A 128-iteration block takes tens of ms of pure-C SHA-512; feed/yield
-         * between blocks so unlock/setup/chang-PIN cannot starve the
-         * idle/task watchdogs. */
-        hal_cooperate();
-        if (progress) progress(i, iterations, ctx);
+    bool ok = hmac_sha512_init(&hm, (const uint8_t *)password, password_len);
+    if (ok) {
+        hmac_sha512_begin();
+        ok = hmac_sha512_mac(&hm, msg, salt_len + 4, u);
+        hmac_sha512_end();
     }
-    memcpy(out, t, 32);
-    crypto_wipe(&hm, sizeof(hm));
+    if (ok) {
+        memcpy(t, u, 64);
+        uint32_t i = 1;
+        const uint32_t step = 128;
+        while (ok && i < iterations) {
+            uint32_t remaining = iterations - i;
+            uint32_t count = remaining < step ? remaining : step;
+            uint32_t end = i + count;
+            hmac_sha512_begin();
+            for (; i < end; i++) {
+                if (!hmac_sha512_mac(&hm, u, sizeof(u), u)) {
+                    ok = false;
+                    break;
+                }
+                for (int j = 0; j < 64; j++) t[j] ^= u[j];
+            }
+            hmac_sha512_end();
+            /* Feed/yield between blocks so unlock/setup/change-PIN cannot
+             * starve the idle/task watchdogs. */
+            hal_cooperate();
+            if (ok && progress) progress(i, iterations, ctx);
+        }
+        if (ok) memcpy(out, t, 32);
+    }
+    hmac_sha512_cleanup(&hm);
     crypto_wipe(u, sizeof(u));
     crypto_wipe(t, sizeof(t));
     crypto_wipe(msg, sizeof(msg));
-    return true;
+    return ok;
 }
 
 bool crypto_pbkdf2_sha512(const char *password,

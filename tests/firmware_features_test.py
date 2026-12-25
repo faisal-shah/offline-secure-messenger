@@ -155,7 +155,11 @@ def test_home_swipe_and_encrypted_feature_ui():
         ui.tap_obj("back_btn")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "PASSWORDS",
                     timeout=5.0, desc="PASSWORDS list")
-        assert ui.text("pm_entry_title:1") == "Bank"
+        pm_rows = [i for i in range(1, 33)
+                   if ui.find_rect(f"pm_entry_row:{i}") is not None]
+        assert len(pm_rows) == 1, pm_rows
+        pm_id = pm_rows[0]
+        assert ui.text(f"pm_entry_title:{pm_id}") == "Bank"
         ui.tap_obj("back_btn")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
                     timeout=5.0, desc="HOME from Passwords")
@@ -173,8 +177,12 @@ def test_home_swipe_and_encrypted_feature_ui():
         ui.tap_obj("totp_new_save_btn")
         ui.wait_for(lambda: ui.ui_state()["modals"] == "0", timeout=5.0,
                     desc="TOTP saved")
-        assert ui.text("totp_entry_name:1") == "TOTP entry"
-        code = ui.text("totp_entry_code:1")
+        totp_rows = [i for i in range(1, 33)
+                     if ui.find_rect(f"totp_entry_row:{i}") is not None]
+        assert len(totp_rows) == 1, totp_rows
+        totp_id = totp_rows[0]
+        assert ui.text(f"totp_entry_name:{totp_id}") == "TOTP entry"
+        code = ui.text(f"totp_entry_code:{totp_id}")
         assert code == "------" or (len(code) == 6 and code.isdigit()), code
         _swipe_home(ui)
 
@@ -188,7 +196,7 @@ def test_home_swipe_and_encrypted_feature_ui():
         ui.tap_obj("home_app_passwords")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "PASSWORDS",
                     timeout=5.0, desc="PASSWORDS after unlock")
-        ui.tap_obj("pm_entry_row:1")
+        ui.tap_obj(f"pm_entry_row:{pm_id}")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "PM_ENTRY",
                     timeout=5.0, desc="PM_ENTRY after unlock")
         assert ui.text("pm_entry_title") == "Bank"
@@ -208,8 +216,8 @@ def test_home_swipe_and_encrypted_feature_ui():
         ui.tap_obj("home_app_auth")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "TOTP",
                     timeout=5.0, desc="TOTP after unlock")
-        assert ui.text("totp_entry_name:1") == "TOTP entry"
-        ui.tap_obj("totp_entry_row:1")
+        assert ui.text(f"totp_entry_name:{totp_id}") == "TOTP entry"
+        ui.tap_obj(f"totp_entry_row:{totp_id}")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "TOTP_ENTRY",
                     timeout=5.0, desc="TOTP_ENTRY")
         ui.tap_obj("totp_edit_btn")

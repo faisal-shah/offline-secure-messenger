@@ -509,7 +509,7 @@ During an update the device requests a faster BLE connection interval
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY and
-take about 2.4 minutes for the ~1.6 MB dev image (~10.8 KB/s),
+take about 2.5 minutes for the ~1.6 MB dev image (~10.3-10.9 KB/s),
 still within the 15-minute limit. Progress and percentages stay visible on both the OSM screen and the
 Companion App; keep the device powered and nearby until **Update installed**
 appears.

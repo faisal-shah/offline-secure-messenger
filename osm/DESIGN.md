@@ -308,7 +308,8 @@ returns TX fragments). Same `OsmConnection` and UI for both.
   physically authenticates new hosts. Plaintext never leaves OSM.
 - At-rest security: `crypto_sealedbox_seal/open` (XSalsa20-Poly1305 with
   zero-padded TweetNaCl secretbox API), `crypto_pbkdf2_sha512` (HMAC-SHA512
-  PBKDF2), per-file salts, chunk nonces, zeroized plaintext/key buffers. PIN
+  PBKDF2; hardware-accelerated on ESP32-S3, ~0.3 s for 12,000 iterations),
+  per-file salts, chunk nonces, zeroized plaintext/key buffers. PIN
   numeric 6–12 digits; wrapped random vault key in device tier. Plaintext log
   lines are redacted. Locked pairing denied (`OSM:PAIR_DENIED:locked`).
   Production uses eFuse HMAC_UP device root, Secure Boot v2, flash encryption
@@ -431,5 +432,5 @@ are documented in `AGENTS.md` and `docs/DEVELOPMENT.md`.
 6. **Firmware build validation**: cross-compiled ESP-IDF v5.5.5 esp32s3;
    partition/size verified for 16 MB and 4 MB dual-OTA layouts; GCC analyzer
    (`tools/ci/static_analysis.py`) over 64 simulator + 25 firmware sources;
-   optional QEMU (122 checks) and gated hardware suites documented in
+   optional QEMU (123 checks) and gated hardware suites documented in
    `docs/DEVELOPMENT.md`, `docs/HARDENING.md` and `firmware/README.md`.
