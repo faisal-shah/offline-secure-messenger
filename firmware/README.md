@@ -270,7 +270,10 @@ mux the internal FSLS PHY to USB-OTG, install TinyUSB and hold a
 NO_LIGHT_SLEEP lock (ESP32-S3 cannot reliably wake light sleep on USB
 resume). One-shot mode auto-reboots to USB-Serial/JTAG on host inactivity
 timeout or reset. Production sets `CONFIG_OSM_USB_OTG_DEFAULT_ON=y`;
-`CONFIG_OSM_USB_OTG` is disabled in QEMU (no USB-OTG model). See
+`CONFIG_OSM_USB_OTG` is disabled in QEMU (no USB-OTG model). Dev builds can
+multiplex the line-oriented `CMD:` debug console on the same CDC stream
+(protocol frames start with length byte `0x00`, printable ASCII lines are
+debug commands); production compiles this out. See
 [`../docs/USB_OTG_COMPOSITE.md`](../docs/USB_OTG_COMPOSITE.md).
 
 ### Signed BLE firmware updates
@@ -749,7 +752,9 @@ brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 (low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
 state), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
 (one-shot USB-OTG mode) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
-`tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. Use
+`tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. In a dev
+one-shot USB-OTG composite boot the same `CMD:` lines are multiplexed on the
+OSM CDC serial interface. Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -934,11 +939,19 @@ remaining:
    local Authenticator TOTP add/delete across lock/unlock. The hardware
    web-app E2E test also provisions a TOTP entry from the Companion App over
    BLE, verifies the live on-device RFC code and deletes it through the touch
-   UI. For the USB composite build, `OSM_HARDWARE_USB_TEST=1
-   OSM_USB_PORT=/dev/ttyACM0 pytest tests/usb_hardware_test.py -v -s`
-   exercises protocol v2 pairing/reconnect, TOTP, signed OTA over CDC, raw
-   FIDO HID INIT/PING/GetInfo/U2F and optional keyboard event capture; see
-   `../docs/USB_OTG_COMPOSITE.md`.
+   UI. `OSM_HARDWARE_BLE_HID_TEST=1 pytest tests/ble_hid_hardware_test.py`
+   captures the Password Manager keyboard output over the real BLE HID Report
+   characteristic. For the USB composite build, `OSM_HARDWARE_USB_TEST=1
+   pytest tests/usb_composite_hardware_test.py` arms a one-shot composite boot
+   and exercises protocol v2 pairing/reconnect, TOTP, FIDO HID against the
+   local auth test site, USB HID keyboard output and signed OTA over CDC;
+   `OSM_HARDWARE_POWER_FAULT_TEST=1 pytest tests/hardware_power_fault_test.py`
+   uses the switchable hub port (`tools/osm_dev/usb_power.py`) to verify
+   one-shot timeout recovery, cold composite power-cycle recovery, power cuts
+   mid-OTA (BLE and USB), pairing-prompt power loss and TOTP persistence.
+   `tests/auth_site_hardware_test.py` covers BLE FIDO against the local auth
+   test site; see `../docs/USB_OTG_COMPOSITE.md` and
+   `../docs/AUTH_TEST_SITE.md`.
 6. Set clock via web `OSM:TIME` auto-sync and manually from Date & Time; verify
    status-bar 12-hour AM/PM clock, message bubble/inbox times, then reboot and
    confirm NVS-restored epoch/offset. Confirm the compact battery gauge/percent

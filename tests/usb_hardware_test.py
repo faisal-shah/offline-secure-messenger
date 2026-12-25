@@ -8,23 +8,20 @@
 #     "pillow",
 # ]
 # ///
-"""Hardware tests for the ESP32-S3 USB-OTG composite device.
+"""Manual supplemental tests for the USB-OTG composite FIDO/keyboard path.
 
-Requires a board running the dev build with the USB-OTG composite active
-(VID:PID 303a:8053, CDC-ACM OSM + HID keyboard + HID FIDO). The dev
-USB-Serial/JTAG debug console is unavailable in that mode, so pairing and
-on-device confirmation prompts must be approved on the touchscreen when asked.
+Requires a board running the dev build with USB-OTG composite active
+(VID:PID 303a:8053, CDC-ACM OSM + HID keyboard + HID FIDO). The automated
+composite suite (protocol v2, FIDO against the auth test site, HID keyboard
+and signed OTA through the dev debug console multiplexed on CDC) lives in
+tests/usb_composite_hardware_test.py.
 
-    OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 \
+    OSM_HARDWARE_USB_TEST=1 \
         uv run --with pytest --with pyserial --with pynacl \
                --with cryptography --with pillow --no-project \
                pytest tests/usb_hardware_test.py -v -s
 
 Optional env:
-    OSM_USB_HOST_ID / OSM_USB_TOKEN  reuse an existing paired host instead of
-                                     interactive first-time pairing
-    OSM_USB_SKIP_TOTP=1              skip TOTP provisioning
-    OSM_USB_SKIP_OTA=1               skip signed OTA installation
     OSM_USB_FIDO_WRITE=1             run MakeCredential/GetAssertion/Reset
                                      (otherwise only INIT/PING/GetInfo/U2F)
     OSM_USB_KEYBOARD_MANUAL=1        capture host keyboard events while a
@@ -49,91 +46,10 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "tools"))
 
-from osm_touch_helpers import CHAR_UUID_RX  # noqa: E402
-from usb_cdc_client import UsbCdcClient, wait_for_cdc_port  # noqa: E402
-from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
-import osm_dev.fw_pack as fw  # noqa: E402
-from fw_update_test import (  # noqa: E402
-    make_image, make_package, begin_update, send_chunks, poll_until,
-)
-
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSM_HARDWARE_USB_TEST") != "1",
     reason="set OSM_HARDWARE_USB_TEST=1 to run USB-OTG hardware tests",
 )
-
-
-def _pair_or_reconnect():
-    port = wait_for_cdc_port()
-    host_id = os.environ.get("OSM_USB_HOST_ID")
-    token = os.environ.get("OSM_USB_TOKEN")
-    ca = UsbCdcClient(port, "USB Harness", host_id=host_id)
-    if token:
-        ca.token = token
-        assert ca.connect(pair=True, timeout=10.0), ca.last_error
-    else:
-        assert ca.open(), ca.last_error
-        ca.pair_request()
-        print("\nApprove the pairing request on the OSM touchscreen...",
-              flush=True)
-        assert ca._wait_auth(b"OSM:PAIR_OK:", 180.0), (
-            "pairing was not approved on the device")
-        print(f"Paired host_id={ca.host_id} token={ca.token}", flush=True)
-    assert ca.protocol == 2
-    assert ca.token and len(ca.token) == 32
-    assert ca.totp_key and len(ca.totp_key) == 64
-    return port, ca
-
-
-def test_usb_cdc_pair_reconnect_totp_and_ota():
-    port, ca = _pair_or_reconnect()
-    host_id, token, device_id = ca.host_id, ca.token, ca.device_id
-    ca.disconnect()
-
-    # Reconnect with a fresh CDC open: challenge-response auth must succeed.
-    ca = UsbCdcClient(port, "USB Harness", host_id=host_id)
-    ca.token = token
-    ca.device_id = device_id
-    assert ca.connect(pair=True, timeout=10.0), ca.last_error
-    assert ca.protocol == 2 and ca.totp_key
-
-    # Diagnostics request/response over CDC.
-    ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
-    msgs = ca.poll_until(
-        lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms), timeout=5.0)
-    assert any(d.startswith(b"OSM:DIAG:") for _, d in msgs), msgs
-
-    if os.environ.get("OSM_USB_SKIP_TOTP") != "1":
-        resp = provision_entry(None, ca, totp_entry(title="USB Harness"))
-        assert resp.startswith("OSM:TOTP_OK:"), resp
-        print(f"TOTP provisioning accepted: {resp}", flush=True)
-
-    if os.environ.get("OSM_USB_SKIP_OTA") != "1":
-        image = make_image(version="0.4.1", size=4096)
-        blob, image, _ = make_package(
-            version="0.4.1", build="usb-hardware", image=image)
-        pending = []
-        begin_update(ca, blob)
-        ready = poll_until(
-            ca, pending,
-            lambda d: d.startswith((b"OSM:FW_READY:", b"OSM:FW_ERROR:",
-                                    b"OSM:FW_DENIED:")),
-            timeout=180.0, desc="update prompt approval")
-        assert ready.startswith(b"OSM:FW_READY:"), ready
-        chunk_max = int(ready.decode().split(":")[2])
-        assert chunk_max > 0 and int(ready.decode().split(":")[3]) == len(image)
-        send_chunks(ca, pending, image, min(chunk_max, 3000))
-        installed = poll_until(
-            ca, pending,
-            lambda d: d.startswith((b"OSM:FW_INSTALLED:", b"OSM:FW_ERROR:")),
-            timeout=30.0, desc="USB OTA installation")
-        assert installed.startswith(b"OSM:FW_INSTALLED:0.4.1:usb-hardware"), installed
-        print("USB CDC OTA installed; device will reboot into the new slot.",
-              flush=True)
-    try:
-        ca.disconnect()
-    except Exception:
-        pass
 
 
 # ---- Raw HID FIDO CTAPHID host over Linux hidraw ----
@@ -224,9 +140,11 @@ class HidrawFido:
         return pkts
 
     def exchange(self, cid: int | None, cmd: int, data: bytes = b"",
-                 timeout: float = 10.0):
+                 timeout: float = 10.0, on_sent=None):
         for pkt in self._packets(cid, cmd, data):
             self.write_report(pkt)
+        if on_sent is not None:
+            on_sent()
         want_cid = 0xFFFFFFFF if cid is None else cid
         chunks = bytearray()
         need = None
@@ -237,6 +155,8 @@ class HidrawFido:
                 continue
             if pkt[4] & 0x80:
                 rcmd = pkt[4]
+                if rcmd == 0xBB:  # CTAPHID_KEEPALIVE while waiting for UP
+                    continue
                 total = struct.unpack(">H", pkt[5:7])[0]
                 chunks = bytearray(pkt[7:7 + min(57, total)])
                 need = total - min(57, total)
@@ -337,8 +257,8 @@ def _find_keyboard_event_nodes():
             product = Path(path, "device/id/product").read_text().strip()
         except OSError:
             continue
-        if "OSM" in name or (vendor == "303a" and product == "8053"):
-            nodes.append("/dev/" + os.path.basename(path))
+        if "OSM" in name and vendor == "303a" and product == "8053":
+            nodes.append("/dev/input/" + os.path.basename(path))
     return nodes
 
 
@@ -370,7 +290,7 @@ def test_usb_hid_keyboard_events_manual():
                 raise
             for off in range(0, len(data) - 23, 24):
                 _sec, _usec, ev_type, code, value = struct.unpack_from(
-                    "<llHHi", data, off)
+                    "<qqHHi", data, off)
                 if ev_type != 1:  # EV_KEY
                     continue
                 if code in (42, 54):  # KEY_LEFTSHIFT / KEY_RIGHTSHIFT

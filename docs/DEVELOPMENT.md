@@ -209,17 +209,19 @@ introspection protocol and widget names).
 | `node` | 17 protocol/transport + 5 firmware-package/catalog + 7 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 5 local bridge HTTP API tests (validation, origin/host checks, session cap, overflow) |
 | `builtin` | 99 built-in simulator checks + 33 screenshots + smoke validation |
-| `touch` | 43 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe suites |
+| `touch` | 50 tests: 28 touch-driven device UI suites (all screens/flows + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (5) + USB CDC client/multiplexer (2) suites |
 | `firmware_update` | 10 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 4 deterministic parser/protocol/random-header fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 59 TCP protocol / adversarial / lock / SD integration tests |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) |
+| `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
 | `asan` | ASan/UBSan build: built-in + touch + critical SD/lock/validation E2E subset + firmware update + fuzz |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
 | `ble` | GATT integration test (skips gracefully without adapter/peripheral) |
 
 Groups: `quick`, `ui`, `standard` (tooling/node/bridge/builtin/touch/
-firmware_update/fuzz/e2e/webui), `all` (standard + asan + qemu + ble).
+firmware_update/fuzz/fido2/e2e/webui/authsite), `all` (standard + asan + qemu +
+ble).
 
 Each run writes logs and screenshots under
 `/tmp/osm-dev-$UID/test-runs/<timestamp>/` (symlinked as `latest/`) so tests do
@@ -331,17 +333,62 @@ python3 tools/osm_dev/usb_mode.py cancel            # only while still in USJ mo
 
 Arming writes the one-shot NVS flag and resets the board. The device remains
 reachable on `/dev/ttyACM*` as a CDC serial port for OSM protocol/Web Serial
-tests, so the USB-Serial/JTAG `CMD:` console is unavailable during that boot.
+tests, and dev builds also expose the `CMD:` debug console multiplexed on that
+CDC stream; the USB-Serial/JTAG console is unavailable during that boot.
 If the host stops USB/CDC/HID activity for the timeout (or the device resets),
-early boot clears the flag and the next boot returns to USB-Serial/JTAG. If the
-board becomes unreachable, hold BOOT + tap RESET for ROM download mode and
-reflash dev firmware. Never enable `CONFIG_OSM_USB_OTG_DEFAULT_ON` on a dev
-board without a recovery path. Host harness:
-`OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest
---with pyserial --with pynacl --with cryptography --with pillow --no-project
-pytest tests/usb_hardware_test.py -v -s` (pairing/FIDO prompts require
-touchscreen approval; see `USB_OTG_COMPOSITE.md`). Unit test
+early boot clears the flag and the next boot returns to USB-Serial/JTAG with
+the PHY mux restored to USJ. If the board becomes unreachable, hold BOOT + tap
+RESET for ROM download mode and reflash dev firmware. Never enable
+`CONFIG_OSM_USB_OTG_DEFAULT_ON` on a dev board without a recovery path.
+
+Automated composite hardware suite (arms a one-shot boot itself if the board is
+in USJ mode; covers protocol v2 pairing/auth, TOTP provisioning, FIDO HID
+against the local auth test site, HID keyboard output and real-image signed
+OTA):
+
+```bash
+OSM_HARDWARE_USB_TEST=1 uv run --with pytest --with pyserial --with pynacl \
+    --with cryptography --with pillow --with bleak --with pyusb --no-project \
+    pytest tests/usb_composite_hardware_test.py -q -s
+```
+
+BLE host protocol / auth-site hardware tests and the local web test site are
+documented in [`AUTH_TEST_SITE.md`](AUTH_TEST_SITE.md). Unit test
 `tests/usb_cdc_client_test.py` runs in the standard touch suite.
+
+### Switchable hub power control and power-fault tests
+
+The bench Plugable USBC-HUB7BC exposes two cascaded VIA Labs hub stages per USB
+speed (`2109:2817` USB2, `2109:0817` USB3). Its physical port VBUS is cut only
+when PORT_POWER is cleared on both controllers of the matched hub stage, so
+`tools/osm_dev/usb_power.py` resolves the board's hub/port from sysfs and
+toggles the pair. The board's rail capacitors keep it alive for ~3 s after
+VBUS drops; `cycle` defaults to a 6 s off window for a real power-on reset.
+Install the hub udev rule once (user in `plugdev`):
+
+```bash
+sudo tee /etc/udev/rules.d/99-usb-hub-power.rules >/dev/null <<'EOF'
+SUBSYSTEM=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="2817", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="0817", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=change --subsystem-match=usb
+```
+
+```bash
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py cycle
+OSM_HARDWARE_POWER_FAULT_TEST=1 uv run --with pytest --with pyserial \
+    --with pynacl --with cryptography --with pillow --with bleak --with pyusb \
+    --no-project pytest tests/hardware_power_fault_test.py -q -s
+```
+
+The power-fault suite verifies one-shot inactivity timeout recovery (30 s
+minimum), cold power-cycle recovery from composite mode, cutting power mid-OTA
+over BLE and USB composite (running slot and host records remain intact),
+power loss during a pairing prompt, and TOTP entry persistence across a sudden
+power loss. Only run it with the battery disconnected (or on a board whose
+3.3 V rail drops with VBUS).
 
 ### Build, flash, monitor
 
@@ -378,7 +425,14 @@ While enabled, `firmware/main/debug_ui.c` creates a synthetic LVGL pointer
 input device and reads line-oriented commands from stdin. Commands are queued
 to an LVGL timer so taps, long-presses, swipes and their UI callbacks execute
 on the LVGL task with the same stack and timing path as real touch input.
-Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines:
+Responses start with `CMD:` and can be interleaved with normal ESP_LOG lines.
+In a one-shot USB-OTG composite boot the same commands are multiplexed on the
+OSM CDC interface (dev builds only): the host sends plain `CMD:...\n` lines and
+receives plain `CMD:...\n` replies, while protocol frames still start with
+their `0x00` length byte. `tests/usb_cdc_client.py` (`CdcMuxSocket`) separates
+the two streams and `tools/osm_dev/hw_ui.py` exposes `RemoteDebugUi` over it,
+so composite-mode unlock, pairing/FIDO/update prompt approval and UI tests run
+automatically without the USB-Serial/JTAG console.
 
 | Command | Effect / response |
 |---|---|
@@ -561,6 +615,22 @@ with PIN `123456` (`OSM_HW_PIN` override).
 For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
 through `companion-app/run_local.py` and `tests/osm_touch_helpers.py`.
+
+### Local password/TOTP/WebAuthn test site
+
+BLE HOGP keyboard notifications are exercised by
+`OSM_HARDWARE_BLE_HID_TEST=1 uv run --with pytest --with bleak --with pyserial
+--with pillow --with cryptography --no-project pytest
+tests/ble_hid_hardware_test.py -q` (board in USJ mode, Password Manager field
+sent over the real HID Report notify characteristic and decoded from GATT
+notifications).
+
+[`AUTH_TEST_SITE.md`](AUTH_TEST_SITE.md) documents the loopback password +
+TOTP + WebAuthn test harness (`tools/auth_test_site/`, also run by
+`./dev test authsite`) and its hardware tests: BLE FIDO over the real GATT
+service (`OSM_HARDWARE_AUTH_SITE_TEST=1 pytest tests/auth_site_hardware_test.py`)
+and USB composite FIDO/HID/CDC/OTA
+(`OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py`).
 
 ### Hardware watchdog, crash counter and safe-mode test
 

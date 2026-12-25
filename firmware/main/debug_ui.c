@@ -46,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef OSM_MCU_BUILD
@@ -375,7 +376,7 @@ static void handle_command(char *cmd)
         reply("CMD:HELP:TAP,LONGPRESS,SWIPE,TOUCH_DOWN,TOUCH_MOVE,TOUCH_UP,"
               "TAP_OBJ,TAP_KEY,FIND_NAME,FIND_SUB,FIND,KEYPOS,TEXT,UI_STATE,"
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
-              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,DIAG,BATTERY,SD,"
+              "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,TIME,DIAG,BATTERY,SD,"
               "POWER,PM,PM:STATS,LP:STATS,LP:RESET,LP:TEST,LP:RESULT,"
               "LP:CLEAR,FW_STATE,HID_STATE,HID_TYPE,FIDO_STATE,FIDO_UP,"
               "FIDO_HID,FIDO_BLE,PING");
@@ -706,6 +707,14 @@ static void handle_command(char *cmd)
                   e->host_id[0] ? e->host_id : "-", e->sent ? 1 : 0,
                   (unsigned)strlen(e->data), e->data);
         }
+    } else if (strcmp(cmd, "TIME") == 0) {
+        time_t now = hal_time_now();
+        struct tm lt;
+        hal_time_localtime(now, &lt);
+        reply("CMD:TIME:%lld:%04d-%02d-%02dT%02d:%02d:%02d:%d",
+              (long long)now, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+              lt.tm_hour, lt.tm_min, lt.tm_sec,
+              hal_time_tz_offset_minutes());
     } else if (strcmp(cmd, "DIAG") == 0) {
         static char json[2200];
         app_battery_refresh();
@@ -939,6 +948,31 @@ static void debug_timer_cb(lv_timer_t *timer)
     xSemaphoreGive(s_resp_sem);
 }
 
+bool debug_ui_handle_cdc_line(const char *line, const char **response,
+                              size_t *response_len)
+{
+    if (!line || !response || !response_len) return false;
+    char buf[sizeof(((debug_cmd_t *)0)->line)];
+    size_t n = strlen(line);
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, line, n);
+    buf[n] = '\0';
+    low_power_note_activity();
+    s_resp_len = 0;
+    s_resp_buf[0] = '\0';
+    handle_command(buf);
+    if (s_resp_len == 0) reply("CMD:ERR:empty");
+    if (s_resp_buf[s_resp_len - 1] != '\n') {
+        if (s_resp_len + 1 < sizeof(s_resp_buf)) {
+            s_resp_buf[s_resp_len++] = '\n';
+            s_resp_buf[s_resp_len] = '\0';
+        }
+    }
+    *response = s_resp_buf;
+    *response_len = s_resp_len;
+    return true;
+}
+
 static void debug_serial_task(void *arg)
 {
     (void)arg;
@@ -1028,5 +1062,14 @@ void debug_ui_start(void)
 
 /* Keep the translation unit non-empty if compiled without CONFIG_OSM_DEBUG_UI. */
 typedef int debug_ui_disabled_t;
+
+bool debug_ui_handle_cdc_line(const char *line, const char **response,
+                              size_t *response_len)
+{
+    (void)line;
+    (void)response;
+    (void)response_len;
+    return false;
+}
 
 #endif /* CONFIG_OSM_DEBUG_UI */

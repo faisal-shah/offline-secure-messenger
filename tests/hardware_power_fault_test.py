@@ -1,0 +1,500 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pytest",
+#     "pyserial",
+#     "pynacl",
+#     "cryptography",
+#     "pillow",
+#     "bleak",
+#     "pyusb",
+# ]
+# ///
+"""Hardware power-fault tests using the switchable USB hub port.
+
+Gated by OSM_HARDWARE_POWER_FAULT_TEST=1. Requires the udev rule for the
+Plugable USBC-HUB7BC VIA Labs hubs (2109:2817 / 2109:0817) documented in
+docs/DEVELOPMENT.md and a battery-free board (or one whose 3.3 V rail drops
+when USB VBUS is removed). The helper toggles PORT_POWER on both the USB2 and
+USB3 controllers of the physical port; the board's rail capacitors need ~6 s
+off for a full power-on reset.
+
+    OSM_HARDWARE_POWER_FAULT_TEST=1 \\
+        uv run --with pytest --with pyserial --with pynacl \\
+               --with cryptography --with pillow --with bleak --with pyusb \\
+               --no-project pytest tests/hardware_power_fault_test.py -q -s
+
+Covers one-shot inactivity recovery, cold power-cycle recovery from composite
+mode, cutting power mid-OTA over BLE and over USB composite (running slot and
+host records remain intact), power loss during a pairing prompt, and TOTP
+entry persistence across a sudden power loss.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tools"))
+
+from osm_dev.hw_ui import FirmwareUi, RemoteDebugUi  # noqa: E402
+from osm_dev.usb_power import (  # noqa: E402
+    find_hub_port, find_tty_for_usb, wait_for_tty,
+)
+from usb_cdc_client import UsbCdcClient  # noqa: E402
+from osm_touch_helpers import TcpClient  # noqa: E402
+from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
+import osm_dev.fw_pack as fw  # noqa: E402
+from fw_update_test import begin_update, poll_until, send_chunks  # noqa: E402
+
+PIN = os.environ.get("OSM_HW_PIN", "123456")
+USB_VID = 0x303A
+USJ_PID = 0x1001
+COMPOSITE_PID = 0x8053
+PROXY = ROOT / "tools" / "osm_dev" / "ble_tcp_proxy.py"
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("OSM_HARDWARE_POWER_FAULT_TEST") != "1",
+    reason="set OSM_HARDWARE_POWER_FAULT_TEST=1 to run hub power-fault tests",
+)
+
+
+def _diag(ui) -> dict:
+    raw = ui.cmd("CMD:DIAG")
+    return json.loads(raw.split("CMD:DIAG:", 1)[1])
+
+
+def _open_usj_ui(timeout: float = 25.0, max_uptime: int | None = None):
+    deadline = time.time() + timeout
+    last: Exception | None = None
+    while time.time() < deadline:
+        tty = find_tty_for_usb(USB_VID, USJ_PID)
+        if tty:
+            ui = None
+            try:
+                ui = FirmwareUi(tty)
+                ui.wait_ready(timeout=3.5)
+                if max_uptime is not None:
+                    d = _diag(ui)
+                    if d["uptime"] > max_uptime:
+                        ui.close()
+                        ui = None
+                        time.sleep(0.2)
+                        continue
+                return ui
+            except Exception as exc:  # noqa: BLE001 - retry while enumerating
+                last = exc
+                if ui:
+                    ui.close()
+        time.sleep(0.3)
+    raise AssertionError(f"USJ debug console not ready: {last!r}")
+
+
+def _ensure_usj() -> FirmwareUi:
+    """Return a USJ console UI, power-cycling out of composite mode if needed."""
+    if find_tty_for_usb(USB_VID, COMPOSITE_PID) is not None:
+        hub = find_hub_port()
+        hub.cycle(off_seconds=6.0)
+        return _open_usj_ui(timeout=25.0, max_uptime=25)
+    return _open_usj_ui(timeout=20.0)
+
+
+def _unlock(ui, pin: str = PIN) -> None:
+    if ui.find_rect("update_close_btn"):
+        ui.tap_obj("update_close_btn")
+    if ui.lock_state()["locked"]:
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(pin)
+        ui.tap_obj("unlock_btn", timeout=60.0)
+    _home(ui)
+    assert ui.lock_state()["locked"] == 0
+
+
+def _home(ui) -> None:
+    if ui.ui_state().get("screen") != "HOME":
+        ui.swipe(160, 470, 160, 300, steps=10, step_ms=10)
+    ui.wait_for(lambda: ui.ui_state().get("screen") == "HOME",
+                timeout=6.0, desc="HOME")
+
+
+def _unpair_all(ui) -> None:
+    _home(ui)
+    resp = ui.cmd("CMD:UNPAIR_ALL", timeout=10.0)
+    assert resp.startswith("CMD:OK"), resp
+    assert ui.lock_state()["hosts"] == 0
+
+
+def _pick_proxy_port() -> int:
+    for port in range(19209, 19199, -1):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            continue
+        finally:
+            s.close()
+    raise RuntimeError("no free BLE proxy port in 19200-19209")
+
+
+@contextmanager
+def _ble_proxy():
+    port = _pick_proxy_port()
+    log_path = Path(f"/tmp/osm_ble_proxy_{os.getpid()}_{port}.log")
+    log = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, str(PROXY), "--port", str(port),
+         "--name", "OSM-F3BC"],
+        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.time() + 20.0
+        while time.time() < deadline:
+            if "PROXY_READY" in log_path.read_text(errors="replace"):
+                break
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"BLE proxy exited: {log_path.read_text(errors='replace')}")
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("BLE proxy did not become ready")
+        ca = TcpClient(port, "Power Fault Host")
+        assert ca.connect(pair=False, timeout=5.0)
+        try:
+            yield ca
+        finally:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        log.close()
+        try:
+            log_path.unlink()
+        except OSError:
+            pass
+
+
+def _pair_ble(ca: TcpClient, ui) -> None:
+    ca.pair_request()
+    ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
+                timeout=8.0, desc="pair prompt")
+    ui.tap_obj("pair_approve_btn", timeout=8.0)
+    assert ca._wait_auth(b"OSM:PAIR_OK:", 12.0), ca.last_error
+    assert ca.protocol == 2 and ca.token
+
+
+def _real_ota_package(build: str) -> tuple[bytes, bytes]:
+    image_path = ROOT / "firmware" / "build" / "osm_firmware.bin"
+    if not image_path.is_file():
+        pytest.skip("firmware/build/osm_firmware.bin missing; build dev firmware first")
+    image = image_path.read_bytes()
+    version = image[48:80].split(b"\0", 1)[0].decode("ascii")
+    blob = fw.build_package(
+        image, version=version, build=build, board="es3c35p",
+        seed=fw._read_key_text(fw.DEV_KEY_FILE.read_text()),
+        secure_version=1)
+    return image, blob
+
+
+def _start_ota(ca, ui, blob: bytes, image_len: int):
+    pending: list = []
+    begin_update(ca, blob)
+    st = poll_until(
+        ca, pending,
+        lambda d: d == b"OSM:FW_STATUS:prompt"
+        or d.startswith((b"OSM:FW_DENIED:", b"OSM:FW_ERROR:")),
+        timeout=10.0, desc="update prompt")
+    assert st == b"OSM:FW_STATUS:prompt", st
+    ui.wait_for(lambda: ui.find_rect("update_install_btn") is not None,
+                timeout=6.0, desc="update_install_btn")
+    ui.tap_obj("update_install_btn", timeout=8.0)
+    ready = poll_until(
+        ca, pending,
+        lambda d: d.startswith((b"OSM:FW_READY:", b"OSM:FW_ERROR:",
+                                b"OSM:FW_DENIED:")),
+        timeout=15.0, desc="FW_READY")
+    assert ready.startswith(b"OSM:FW_READY:"), ready
+    parts = ready.decode().split(":")
+    chunk_max = int(parts[2])
+    assert int(parts[3]) == image_len
+    return pending, min(chunk_max, 3000)
+
+
+def _find_totp_ids(ui) -> set[int]:
+    return {i for i in range(1, 33)
+            if ui.find_rect(f"totp_entry_row:{i}") is not None}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cleanup_board():
+    yield
+    # Restore the shared dev board to USJ + locked + no test host records so
+    # suites run after this one (e.g. the BLE web-app test) start clean.
+    try:
+        ui = _open_usj_ui(timeout=15.0)
+        try:
+            _unlock(ui)
+            if ui.lock_state()["hosts"] > 0:
+                ui.cmd("CMD:UNPAIR_ALL", timeout=10.0)
+            ui.cmd("CMD:LOCK", timeout=5.0)
+        finally:
+            ui.close()
+    except Exception:
+        pass
+
+
+def test_one_shot_timeout_recovers_to_usj():
+    ui = _ensure_usj()
+    try:
+        assert "active=0" in ui.cmd("CMD:USB_STATE")
+        resp = ui.cmd("CMD:USB_OTG:30")
+        assert resp.startswith("CMD:OK:usb_otg_armed:30"), resp
+    finally:
+        ui.close()
+    wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    composite_seen = time.time()
+    # Do not open the composite tty: any CDC activity would reset the timer.
+    deadline = composite_seen + 50.0
+    while time.time() < deadline:
+        if find_tty_for_usb(USB_VID, USJ_PID) is not None:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("one-shot composite mode did not time out to USJ")
+    elapsed = time.time() - composite_seen
+    assert 25.0 <= elapsed <= 45.0, elapsed
+    ui = _open_usj_ui(timeout=15.0, max_uptime=20)
+    try:
+        assert "active=0,one_shot=0,timeout_s=0,armed=0" in ui.cmd("CMD:USB_STATE")
+        d = _diag(ui)
+        assert d["uptime"] <= 20, d
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["pin"] == 1 and lk["corrupt"] == 0, lk
+    finally:
+        ui.close()
+
+
+def test_cold_power_cycle_from_composite_recovers_to_usj():
+    ui = _ensure_usj()
+    before = _diag(ui)
+    lock_before = ui.lock_state()
+    resp = ui.cmd("CMD:USB_OTG:300")
+    assert resp.startswith("CMD:OK:usb_otg_armed:300"), resp
+    ui.close()
+    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    time.sleep(0.5)
+    ca = UsbCdcClient(port, "Power Cycle Check")
+    assert ca.open(), ca.last_error
+    dbg = RemoteDebugUi(ca.debug_cmd)
+    assert dbg.wait_ready(6.0).startswith("CMD:PONG:")
+    assert "active=1" in dbg.cmd("CMD:USB_STATE")
+    ca.disconnect()
+
+    hub = find_hub_port()
+    hub.cycle(off_seconds=6.0)
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        d = _diag(ui)
+        assert d["reset"] == "Power-on", d
+        assert d["uptime"] <= 25, d
+        assert d["fw_slot"] == before["fw_slot"]
+        assert d["fw"] == before["fw"]
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["pin"] == 1, lk
+        assert lk["corrupt"] == 0 and lk["hosts"] == lock_before["hosts"], lk
+        assert "active=0,one_shot=0,timeout_s=0,armed=0" in ui.cmd("CMD:USB_STATE")
+    finally:
+        ui.close()
+
+
+def test_power_cut_mid_ble_ota_preserves_running_slot():
+    ui = _ensure_usj()
+    try:
+        _unlock(ui)
+        _unpair_all(ui)
+        slot_before = _diag(ui)["fw_slot"]
+        image, blob = _real_ota_package("ble-powercut")
+        with _ble_proxy() as ca:
+            _pair_ble(ca, ui)
+            pending, chunk_size = _start_ota(ca, ui, blob, len(image))
+            send_chunks(ca, pending, image[:3 * chunk_size], chunk_size)
+            assert ui.find_rect("update_card") is not None
+            hub = find_hub_port()
+            hub.power_off()
+            time.sleep(6.0)
+            hub.power_on()
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        d = _diag(ui)
+        assert d["reset"] == "Power-on", d
+        assert d["fw_slot"] == slot_before, (slot_before, d)
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["hosts"] == 1 and lk["corrupt"] == 0, lk
+        _unlock(ui)
+        _home(ui)
+        assert ui.find_rect("update_close_btn") is None
+        ui.cmd("CMD:LOCK")
+    finally:
+        ui.close()
+
+
+def test_power_cut_mid_composite_ota_preserves_slot():
+    ui = _ensure_usj()
+    try:
+        if ui.lock_state()["hosts"] > 0:
+            _unlock(ui)
+            _unpair_all(ui)
+        resp = ui.cmd("CMD:USB_OTG:300")
+        assert resp.startswith("CMD:OK:usb_otg_armed:300"), resp
+    finally:
+        ui.close()
+    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    time.sleep(0.5)
+    ca = UsbCdcClient(port, "Composite PowerCut")
+    assert ca.open(), ca.last_error
+    ui = RemoteDebugUi(ca.debug_cmd)
+    assert ui.wait_ready(6.0).startswith("CMD:PONG:")
+    try:
+        if ui.find_rect("update_close_btn"):
+            ui.tap_obj("update_close_btn")
+        if ui.lock_state()["locked"]:
+            _unlock(ui)
+        if ui.lock_state()["hosts"] > 0:
+            _unpair_all(ui)
+        slot_before = _diag(ui)["fw_slot"]
+        ca.pair_request()
+        ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
+                    timeout=8.0, desc="pair prompt")
+        ui.tap_obj("pair_approve_btn", timeout=8.0)
+        assert ca._wait_auth(b"OSM:PAIR_OK:", 12.0), ca.last_error
+        image, blob = _real_ota_package("usb-powercut")
+        pending, chunk_size = _start_ota(ca, ui, blob, len(image))
+        send_chunks(ca, pending, image[:2 * chunk_size], chunk_size)
+        assert ui.find_rect("update_card") is not None
+        hub = find_hub_port()
+        hub.power_off()
+        time.sleep(6.0)
+        hub.power_on()
+    finally:
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        d = _diag(ui)
+        assert d["reset"] == "Power-on", d
+        assert d["fw_slot"] == slot_before, (slot_before, d)
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["hosts"] == 1 and lk["corrupt"] == 0, lk
+        _unlock(ui)
+        _home(ui)
+        assert ui.find_rect("update_close_btn") is None
+        ui.cmd("CMD:LOCK")
+    finally:
+        ui.close()
+
+
+def test_power_cut_during_pairing_prompt_creates_no_host():
+    ui = _ensure_usj()
+    try:
+        _unlock(ui)
+        _unpair_all(ui)
+        with _ble_proxy() as ca:
+            ca.pair_request()
+            ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
+                        timeout=8.0, desc="pair prompt")
+            hub = find_hub_port()
+            hub.power_off()
+            time.sleep(6.0)
+            hub.power_on()
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        _unlock(ui)
+        lk = ui.lock_state()
+        assert lk["hosts"] == 0 and lk["corrupt"] == 0, lk
+        assert ui.find_rect("pair_approve_btn") is None
+        _home(ui)
+        ui.cmd("CMD:LOCK")
+    finally:
+        ui.close()
+
+
+def test_totp_entry_survives_sudden_power_loss():
+    ui = _ensure_usj()
+    try:
+        _unlock(ui)
+        _unpair_all(ui)
+        with _ble_proxy() as ca:
+            _pair_ble(ca, ui)
+            _home(ui)
+            ui.tap_obj("home_app_auth")
+            ui.wait_for(lambda: ui.ui_state().get("screen") == "TOTP",
+                        timeout=5.0, desc="TOTP")
+            before = _find_totp_ids(ui)
+            resp = provision_entry(None, ca, totp_entry(title="PowerCut TOTP"))
+            assert resp.startswith("OSM:TOTP_OK:"), resp
+            _home(ui)
+            ui.tap_obj("home_app_auth")
+            ui.wait_for(lambda: ui.ui_state().get("screen") == "TOTP",
+                        timeout=5.0, desc="TOTP")
+            new_ids = sorted(_find_totp_ids(ui) - before)
+            assert len(new_ids) == 1
+            entry_id = new_ids[0]
+            assert ui.text(f"totp_entry_name:{entry_id}") == "PowerCut TOTP"
+            hub = find_hub_port()
+            hub.power_off()
+            time.sleep(6.0)
+            hub.power_on()
+    finally:
+        try:
+            ui.close()
+        except Exception:
+            pass
+    ui = _open_usj_ui(timeout=25.0, max_uptime=25)
+    try:
+        _unlock(ui)
+        _home(ui)
+        ui.tap_obj("home_app_auth")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "TOTP",
+                    timeout=5.0, desc="TOTP after power loss")
+        assert entry_id in _find_totp_ids(ui)
+        assert ui.text(f"totp_entry_name:{entry_id}") == "PowerCut TOTP"
+        ui.tap_obj(f"totp_entry_row:{entry_id}")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "TOTP_ENTRY",
+                    timeout=5.0, desc="TOTP_ENTRY")
+        ui.tap_obj("totp_edit_btn")
+        ui.tap_obj("totp_delete_entry_btn")
+        ui.tap_obj("totp_delete_confirm_btn")
+        ui.wait_for(lambda: ui.ui_state().get("screen") == "TOTP"
+                    and ui.find_rect(f"totp_entry_row:{entry_id}") is None,
+                    timeout=5.0, desc="TOTP deleted")
+        ui.cmd("CMD:LOCK")
+    finally:
+        ui.close()

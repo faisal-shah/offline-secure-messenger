@@ -69,6 +69,131 @@ class SerialSocket:
             pass
 
 
+class CdcMuxSocket(SerialSocket):
+    """Serial socket that separates framed OSM binary data from debug lines.
+
+    Dev firmware multiplexes the line-oriented debug console (plain
+    ``CMD:...\\n`` replies) on the OSM protocol CDC interface: protocol frames
+    are ``[u32 BE length <= 1024][u16 uuid][fragment]`` and therefore start
+    with ``0x00``, while debug responses are ASCII lines. ``recv()`` returns
+    only binary frames to TcpClient; ``debug_cmd()`` sends a debug line and
+    waits for its plain-text reply while keeping any concurrent protocol
+    frames queued for the next ``recv()``.
+    """
+
+    def __init__(self, ser, read_timeout: float = 0.05):
+        super().__init__(ser, read_timeout)
+        self._raw = bytearray()
+        self._bin = bytearray()
+        self._dbg: list[str] = []
+
+    def _pump_one(self) -> bool:
+        if not self._raw:
+            return False
+        if self._raw[0] == 0x00:
+            if len(self._raw) < 4:
+                return False
+            length = int.from_bytes(self._raw[:4], "big")
+            if length == 0 or length > 1024:
+                # Let TcpClient's parser surface the framing error.
+                self._bin.append(self._raw[0])
+                del self._raw[:1]
+                return True
+            total = 6 + length
+            if len(self._raw) < total:
+                return False
+            self._bin += self._raw[:total]
+            del self._raw[:total]
+            return True
+        nl = self._raw.find(b"\n")
+        if nl < 0:
+            return False
+        line = bytes(self._raw[:nl]).decode(errors="replace").rstrip("\r")
+        del self._raw[:nl + 1]
+        if line:
+            self._dbg.append(line)
+        return True
+
+    def _pump(self) -> None:
+        while self._pump_one():
+            pass
+
+    def _waiting(self) -> int:
+        try:
+            return int(self.ser.in_waiting)
+        except Exception:
+            return 0
+
+    def _read_serial(self) -> bytes:
+        waiting = self._waiting()
+        try:
+            if waiting > 0:
+                data = self.ser.read(waiting)
+                return bytes(data) if data else b""
+            # Wait for the first byte (returns promptly once data arrives),
+            # then grab anything else already queued.
+            first = self.ser.read(1)
+            if not first:
+                return b""
+            waiting = self._waiting()
+            more = self.ser.read(waiting) if waiting > 0 else b""
+            return bytes(first) + (bytes(more) if more else b"")
+        except Exception:
+            raise OSError("serial port closed")
+
+    def recv(self, n: int) -> bytes:
+        if self.closed:
+            raise OSError("serial port closed")
+        if not self._bin:
+            data = self._read_serial()
+            if data:
+                self._raw.extend(data)
+                self._pump()
+        if not self._bin:
+            raise BlockingIOError
+        out = bytes(self._bin[:n])
+        del self._bin[:n]
+        return out
+
+    def debug_cmd(self, line: str, timeout: float = 6.0) -> str:
+        if self.closed:
+            raise OSError("serial port closed")
+        payload = (line if line.endswith("\n") else line + "\n").encode()
+        try:
+            written = self.ser.write(payload)
+            if written is not None and written != len(payload):
+                raise OSError(f"short serial write {written}/{len(payload)}")
+            self.ser.flush()
+        except Exception as exc:
+            raise OSError(f"serial debug write failed: {exc}") from exc
+        deadline = time.time() + timeout
+        while True:
+            if self._dbg:
+                return self._dbg.pop(0)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError(f"no debug response to {line!r}")
+            old_timeout = getattr(self.ser, "timeout", None)
+            try:
+                if old_timeout is not None and remaining < old_timeout:
+                    self.ser.timeout = max(remaining, 0.005)
+                data = self._read_serial()
+            finally:
+                if old_timeout is not None:
+                    try:
+                        self.ser.timeout = old_timeout
+                    except Exception:
+                        pass
+            if data:
+                self._raw.extend(data)
+                self._pump()
+
+    def pending_debug_lines(self) -> list[str]:
+        out = list(self._dbg)
+        self._dbg.clear()
+        return out
+
+
 class UsbCdcClient(TcpClient):
     """TcpClient-compatible OSM host over a USB CDC serial port."""
 
@@ -80,7 +205,7 @@ class UsbCdcClient(TcpClient):
     def from_serial(cls, ser, name: str = "USB Host", host_id=None):
         """Wrap an already-open serial object (used by tests/mocks)."""
         obj = cls("", name, host_id=host_id)
-        obj.sock = SerialSocket(ser)
+        obj.sock = CdcMuxSocket(ser)
         return obj
 
     def open(self) -> bool:
@@ -91,8 +216,43 @@ class UsbCdcClient(TcpClient):
         except Exception as exc:
             self.last_error = str(exc)
             return False
-        self.sock = SerialSocket(ser)
+        self.sock = CdcMuxSocket(ser)
         return True
+
+    def debug_cmd(self, line: str, timeout: float = 6.0) -> str:
+        """Send a dev-console CMD: line on the CDC port and return its reply."""
+        sock = self.sock
+        if sock is None or not hasattr(sock, "debug_cmd"):
+            raise RuntimeError("CDC client is not open")
+        return sock.debug_cmd(line, timeout=timeout)
+
+    def _poll_new(self, timeout: float = 0.5):
+        """Return as soon as frames arrive instead of waiting out timeout."""
+        new_messages = []
+        if not self.sock:
+            return new_messages
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                raw = self.sock.recv(8192)
+                if not raw:
+                    break
+                self._rxbuf.extend(raw)
+                self._parse_frames(new_messages)
+            except BlockingIOError:
+                time.sleep(0.002)
+            except OSError:
+                break
+            if new_messages:
+                break
+        self.received.extend(new_messages)
+        return new_messages
+
+    def debug_lines(self) -> list[str]:
+        sock = self.sock
+        if sock is None or not hasattr(sock, "pending_debug_lines"):
+            return []
+        return sock.pending_debug_lines()
 
     def connect(self, timeout: float = 5.0, pair: bool = True,
                 host_name: str | None = None,

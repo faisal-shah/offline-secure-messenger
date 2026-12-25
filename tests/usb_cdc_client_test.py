@@ -21,6 +21,10 @@ class FakeSerial:
         self.timeout = 0.05
         self.closed = False
 
+    @property
+    def in_waiting(self):
+        return len(self.rx)
+
     def read(self, n):
         if not self.rx:
             return b""
@@ -96,3 +100,27 @@ def test_usb_cdc_client_wire_framing_matches_firmware():
     assert len(tx) == 6 + 3 + ACK_ID_LEN
     client.disconnect()
     assert ser.closed
+
+
+def test_cdc_mux_socket_separates_debug_lines_and_protocol_frames():
+    ser = FakeSerial()
+    client = UsbCdcClient.from_serial(ser, "USB Mux", host_id="usb-host-2")
+    reply = b"OSM:HELLO_OK:OSM-AABBCCDDEEFF:bmFtZQ==:0.4.0:abc"
+    frag = struct.pack("<BH", FRAG_FLAG_START | FRAG_FLAG_END, 0)
+    frag += struct.pack("<H", len(reply)) + reply
+    frame = struct.pack("!IH", len(frag), CHAR_UUID_TX) + frag
+    # Coalesce one protocol frame and two debug text replies in a single read.
+    ser.rx.extend(frame + b"CMD:PONG:debug_ui:test\n"
+                  b"CMD:OK:hid_type:res=0,sink=usb-hid,ms=1\n")
+    msgs = client.poll(timeout=0.3)
+    assert any(d == reply for _, d in msgs), msgs
+    assert client.debug_lines() == [
+        "CMD:PONG:debug_ui:test",
+        "CMD:OK:hid_type:res=0,sink=usb-hid,ms=1",
+    ]
+
+    # A debug command writes a plain text line and waits for its reply.
+    ser.rx.extend(b"CMD:PONG:debug_ui:test\n")
+    assert client.debug_cmd("CMD:PING", timeout=1.0) == "CMD:PONG:debug_ui:test"
+    assert bytes(ser.tx).endswith(b"CMD:PING\n")
+    client.disconnect()
