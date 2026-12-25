@@ -2,6 +2,7 @@
 #include "tweetnacl.h"
 #include "hal/hal_rng.h"
 #include "hal/hal_coop.h"
+#include <mbedtls/version.h>
 #include <mbedtls/sha512.h>
 #include <string.h>
 #include <stdio.h>
@@ -474,6 +475,47 @@ typedef struct {
     mbedtls_sha512_context outer;
 } hmac_sha512_state_t;
 
+/* mbedTLS 2.x provides the non-deprecated _ret APIs and void deprecated
+ * wrappers; mbedTLS 3.x returns int from the unsuffixed calls. Normalize
+ * both APIs so desktop/QEMU builds work against distro 2.28 and 3.x. */
+static bool sha512_starts_ok(mbedtls_sha512_context *ctx, int is384)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    return mbedtls_sha512_starts(ctx, is384) == 0;
+#elif MBEDTLS_VERSION_NUMBER >= 0x02070000
+    return mbedtls_sha512_starts_ret(ctx, is384) == 0;
+#else
+    mbedtls_sha512_starts(ctx, is384);
+    return true;
+#endif
+}
+
+static bool sha512_update_ok(mbedtls_sha512_context *ctx,
+                             const unsigned char *input, size_t ilen)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    return mbedtls_sha512_update(ctx, input, ilen) == 0;
+#elif MBEDTLS_VERSION_NUMBER >= 0x02070000
+    return mbedtls_sha512_update_ret(ctx, input, ilen) == 0;
+#else
+    mbedtls_sha512_update(ctx, input, ilen);
+    return true;
+#endif
+}
+
+static bool sha512_finish_ok(mbedtls_sha512_context *ctx,
+                             unsigned char output[64])
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    return mbedtls_sha512_finish(ctx, output) == 0;
+#elif MBEDTLS_VERSION_NUMBER >= 0x02070000
+    return mbedtls_sha512_finish_ret(ctx, output) == 0;
+#else
+    mbedtls_sha512_finish(ctx, output);
+    return true;
+#endif
+}
+
 static void hmac_sha512_begin(void) {}
 static void hmac_sha512_end(void) {}
 
@@ -498,11 +540,11 @@ static bool hmac_sha512_init(hmac_sha512_state_t *st,
     mbedtls_sha512_init(&st->inner);
     mbedtls_sha512_init(&st->outer);
     for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x36;
-    bool ok = mbedtls_sha512_starts(&st->inner, 0) == 0 &&
-              mbedtls_sha512_update(&st->inner, pad, sizeof(pad)) == 0;
+    bool ok = sha512_starts_ok(&st->inner, 0) &&
+              sha512_update_ok(&st->inner, pad, sizeof(pad));
     for (size_t i = 0; i < sizeof(pad); i++) pad[i] = kpad[i] ^ 0x5c;
-    ok = ok && mbedtls_sha512_starts(&st->outer, 0) == 0 &&
-         mbedtls_sha512_update(&st->outer, pad, sizeof(pad)) == 0;
+    ok = ok && sha512_starts_ok(&st->outer, 0) &&
+         sha512_update_ok(&st->outer, pad, sizeof(pad));
     crypto_wipe(kpad, sizeof(kpad));
     crypto_wipe(pad, sizeof(pad));
     return ok;
@@ -516,14 +558,14 @@ static bool hmac_sha512_mac(const hmac_sha512_state_t *st,
     mbedtls_sha512_context ctx;
     mbedtls_sha512_init(&ctx);
     mbedtls_sha512_clone(&ctx, &st->inner);
-    bool ok = mbedtls_sha512_update(&ctx, msg, msg_len) == 0 &&
-              mbedtls_sha512_finish(&ctx, inner_hash) == 0;
+    bool ok = sha512_update_ok(&ctx, msg, msg_len) &&
+              sha512_finish_ok(&ctx, inner_hash);
     mbedtls_sha512_free(&ctx);
     if (ok) {
         mbedtls_sha512_init(&ctx);
         mbedtls_sha512_clone(&ctx, &st->outer);
-        ok = mbedtls_sha512_update(&ctx, inner_hash, sizeof(inner_hash)) == 0 &&
-             mbedtls_sha512_finish(&ctx, out) == 0;
+        ok = sha512_update_ok(&ctx, inner_hash, sizeof(inner_hash)) &&
+             sha512_finish_ok(&ctx, out);
         mbedtls_sha512_free(&ctx);
     }
     crypto_wipe(&ctx, sizeof(ctx));
