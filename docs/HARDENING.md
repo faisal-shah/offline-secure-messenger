@@ -54,7 +54,7 @@ from the task doing the work; there is no timer/ISR/helper-task blind feeder.
 | Operation | Cooperative point |
 |---|---|
 | PIN KDF (`crypto_pbkdf2_sha512_ex`) | `hal_cooperate()` after each 128-iteration HMAC block (~75 ms of pure-C SHA-512 per block on the ESP32-S3) before progress callback |
-| OSM2 encrypted read/write (`secure_storage.c`) | `hal_cooperate()` per 4 KB chunk, covering internal LittleFS and microSD mirror writes/reads |
+| OSM2 encrypted read/write (`secure_storage.c`) | `hal_cooperate()` per 4 KB chunk; whole-file and streaming writer/reader APIs cover internal LittleFS and microSD mirror writes/reads with bounded 4 KiB chunk buffers |
 | LittleFS block backend (`hal_storage_flash.c`) | `hal_cooperate()` in `bd_read`/`bd_prog`/`bd_erase`, covering mount, format, reads/writes and renames |
 | Flash erase/verify (`hal_storage_flash.c`) | Partition erase in 64 KB slices with yield between slices; blank/verification scans yield each 256 B block |
 | Signed OTA (`hal_ota_esp.c`) | Yields after `esp_ota_begin`, after every `esp_ota_write` chunk, and around `esp_ota_end` validation |
@@ -163,7 +163,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   high-water mark `>= 256 B`. Firmware ASan/UBSan, allocator-failure injection
   and stack-depth stress tests are not enabled (sanitizers run on the
   simulator only); several 1–2 KB staging buffers remain on task stacks. GCC
-  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 62
+  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 64
   first-party simulator C sources and 25 firmware C sources (`firmware/main`
   plus the `osm_board` component; vendored TweetNaCl excluded), with 0
   findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
@@ -171,7 +171,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 - **Storage capacity/wear:** the 4 MB FH4R2 production layout has ~196 KiB
   raw OTA headroom for the `-Os` signed production image (1,314,816 B /
   `0x141000` in a `0x170000` slot) and 1 MiB LittleFS; current dev image is
-  1,588,848 B (`0x183e70`), over the optional dev 4 MB slot. LittleFS
+  1,594,432 B (`0x185440`), over the optional dev 4 MB slot. LittleFS
   headroom/reserved-space refusal and SD `.tmp`/`.bak` orphan cleanup are not
   automated.
 - **Power-cut HIL matrix:** QEMU covers erase failure/recovery and A/B OTA/

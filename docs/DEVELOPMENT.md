@@ -730,7 +730,7 @@ The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
 (1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
 ~196 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
-ES3C35P slots. The merged dev image is 1,588,848 B (`0x183e70`, 24% free in
+ES3C35P slots. The merged dev image is 1,594,432 B (`0x185440`, 24% free in
 the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,014,176 B
 (`0xf79d0`, ~3% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,

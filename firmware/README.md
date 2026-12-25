@@ -379,7 +379,7 @@ physical confirmation on its touchscreen.
   production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
   signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
   unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~196 KiB
-  raw headroom. The merged dev image is 1,588,848 B (`0x183e70`), over the
+  raw headroom. The merged dev image is 1,594,432 B (`0x185440`), over the
   optional dev 4 MB slot but 24% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
@@ -405,7 +405,7 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 
 | File | Tier | Contents |
 |---|---|---|
-| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages, outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F prototype credentials/counters |
+| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages (optional `"ch"` 32-hex ciphertext digest for replay dedupe), outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F prototype credentials/counters |
 | `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
 
 - **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
@@ -643,15 +643,17 @@ offset, no `TZ` dependency.
 
 ### Memory
 
-- `g_app` (~944 KB including the 32-entry locked inbox) in PSRAM with
-  `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures ~966,940 B. On the ES3C35P (8 MB PSRAM) the
-  allocator has ~7.08 MiB available and measured ~6.88 MiB free after unlock;
-  on the 4 MB FH4R2 layout (2 MB PSRAM) the same static segment leaves
-  ~1,130,212 B (~1.08 MiB) PSRAM heap, and the worst-case `messages_save`
-  557,312 B peaks at ~1.53 MB of 2 MB (~0.54 MB headroom).
-  `messages_load()` parses internal and SD histories one at a time, so it stays
-  at the same one-buffer peak rather than holding both decrypted copies.
+- `g_app` (481,520 B including the 32-entry locked inbox; each `message_t`
+  stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest) in PSRAM
+  with `EXT_RAM_BSS_ATTR`
+  (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`). Static `.ext_ram.bss`
+  measures 497,256 B; on a 2 MB PSRAM layout this leaves 1,599,896 B before
+  LVGL/runtime heap allocations. Message history, outbox, locked inbox and
+  password stores stream through 4 KiB OSM2 chunks and buffered JSON output/
+  line readers: worst-case message save uses ~19 KB of transient heap (two
+  writers when the SD mirror is mounted) and load ~15 KB (worst escaped line +
+  chunk buffers), independent of message count; other streaming stores stay at
+  ~9–11 KB. See `../docs/FOOTPRINT_OPTIMIZATION.md` for measured details.
 - LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
@@ -668,7 +670,7 @@ offset, no `TZ` dependency.
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
-  Home launcher): **1,588,848 B app binary (`0x183e70`, 24% free in each 2 MB
+  Home launcher): **1,594,432 B app binary (`0x185440`, 24% free in each 2 MB
   ES3C35P OTA slot)**; QEMU profile app 1,014,176 B (`0xf79d0`, ~3% free in
   its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
@@ -832,17 +834,19 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,588,848 B (`0x183e70`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,594,432 B (`0x185440`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + locked inbox + BLE bss) = **~966,940 B**,
-  leaving **~1,130,212 B (~1.08 MiB)** PSRAM heap after mapping.
-- Largest transient heap use: `messages_save()` buffer at 256 messages =
-  `256 + 256 * (1024*2 + 128)` = **557,312 B**; `app_outbox_save()` max
-  **~69.6 KB**. They are not live simultaneously. Worst-case peak ≈ 1.53 MB
-  of 2 MB PSRAM, leaving ~540 KB headroom. Typical queues use far less.
+- Static `.ext_ram.bss` (`g_app` + FIDO/NimBLE BSS) = **497,256 B**
+  (`g_app` 481,520 B), leaving **1,599,896 B (~1.53 MiB)** PSRAM before UI/
+  runtime heap allocations on a 2 MB PSRAM layout.
+- Largest transient heap use: streaming `messages_save()` with two 4 KiB
+  OSM2 writers (internal + SD mirror) ≈ **19 KB**; `messages_load()` worst
+  escaped line + reader ≈ **15 KB**; outbox/locked inbox/password streaming
+  save/load ≈ **9–11 KB**. All are bounded and shorter-lived than the LVGL
+  screen heap; no full-history plaintext copy is materialized in RAM.
 - Internal SRAM/DIRAM is identical across ESP32-S3 variants; with the update
   engine and debug console excluded, static DIRAM use is ~148 KB of 342 KB
   before heap allocations. Keep
@@ -858,7 +862,7 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   signature overhead. With `-Os`, the signed production app is `0x141000`
   (1,314,816 B), leaving ~196 KiB raw slot headroom; Secure Boot v2 pads to
   64 KiB before appending the 4 KiB signature sector. The merged dev app is
-  1,588,848 B (`0x183e70`, over the optional dev 4 MB slot). Re-check build
+  1,594,432 B (`0x185440`, over the optional dev 4 MB slot). Re-check build
   size before adding features or committing a custom PCB batch; update both
   4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
 
