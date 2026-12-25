@@ -112,9 +112,16 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved. On the bench dev board the full suite passed 4/4 in 53.58 s; the
-  1,601,648 B image streamed over `0xFE06` (`max_frame=1024`, `window=32768`)
-  in 19.91 s (20.82 s stream+verify/install, 75.1 KB/s).
+  preserved. Final 0.6.0 run on the bench dev board (build `5ef36c7-dirty`,
+  1,639,424 B, no eFuses burned, production never flashed) passed 4/4 in
+  70.53 s; the 1,639,424 B image streamed over `0xFE06` (`max_frame=1024`,
+  `window=32768`) in 20.41 s (21.32 s stream+verify/install, 75.1 KB/s),
+  version 0.6.0 build `usb-hardware`; leaves the board in USJ mode. Final
+  power-fault run passed 10/10 in 387.98 s (6:27; 9 tests without the
+  destructive ERASE gate), and final BLE auth-site / BLE HOGP HID hardware
+  suites passed 3/3 in 50.63 s / 1/1 in 19.29 s respectively (bench links
+  OS-bonded; full-chip erase removes the board-side bond, recreate it before
+  BLE tests).
 - Linux hidraw/evdev helpers live in `tests/usb_hid_helpers.py`; the
   automated composite suite uses them for FIDO HID and keyboard capture.
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a

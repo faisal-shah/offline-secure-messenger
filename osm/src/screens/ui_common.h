@@ -74,6 +74,9 @@ lv_obj_t *ui_textarea_create(lv_obj_t *parent, int32_t w, int32_t h,
  * Returns an empty string for unset/zero timestamps. */
 void ui_format_timestamp(time_t ts, char *out, size_t out_len);
 
+/* Format hour (0-23) and minute as 12-hour clock text, e.g. "9:45 AM". */
+void ui_format_clock_12h(int hour, int minute, char *out, size_t out_len);
+
 /* Shared status bar — notification badges, host/connection indicator,
  * clock, compact battery gauge and microSD glyph.
  * Returns the bar container (UI_STATUS_H high). Parent should be the screen root. */

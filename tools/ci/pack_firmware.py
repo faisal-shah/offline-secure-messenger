@@ -18,7 +18,7 @@ from osm_dev import fw_pack  # noqa: E402
 import gen_update_keys  # noqa: E402
 
 DEV_MAX_IMAGE_SIZE = 0x200000   # ES3C35P 2 MB OTA slot (default dev target)
-PROD_MAX_IMAGE_SIZE = 0x170000  # smallest production OTA slot (4 MB layout)
+PROD_MAX_IMAGE_SIZE = 0x200000  # ES3C35P 2 MB production OTA slot (2 MB default layout)
 
 
 def read_version() -> str:

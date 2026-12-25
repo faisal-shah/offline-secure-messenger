@@ -27,6 +27,9 @@ static uint32_t s_cooldown_until_ms;
 static bool s_cooldown_active;
 static lock_progress_cb_t s_progress_cb;
 static void *s_progress_ctx;
+#ifndef OSM_MCU_BUILD
+static bool s_test_fail_save_once;
+#endif
 
 static void pbkdf2_progress_trampoline(uint32_t done, uint32_t total,
                                        void *ctx)
@@ -109,9 +112,26 @@ static bool json_get_u32(const char *json, const char *key, uint32_t *out)
     return true;
 }
 
+static uint32_t cooldown_delay_ms_for(uint32_t failed)
+{
+    if (failed < LOCK_COOLDOWN_THRESHOLD) return 0;
+    uint32_t shift = failed - LOCK_COOLDOWN_THRESHOLD;
+    if (shift > 4) shift = 4;
+    uint32_t delay_ms = 30000u << shift;
+    if (delay_ms > 300000u) delay_ms = 300000u;
+    return delay_ms;
+}
+
 static bool save_config(void)
 {
     if (!s_has_pin) return false;
+#ifndef OSM_MCU_BUILD
+    if (s_test_fail_save_once) {
+        s_test_fail_save_once = false;
+        hal_log("Lock", "Injected lock config save failure");
+        return false;
+    }
+#endif
     char salt_hex[33], nonce_hex[49], wrap_hex[97];
     hex_encode(s_salt, sizeof(s_salt), salt_hex);
     hex_encode(s_nonce, sizeof(s_nonce), nonce_hex);
@@ -197,6 +217,7 @@ bool lock_init(void)
             "data_identity.json", "data_contacts.json", "data_messages.json",
             "data_outbox.json", "data_pending_keys.json",
             "data_passwords.json", "data_totp.json", "data_fido.dat",
+            "data_fido_counters.dat", "data_fido_pin.dat",
         };
         for (size_t i = 0; i < sizeof(vault_files) / sizeof(vault_files[0]); i++) {
             if (secure_storage_raw_exists(vault_files[i])) {
@@ -239,11 +260,8 @@ bool lock_init(void)
     }
     s_iterations = iter;
     s_failed = failed;
-    if (failed >= 5) {
-        uint32_t shift = failed - 5;
-        if (shift > 4) shift = 4;
-        uint32_t delay_ms = 30000u << shift;
-        if (delay_ms > 300000u) delay_ms = 300000u;
+    uint32_t delay_ms = cooldown_delay_ms_for(failed);
+    if (delay_ms > 0) {
         s_cooldown_active = true;
         s_cooldown_until_ms = hal_get_ms() + delay_ms;
     }
@@ -278,14 +296,17 @@ uint32_t lock_cooldown_remaining_s(void)
     return (s_cooldown_until_ms - now + 999) / 1000;
 }
 
+uint32_t lock_next_cooldown_seconds(void)
+{
+    uint32_t next = (s_failed < LOCK_MAX_FAILED) ? s_failed + 1 : s_failed;
+    return cooldown_delay_ms_for(next) / 1000u;
+}
+
 static void register_failure(void)
 {
     if (s_failed < LOCK_MAX_FAILED) s_failed++;
-    if (s_failed >= 5) {
-        uint32_t shift = s_failed - 5;
-        if (shift > 4) shift = 4;
-        uint32_t delay_ms = 30000u << shift;
-        if (delay_ms > 300000u) delay_ms = 300000u;
+    uint32_t delay_ms = cooldown_delay_ms_for(s_failed);
+    if (delay_ms > 0) {
         s_cooldown_active = true;
         s_cooldown_until_ms = hal_get_ms() + delay_ms;
     }
@@ -336,7 +357,7 @@ lock_result_t lock_unlock(const char *pin)
     }
     uint8_t wrap[32];
     if (!derive_wrap_key(pin, s_salt, s_iterations, wrap)) {
-        register_failure();
+        crypto_wipe(wrap, sizeof(wrap));
         return LOCK_ERROR;
     }
     uint8_t vault_key[32];
@@ -358,6 +379,96 @@ lock_result_t lock_unlock(const char *pin)
         hal_log("Lock", "Could not persist cleared unlock failures");
     return LOCK_OK;
 }
+
+lock_result_t lock_change_pin(const char *current_pin, const char *new_pin)
+{
+    if (!s_has_pin || s_corrupt || !secure_storage_vault_ready())
+        return LOCK_ERROR;
+    if (!lock_pin_valid_format(new_pin)) return LOCK_ERROR;
+    if (lock_cooldown_remaining_s() > 0) return LOCK_COOLDOWN;
+    if (!lock_pin_valid_format(current_pin)) {
+        register_failure();
+        return LOCK_WRONG_PIN;
+    }
+
+    /* Verify the current PIN and unwrap the existing random vault key. */
+    uint8_t wrap[32];
+    if (!derive_wrap_key(current_pin, s_salt, s_iterations, wrap)) {
+        crypto_wipe(wrap, sizeof(wrap));
+        return LOCK_ERROR;
+    }
+    uint8_t vault_key[32];
+    bool ok = crypto_sealedbox_open(s_wrapped, 48, wrap, s_nonce, vault_key);
+    crypto_wipe(wrap, sizeof(wrap));
+    if (!ok) {
+        crypto_wipe(vault_key, sizeof(vault_key));
+        register_failure();
+        return LOCK_WRONG_PIN;
+    }
+
+    /* Prepare the replacement wrap at the current iteration count (never
+     * lowering a config that already stores a higher count). */
+    uint8_t new_salt[16], new_nonce[24], new_wrapped[64], new_wrap[32];
+    memset(new_wrapped, 0, sizeof(new_wrapped));
+    hal_random_bytes(new_salt, sizeof(new_salt));
+    hal_random_bytes(new_nonce, sizeof(new_nonce));
+    uint32_t new_iterations = LOCK_KDF_ITERATIONS;
+    if (s_iterations > new_iterations) new_iterations = s_iterations;
+    ok = derive_wrap_key(new_pin, new_salt, new_iterations, new_wrap);
+    if (ok)
+        ok = crypto_sealedbox_seal(vault_key, 32, new_wrap, new_nonce,
+                                   new_wrapped);
+    crypto_wipe(vault_key, sizeof(vault_key));
+    crypto_wipe(new_wrap, sizeof(new_wrap));
+    if (!ok) {
+        crypto_wipe(new_salt, sizeof(new_salt));
+        crypto_wipe(new_nonce, sizeof(new_nonce));
+        crypto_wipe(new_wrapped, sizeof(new_wrapped));
+        return LOCK_ERROR;
+    }
+
+    /* Stage atomically and restore every prior field if persistence fails. */
+    uint8_t old_salt[16], old_nonce[24], old_wrapped[64];
+    memcpy(old_salt, s_salt, sizeof(old_salt));
+    memcpy(old_nonce, s_nonce, sizeof(old_nonce));
+    memcpy(old_wrapped, s_wrapped, sizeof(old_wrapped));
+    uint32_t old_iterations = s_iterations;
+    uint32_t old_failed = s_failed;
+    bool old_cooldown_active = s_cooldown_active;
+    uint32_t old_cooldown_until = s_cooldown_until_ms;
+
+    memcpy(s_salt, new_salt, sizeof(s_salt));
+    memcpy(s_nonce, new_nonce, sizeof(s_nonce));
+    memcpy(s_wrapped, new_wrapped, sizeof(s_wrapped));
+    s_iterations = new_iterations;
+    s_failed = 0;
+    s_cooldown_active = false;
+    s_cooldown_until_ms = 0;
+    bool saved = save_config();
+    if (!saved) {
+        memcpy(s_salt, old_salt, sizeof(s_salt));
+        memcpy(s_nonce, old_nonce, sizeof(s_nonce));
+        memcpy(s_wrapped, old_wrapped, sizeof(s_wrapped));
+        s_iterations = old_iterations;
+        s_failed = old_failed;
+        s_cooldown_active = old_cooldown_active;
+        s_cooldown_until_ms = old_cooldown_until;
+    }
+    crypto_wipe(new_salt, sizeof(new_salt));
+    crypto_wipe(new_nonce, sizeof(new_nonce));
+    crypto_wipe(new_wrapped, sizeof(new_wrapped));
+    crypto_wipe(old_salt, sizeof(old_salt));
+    crypto_wipe(old_nonce, sizeof(old_nonce));
+    crypto_wipe(old_wrapped, sizeof(old_wrapped));
+    return saved ? LOCK_OK : LOCK_ERROR;
+}
+
+#ifndef OSM_MCU_BUILD
+void lock_test_fail_next_save(void)
+{
+    s_test_fail_save_once = true;
+}
+#endif
 
 void lock_lock(void)
 {
@@ -390,4 +501,7 @@ void lock_wipe_sensitive(void)
     s_cooldown_until_ms = 0;
     s_progress_cb = NULL;
     s_progress_ctx = NULL;
+#ifndef OSM_MCU_BUILD
+    s_test_fail_save_once = false;
+#endif
 }

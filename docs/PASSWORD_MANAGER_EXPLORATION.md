@@ -3,8 +3,10 @@
 Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
 HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
 links) and/or the USB-OTG composite HID keyboard interface; see
-[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). Current dev firmware image is
-1,601,648 B (`0x187070`, 23.6% free in a 2 MiB OTA slot).
+[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). Current 0.6.0 dev firmware
+image (build `5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B =
+457,728 B / ~22% free in each 2 MB ES3C35P OTA slot); final validation results
+are below.
 
 ## 1. Data model and encrypted storage
 
@@ -201,11 +203,15 @@ Feasible in hardware but conflicts with the current developer workflow:
 
 ## 6. Validation performed
 
-- `./dev test standard`: passed tooling 21, Node 43, bridge 7, builtin 100
-  checks + 33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5,
-  fido2 18, E2E 20, webui 17 flows + 7 TOTP/QR flows, authsite 3.
-- Touch suites include password-manager UI/data coverage (6 tests:
-  `ui_password_manager_test.py` 4, `password_manager_data_test.py` 2): entry
+- `./dev test standard --no-build` (final 0.6.0): passed all 12 groups —
+  tooling 21 (5.1 s), Node 43 (0.3 s), bridge 7 (2.8 s), builtin 100 + 33
+  screenshots (5.0 s), touch 61 (193.5 s), storage 12 (11.5 s),
+  firmware_update 14 (24.4 s), fuzz 5 (15.3 s), FIDO2 29 (32.8 s), E2E 20
+  (27.2 s), webui 20.1 s (17 UI flows + 7 TOTP/QR flows + `pwa-webui`),
+  authsite 3 (3.1 s).
+- Touch suites (61 tests in 193.5 s) include password-manager UI/data coverage
+  (6 tests: `ui_password_manager_test.py` 4, `password_manager_data_test.py`
+  2): entry
   create/rename/delete, all six field types, add/edit/delete fields, modal
   validation/cancel, view/edit mode transitions, persistence across process
   reload, long-press row + send affordance HID typing with exact decoded text,
@@ -214,22 +220,43 @@ Feasible in hardware but conflicts with the current developer workflow:
   and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of
   `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed +
   recovery erase, and factory erase removing the store.
-- `./dev test asan` passed in 264.3 s (built-in 100, touch/Home 30, storage 12,
-  4 critical E2E, firmware_update 14, fuzz 5, fido2 18); GCC analyzer reports 0
-  findings over 64 first-party simulator and 25 firmware sources.
-- Firmware builds: dev 1,601,648 B (`0x187070`, 23.6% free in the 2 MB ES3C35P
-  slot), QEMU 1,023,248 B (`0xf9d10`, 2.4% / 25,328 B free in its 1 MB factory
-  slot), signed production 1,314,816 B (`0x141000`, `-Os`); `./dev test qemu`
-  passed 123/123 in 64.8 s.
-- Physical dev board (final dev build `0x187070`, 1,601,648 B, no fuses
-  burned): UI erase/fresh-setup 2/2 in 50.15 s; feature UI 1/1 in 26.04 s
-  (Password Manager create/edit/delete with username/password fields,
-  encrypted persistence across lock/unlock, and `No keyboard connected` HID
-  feedback, plus Home/TOTP/Security Key); storage 1/1 in 21.01 s; Companion
-  web-app E2E 1/1 in 26.02 s; recovery 1/1 in 70.20 s; destructive
-  safe-mode erase 1/1 in 31.15 s; USB composite 4/4 in 53.58 s (HID keyboard evdev capture
-  `OSMtest123`, FIDO HID, CDC protocol v2, signed USB OTA); hub power-fault
-  10/10 in 368.10 s; signed BLE OTA 1/1 (see `HARDENING.md`).
+- `./dev test asan --no-build` (final 0.6.0) passed in 263.7 s: built-in 100,
+  touch/Home 39 tests in 144.65 s, storage 12 in 14.45 s, 4 critical E2E in
+  16.75 s, firmware_update 14 in 27.26 s, fuzz 5 in 15.64 s, FIDO2 29 in
+  38.42 s. GCC analyzer reports 0 findings over final 65 first-party simulator
+  and 25 firmware sources. Extended 120-iteration soak (5 passed each) ran
+  seed `0x5eed` in 16.50 s normal / 17.59 s ASan/UBSan and `0xC0FFEE` in
+  16.63 s normal.
+- Firmware builds: final 0.6.0 dev `5ef36c7-dirty` **1,639,424 B
+  (`0x190400`)**, `0x6fc00` B = 457,728 B / ~22% free in each 2 MB ES3C35P OTA
+  slot; final QEMU **928,528 B (`0xe2b10`)** — 120,048 B (`0x1d4f0`, ~11%)
+  free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
+  `sdkconfig.qemu.defaults`; regenerate stale `sdkconfig.qemu` with
+  `--fresh-config`), suite 123/123 across 3 boots in 73.1 s (`RESULT:PASS
+  pass=123 fail=0`); locally built signed production 1,511,424 B (`0x171000`;
+  1,507,328 B / `0x170000` unsigned + 4 KiB signature, `-Os`; 585,728 B /
+  `0x8f000` / ~28% free in 2 MB ES3C35P slots, does not fit the optional 4 MB
+  `0x170000` layout); `.osmfw` package 1,511,680 B validated locally with a
+  local signing key, CI publishes production assets only when repository
+  signing secrets are configured.
+- Physical dev board (final 0.6.0 dev build `5ef36c7-dirty`, 1,639,424 B, no
+  fuses burned, production never flashed): UI erase/fresh-setup 2/2 in
+  53.20 s; feature UI 3/3 in 192.73 s (Password Manager create/edit/delete with
+  username/password fields, encrypted persistence across lock/unlock, and
+  `No keyboard connected` HID feedback, plus Home/TOTP/Security Key and
+  work-queue coverage); storage/persistence 1/1 in 21.16 s; Companion web-app
+  E2E over BLE 1/1 in 19.03 s; USB composite 4/4 in 70.53 s (HID keyboard
+  evdev capture `OSMtest123`, FIDO HID, CDC protocol v2, signed USB OTA image
+  1,639,424 B, max_frame=1024/window=32768, 20.41 s stream / 21.32 s full,
+  75.1 KB/s); BLE HOGP HID keyboard capture 1/1 in 19.29 s; hub power-fault
+  10/10 in 387.98 s (6:27, 9 tests without ERASE gate); recovery+safe-mode
+  erase 2/2 in 101.06 s; signed BLE OTA 1/1 in 698.28 s (11:38); BLE
+  auth-site 3/3 in 50.63 s. Final bench state after UI erase/re-provision:
+  locked on `LOCK`, PIN `123456`, hosts 0, contacts 0, messages 0, identity 0
+  (locked), corrupt 0, failed 0, cooldown 0, SD mounted, battery 96% /
+  4.16 V, `crash_count=0`, `safe_mode=0`, default 20 s/60 s timeouts, reset
+  reason USB; final board-side BLE bond removed by erase, recreate OS bond
+  before next BLE test. Full matrix in `HARDENING.md`.
 - Screenshots inspected for list, empty view/edit, field editor with keyboard,
   security-question editor with both inputs above the keyboard, view with all
   fields, delete confirmation, no-keyboard feedback and fail-closed lock.

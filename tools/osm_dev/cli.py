@@ -261,7 +261,7 @@ def cmd_debug(args: argparse.Namespace) -> int:
     workdir = Path(args.data_dir).expanduser().resolve() if args.data_dir else state_root() / "debug"
     workdir.mkdir(parents=True, exist_ok=True)
     if args.reset:
-        for name in ("osm_data.img", "device_root.bin", "sdcard", "screenshots"):
+        for name in ("osm_data.img", "device_root.bin", "device_clock.json", "sdcard", "screenshots"):
             path = workdir / name
             if path.is_dir():
                 shutil.rmtree(path)

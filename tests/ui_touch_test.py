@@ -39,7 +39,8 @@ from osm_touch_helpers import (  # noqa: E402
     BINARY, CHAR_UUID_RX, SCREEN_W, UI_KB_TOP, OsmProc, TcpClient, b64url_decode,
     b64url_encode,
     complete_pin_setup, encrypt_from_peer, establish_pair_via_ui, free_port,
-    make_peer_keys, osm_pubkey, pair_host_via_ui, start_ready, unlock_via_ui,
+    make_peer_keys, osm_pubkey, pair_host_via_ui, start_ready, swipe_home,
+    unlock_via_ui,
 )
 
 APP_VERSION = open(os.path.join(os.path.dirname(os.path.dirname(
@@ -96,6 +97,87 @@ def _cleanup(*procs):
             p.cleanup()
         except Exception:
             pass
+
+
+def _parse_kv_int_line(o, command, marker):
+    for line in o.cmd(command):
+        if line.startswith(marker):
+            out = {}
+            for item in line[len(marker):].split(","):
+                if "=" not in item:
+                    continue
+                k, v = item.split("=", 1)
+                try:
+                    out[k] = int(v)
+                except ValueError:
+                    out[k] = v
+            return out
+    raise AssertionError(f"missing {marker} in response to {command}")
+
+
+def lock_state_fields(o):
+    return _parse_kv_int_line(o, "CMD:LOCK_STATE", "CMD:LOCK_STATE:")
+
+
+def _open_settings_tab(o):
+    o.tap_obj("home_app_settings")
+    o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
+               desc="HOSTS from Home Settings tile")
+    if o.find("lock_now_btn", name_only=True) is None:
+        o.tap_obj("hosts_tab_settings")
+        o.wait_for(lambda: o.find("lock_now_btn", name_only=True),
+                   desc="Settings tab")
+
+
+def _fill_change_pin_modal(o, current, new, confirm):
+    for name, value in (
+            ("change_pin_current", current),
+            ("change_pin_new", new),
+            ("change_pin_confirm", confirm)):
+        if value is None:
+            continue
+        o.open_textarea(name)
+        cur = o.text(name) or ""
+        if cur:
+            o.backspace(len(cur))
+        if value:
+            o.type_text(value)
+
+
+def _lock_with_command(o):
+    assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+    o.wait_for(lambda: o.ui_state().get("screen") == "LOCK", desc="LOCK screen")
+
+
+def _tap_timeout_btn(o, name):
+    """Gently scroll the Settings panel until a timeout button is visible."""
+    r = None
+    for _ in range(8):
+        r = o.find(name, name_only=True)
+        assert r, f"timeout button not found: {name}"
+        if r["y1"] >= 132 and r["y2"] <= 476:
+            o.tap(r["cx"], r["cy"])
+            return
+        if r["y2"] > 476:
+            o.swipe(160, 420, 160, 320, steps=6)
+        else:
+            o.swipe(160, 240, 160, 340, steps=6)
+        time.sleep(0.15)
+    raise AssertionError(f"could not scroll timeout button into view: {name} {r}")
+
+
+def _set_clock_fields(o, date_s, time_s, ampm):
+    o.open_textarea("date_input")
+    o.backspace(10)
+    o.type_text(date_s)
+    o.open_textarea("time_input")
+    o.backspace(5)
+    o.type_text(time_s)
+    if o.text("time_ampm_btn") != ampm:
+        o.tap_obj("time_ampm_btn")
+    assert o.text("time_ampm_btn") == ampm
+    o.tap_obj("time_save_btn")
+    assert o.text("time_message") == "Clock updated"
 
 
 # ---------------------------------------------------------------------------
@@ -1459,15 +1541,20 @@ def test_clock_status_bar_and_manual_set():
         o = start_ready("Alice", work_dir=work)
         clk0 = o.clock()
         local0 = clk0["local"]
-        exp0 = clock_12h(int(local0[11:13]), int(local0[14:16]))
+        hh0, mm0 = int(local0[11:13]), int(local0[14:16])
+        exp0 = clock_12h(hh0, mm0)
+        exp0_field = f"{hh0 % 12 or 12}:{mm0:02d}"
+        exp0_ampm = "AM" if hh0 < 12 else "PM"
         assert o.text("status_clock") == exp0, (clk0, exp0)
         o.screenshot("time_00_status_clock")
 
         # Tapping the status-bar clock opens Date & Time
         o.tap_obj("status_clock_btn")
         assert o.ui_state()["screen"] == "TIME"
-        assert o.text("time_input") == clk0["local"][11:16]
+        assert o.text("time_input") == exp0_field
+        assert o.text("time_ampm_btn") == exp0_ampm
         assert o.text("date_input") == clk0["local"][:10]
+        assert exp0 in o.text("time_display")
         o.screenshot("time_01_screen")
 
         # Date and time fields open the numeric keyboard page directly
@@ -1483,9 +1570,12 @@ def test_clock_status_bar_and_manual_set():
         o.open_textarea("time_input")
         assert o.kb_mode == "num"
         o.backspace(5)
-        o.type_text("09:45")
-        assert o.text("time_input") == "09:45"
+        o.type_text("9:45")
+        assert o.text("time_input") == "9:45"
         assert o.text("date_input") == "2031-07-04"
+        if o.text("time_ampm_btn") != "AM":
+            o.tap_obj("time_ampm_btn")
+        assert o.text("time_ampm_btn") == "AM"
         o.screenshot("time_02_editing_keyboard")
 
         o.tap_obj("time_save_btn")
@@ -1495,6 +1585,8 @@ def test_clock_status_bar_and_manual_set():
         assert clk1["local"].startswith("2031-07-04T09:45"), clk1
         assert clk1["tz"] == clk0["tz"]
         assert o.text("status_clock") == "9:45 AM"
+        assert o.text("time_input") == "9:45"
+        assert o.text("time_ampm_btn") == "AM"
         o.screenshot("time_03_saved")
 
         # New messages use the device RTC for timestamps
@@ -1504,7 +1596,7 @@ def test_clock_status_bar_and_manual_set():
         msg = [m for m in o.state()["messages"] if m["text"] == "time-check"][0]
         assert abs(msg["ts"] - clk1["epoch"]) <= 2, (msg, clk1)
 
-        # Clock persists in every screen's status bar
+        # Clock persists in every screen's status bar (12-hour AM/PM)
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "CONTACTS"
         assert o.text("status_clock") == "9:45 AM"
@@ -1525,14 +1617,30 @@ def test_clock_status_bar_and_manual_set():
         o.tap_obj("tab_contacts")
         assert o.ui_state()["screen"] == "CONTACTS"
 
-        # Invalid input is rejected without changing the clock
+        # PM toggle selects the afternoon hour and stays consistent everywhere
         o.tap_obj("status_clock_btn")
         o.open_textarea("time_input")
         o.backspace(5)
-        o.type_text("25:99")
+        o.type_text("9:45")
+        if o.text("time_ampm_btn") != "PM":
+            o.tap_obj("time_ampm_btn")
+        assert o.text("time_ampm_btn") == "PM"
         o.tap_obj("time_save_btn")
-        assert o.text("time_message") == "Invalid date or time"
-        assert o.clock()["local"].startswith("2031-07-04T09:45")
+        assert o.text("time_message") == "Clock updated"
+        assert o.clock()["local"].startswith("2031-07-04T21:45")
+        assert o.text("status_clock") == "9:45 PM"
+        o.screenshot("time_05_pm")
+
+        # Invalid inputs are rejected without changing the clock: 24-hour
+        # values and out-of-range clock values do not silently roll over.
+        for bad in ("25:99", "13:00", "0:30"):
+            o.tap_obj("status_clock_btn")
+            o.open_textarea("time_input")
+            o.backspace(5)
+            o.type_text(bad)
+            o.tap_obj("time_save_btn")
+            assert o.text("time_message") == "Invalid date or time", bad
+            assert o.clock()["local"].startswith("2031-07-04T21:45")
         o.screenshot("time_05_invalid")
     finally:
         if o:
@@ -1542,7 +1650,7 @@ def test_clock_status_bar_and_manual_set():
 
 def test_clock_sync_from_companion():
     work = tempfile.mkdtemp(prefix="osm_ui_clock_ca_")
-    o = ca = None
+    o = ca = o2 = None
     try:
         o = start_ready("Alice", work_dir=work)
         ca = TcpClient(o.port, "CA")
@@ -1564,10 +1672,34 @@ def test_clock_sync_from_companion():
         # Syncing while the Date & Time screen is open updates its fields
         o.tap_obj("status_clock_btn")
         assert o.ui_state()["screen"] == "TIME"
+        assert o.ui_state()["keyboard"] == "0"
+
+        # An unsaved edit (even just the AM/PM toggle with keyboard hidden)
+        # is not overwritten by host sync; reopening picks up the new time.
+        o.tap_obj("time_ampm_btn")
+        assert o.text("time_ampm_btn") == "PM"
+        epoch_edit = calendar.timegm((2032, 5, 6, 10, 20, 0))
+        ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch_edit}:-300".encode())
+        o.wait_for(lambda: o.text("status_clock") == "5:20 AM",
+                   desc="host sync status while editing")
+        assert o.text("time_input") == "5:15", o.text("time_input")
+        assert o.text("time_ampm_btn") == "PM"
+        assert o.text("date_input") == "2032-05-06"
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] != "TIME",
+                   desc="leave TIME after edit")
+        o.tap_obj("status_clock_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "TIME",
+                   desc="reopen TIME after host sync")
+        assert o.text("time_input") == "5:20", o.text("time_input")
+        assert o.text("time_ampm_btn") == "AM"
+        assert o.text("date_input") == "2032-05-06"
+
         epoch2 = calendar.timegm((2032, 5, 6, 10, 45, 0))
         ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch2}:-300".encode())
-        o.wait_for(lambda: o.text("time_input") == "05:45",
+        o.wait_for(lambda: o.text("time_input") == "5:45",
                    desc="time screen field update")
+        assert o.text("time_ampm_btn") == "AM"
         assert o.text("date_input") == "2032-05-06"
         o.screenshot("time_06_companion_synced")
 
@@ -1579,11 +1711,30 @@ def test_clock_sync_from_companion():
         clk_after = o.clock()
         assert clk_after["local"].startswith("2032-05-06T05:45"), clk_after
         assert clk_after["tz"] == -300
+
+        # Host-synced clock + timezone persist across a simulator restart.
+        ca.disconnect()
+        ca = None
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
+                    desc="LOCK after clock-sync restart")
+        clk2 = o2.clock()
+        assert clk2["tz"] == -300, clk2
+        assert clk2["local"].startswith("2032-05-06T05:4"), clk2
+        unlock_via_ui(o2, open_contacts=False)
+        expected = clock_12h(int(clk2["local"][11:13]),
+                             int(clk2["local"][14:16]))
+        assert o2.text("status_clock") == expected
+        assert o2.text("home_clock_tile") == expected
     finally:
         if ca:
             ca.disconnect()
         if o:
             o.cleanup()
+        if o2:
+            o2.cleanup()
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -2409,4 +2560,788 @@ def test_safe_mode_retry_and_erase_paths():
                     stream.close()
                 except Exception:
                     pass
+        shutil.rmtree(work, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
+# Unified 12-hour clock surfaces + persistence
+# ---------------------------------------------------------------------------
+
+def test_clock_12h_home_lock_and_restart_persistence():
+    work = tempfile.mkdtemp(prefix="osm_ui_clock12h_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        o.tap_obj("home_app_time")
+        o.wait_for(lambda: o.ui_state().get("screen") == "TIME",
+                   desc="TIME from Home tile")
+        _set_clock_fields(o, "2032-05-06", "12:05", "AM")
+        assert o.clock()["local"].startswith("2032-05-06T00:05"), o.clock()
+        assert o.text("status_clock") == "12:05 AM"
+        assert o.text("time_display").endswith("12:05 AM")
+        o.tap_obj("time_ampm_btn")
+        assert o.text("time_ampm_btn") == "PM"
+        o.tap_obj("time_save_btn")
+        assert o.clock()["local"].startswith("2032-05-06T12:05"), o.clock()
+        assert o.text("status_clock") == "12:05 PM"
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="HOME after Date & Time")
+        assert o.text("home_clock_tile") == "12:05 PM"
+        assert o.text("status_clock") == "12:05 PM"
+
+        # Lock screen uses the same 12-hour clock and date.
+        o.tap_obj("home_app_lock")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   desc="LOCK from Home tile")
+        assert o.text("lock_clock") == "12:05 PM"
+        assert "6 May 2032" in (o.text("lock_date") or "")
+        o.screenshot("clock12h_01_lock")
+
+        # Persisted clock and 12-hour display survive restart at the lock screen.
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
+                    desc="LOCK after restart")
+        assert o2.text("lock_clock") == "12:05 PM"
+        assert "6 May 2032" in (o2.text("lock_date") or "")
+        unlock_via_ui(o2, open_contacts=False)
+        assert o2.text("home_clock_tile") == "12:05 PM"
+        assert o2.text("status_clock") == "12:05 PM"
+        o2.screenshot("clock12h_02_home_after_restart")
+    finally:
+        _cleanup(o, o2)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Change PIN
+# ---------------------------------------------------------------------------
+
+def test_change_pin_validation_wrong_current_cooldown_rules_and_persistence():
+    work = tempfile.mkdtemp(prefix="osm_ui_changepin_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        pub_before = osm_pubkey(o)
+        peer_sk, peer_pk = make_peer_keys()
+        assert "CMD:OK:add_contact:Peer" in o.cmd(
+            f"CMD:ADD_CONTACT:Peer:2:{base64.b64encode(peer_pk).decode()}")
+        assert o.cmd("CMD:SEND:Peer:survives-pin-change")[0].startswith("CMD:OK:send:")
+        _open_settings_tab(o)
+        o.tap_obj("change_pin_btn")
+        assert o.ui_state()["modals"] == "1"
+        assert o.text("change_pin_error") == ""
+        o.screenshot("changepin_00_modal")
+
+        # Empty/invalid current, invalid new, and mismatch are rejected locally.
+        o.tap_obj("change_pin_save_btn")
+        assert o.text("change_pin_error") == "Current PIN must be 6-12 digits"
+        _fill_change_pin_modal(o, "123456", "12345", "12345")
+        o.tap_obj("change_pin_save_btn")
+        assert o.text("change_pin_error") == "New PIN must be 6-12 digits"
+        _fill_change_pin_modal(o, None, "654321", "654320")
+        o.tap_obj("change_pin_save_btn")
+        assert o.text("change_pin_error") == "PINs do not match"
+
+        # Wrong current PIN counts as a failed unlock and clears fields.
+        _fill_change_pin_modal(o, "000000", "654321", "654321")
+        o.tap_obj("change_pin_save_btn")
+        o.wait_for(lambda: o.text("change_pin_error") == "Incorrect current PIN",
+                   desc="wrong current PIN error")
+        assert lock_state_fields(o)["failed"] == 1
+        assert o.text("change_pin_current") == ""
+        assert o.text("change_pin_new") == ""
+        assert o.text("change_pin_confirm") == ""
+
+        # Correct current PIN wraps the existing vault key under the new PIN.
+        _fill_change_pin_modal(o, "123456", "654321", "654321")
+        o.tap_obj("change_pin_save_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   timeout=10.0, desc="change PIN modal closed")
+        assert o.text("change_pin_status") == "PIN updated"
+        st = lock_state_fields(o)
+        assert st["failed"] == 0 and st["cooldown"] == 0, st
+        o.screenshot("changepin_01_success")
+
+        # Old PIN no longer unlocks; new PIN does and vault data is intact.
+        _lock_with_command(o)
+        o.open_textarea("lock_pin_input")
+        o.type_text("123456")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
+                   desc="old PIN rejected")
+        unlock_via_ui(o, pin="654321", open_contacts=False)
+        st_data = o.state()
+        assert any(c["name"] == "Peer" for c in st_data["contacts"])
+        assert any(m["text"] == "survives-pin-change"
+                   for m in st_data["messages"])
+        assert osm_pubkey(o) == pub_before
+
+        # New PIN, identity and vault data persist across restart.
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
+                    desc="LOCK after PIN change restart")
+        o2.open_textarea("lock_pin_input")
+        o2.type_text("123456")
+        o2.tap_obj("unlock_btn")
+        o2.wait_for(lambda: o2.text("lock_error") == "Incorrect PIN",
+                    desc="old PIN rejected after restart")
+        unlock_via_ui(o2, pin="654321", open_contacts=False)
+        st_data = o2.state()
+        assert any(c["name"] == "Peer" for c in st_data["contacts"])
+        assert any(m["text"] == "survives-pin-change"
+                   for m in st_data["messages"])
+        assert osm_pubkey(o2) == pub_before
+        st = lock_state_fields(o2)
+        assert st["failed"] == 0 and st["cooldown"] == 0, st
+        o2.screenshot("changepin_02_unlocked_after_restart")
+    finally:
+        _cleanup(o, o2)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_change_pin_failed_save_rolls_back_and_allows_retry():
+    work = tempfile.mkdtemp(prefix="osm_ui_changepin_fail_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        _open_settings_tab(o)
+        o.tap_obj("change_pin_btn")
+        _fill_change_pin_modal(o, "123456", "654321", "654321")
+        assert "CMD:OK:lock_save_fail_armed" in o.cmd("CMD:TEST_FAIL_LOCK_SAVE")
+        o.tap_obj("change_pin_save_btn")
+        o.wait_for(lambda: o.text("change_pin_error") == "Could not change PIN",
+                   timeout=10.0, desc="injected save failure error")
+        assert o.ui_state()["modals"] == "1"
+        assert o.text("change_pin_current") == ""
+        assert o.text("change_pin_new") == ""
+        o.screenshot("changepin_fail_01_error")
+        o.tap_obj("change_pin_cancel_btn")
+        assert o.ui_state()["modals"] == "0"
+
+        # Rolled-back config: the attempted new PIN fails, old PIN still works.
+        _lock_with_command(o)
+        o.open_textarea("lock_pin_input")
+        o.type_text("654321")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
+                   desc="rolled-back new PIN rejected")
+        unlock_via_ui(o, pin="123456", open_contacts=False)
+        assert lock_state_fields(o)["failed"] == 0
+
+        # Retrying now succeeds and persists.
+        _open_settings_tab(o)
+        o.tap_obj("change_pin_btn")
+        _fill_change_pin_modal(o, "123456", "654321", "654321")
+        o.tap_obj("change_pin_save_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   timeout=10.0, desc="retried change PIN success")
+        assert o.text("change_pin_status") == "PIN updated"
+        _lock_with_command(o)
+        unlock_via_ui(o, pin="654321", open_contacts=False)
+        o.screenshot("changepin_fail_02_retry_unlocked")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Persisted screen timeout settings
+# ---------------------------------------------------------------------------
+
+def test_screen_timeout_settings_cycle_and_persistence(monkeypatch):
+    monkeypatch.delenv("OSM_SCREEN_DIM_MS", raising=False)
+    monkeypatch.delenv("OSM_SCREEN_OFF_MS", raising=False)
+    work = tempfile.mkdtemp(prefix="osm_ui_timeout_settings_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        d = o.diag()
+        assert d["screen_dim_ms"] == 20000 and d["screen_off_ms"] == 60000, d
+        _open_settings_tab(o)
+        assert "Dim after: 20 s" in (o.text("dim_timeout_btn") or "")
+        assert "Screen off: 1 min" in (o.text("off_timeout_btn") or "")
+
+        # Dim 20 s -> 30 s -> 60 s; moving dim to 60 s bumps off to 2 min.
+        _tap_timeout_btn(o, "dim_timeout_btn")
+        d = o.diag()
+        assert d["screen_dim_ms"] == 30000 and d["screen_off_ms"] == 60000, d
+        assert "Dim after: 30 s" in (o.text("dim_timeout_btn") or "")
+        _tap_timeout_btn(o, "dim_timeout_btn")
+        d = o.diag()
+        assert d["screen_dim_ms"] == 60000 and d["screen_off_ms"] == 120000, d
+        assert "Dim after: 1 min" in (o.text("dim_timeout_btn") or "")
+        assert "Screen off: 2 min" in (o.text("off_timeout_btn") or "")
+
+        # Off cycles independently upward: 2 min -> 5 min.
+        _tap_timeout_btn(o, "off_timeout_btn")
+        d = o.diag()
+        assert d["screen_dim_ms"] == 60000 and d["screen_off_ms"] == 300000, d
+        assert "Screen off: 5 min" in (o.text("off_timeout_btn") or "")
+        o.screenshot("timeout_settings_01_saved")
+
+        # Values persist across restart.
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
+                    desc="LOCK after timeout settings restart")
+        unlock_via_ui(o2, open_contacts=False)
+        d = o2.diag()
+        assert d["screen_dim_ms"] == 60000 and d["screen_off_ms"] == 300000, d
+        _open_settings_tab(o2)
+        assert "Dim after: 1 min" in (o2.text("dim_timeout_btn") or "")
+        assert "Screen off: 5 min" in (o2.text("off_timeout_btn") or "")
+        o2.screenshot("timeout_settings_02_persisted")
+    finally:
+        _cleanup(o, o2)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_persisted_screen_timeouts_drive_dim_off_and_wake(monkeypatch):
+    monkeypatch.setenv("OSM_SCREEN_POWER", "1")
+    monkeypatch.delenv("OSM_SCREEN_DIM_MS", raising=False)
+    monkeypatch.delenv("OSM_SCREEN_OFF_MS", raising=False)
+    work = tempfile.mkdtemp(prefix="osm_ui_timeout_drive_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        _open_settings_tab(o)
+        # Cycle persisted presets down to 5 s dim / 10 s off.
+        for _ in range(8):
+            if "Dim after: 5 s" in (o.text("dim_timeout_btn") or ""):
+                break
+            _tap_timeout_btn(o, "dim_timeout_btn")
+        assert "Dim after: 5 s" in (o.text("dim_timeout_btn") or "")
+        for _ in range(8):
+            if "Screen off: 10 s" in (o.text("off_timeout_btn") or ""):
+                break
+            _tap_timeout_btn(o, "off_timeout_btn")
+        assert "Screen off: 10 s" in (o.text("off_timeout_btn") or "")
+        d = o.diag()
+        assert d["screen_dim_ms"] == 5000 and d["screen_off_ms"] == 10000, d
+
+        o.wait_for(lambda: o.diag()["screen"] == "dim", timeout=7.0,
+                   desc="dim driven by persisted timeout")
+        o.wait_for(lambda: o.diag()["screen"] == "off", timeout=8.0,
+                   desc="off driven by persisted timeout")
+        d = o.diag()
+        assert d["screen_level"] == 0 and d["screen"] == "off", d
+
+        # First touch wakes over the off overlay and is consumed (no navigation).
+        o.tap(160, 120)
+        o.wait_for(lambda: o.diag()["screen"] == "on", timeout=2.0,
+                   desc="wake from off overlay")
+        assert o.ui_state()["screen"] == "HOSTS"
+
+        # Restart keeps the persisted values and still applies them.
+        o.stop()
+        o = None
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
+                    desc="LOCK after timeout restart")
+        unlock_via_ui(o2, open_contacts=False)
+        d = o2.diag()
+        assert d["screen_dim_ms"] == 5000 and d["screen_off_ms"] == 10000, d
+        o2.wait_for(lambda: o2.diag()["screen"] == "dim", timeout=7.0,
+                    desc="dim after restart from persisted timeout")
+        o2.tap(160, 120)
+        o2.wait_for(lambda: o2.diag()["screen"] == "on", timeout=2.0,
+                    desc="wake from dim")
+        o2.screenshot("timeout_drive_01_restarted")
+    finally:
+        _cleanup(o, o2)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Lock-screen clarity: attempt warnings, live cooldown, reboot, expiry
+# ---------------------------------------------------------------------------
+
+def test_lock_attempt_warnings_cooldown_countdown_reboot_and_recovery():
+    work = tempfile.mkdtemp(prefix="osm_ui_lock_clarity_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        o.tap_obj("home_app_lock")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   desc="LOCK from Home tile")
+        assert o.find("lock_attempt_warning", name_only=True) is None
+        assert lock_state_fields(o)["failed"] == 0
+
+        for attempt in range(1, 5):
+            o.open_textarea("lock_pin_input")
+            o.type_text("000000")
+            o.tap_obj("unlock_btn")
+            o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
+                       desc=f"wrong PIN {attempt}")
+            warn = o.text("lock_attempt_warning") or ""
+            assert f"{attempt} failed attempt" in warn, warn
+            assert f"{5 - attempt} left before lockout" in warn, warn
+            st = lock_state_fields(o)
+            assert st["failed"] == attempt and st["cooldown"] == 0, st
+        o.screenshot("lock_clarity_04_attempt_warning")
+
+        # Fifth wrong PIN starts the persisted 30 s cooldown immediately.
+        o.open_textarea("lock_pin_input")
+        o.type_text("000000")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: "Too many attempts" in (o.text("lock_error") or ""),
+                   desc="cooldown error on fifth wrong PIN")
+        err = o.text("lock_error")
+        m = re.search(r"Wait (\d+)s", err or "")
+        assert m, err
+        wait1 = int(m.group(1))
+        assert 28 <= wait1 <= 30, wait1
+        assert o.find("lock_attempt_warning", name_only=True) is None
+        st = lock_state_fields(o)
+        assert st["failed"] == 5 and st["cooldown"] > 0, st
+        o.screenshot("lock_clarity_05_cooldown")
+
+        # Countdown refreshes live once per second.
+        def _wait_seconds():
+            mm = re.search(r"Wait (\d+)s", o.text("lock_error") or "")
+            return int(mm.group(1)) if mm else -1
+
+        o.wait_for(lambda: 0 <= _wait_seconds() < wait1, timeout=3.0,
+                   desc="live cooldown countdown decrement")
+        wait2 = _wait_seconds()
+        assert wait2 < wait1 and wait2 >= wait1 - 2, (wait1, wait2)
+
+        # Typing while cooling down does not clear the warning, and even the
+        # correct PIN is rejected without changing the persisted counter.
+        o.open_textarea("lock_pin_input")
+        o.type_text("123456")
+        assert "Too many attempts" in (o.text("lock_error") or "")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: "Too many attempts" in (o.text("lock_error") or ""),
+                   desc="cooldown still displayed after unlock attempt")
+        st = lock_state_fields(o)
+        assert st["failed"] == 5 and st["cooldown"] > 0, st
+        assert o.ui_state()["screen"] == "LOCK"
+
+        # Reboot while cooling down shows the persisted cooldown immediately,
+        # before any failed unlock attempt.
+        o.stop()
+        o = None
+        o = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   desc="LOCK after cooldown reboot")
+        o.wait_for(lambda: "Too many attempts" in (o.text("lock_error") or ""),
+                   desc="boot cooldown message shown immediately")
+        err = o.text("lock_error") or ""
+        m = re.search(r"Wait (\d+)s", err)
+        assert m and 28 <= int(m.group(1)) <= 30, err
+        assert o.find("lock_attempt_warning", name_only=True) is None
+        st = lock_state_fields(o)
+        assert st["failed"] == 5 and st["cooldown"] > 0, st
+        o.screenshot("lock_clarity_06_reboot_cooldown")
+
+        # Wait out the persisted cooldown; the message clears and the warning
+        # shows the next wrong PIN's doubled 60 s cooldown.
+        o.wait_for(lambda: "Too many attempts" not in (o.text("lock_error") or ""),
+                   timeout=33.0, desc="cooldown expiry")
+        warn = o.text("lock_attempt_warning") or ""
+        assert "5 failed attempts" in warn, warn
+        assert "next wrong PIN waits 60s" in warn, warn
+        st = lock_state_fields(o)
+        assert st["failed"] == 5 and st["cooldown"] == 0, st
+        o.screenshot("lock_clarity_07_expired_warning")
+
+        # Correct PIN now unlocks and clears the persisted failure state.
+        unlock_via_ui(o, open_contacts=False)
+        st = lock_state_fields(o)
+        assert st["locked"] == 0 and st["failed"] == 0 and st["cooldown"] == 0, st
+
+        # Re-locking with a clean counter shows no warning.
+        o.tap_obj("home_app_lock")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   desc="clean LOCK after unlock")
+        assert o.find("lock_attempt_warning", name_only=True) is None
+        assert (o.text("lock_error") or "") == ""
+        o.screenshot("lock_clarity_08_clean_relock")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Capacity visibility and warnings
+# ---------------------------------------------------------------------------
+
+def test_capacity_visibility_contacts_messages_outbox_and_diagnostics():
+    work = tempfile.mkdtemp(prefix="osm_ui_capacity_a_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        _open_settings_tab(o)
+        o.tap_obj("hosts_tab_device")
+        assert "Contacts 0/32" in (o.text("device_capacity_row:0") or "")
+        assert "Messages 0/256" in (o.text("device_capacity_row:0") or "")
+        assert "Outbox 0/32" in (o.text("device_capacity_row:1") or "")
+        assert "Locked inbox 0/32" in (o.text("device_capacity_row:1") or "")
+        assert "Pending keys 0/8" in (o.text("device_capacity_row:2") or "")
+        assert "Hosts 0/8" in (o.text("device_capacity_row:2") or "")
+        assert "Passwords 0/16" in (o.text("device_capacity_row:3") or "")
+        assert "Authenticator 0/16" in (o.text("device_capacity_row:3") or "")
+        assert o.find("device_capacity_warning", name_only=True) is None
+
+        o.tap_obj_scroll("diag_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "DIAG",
+                   desc="DIAG from Hosts Device")
+        assert o.text("diag_capacity:0") == "Contacts 0/32 (32 left)"
+        assert o.text("diag_capacity:1") == "Messages 0/256 (256 left)"
+        assert o.text("diag_capacity:2") == "Outbox 0/32 (32 left)"
+        assert o.text("diag_capacity:3") == "Locked inbox 0/32 (32 left)"
+        assert o.text("diag_capacity:4") == "Pending keys 0/8 (8 left)"
+        assert o.text("diag_capacity:5") == "Paired hosts 0/8 (8 left)"
+        assert o.text("diag_capacity:6") == "Passwords 0/16 (16 left)"
+        assert o.text("diag_capacity:7") == "Authenticator 0/16 (16 left)"
+        assert o.find("diag_capacity_warning", name_only=True) is None
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
+                   desc="back to Hosts")
+
+        # Fill to 29 contacts and 29 messages/outbox envelopes (near full).
+        _, peer_pk = make_peer_keys()
+        peer_b64 = base64.b64encode(peer_pk).decode()
+        assert "CMD:OK:add_contact:Peer" in o.cmd(
+            f"CMD:ADD_CONTACT:Peer:2:{peer_b64}")
+        for i in range(28):
+            assert o.cmd(
+                f"CMD:ADD_CONTACT:C{i:02d}:2:{peer_b64}"
+            )[0].startswith("CMD:OK:add_contact:")
+        for i in range(29):
+            assert o.cmd(f"CMD:SEND:Peer:m{i}")[0].startswith("CMD:OK:send:")
+        st = o.state()
+        assert len(st["contacts"]) == 29 and st["outbox"] == 29
+        assert len(st["messages"]) == 29
+
+        # Diagnostics/Device both warn with counts and cleanup guidance.
+        o.tap_obj_scroll("diag_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "DIAG",
+                   desc="DIAG after near fill")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
+                   desc="Hosts refresh after near fill")
+        o.tap_obj("hosts_tab_device")
+        assert "Contacts 29/32" in (o.text("device_capacity_row:0") or "")
+        assert "Outbox 29/32" in (o.text("device_capacity_row:1") or "")
+        warning = o.text("device_capacity_warning") or ""
+        assert "Near full: Contacts 29/32 (3 left)" in warning, warning
+        assert "delete unused contacts" in warning
+        assert "Near full: Outbox 29/32 (3 left)" in warning, warning
+        assert "connect a host or drop envelopes" in warning
+        o.screenshot("capacity_a_01_near_full_device")
+
+        # Outbox screen carries the same near-full guidance.
+        o.tap_obj_scroll("outbox_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "OUTBOX",
+                   desc="OUTBOX near full")
+        warn = o.text("outbox_capacity_warning") or ""
+        assert "Outbox 29/32 (3 left)" in warn and "drop envelopes" in warn, warn
+        o.screenshot("capacity_a_02_outbox_near_full")
+        o.tap_obj("back_btn")
+
+        # Fill contacts to 32 and messages to near full (231/256).
+        for i in range(28, 31):
+            assert o.cmd(
+                f"CMD:ADD_CONTACT:C{i:02d}:2:{peer_b64}"
+            )[0].startswith("CMD:OK:add_contact:")
+        for i in range(29, 231):
+            assert o.cmd(f"CMD:SEND:Peer:m{i}")[0].startswith("CMD:OK:send:")
+        st = o.state()
+        assert len(st["contacts"]) == 32 and len(st["messages"]) == 231
+        assert st["outbox"] == 32
+        assert o.cmd("CMD:ADD:Overflow")[0].startswith("CMD:ERR:add_failed")
+
+        # Refresh Device/Diagnostics and verify full + near-full strings.
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="HOME before full-state check")
+        _open_settings_tab(o)
+        o.tap_obj("hosts_tab_device")
+        warning = o.text("device_capacity_warning") or ""
+        assert "Full: Contacts 32/32" in warning, warning
+        assert "Near full: Messages 231/256 (25 left)" in warning, warning
+        assert "delete old messages or threads" in warning
+        assert "Contacts 32/32" in (o.text("device_capacity_row:0") or "")
+        assert "Messages 231/256" in (o.text("device_capacity_row:0") or "")
+        o.screenshot("capacity_a_03_full_and_near_device")
+
+        o.tap_obj_scroll("diag_btn")
+        assert o.text("diag_capacity:0") == (
+            "Contacts 32/32 FULL - delete unused contacts")
+        assert "Messages 231/256 (25 left)" in (o.text("diag_capacity:1") or "")
+        assert "Messages 231/256" in (o.text("diag_capacity:1") or "")
+        assert "delete old messages or threads" in (o.text("diag_capacity:1") or "")
+        assert o.text("diag_capacity:2") == (
+            "Outbox 32/32 FULL - connect a host or drop envelopes")
+        o.screenshot("capacity_a_04_diag_capacity")
+        o.tap_obj("back_btn")
+
+        # Contacts add modal opens with full guidance instead of silently failing.
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="HOME from Hosts")
+        o.tap_obj("home_app_contacts")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONTACTS",
+                   desc="CONTACTS full")
+        o.tap_obj("add_contact_btn")
+        assert "Contacts full (32) - delete one first" in (
+            o.text("contact_name_error") or "")
+        o.tap_obj("modal_cancel_btn")
+
+        # Conversation shows near-full banner; at 256 it shows full guidance
+        # and refuses send while keeping the draft.
+        o.tap_obj("contact_row:Peer")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONVERSATION",
+                   desc="CONVERSATION near full")
+        feedback = o.text("conversation_feedback") or ""
+        assert "Messages 231/256 (25 left)" in feedback, feedback
+        assert "delete old messages" in feedback
+        o.tap_obj("back_btn")
+        for i in range(231, 256):
+            assert o.cmd(f"CMD:SEND:Peer:m{i}")[0].startswith("CMD:OK:send:")
+        assert len(o.state()["messages"]) == 256
+        o.tap_obj("contact_row:Peer")
+        o.wait_for(lambda: o.ui_state().get("screen") == "CONVERSATION",
+                   desc="CONVERSATION full")
+        feedback = o.text("conversation_feedback") or ""
+        assert "Messages full (256) - delete old messages" in feedback, feedback
+        o.open_textarea("reply_input")
+        o.type_text("draft stays")
+        o.tap_obj("send_btn")
+        o.wait_for(lambda: "Message list full (256)" in
+                   (o.text("conversation_feedback") or ""),
+                   desc="full message rejection guidance")
+        assert o.text("reply_input") == "draft stays"
+        assert len(o.state()["messages"]) == 256
+        o.screenshot("capacity_a_05_message_full")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_capacity_visibility_hosts_pending_keys_and_locked_inbox():
+    work = tempfile.mkdtemp(prefix="osm_ui_capacity_b_")
+    o = None
+    clients = []
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        # Transport supports 5 simultaneous clients; host records persist
+        # across disconnect so pair 7 hosts sequentially.
+        active = []
+        for i in range(7):
+            if len(active) >= 5:
+                old = active.pop(0)
+                old.disconnect()
+                o.wait_for(lambda: sum(1 for h in o.state()["hosts"]
+                                       if h["connected"]) <= 4,
+                           timeout=4.0, desc="transport slot release")
+            c = TcpClient(o.port, f"Host{i}")
+            assert c.connect(), c.last_error
+            active.append(c)
+            clients.append(c)
+        clients = [c for c in clients if c in active]
+        o.wait_for(lambda: len(o.state()["hosts"]) == 7, desc="7 paired hosts")
+        o.tap_obj("home_app_settings")
+        o.tap_obj("hosts_tab_hosts")
+        hint = o.text("hosts_hint") or ""
+        assert "Paired hosts 7/8 (1 left)" in hint, hint
+        assert "unpair unused hosts" in hint
+        o.screenshot("capacity_b_01_hosts_near_full")
+
+        # Seventh paired host also pushes pending keys to near full.
+        keys = []
+        for i in range(7):
+            _, pk = make_peer_keys()
+            keys.append(pk)
+            clients[0].send_message(
+                CHAR_UUID_RX,
+                b"OSM:KEY:" + base64.b64encode(pk))
+            o.wait_for(lambda n=i + 1: o.state().get("pending") == n,
+                       desc=f"pending key {i + 1}")
+        o.tap_obj("pending_keys_badge")
+        o.wait_for(lambda: o.ui_state().get("screen") == "ASSIGN_KEY",
+                   desc="ASSIGN_KEY near full")
+        info = o.text("assign_info") or ""
+        assert "Pending key queue 7/8 (1 left)" in info, info
+        assert "assign or dismiss" in info
+        assert o.text("assign_badge") == "7/8 keys"
+        o.screenshot("capacity_b_02_pending_near_full")
+
+        # Eighth key fills the queue.
+        _, pk8 = make_peer_keys()
+        clients[0].send_message(CHAR_UUID_RX,
+                                b"OSM:KEY:" + base64.b64encode(pk8))
+        o.wait_for(lambda: o.state().get("pending") == 8, desc="pending full")
+        o.wait_for(lambda: "Pending key queue full (8/8)" in
+                   (o.text("assign_info") or ""),
+                   desc="assign full warning")
+        assert "assign or dismiss keys" in (o.text("assign_info") or "")
+        o.screenshot("capacity_b_03_pending_full")
+        swipe_home(o)
+
+        # Eighth host reaches full; ninth pairing is refused and Hosts warns.
+        if len(active) >= 5:
+            old = active.pop(0)
+            old.disconnect()
+            o.wait_for(lambda: sum(1 for h in o.state()["hosts"]
+                                   if h["connected"]) <= 4,
+                       timeout=4.0, desc="transport slot release before Host7")
+        c8 = TcpClient(o.port, "Host7")
+        assert c8.connect(), c8.last_error
+        active.append(c8)
+        clients.append(c8)
+        o.wait_for(lambda: len(o.state()["hosts"]) == 8, desc="8 paired hosts")
+        # Free a transport slot but keep all 8 paired host records.
+        old = active.pop(0)
+        old.disconnect()
+        o.wait_for(lambda: sum(1 for h in o.state()["hosts"]
+                               if h["connected"]) <= 4,
+                   timeout=4.0, desc="transport slot release before Host8")
+        c9 = TcpClient(o.port, "Host8")
+        assert not c9.connect()
+        assert "PAIR_FULL" in (c9.last_error or ""), c9.last_error
+        c9.disconnect()
+        _open_settings_tab(o)
+        o.tap_obj("hosts_tab_hosts")
+        hint = o.text("hosts_hint") or ""
+        assert "Paired hosts full (8/8)" in hint, hint
+        assert "unpair unused hosts first" in hint
+        o.tap_obj("hosts_tab_device")
+        assert "Pending keys 8/8" in (o.text("device_capacity_row:2") or "")
+        assert "Hosts 8/8" in (o.text("device_capacity_row:2") or "")
+        o.screenshot("capacity_b_04_hosts_full")
+
+        # Unpairing from the full warning refreshes the hint in place.
+        state = o.state()
+        active_id = state["active_host"]
+        target = next(h for h in state["hosts"]
+                      if h["id"] != active_id and not h["connected"])
+        o.tap_obj("hosts_tab_hosts")
+        o.tap_obj_scroll(f"host_remove:{target['id']}")
+        assert o.ui_state()["modals"] == "1"
+        o.tap_obj("host_remove_confirm_btn")
+        o.wait_for(lambda: len(o.state()["hosts"]) == 7,
+                   desc="one host unpaired from full list")
+        o.wait_for(lambda: "Paired hosts 7/8 (1 left)" in
+                   (o.text("hosts_hint") or ""),
+                   desc="hosts hint refreshed after unpair")
+        hint = o.text("hosts_hint") or ""
+        assert "unpair unused hosts" in hint and "full" not in hint, hint
+        o.screenshot("capacity_b_04b_hosts_unpaired_hint")
+        o.tap_obj("hosts_tab_device")
+
+        # Lock and queue 29/32 encrypted envelopes: live lock warning appears.
+        pub = base64.b64decode(osm_pubkey(o))
+        _lock_with_command(o)
+        peer_sk, _ = make_peer_keys()
+        for i in range(29):
+            ct = encrypt_from_peer(f"Locked queue {i}", peer_sk, pub)
+            active[-1].send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
+            o.wait_for(lambda n=i + 1: o.state().get("inbox") == n,
+                       timeout=5.0, desc=f"locked inbox {i + 1}")
+        o.wait_for(lambda: "Locked inbox 29/32" in
+                   (o.text("lock_inbox_count") or ""),
+                   timeout=4.0, desc="locked inbox near-full warning")
+        assert "unlock soon to clear" in (o.text("lock_inbox_count") or "")
+        o.screenshot("capacity_b_05_locked_inbox_near_full")
+
+        # Fill to 32/32; full guidance replaces the near-full line.
+        for i in range(29, 32):
+            ct = encrypt_from_peer(f"Locked queue {i}", peer_sk, pub)
+            active[-1].send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
+            o.wait_for(lambda n=i + 1: o.state().get("inbox") == n,
+                       timeout=5.0, desc=f"locked inbox {i + 1}")
+        o.wait_for(lambda: "Locked inbox full (32/32)" in
+                   (o.text("lock_inbox_count") or ""),
+                   timeout=4.0, desc="locked inbox full warning")
+        assert "unlock to clear" in (o.text("lock_inbox_count") or "")
+        o.screenshot("capacity_b_06_locked_inbox_full")
+    finally:
+        for c in clients:
+            try:
+                c.disconnect()
+            except Exception:
+                pass
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_capacity_visibility_passwords_and_authenticator():
+    from pm_test_helpers import create_entry, open_password_manager
+    from totp_test_helpers import (TOTP_OK_SECRET, open_authenticator,
+                                   provision_entry, totp_entry)
+    work = tempfile.mkdtemp(prefix="osm_ui_capacity_c_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        open_password_manager(o)
+        for i in range(15):
+            create_entry(o, f"P{i}")
+            o.tap_obj("back_btn")
+            o.wait_for(lambda: o.ui_state().get("screen") == "PASSWORDS",
+                       desc=f"PASSWORDS after entry {i}")
+        warn = o.text("pm_capacity_warning") or ""
+        assert "Password Manager 15/16 (1 left)" in warn, warn
+        assert "delete unused entries" in warn
+        o.screenshot("capacity_c_01_password_near_full")
+
+        create_entry(o, "P15")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "PASSWORDS",
+                   desc="PASSWORDS full")
+        warn = o.text("pm_capacity_warning") or ""
+        assert "Password Manager full (16)" in warn and "delete an entry" in warn
+        o.tap_obj("pm_add_entry_btn")
+        err = o.text("pm_new_title_error") or ""
+        assert "Full (16)" in err, err
+        assert "delete an entry first" in err
+        o.tap_obj("pm_new_cancel_btn")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="HOME after Passwords capacity check")
+
+        # Authenticator gets near 15 then full 16 through companion provisioning.
+        o.tap_obj("home_app_auth")
+        o.wait_for(lambda: o.ui_state().get("screen") == "TOTP",
+                   desc="TOTP empty")
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(), ca.last_error
+        for i in range(15):
+            entry = totp_entry(title=f"T{i}", issuer="ACME",
+                               account=f"u{i}@example.com",
+                               secret=TOTP_OK_SECRET)
+            assert provision_entry(o, ca, entry).startswith("OSM:TOTP_OK:"), i
+        o.wait_for(lambda: "Authenticator 15/16 (1 left)" in
+                   (o.text("totp_capacity_warning") or ""),
+                   desc="authenticator near-full warning")
+        warn = o.text("totp_capacity_warning") or ""
+        assert "delete unused entries" in warn
+        o.screenshot("capacity_c_02_authenticator_near_full")
+
+        entry16 = totp_entry(title="T15", issuer="ACME",
+                             account="u15@example.com",
+                             secret=TOTP_OK_SECRET)
+        assert provision_entry(o, ca, entry16).startswith("OSM:TOTP_OK:")
+        o.wait_for(lambda: "Authenticator full (16)" in
+                   (o.text("totp_capacity_warning") or ""),
+                   desc="authenticator full warning")
+        o.tap_obj("totp_add_btn")
+        err = o.text("totp_new_error") or ""
+        assert "Authenticator full (16)" in err and "delete an entry first" in err
+        o.tap_obj("totp_new_cancel_btn")
+        o.screenshot("capacity_c_03_authenticator_full")
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+        _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)

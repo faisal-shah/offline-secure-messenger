@@ -14,11 +14,15 @@ typedef enum {
 #define LOCK_PIN_MIN_LEN 6
 #define LOCK_PIN_MAX_LEN 12
 #define LOCK_KDF_ITERATIONS 96000
+/* Wrong PINs before the first persisted cooldown is armed. */
+#define LOCK_COOLDOWN_THRESHOLD 5
 
 bool lock_init(void);
 bool lock_has_pin(void);
 bool lock_is_corrupt(void);
 uint32_t lock_failed_attempts(void);
+/* Seconds the next wrong PIN would trigger in cooldown (0 before threshold). */
+uint32_t lock_next_cooldown_seconds(void);
 
 /* First-time PIN setup: generates the random vault key, wraps it with the
  * PIN + device root, stores the lock config and activates the vault key. */
@@ -42,11 +46,19 @@ void lock_wipe_sensitive(void);
  * identity, restoring a clean Setup state and wiping the vault key. */
 bool lock_discard_config(void);
 
-/* Change PIN while unlocked (old PIN verified first). */
+/* Change PIN while unlocked (old PIN verified first under cooldown rules).
+ * Rewraps the existing random vault key with a fresh salt/nonce and the
+ * current KDF iteration count; restores all config material if saving fails. */
+lock_result_t lock_change_pin(const char *current_pin, const char *new_pin);
 
 int  lock_auto_lock_minutes(void);
 bool lock_set_auto_lock_minutes(int minutes);
 uint32_t lock_cooldown_remaining_s(void);
 bool lock_pin_valid_format(const char *pin);
+
+#ifndef OSM_MCU_BUILD
+/* Desktop test hook: make the next lock-config save fail once. */
+void lock_test_fail_next_save(void);
+#endif
 
 #endif /* OSM_LOCK_H */

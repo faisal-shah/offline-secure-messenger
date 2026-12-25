@@ -169,6 +169,7 @@ def test_run_single_reset_removes_simulator_state(tmp_path, monkeypatch):
     monkeypatch.setattr(session.subprocess, "run", fake_run)
     (tmp_path / "osm_data.img").write_bytes(b"data")
     (tmp_path / "device_root.bin").write_bytes(b"root")
+    (tmp_path / "device_clock.json").write_text('{"offset":0,"tz_min":0,"tz_set":0}')
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.dat").write_text("keep")
@@ -183,7 +184,8 @@ def test_run_single_reset_removes_simulator_state(tmp_path, monkeypatch):
     )
     assert rc == 0
     for name in (
-        "osm_data.img", "device_root.bin", "sdcard", "screenshots",
+        "osm_data.img", "device_root.bin", "device_clock.json",
+        "sdcard", "screenshots",
     ):
         assert not (tmp_path / name).exists(), name
         assert not (tmp_path / name).is_symlink(), name
@@ -466,8 +468,7 @@ def test_pack_firmware_checks_image_and_trust_table(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert ok.is_file()
 
-    # Enforce profile OTA slot limits: ES3C35P 2 MB dev slot, 4 MB-safe
-    # 0x170000 production slot.
+    # Enforce profile OTA slot limits: ES3C35P 2 MB dev and production slots.
     huge = tmp_path / "huge.bin"
     huge.write_bytes(raw + b"\x00" * 0x200000)
     res = subprocess.run(
@@ -477,7 +478,7 @@ def test_pack_firmware_checks_image_and_trust_table(tmp_path):
         cwd=REPO, text=True, capture_output=True, timeout=60)
     assert res.returncode != 0 and "OTA slot limit" in res.stderr
     huge_prod = tmp_path / "huge-prod.bin"
-    huge_prod.write_bytes(raw + b"\x00" * 0x170000)
+    huge_prod.write_bytes(raw + b"\x00" * 0x200000)
     res = subprocess.run(
         ["uv", "run", "--with", "pynacl", "--no-project", "python3",
          str(script), "--profile", "prod", "--image", str(huge_prod),

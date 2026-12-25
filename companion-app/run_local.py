@@ -41,6 +41,10 @@ STATIC_FILES = (
     "vendor/jsQR.js",
     "vendor/JSQR_LICENSE.txt",
     "vendor/README.md",
+    "manifest.webmanifest",
+    "sw.js",
+    "icons/icon-192.png",
+    "icons/icon-512.png",
 )
 STATIC_FILE_SET = frozenset(STATIC_FILES)
 
@@ -387,7 +391,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+        if rel.endswith(".webmanifest"):
+            ctype = "application/manifest+json"
+        elif rel.endswith(".js"):
+            ctype = "text/javascript"
+        if (ctype.startswith("text/") or
+                ctype in ("application/javascript", "application/json", "application/manifest+json")):
             ctype += "; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)

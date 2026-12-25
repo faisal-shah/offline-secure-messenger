@@ -24,6 +24,9 @@ static lv_obj_t *psram_lbl;
 static lv_obj_t *flash_lbl;
 static lv_obj_t *battery_lbl;
 static lv_obj_t *battery_note;
+static lv_obj_t *capacity_title;
+static lv_obj_t *capacity_lbls[APP_CAP_COUNT];
+static lv_obj_t *capacity_warning;
 static lv_obj_t *tasks_title;
 static lv_obj_t *task_lbls[HAL_DIAG_MAX_TASKS];
 static lv_obj_t *host_note;
@@ -36,6 +39,14 @@ static void label_set_if_changed(lv_obj_t *lbl, const char *text)
     const char *cur = lv_label_get_text(lbl);
     if (cur && strcmp(cur, text) == 0) return;
     lv_label_set_text(lbl, text);
+}
+
+static void label_set_color_hex(lv_obj_t *lbl, uint32_t hex)
+{
+    if (!lbl) return;
+    lv_color_t color = lv_color_hex(hex);
+    if (lv_color_eq(lv_obj_get_style_text_color(lbl, 0), color)) return;
+    lv_obj_set_style_text_color(lbl, color, 0);
 }
 
 static void label_show_if_needed(lv_obj_t *lbl, bool show)
@@ -138,6 +149,29 @@ void scr_diag_create(void)
                               UI_COL_MUTED, "diag_battery_note");
     lv_label_set_text(battery_note, "GPIO8 ADC; charging state unavailable");
 
+    lv_obj_t *cap_card = lv_obj_create(body);
+    lv_obj_set_size(cap_card, 300, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(cap_card, lv_color_hex(UI_COL_PANEL), 0);
+    lv_obj_set_style_radius(cap_card, 10, 0);
+    lv_obj_set_style_border_width(cap_card, 0, 0);
+    lv_obj_set_style_pad_all(cap_card, 10, 0);
+    lv_obj_set_style_pad_row(cap_card, 3, 0);
+    lv_obj_set_layout(cap_card, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(cap_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(cap_card, LV_OBJ_FLAG_SCROLLABLE);
+    ui_set_name(cap_card, "diag_capacity_card");
+
+    capacity_title = make_label(cap_card, &lv_font_montserrat_14,
+                                UI_COL_PRIMARY, "diag_capacity_title");
+    capacity_warning = make_label(cap_card, &lv_font_montserrat_12,
+                                  UI_COL_AMBER, "diag_capacity_warning");
+    lv_obj_add_flag(capacity_warning, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < APP_CAP_COUNT; i++) {
+        capacity_lbls[i] = make_label(cap_card, &lv_font_montserrat_12,
+                                      0xFFFFFF, NULL);
+        ui_set_name_fmt(capacity_lbls[i], "diag_capacity:%d", i);
+    }
+
     lv_obj_t *c3 = lv_obj_create(body);
     lv_obj_set_size(c3, 300, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(c3, lv_color_hex(UI_COL_PANEL), 0);
@@ -232,6 +266,41 @@ void scr_diag_refresh(void)
                              "GPIO8 ADC; charging state unavailable");
     }
 
+    if (capacity_title) {
+        char ws[320];
+        bool any_warn = app_capacity_warning_summary(ws, sizeof(ws));
+        if (any_warn) {
+            label_set_if_changed(capacity_warning, ws);
+            label_set_color_hex(capacity_warning,
+                app_capacity_any_full() ? UI_COL_RED : UI_COL_AMBER);
+            label_show_if_needed(capacity_warning, true);
+        } else {
+            label_show_if_needed(capacity_warning, false);
+        }
+        for (int i = 0; i < APP_CAP_COUNT; i++) {
+            app_capacity_t cap;
+            app_capacity_get((app_capacity_id_t)i, &cap);
+            bool full = app_capacity_is_full(&cap);
+            bool near = app_capacity_near_full(&cap);
+            uint32_t left = cap.total > cap.used ? cap.total - cap.used : 0;
+            if (full)
+                snprintf(line, sizeof(line), "%s %u/%u FULL - %s",
+                         cap.name, (unsigned)cap.used, (unsigned)cap.total,
+                         cap.cleanup_hint);
+            else if (near)
+                snprintf(line, sizeof(line), "%s %u/%u (%u left) - %s",
+                         cap.name, (unsigned)cap.used, (unsigned)cap.total,
+                         (unsigned)left, cap.cleanup_hint);
+            else
+                snprintf(line, sizeof(line), "%s %u/%u (%u left)",
+                         cap.name, (unsigned)cap.used, (unsigned)cap.total,
+                         (unsigned)left);
+            label_set_if_changed(capacity_lbls[i], line);
+            label_set_color_hex(capacity_lbls[i],
+                full ? UI_COL_RED : near ? UI_COL_AMBER : 0xFFFFFF);
+        }
+    }
+
     snprintf(line, sizeof(line), "Tasks (%u)", (unsigned)d.task_count);
     label_set_if_changed(tasks_title, line);
     bool simulator_host = (d.task_count == 1 && d.tasks[0].stack_free == 0 &&
@@ -299,6 +368,9 @@ void scr_diag_destroy(void)
     flash_lbl = NULL;
     battery_lbl = NULL;
     battery_note = NULL;
+    capacity_title = NULL;
+    capacity_warning = NULL;
+    memset(capacity_lbls, 0, sizeof(capacity_lbls));
     tasks_title = NULL;
     memset(task_lbls, 0, sizeof(task_lbls));
     host_note = NULL;

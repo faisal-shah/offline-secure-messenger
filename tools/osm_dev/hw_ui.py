@@ -186,6 +186,9 @@ class FirmwareUi:
     def busy(self) -> dict[str, Any]:
         return self._parse_kv(self.cmd("CMD:BUSY"), "CMD:BUSY:")
 
+    def power(self) -> dict[str, Any]:
+        return self._parse_kv(self.cmd("CMD:POWER"), "CMD:POWER:")
+
     def reset_busy(self) -> None:
         self.expect_ok("CMD:RESET_BUSY")
 
@@ -236,6 +239,26 @@ class FirmwareUi:
 
     def tap_obj(self, name: str, timeout: float = 3.0) -> str:
         return self.expect_ok(f"CMD:TAP_OBJ:{name}", timeout)
+
+    def tap_obj_scroll(self, name: str, top: int = 84, bottom: int = 472,
+                       max_swipes: int = 8,
+                       timeout: float = 3.0) -> str:
+        """Scroll a flex panel until the named widget fits the viewport."""
+        r = None
+        for _ in range(max_swipes):
+            r = self.find_rect(name)
+            if not r:
+                raise AssertionError(f"widget not found: {name}")
+            if r["y1"] >= top and r["y2"] <= bottom:
+                return self.tap_obj(name, timeout)
+            if r["cy"] > bottom:
+                self.swipe(160, 420, 160, 320, steps=6, step_ms=8)
+            else:
+                self.swipe(160, 240, 160, 340, steps=6, step_ms=8)
+            time.sleep(0.15)
+        r = self.find_rect(name)
+        assert r and r["y1"] >= top and r["y2"] <= bottom, (name, r)
+        return self.tap_obj(name, timeout)
 
     def tap_key(self, key: str, timeout: float = 3.0) -> str:
         return self.expect_ok(f"CMD:TAP_KEY:{key}", timeout)

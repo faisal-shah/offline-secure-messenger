@@ -14,9 +14,9 @@ threat modeling see
 flowchart TB
     subgraph DEVICE["OSM device or desktop simulator"]
         direction LR
-        UI["Touch UI (LVGL 9)<br/>Home launcher, Setup, Contacts, Inbox,<br/>Conversation, Key Exchange, Assign Key,<br/>Date & Time, Device & Hosts tabs (incl. Reset),<br/>Outbox, Diagnostics, microSD, Update, Lock,<br/>Password Manager, Authenticator, Security Key"]
-        APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, lock state, fw_update"]
-        HAL["Platform HALs<br/>storage, transport, display/touch,<br/>power, RTC, battery, SD, OTA, RNG"]
+        UI["Touch UI (LVGL 9)<br/>Home launcher, Setup, Contacts, Inbox,<br/>Conversation, Key Exchange, Assign Key,<br/>Date & Time (12-hour), Device & Hosts tabs<br/>(incl. Change PIN, timeouts, Capacity, Reset),<br/>Outbox, Diagnostics, microSD, Update, Lock,<br/>Password Manager, Authenticator, Security Key"]
+        APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, lock state, capacity API,<br/>screen timeout state, fw_update"]
+        HAL["Platform HALs<br/>storage, transport, display/touch,<br/>power, RTC/clock persistence, battery,<br/>SD, OTA, RNG"]
         UI --> APP
         APP --> HAL
     end
@@ -29,11 +29,15 @@ flowchart TB
         FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
         TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM provisioning"]
         LS["localStorage<br/>osm.companion.v1"]
+        MAN["manifest.webmanifest + icons/<br/>relative start/scope, standalone"]
+        SW["sw.js + Cache Storage<br/>versioned static shell,<br/>network-first (3 s timeout)<br/>+ cache fallback"]
         WUI --> PROTO
         WUI --> TRANS
         WUI --> FWJS
         WUI --> TOTPJS
         WUI --> LS
+        WUI --> MAN
+        WUI -->|"best-effort register ./sw.js"| SW
         TRANS --> PROTO
     end
 
@@ -62,7 +66,7 @@ flowchart TB
         POLL["app_transport_poll()"]
         DRAIN["transport_poll()<br/>drain transport events"]
         OUTBOX["outbox_flush / ACK handling"]
-        SCREEN["display dim/off state,<br/>auto-lock check"]
+        SCREEN["display dim/off state<br/>(persisted timeouts), auto-lock check"]
         FWTICK["fw_update_tick()<br/>prepare erase, ring pump,<br/>timeouts and reboot"]
         LED["update_status_led()"]
         RENDER["esp_lvgl_port loop<br/>LVGL rendering, touch input,<br/>on-screen keyboard"]
@@ -96,6 +100,16 @@ NO_LIGHT_SLEEP lock while USB-OTG is active. The display
 is fully off before light sleep is allowed; the separate USB-Serial/JTAG guard
 keeps the console responsive while a dev board is attached over USB.
 
+The display power manager uses the persisted `screen_dim_ms` /
+`screen_off_ms` values from `data_device.json` (defaults 20 s / 60 s) for the
+dim/off transitions; busy overlays and an active firmware update refresh
+activity, and the first touch while off is consumed by `ui_wake_overlay`.
+The lock screen runs `scr_lock_tick()` once per second while a persisted
+cooldown countdown is active (otherwise only when the minute, inbox count or
+failure state changes). Packaged data stays in `localStorage` only; the
+service-worker Cache Storage bucket holds only the named static shell assets
+and never firmware packages, catalog JSON, `/api/*` or `localStorage` data.
+
 **Watchdog and cooperative slicing:** the 5 s Task WDT runs with
 `CONFIG_ESP_TASK_WDT_PANIC=y` and idle checks on both cores. The LVGL/app task
 subscribes at runtime; the main task is subscribed during firmware boot and
@@ -120,7 +134,7 @@ flowchart TD
     KPIN --> MIX
     MIX -->|"XSalsa20-Poly1305 unwrap"| KVAULT["K_vault (RAM while unlocked)"]
     KDEV --> DEVDATA["Device-tier OSM2 files:<br/>data_device.json, data_hosts.json,<br/>data_lock.json, data_locked_inbox.json"]
-    KVAULT --> VAULTDATA["Vault-tier OSM2 files:<br/>data_identity.json, data_contacts.json,<br/>data_messages.json, data_outbox.json,<br/>data_pending_keys.json, data_passwords.json,<br/>data_totp.json, data_fido.dat"]
+    KVAULT --> VAULTDATA["Vault-tier OSM2 files:<br/>data_identity.json, data_contacts.json,<br/>data_messages.json, data_outbox.json,<br/>data_pending_keys.json, data_passwords.json,<br/>data_totp.json, data_fido.dat,<br/>data_fido_counters.dat, data_fido_pin.dat"]
     KVAULT --> SDMIRROR["Optional microSD<br/>osm_messages.dat encrypted mirror"]
     PROD["Production provisioning also enables<br/>Secure Boot v2, flash encryption release mode,<br/>anti-rollback and download lockdown<br/>(JTAG lockdown per provisioning policy)"] -.-> EF
 ```
@@ -134,6 +148,84 @@ inbox and password save/load do not materialize the full JSON file in RAM.
 The device tier stays readable while locked so encrypted locked-inbox
 envelopes and lock config work; vault files load only after a successful PIN
 unlock.
+
+FIDO2/U2F state is vault-tier and wiped from RAM on lock: `data_fido.dat`
+holds credentials (RP/user metadata, keys, last structural signature-count
+snapshot), `data_fido_counters.dat` holds the small per-credential signature
+counter overlay written on assertions (merged as `max(snapshot, counter)` so
+counters stay monotonic across reboots without rewriting the full credential
+store), and `data_fido_pin.dat` holds the independent FIDO PIN verifier
+(`LEFT(SHA-256(PIN),16)`), retry count and force-change flag. The FIDO PIN is
+unrelated to the device vault PIN and never unlocks the vault; unlocking the
+vault remains required for every FIDO operation. Corrupt/missing mandatory
+FIDO files fail closed through the normal recovery path. The Security Key
+screen lists stored credentials with capacity, confirmed per-row delete
+(identified by credential ID, not list index) and a confirmed full FIDO reset;
+CTAP2 clientPIN (protocols 1/2), public-key credential management (including
+RP-restricted `cm` tokens, with preview `0x41` limited to legacy getPinToken
+tokens) and the multi-account picker are enforced in the shared FIDO core
+before transport responses are returned. `data_fido.dat` accepts the v1 store
+from v0.5.0 and migrates once to v2; a Reset clears the PIN first and then
+saves the credential store. See `FIDO2_TOKEN_EXPLORATION.md`.
+
+**Change PIN:** `app_change_device_pin()` (unlocked, vault ready, PIN configured)
+calls `lock_change_pin()`, which validates the new 6-12 digit PIN, rejects
+while a cooldown is active, and verifies the current PIN under the same
+persisted failure/cooldown rules as unlock (a wrong current PIN increments
+`failed`, clears the modal fields and can arm a cooldown; an internal KDF
+derivation failure returns an error without incrementing `failed`, matching
+`lock_unlock()`). On success it
+unwraps the existing random `K_vault`, generates a fresh 16-byte salt and
+24-byte nonce, derives the new wrapping key with PBKDF2-HMAC-SHA512 at
+`max(96,000, stored_iterations)` (never lowering a higher stored count), seals
+the same `K_vault`, and persists `data_lock.json` atomically. If saving fails,
+the previous salt, nonce, wrapped key, iteration count, failure count and
+cooldown state are restored before returning an error; vault files, identity,
+contacts, messages, hosts and the microSD mirror are never rewritten. Success
+resets the failure counter/cooldown and emits `PIN updated` in Settings.
+
+**Device-tier settings, clock and capacity:** `data_device.json` carries
+`screen_dim_ms` and `screen_off_ms` alongside `id`, `name`, `active_host` and
+`brightness`. `device_load()` validates both against 100..86,400,000 ms with
+`off_ms >= dim_ms`; invalid or missing pairs fall back to 20000/60000 ms
+without corrupting the rest of the file. `device_set_screen_timeouts()` saves
+atomically and rolls back in-memory values on failure; `app_screen_set_timeout_settings()`
+applies the validated values to the shared display state machine. Desktop
+`OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` test overrides are applied after the
+persisted load and remain in-memory only. The clock uses the existing device
+HAL: firmware persists epoch/UTC offset in NVS `osmclock`; the desktop simulator
+persists its host-time offset and timezone override in `device_clock.json`
+(atomic temp+rename, bounded offset/timezone validation; malformed or
+out-of-range JSON falls back to defaults on load and save failures log
+`Could not persist clock state`/timezone without changing the in-memory
+values) in its data directory
+so manual changes and authenticated `OSM:TIME` sync survive restarts.
+An unsaved Date & Time edit (typed input or toggled AM/PM, even after the
+keyboard is dismissed) sets `s_time_dirty`/`scr_time_is_editing()` and is not
+overwritten by host sync; Save applies the edited time and leaving/reopening
+the screen reloads the synced clock.
+`app_capacity_get()`/`app_capacity_near_full()`/`app_capacity_warning_summary()`
+compute used/total counts from RAM for the eight fixed stores (Contacts 32,
+Messages 256, Outbox 32, Locked inbox 32, Pending keys 8, Paired hosts 8,
+Passwords 16, Authenticator 16); near-full is the last ~10% (minimum one
+slot). Device `device_capacity_row:0..3` + `diag_capacity:0..7` render the
+counts and cleanup hints, while contextual warnings appear in Contacts/Assign
+Key modals, Conversation feedback (draft preserved at full), Outbox summary,
+lock-screen waiting count, Hosts hint (refreshed in place after pair/unpair),
+Password/Authenticator lists/modals and the Password Manager 8-field limit;
+warning strings format totals from the shared capacity API/max constants and
+Diagnostics only changes label colors when the state changes.
+
+**Lock-screen warning/countdown:** `scr_lock_refresh()` derives the warning
+line `lock_attempt_warning` from `lock_failed_attempts()` and
+`lock_cooldown_remaining_s()`/`lock_next_cooldown_seconds()` without mutating
+the persisted state: after 1-4 failures it shows `N failed attempts - X left
+before lockout`; while a cooldown is active `lock_error` shows `Too many
+attempts. Wait Ns` (including immediately after boot because `lock_init()`
+re-arms the cooldown), `scr_lock_tick()` refreshes once a second, and typing
+does not clear the countdown. After expiry the warning shows `N failed
+attempts - next wrong PIN waits 60s` (or the doubled wait); a successful
+unlock clears the failure count and cooldown.
 
 ```mermaid
 stateDiagram-v2
@@ -149,7 +241,9 @@ stateDiagram-v2
         Paired hosts: v2 challenge auth, TIME, DIAG, UNPAIR allowed.
         MSG/KEY go to encrypted locked inbox (max 32).
         Pairing and firmware updates denied.
-        Boot re-arms persisted failure cooldown.
+        Boot re-arms persisted failure cooldown; lock screen shows
+        failed-attempt warning and live cooldown countdown.
+        Change PIN from Settings rewraps K_vault atomically.
     end note
 ```
 
@@ -443,10 +537,20 @@ modal, the wake overlay or a busy/update/FIDO prompt is open. Date & Time,
 Passwords, Authenticator and Security Key also have Back buttons to Home.
 `Device & Hosts` opens on **Settings** from the Home tile, on **Device** from
 the Contacts gear icon and on **Hosts** from the status-bar host indicator.
-Its **Settings** tab includes the
-PIN/security controls, brightness, and the gated **RESET → Erase all data**
-confirmation flow described in Section 3 (confirmed erase wipes internal
-storage/NVS and restarts to Setup; microSD and eFuse keys remain). Pairing
+Its **Device** tab includes the device card, **CAPACITY** card (eight store
+counts plus warnings/guidance), Diagnostics, Outbox and microSD rows and
+shortcuts; **Diagnostics** adds the Capacity card and the configured
+`screen_dim_ms`/`screen_off_ms` values are exposed in `OSM:DIAG`. Its **Settings** tab includes the PIN/security
+controls (**Lock now**, **Auto-lock**, **Change PIN** modal), the brightness
+slider, the **SCREEN TIMEOUT** row (`dim_timeout_btn` / `off_timeout_btn`) and
+the gated **RESET → Erase all data** confirmation flow described in Section 3
+(confirmed erase wipes internal storage/NVS, resets screen timeout defaults
+and restarts to Setup; microSD and eFuse keys remain). **Date & Time** shows
+and edits 12-hour `H:MM` + AM/PM using the shared clock formatter (an
+unsaved edit, including one after the keyboard is hidden, is preserved
+against host `OSM:TIME` until save or leaving); **Lock**
+shows the persisted attempt warning (`lock_attempt_warning`) and live cooldown
+countdown in `lock_error`, plus near-full/full waiting-count guidance. Pairing
 prompts and the firmware-update modal live on `lv_layer_top()` so they appear
 over any screen; auto-lock can fire from any unlocked screen. App screens are
 created lazily on navigation and the previous screen is wiped/destroyed on the
@@ -473,11 +577,15 @@ flowchart TB
         APP --> FWJS["firmware.js<br/>.osmfw header/hash checks,<br/>error strings"]
         APP --> TOTPJS["totp.js + vendor/jsQR.js<br/>URI/Base32/QR parse,<br/>AES-GCM v2 provisioning"]
         APP --> LS["localStorage<br/>osm.companion.v1"]
+        APP --> MAN["manifest.webmanifest + icons/<br/>relative start/scope, standalone"]
+        APP -->|"best-effort register ./sw.js"| SW["sw.js service worker<br/>versioned shell cache<br/>(network-first 3 s timeout + cache fallback)"]
+        SW --> CS["Cache Storage<br/>osm-companion-shell-vN<br/>static shell assets only"]
         TRANS --> PROTO
         TRANS --> BT["Web Bluetooth GATT"]
         TRANS --> LB["LocalBridgeLink"]
+        TRANS --> WS["WebSerialLink (USB CDC)"]
     end
-    RUNLOCAL["run_local.py<br/>static server + localhost bridge<br/>127.0.0.1:8787"]
+    RUNLOCAL["run_local.py<br/>static server (14 files) + localhost bridge<br/>127.0.0.1:8787"]
     DEV["OSM device<br/>BLE GATT FE00-FE05 + USB CDC-ACM"]
     LB <-->|"HTTP /api/*"| RUNLOCAL
     BT <-->|"BLE GATT"| DEV
@@ -485,21 +593,39 @@ flowchart TB
     RUNLOCAL -.->|"serves app files"| IDX
 ```
 
-The same static files (including `transports.js`) are served from GitHub Pages
-for real hardware and from `run_local.py` for simulator sessions. The web app
-verifies `.osmfw` catalog SHA-256 and package structure/image hash before
-upload, but the OSM device is the authoritative verifier for image hash,
-Ed25519 signature, descriptor and flash/rollback state. `localStorage` holds
-host identity, paired device records/tokens, ciphertext queues and the last
-diagnostics snapshot; clearing browser data requires re-pairing locally but
-leaves the device host record until removed on-device.
+The same static files (including `transports.js`, `manifest.webmanifest`,
+`sw.js` and `icons/`) are served from GitHub Pages for real hardware and from
+`run_local.py` for simulator sessions; `tools/ci/stage_web.py` and
+`run_local.py` allowlist the same fourteen files. All web asset, manifest and
+service-worker URLs are relative so GitHub Pages project subpaths work. The
+manifest declares three icon entries (192x192 `any`, 512x512 `any`, 512x512
+`maskable`, rather than a combined `any maskable` purpose). The
+service worker caches only named static shell assets in a versioned
+`osm-companion-shell-<SHELL_VERSION>` bucket, requests them network-first with
+a 3 s `AbortController` timeout, cache fallback and refresh from successful
+responses, activates
+immediately, claims clients and deletes older shell caches; firmware catalog
+JSON/packages (`./firmware/...`), simulator bridge `/api/*` calls, non-GET and
+cross-origin requests are left to the network and never cached. Registration
+is best-effort (`updateViaCache: "none"`) and failures in insecure/blocked
+contexts never break the online app. `localStorage` holds host identity,
+paired device records/tokens, ciphertext queues and the last diagnostics
+snapshot and is not copied into Cache Storage; clearing browser data requires
+re-pairing locally but leaves the device host record until removed on-device.
+The web app verifies `.osmfw` catalog SHA-256 and package structure/image hash
+before upload, but the OSM device is the authoritative verifier for image
+hash, Ed25519 signature, descriptor and flash/rollback state. Browser test
+`companion-app/tests/pwa_test.py` (also `pwa-webui` in `./dev test webui`)
+verifies the manifest link/three icon purposes, delays a shell request to
+confirm cache fallback after the timeout, reloads offline from cache,
+versions/updates the cache and tolerates blocked service workers.
 
 ## 8. Build, test, and release pipeline
 
 ```mermaid
 flowchart LR
     DEV["Local development<br/>./dev build / firmware build<br/>./dev test quick|ui|standard|all"] --> CI["GitHub Actions CI<br/>(push, PR, tags, manual)"]
-    CI --> WEBJOB["web job<br/>stage_web.py, Node tests,<br/>bridge API tests"]
+    CI --> WEBJOB["web job<br/>stage_web.py (14 files), Node tests,<br/>bridge API tests"]
     CI --> SIMJOB["simulator job<br/>quick + firmware_update + fuzz"]
     CI --> FWJOB["firmware job<br/>ESP-IDF v5.5.5 build/sign<br/>dev always; prod when<br/>OSM_PRODUCTION_SIGNING_KEY set;<br/>prod .osmfw needs OSM_FW_SIGNING_KEY"]
     WEBJOB --> RELEASE["Release job (v* tags):<br/>firmware/package assets,<br/>SHA256SUMS, notes"]
@@ -512,10 +638,11 @@ flowchart LR
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 
-Local `./dev test` wraps the simulator, touch UI, firmware-update, fuzz/soak,
-ASan/UBSan and ESP32-S3 QEMU suites; CI runs the deterministic web/simulator
-checks and builds/signs both dev and (when keys are configured) production
-firmware. No automated path burns eFuses; production and owner provisioning are
-manual offline procedures in
+Local `./dev test` wraps the simulator, touch UI (61 tests), PWA/offline-shell
+browser test and other web UI flows, firmware-update, fuzz/soak, ASan/UBSan
+and ESP32-S3 QEMU suites; CI runs the deterministic web/simulator checks and
+builds/signs both dev and (when keys are configured) production firmware. No
+automated path burns eFuses; production and owner provisioning are manual
+offline procedures in
 [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) and
 [`OWNERSHIP.md`](OWNERSHIP.md).

@@ -35,8 +35,9 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from fido2_helpers import (  # noqa: E402
-    assert_canonical_cbor, ble_fragments, cbor_decode, cbor_encode,
-    decode_ble_messages, decode_hid_messages, hid_packets,
+    PinProtocolV1, PinProtocolV2, assert_canonical_cbor, ble_fragments,
+    cbor_decode, cbor_encode, decode_ble_messages, decode_hid_messages,
+    hid_packets, pad_pin, pin_hash,
 )
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -153,6 +154,12 @@ class FidoSim:
                     "cred_id": bytes.fromhex(p[5]),
                     "pubkey": bytes.fromhex(p[6]),
                     "user_id": b"" if p[7] == "-" else bytes.fromhex(p[7]),
+                    "rp_name": base64.urlsafe_b64decode(
+                        p[8] + "=" * (-len(p[8]) % 4)).decode()
+                        if len(p) > 8 and p[8] != "~" else "",
+                    "user_display": base64.urlsafe_b64decode(
+                        p[9] + "=" * (-len(p[9]) % 4)).decode()
+                        if len(p) > 9 and p[9] != "~" else "",
                 })
         return creds
 
@@ -352,13 +359,16 @@ class BleHost:
 
 def make_credential_req(rp_id="example.com", user_id=b"user1",
                         user_name="alice", display_name="Alice",
-                        rk=True, exclude=None, alg=-7, options=None):
+                        rk=True, exclude=None, alg=-7, options=None,
+                        pin_uv_param=None, pin_uv_protocol=None,
+                        client_data_hash=None, rp_name=None):
     opts = {"rk": rk}
     if options:
         opts.update(options)
     req = {
-        1: bytes(range(32)),
-        2: {"id": rp_id, "name": rp_id},
+        1: client_data_hash if client_data_hash is not None
+        else bytes(range(32)),
+        2: {"id": rp_id, "name": rp_name if rp_name is not None else rp_id},
         3: {"id": user_id, "name": user_name,
             "displayName": display_name},
         4: [{"type": "public-key", "alg": alg}],
@@ -368,22 +378,96 @@ def make_credential_req(rp_id="example.com", user_id=b"user1",
     if options is not None and rk != options.get("rk", rk):
         pass
     req[7] = opts
+    if pin_uv_param is not None:
+        req[8] = pin_uv_param
+        req[9] = pin_uv_protocol
     return cbor_encode(req)
 
 
 def get_assertion_req(rp_id="example.com", allow=None, up=True,
-                      extra_options=None):
+                      extra_options=None, pin_uv_param=None,
+                      pin_uv_protocol=None, client_data_hash=None):
     opts = {"up": up}
     if extra_options:
         opts.update(extra_options)
     req = {
         1: rp_id,
-        2: bytes(range(32)),
+        2: client_data_hash if client_data_hash is not None
+        else bytes(range(32)),
         5: opts,
     }
     if allow is not None:
         req[3] = allow
+    if pin_uv_param is not None:
+        req[6] = pin_uv_param
+        req[7] = pin_uv_protocol
     return cbor_encode(req)
+
+
+class ClientPinSession:
+    """Host-side clientPIN helper for tests (protocol 1 or 2)."""
+
+    def __init__(self, host, sim, protocol=None):
+        self.host = host
+        self.sim = sim
+        self.protocol = protocol or PinProtocolV2()
+
+    @property
+    def version(self):
+        return self.protocol.VERSION
+
+    def call(self, body):
+        st, val, _ = ctap2_call(self.host, self.sim, 0x06,
+                                cbor_encode(body))
+        return st, val
+
+    def retries(self):
+        st, val = self.call({1: self.version, 2: 1})
+        assert st == 0, hex(st)
+        return val[3], val.get(4)
+
+    def key_agreement(self):
+        st, val = self.call({1: self.version, 2: 2})
+        assert st == 0, hex(st)
+        ka, shared = self.protocol.encapsulate(val[1])
+        return val[1], ka, shared
+
+    def set_pin(self, pin):
+        _, ka, shared = self.key_agreement()
+        enc = self.protocol.encrypt(shared, pad_pin(pin))
+        auth = self.protocol.authenticate(shared, enc)
+        st, _ = self.call({1: self.version, 2: 3, 3: ka,
+                           5: enc, 4: auth})
+        return st
+
+    def change_pin(self, old_pin, new_pin):
+        _, ka, shared = self.key_agreement()
+        new_enc = self.protocol.encrypt(shared, pad_pin(new_pin))
+        old_enc = self.protocol.encrypt(shared, pin_hash(old_pin))
+        auth = self.protocol.authenticate(shared, new_enc + old_enc)
+        st, _ = self.call({1: self.version, 2: 4, 3: ka,
+                           5: new_enc, 6: old_enc, 4: auth})
+        return st
+
+    def get_token(self, pin, permissions=None, rp_id=None, sub=None):
+        if sub is None:
+            sub = 0x09 if permissions is not None else 0x05
+        _, ka, shared = self.key_agreement()
+        body = {
+            1: self.version, 2: sub, 3: ka,
+            6: self.protocol.encrypt(shared, pin_hash(pin)),
+        }
+        if sub == 0x09:
+            if permissions is not None:
+                body[9] = permissions
+            if rp_id is not None:
+                body[10] = rp_id
+        st, val = self.call(body)
+        if st != 0:
+            return st, None
+        token = self.protocol.validate_token(
+            self.protocol.decrypt(shared, val[2]))
+        return st, token
 
 
 def parse_auth_data(auth: bytes):
@@ -547,11 +631,16 @@ def test_ctap2_getinfo_canonical_and_status_errors():
         assert_canonical_cbor(body)
         assert info[1] == ["FIDO_2_0", "U2F_V2"]
         assert len(info[3]) == 16
-        assert info[4] == {"rk": True, "up": True, "plat": False}
+        assert info[4] == {"rk": True, "up": True, "plat": False,
+                           "clientPin": False, "pinUvAuthToken": True,
+                           "credMgmt": True}
         assert info[5] == 1024 and info[7] == 16 and info[8] == 32
+        assert info[6] == [2, 1]
+        assert info[12] is False and info[13] == 4
+        assert info[20] == 16  # remaining discoverable credentials
 
         # Unknown / unsupported commands.
-        for cmd in (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0B, 0x0C, 0x0D):
+        for cmd in (0x03, 0x05, 0x09, 0x0B, 0x0C, 0x0D):
             status, _, _ = ctap2_call(host, sim, cmd)
             assert status == 0x01, (hex(cmd), hex(status))
 
@@ -1374,6 +1463,1212 @@ def test_ui_presence_prompt_touch_approve_cancel_and_lock():
         o.cmd("CMD:UNLOCK:123456")
         lines = o.cmd("CMD:FIDO_STATE")
         assert any("unlocked=1" in l and "creds=1" in l for l in lines), lines
+    finally:
+        if o:
+            try:
+                o.cleanup()
+            except Exception:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---- tests: clientPIN / user verification ----
+
+def make_credential_pin(host, sim, pin, pin_value="1234", rp_id="example.com",
+                        rp_name=None, user_id=b"u1", user_name="alice",
+                        display_name="Alice", rk=True):
+    st, token = pin.get_token(pin_value, 0x01, rp_id)
+    assert st == 0, hex(st)
+    cdh = hashlib.sha256((rp_id + "|").encode() + user_id).digest()
+    req = {
+        1: cdh,
+        2: {"id": rp_id, "name": rp_name if rp_name is not None else rp_id},
+        3: {"id": user_id, "name": user_name, "displayName": display_name},
+        4: [{"type": "public-key", "alg": -7}],
+        7: {"rk": rk},
+        8: pin.protocol.authenticate(token, cdh),
+        9: pin.version,
+    }
+    status, val, body = ctap2_call(host, sim, 0x01, cbor_encode(req),
+                                   action="approve")
+    assert status == 0, hex(status)
+    assert_canonical_cbor(body)
+    auth = parse_auth_data(val[2])
+    assert auth["flags"] == 0x45
+    verify_es256(auth["x"], auth["y"], val[2] + cdh, val[3]["sig"])
+    return auth, val, cdh
+
+
+def tap_named_widget(sim, host, name):
+    lines = sim.command("CMD:FIND_NAME:" + name, ("CMD:RECT:", "CMD:ERR:"))
+    rect = next((l for l in lines if l.startswith("CMD:RECT:")), None)
+    assert rect, (name, lines)
+    p = rect.split(":")
+    x, y = int(p[2]), int(p[3])
+    out = sim.command(f"CMD:TAP:{x}:{y}", ("CMD:OK:tap", "CMD:ERR:"))
+    host._ingest_lines(out)
+    host._ingest_lines(sim.command("CMD:FIDO_STATE", ("CMD:FIDO_STATE:",)))
+
+
+def test_ctap2_clientpin_pin_spec_and_uv_assertion():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+
+        status, info, _ = ctap2_call(host, sim, 0x04)
+        assert status == 0
+        assert info[4]["clientPin"] is False
+        assert info[6] == [2, 1]
+        assert pin.retries() == (8, False)
+
+        # Unsupported UV-only subcommands and protocol errors.
+        for body in ({1: 2, 2: 6}, {1: 2, 2: 7}, {1: 2, 2: 0x20}):
+            st, _ = pin.call(body)
+            assert st == 0x3E, (body, hex(st))
+        st, _ = pin.call({1: 3, 2: 2})
+        assert st == 0x02
+        st, _ = pin.call({1: 2})
+        assert st == 0x14
+        st, _, _ = ctap2_call(host, sim, 0x06, b"\xa1")
+        assert st in (0x11, 0x12)
+
+        # PIN composition: min 4 code points, max 63 UTF-8 bytes.
+        def set_pin_padded(padded64):
+            _, ka, shared = pin.key_agreement()
+            enc = pin.protocol.encrypt(shared, padded64)
+            return pin.call({1: 2, 2: 3, 3: ka, 5: enc,
+                             4: pin.protocol.authenticate(shared, enc)})[0]
+
+        assert set_pin_padded(b"abc".ljust(64, b"\0")) == 0x37
+        assert set_pin_padded("éüñ".encode("utf-8").ljust(64, b"\0")) == 0x37
+        assert set_pin_padded(b"a" * 64) == 0x37
+        # Exactly 4 non-ASCII code points (8 bytes) is accepted.
+        assert pin.set_pin("éüñé") == 0
+        assert pin.set_pin("1234") == 0x33  # PIN already set
+        status, info, _ = ctap2_call(host, sim, 0x04)
+        assert status == 0 and info[4]["clientPin"] is True
+
+        # Wrong current PIN decrements retries; correct change resets them.
+        assert pin.change_pin("0000", "1234") == 0x31
+        assert pin.retries() == (7, False)
+        assert pin.change_pin("éüñé", "1234") == 0
+        assert pin.retries() == (8, False)
+
+        # Legacy getPinToken rejects permissions/rpId parameters.
+        _, ka, _ = pin.key_agreement()
+        st, _ = pin.call({1: 2, 2: 5, 3: ka, 6: b"\0" * 16, 9: 3})
+        assert st == 0x02
+        st, _ = pin.call({1: 2, 2: 5, 3: ka, 6: b"\0" * 16, 10: "x"})
+        assert st == 0x02
+
+        # Permission validation for getPinUvAuthTokenUsingPinWithPermissions.
+        assert pin.call({1: 2, 2: 9, 3: ka, 6: b"\0" * 16})[0] == 0x14
+        assert pin.call({1: 2, 2: 9, 3: ka, 6: b"\0" * 16, 9: 0})[0] == 0x02
+        for bad_perm in (0x08, 0x10, 0x20):
+            st, _ = pin.call({1: 2, 2: 9, 3: ka, 6: b"\0" * 16,
+                              9: bad_perm})
+            assert st == 0x40, (hex(bad_perm), hex(st))
+        assert pin.get_token("1234", 0x01)[0] == 0x14  # rpId required for mc
+        st, legacy = pin.get_token("1234")
+        assert st == 0 and len(legacy) == 32
+        assert pin.get_token("0000", 0x03, "example.com")[0] == 0x31
+        assert pin.retries() == (7, False)
+        # Correct PIN resets retries.
+        st, _ = pin.get_token("1234", 0x03, "example.com")
+        assert st == 0 and pin.retries() == (8, False)
+
+        # MakeCredential without UV while clientPIN is set -> PUAT_REQUIRED.
+        status, _, _ = ctap2_call(
+            host, sim, 0x01, make_credential_req(), action=None)
+        assert status == 0x36
+        # uv=true without built-in UV still rejected with INVALID_OPTION.
+        status, _, _ = ctap2_call(
+            host, sim, 0x01, make_credential_req(options={"uv": True}),
+            action=None)
+        assert status == 0x2C
+
+        # Token bound to another RP is rejected; wrong protocol param errors.
+        st, other_tok = pin.get_token("1234", 0x01, "other.example")
+        assert st == 0
+        cdh = hashlib.sha256(b"mc-with-token").digest()
+        bad_rp = make_credential_req(
+            rp_id="example.com", rp_name="Example RP",
+            client_data_hash=cdh,
+            pin_uv_param=pin.protocol.authenticate(other_tok, cdh),
+            pin_uv_protocol=2)
+        status, _, _ = ctap2_call(host, sim, 0x01, bad_rp, action=None)
+        assert status == 0x33
+        status, _, _ = ctap2_call(
+            host, sim, 0x01,
+            make_credential_req(pin_uv_param=b"\0" * 32,
+                                pin_uv_protocol=1),
+            action=None)
+        assert status == 0x33
+
+        # MakeCredential with valid token: authData has UP|UV|AT (0x45).
+        auth, mc, mc_cdh = make_credential_pin(
+            host, sim, pin, rp_id="example.com", rp_name="Example RP",
+            user_id=b"u1", user_name="alice", display_name="Alice A")
+        assert auth["flags"] == 0x45 and auth["sign_count"] == 0
+        # A token is consumed after one UP operation: make a non-resident
+        # credential with a token, then reuse that token and expect
+        # PIN_AUTH_INVALID without a prompt.
+        st, reuse_tok = pin.get_token("1234", 0x01, "example.com")
+        assert st == 0
+        rcdh = hashlib.sha256(b"reuse-mc").digest()
+        rreq = make_credential_req(
+            rp_id="example.com", user_id=b"nr", user_name="nonres",
+            rk=False, client_data_hash=rcdh,
+            pin_uv_param=pin.protocol.authenticate(reuse_tok, rcdh),
+            pin_uv_protocol=2)
+        status, _, _ = ctap2_call(host, sim, 0x01, rreq, action="approve")
+        assert status == 0
+        rcdh2 = hashlib.sha256(b"reuse-mc-2").digest()
+        reuse_req = make_credential_req(
+            rp_id="example.com", user_id=b"nr2", user_name="nonres2",
+            rk=False, client_data_hash=rcdh2,
+            pin_uv_param=pin.protocol.authenticate(reuse_tok, rcdh2),
+            pin_uv_protocol=2)
+        assert ctap2_call(host, sim, 0x01, reuse_req, action=None)[0] == 0x33
+        assert sim.state()["pending"] == 0
+
+        # GetAssertion with UV token: UP|UV flags and full user entity.
+        st, ga_tok = pin.get_token("1234", 0x02, "example.com")
+        assert st == 0
+        ga_cdh = hashlib.sha256(b"ga-uv").digest()
+        ga_req = get_assertion_req(
+            "example.com", client_data_hash=ga_cdh,
+            pin_uv_param=pin.protocol.authenticate(ga_tok, ga_cdh),
+            pin_uv_protocol=2)
+        status, ga, body = ctap2_call(host, sim, 0x02, ga_req,
+                                      action="approve")
+        assert status == 0
+        assert_canonical_cbor(body)
+        ga_auth = parse_auth_data(ga[2])
+        assert ga_auth["flags"] == 0x05 and ga_auth["sign_count"] == 1
+        assert ga[4] == {"id": b"u1", "name": "alice",
+                         "displayName": "Alice A"}
+        verify_es256(auth["x"], auth["y"], ga[2] + ga_cdh, ga[3])
+        # Token is consumed after the UP assertion.
+        status, _, _ = ctap2_call(host, sim, 0x02, ga_req, action=None)
+        assert status == 0x33
+
+        # Preflight assertion (up=false) with UV: flags UV only (0x04),
+        # no prompt, counter advances, and token stays usable for the UP op.
+        st, pre_tok = pin.get_token("1234", 0x02, "example.com")
+        assert st == 0
+        pre_cdh = hashlib.sha256(b"ga-uv-pre").digest()
+        pre = get_assertion_req(
+            "example.com", up=False, client_data_hash=pre_cdh,
+            pin_uv_param=pin.protocol.authenticate(pre_tok, pre_cdh),
+            pin_uv_protocol=2)
+        status, pga, body = ctap2_call(host, sim, 0x02, pre, action=None)
+        assert status == 0
+        assert parse_auth_data(pga[2])["flags"] == 0x04
+        assert parse_auth_data(pga[2])["sign_count"] == 2
+        assert pga[4]["id"] == b"u1"
+        assert sim.creds()[0]["sign_count"] == 2
+        # Same token may still be used for the UP operation (rolling timer),
+        # and consumes after it.
+        up_req = get_assertion_req(
+            "example.com", client_data_hash=pre_cdh,
+            pin_uv_param=pin.protocol.authenticate(pre_tok, pre_cdh),
+            pin_uv_protocol=2)
+        status, uga, _ = ctap2_call(host, sim, 0x02, up_req,
+                                    action="approve")
+        assert status == 0
+        assert parse_auth_data(uga[2])["flags"] == 0x05
+        assert parse_auth_data(uga[2])["sign_count"] == 3
+
+        # Changing PIN invalidates outstanding tokens.
+        st, old_tok = pin.get_token("1234", 0x02, "example.com")
+        assert st == 0
+        assert pin.change_pin("1234", "5678") == 0
+        cdh3 = hashlib.sha256(b"old-token-after-change").digest()
+        req = get_assertion_req(
+            "example.com", client_data_hash=cdh3,
+            pin_uv_param=pin.protocol.authenticate(old_tok, cdh3),
+            pin_uv_protocol=2)
+        assert ctap2_call(host, sim, 0x02, req, action=None)[0] == 0x33
+        # New PIN works; device vault PIN is unchanged (lock/unlock 123456).
+        st, _ = pin.get_token("5678", 0x02, "example.com")
+        assert st == 0
+        # All three FIDO files are encrypted at rest (no plaintext magic).
+        image = open(os.path.join(sim.work_dir, "osm_data.img"), "rb").read()
+        assert b"OSMFIDO" not in image
+        assert b"OSMFIDOCNT" not in image
+        assert b"OSMPIN" not in image
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        assert sim.state()["unlocked"] == 1
+
+
+def test_clientpin_protocol_one_legacy_flows():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV1())
+        assert pin.set_pin("1234") == 0
+        st, token = pin.get_token("1234")  # legacy getPinToken (0x05)
+        assert st == 0 and len(token) == 32
+        cdh = hashlib.sha256(b"proto1-mc").digest()
+        req = make_credential_req(
+            rp_id="p1.example", user_id=b"u1", user_name="alice",
+            client_data_hash=cdh,
+            pin_uv_param=pin.protocol.authenticate(token, cdh),
+            pin_uv_protocol=1)
+        status, val, body = ctap2_call(host, sim, 0x01, req,
+                                       action="approve")
+        assert status == 0
+        assert_canonical_cbor(body)
+        auth = parse_auth_data(val[2])
+        assert auth["flags"] == 0x45
+        verify_es256(auth["x"], auth["y"], val[2] + cdh, val[3]["sig"])
+
+        # getPinToken default permissions mc|ga can be used for assertion
+        # without an RP ID; first use binds the RP.
+        st, tok = pin.get_token("1234")
+        assert st == 0
+        ga_cdh = hashlib.sha256(b"proto1-ga").digest()
+        ga = get_assertion_req(
+            "p1.example", client_data_hash=ga_cdh,
+            pin_uv_param=pin.protocol.authenticate(tok, ga_cdh),
+            pin_uv_protocol=1)
+        status, val, _ = ctap2_call(host, sim, 0x02, ga, action="approve")
+        assert status == 0
+        assert parse_auth_data(val[2])["flags"] == 0x05
+        # A 32-byte protocol-1 signature is invalid (must be 16 bytes).
+        st, tok = pin.get_token("1234")
+        assert st == 0
+        bad = get_assertion_req(
+            "p1.example", client_data_hash=ga_cdh,
+            pin_uv_param=pin.protocol.authenticate(tok, ga_cdh) + b"\0" * 16,
+            pin_uv_protocol=1)
+        assert ctap2_call(host, sim, 0x02, bad, action=None)[0] == 0x33
+        # changePIN with protocol 1.
+        assert pin.change_pin("1234", "5678") == 0
+        st, tok = pin.get_token("5678")
+        assert st == 0
+
+
+def test_clientpin_retry_lockout_and_power_cycle_rules():
+    work = tempfile.mkdtemp(prefix="osm_fido_pin_lock_")
+    sim = FidoSim(work_dir=work)
+    try:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        assert pin.retries() == (8, False)
+
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (7, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (6, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x34 and pin.retries() == (5, True)
+        # PIN_AUTH_BLOCKED takes precedence over a correct PIN until power
+        # cycle; retries are not decremented while blocked.
+        st, _ = pin.get_token("1234", 0x03, "example.com")
+        assert st == 0x34 and pin.retries() == (5, True)
+        # getKeyAgreement and getPINRetries remain available while blocked.
+        pin.key_agreement()
+        # Lock/unlock is not a power cycle: blocked state persists.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        assert sim.state()["unlocked"] == 0
+        assert sim.state()["pin_set"] == 0
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        assert sim.state()["unlocked"] == 1 and sim.state()["pin_set"] == 1
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.retries() == (5, True)
+        assert pin.get_token("1234", 0x03, "example.com")[0] == 0x34
+        sim.close(cleanup=False)
+
+        def restart():
+            nonlocal sim, host, pin
+            sim.close(cleanup=False)
+            sim = FidoSim(work_dir=work)
+            host = HidHost(sim)
+            pin = ClientPinSession(host, sim, PinProtocolV2())
+
+        # Power cycle clears PIN_AUTH_BLOCKED but keeps retry count.
+        restart()
+        assert pin.retries() == (5, False)
+        st, tok = pin.get_token("1234", 0x03, "example.com")
+        assert st == 0 and tok is not None
+        assert pin.retries() == (8, False)
+
+        # Exhaust retries 8 -> 0 with power cycles needed after each block of
+        # three consecutive mismatches.
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (7, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (6, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x34 and pin.retries() == (5, True)
+        restart()
+        assert pin.retries() == (5, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (4, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (3, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x34 and pin.retries() == (2, True)
+        restart()
+        assert pin.retries() == (2, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (1, False)
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x32 and pin.retries() == (0, False)
+        # PIN_BLOCKED persists across power cycles and blocks correct PIN,
+        # changePIN and token issuance until authenticatorReset.
+        assert pin.change_pin("1234", "5678") == 0x32
+        restart()
+        assert pin.retries() == (0, False)
+        st, _ = pin.get_token("1234", 0x03, "example.com")
+        assert st == 0x32
+        st, _ = pin.get_token("1234")
+        assert st == 0x32
+        # Never-verified attempt while blocked does not change counter.
+        assert pin.retries() == (0, False)
+        # Reset (with UP) clears credentials and PIN; retries revert to 8.
+        status, _, _ = ctap2_call(host, sim, 0x07, action="approve")
+        assert status == 0
+        assert pin.retries() == (8, False)
+        status, info, _ = ctap2_call(host, sim, 0x04)
+        assert status == 0 and info[4]["clientPin"] is False
+        assert pin.set_pin("4321") == 0
+
+        # Locked vault denies clientPIN access entirely.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        host2 = HidHost(sim)
+        st, _, _ = ctap2_call(host2, sim, 0x06,
+                              cbor_encode({1: 2, 2: 1}))
+        assert st == 0x27
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+    finally:
+        sim.close(cleanup=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---- tests: resident credential management and account selection ----
+
+def cm_call(host, sim, pin, sub, params=None, token=None, cmd=0x0A):
+    body = {1: sub}
+    if params is not None:
+        body[2] = params
+    if token is not None:
+        msg = bytes([sub])
+        if params is not None:
+            msg += cbor_encode(params)
+        body[3] = pin.version
+        body[4] = pin.protocol.authenticate(token, msg)
+    status, val, raw = ctap2_call(host, sim, cmd, cbor_encode(body))
+    if status == 0 and raw:
+        assert_canonical_cbor(raw)
+    return status, val, raw
+
+
+def test_credential_management_enumeration_update_delete_permissions():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        c1, _, _ = make_credential_pin(
+            host, sim, pin, rp_id="example.com", rp_name="Example RP",
+            user_id=b"u1", user_name="one", display_name="One Display")
+        c2, _, _ = make_credential_pin(
+            host, sim, pin, rp_id="example.com", rp_name="Example RP",
+            user_id=b"u2", user_name="two", display_name="Two Display")
+        c3, _, _ = make_credential_pin(
+            host, sim, pin, rp_id="other.example", rp_name="Other RP",
+            user_id=b"u3", user_name="three", display_name="Three Display")
+        c4, _, _ = make_credential_pin(
+            host, sim, pin, rp_id="example.com", rp_name="Example RP",
+            user_id=b"u4", user_name="nonres", display_name="Nonres",
+            rk=False)
+        assert len(sim.creds()) == 4
+
+        st, cm_tok = pin.get_token("1234", 0x04)
+        assert st == 0
+        st, meta, _ = cm_call(host, sim, pin, 0x01, token=cm_tok)
+        assert st == 0 and meta[1] == 3 and meta[2] == 12  # 16 - 4 used
+
+        # Enumerate RPs (2 distinct).
+        st, rps0, _ = cm_call(host, sim, pin, 0x02, token=cm_tok)
+        assert st == 0 and rps0[5] == 2
+        assert rps0[3]["id"] in ("example.com", "other.example")
+        assert rps0[4] == hashlib.sha256(rps0[3]["id"].encode()).digest()
+        st, rps1, _ = cm_call(host, sim, pin, 0x03)
+        assert st == 0 and rps1[3]["id"] in ("example.com", "other.example")
+        assert rps1[4] == hashlib.sha256(rps1[3]["id"].encode()).digest()
+        assert rps1[3]["id"] != rps0[3]["id"]
+        assert cm_call(host, sim, pin, 0x03)[0] == 0x30
+
+        # Stateful enumeration is bound to the originating channel: another
+        # channel gets NOT_ALLOWED without consuming the original state.
+        st, first_rp, _ = cm_call(host, sim, pin, 0x02, token=cm_tok)
+        assert st == 0 and first_rp[5] == 2
+        other = HidHost(sim)
+        assert cm_call(other, sim, pin, 0x03)[0] == 0x30
+        st, second_rp, _ = cm_call(host, sim, pin, 0x03)
+        assert st == 0 and second_rp[3]["id"] != first_rp[3]["id"]
+        # A new token invalidates / restarts enumeration state.
+        st, cm_tok = pin.get_token("1234", 0x04)
+        assert st == 0
+        st, _, _ = cm_call(host, sim, pin, 0x03)
+        assert st == 0x30
+
+        # Enumerate credentials for example.com: two discoverable only.
+        ex_hash = hashlib.sha256(b"example.com").digest()
+        st, cfirst, _ = cm_call(host, sim, pin, 0x04,
+                                {1: ex_hash}, token=cm_tok)
+        assert st == 0 and cfirst[9] == 2
+        assert cfirst[7]["type"] == "public-key"
+        assert cfirst[6]["id"] in (b"u1", b"u2")
+        assert "name" in cfirst[6] and "displayName" in cfirst[6]
+        assert cfirst[8][3] == -7 and cfirst[8][-1] == 1
+        st, csecond, _ = cm_call(host, sim, pin, 0x05)
+        assert st == 0 and csecond[6]["id"] in (b"u1", b"u2")
+        assert csecond[6]["id"] != cfirst[6]["id"]
+        assert csecond[6].get("displayName") is not None
+        assert cm_call(host, sim, pin, 0x05)[0] == 0x30
+        # Public key matches the stored credential.
+        all_creds = {c["cred_id"]: c for c in sim.creds()}
+        for entry in (cfirst, csecond):
+            pub = all_creds[entry[7]["id"]]["pubkey"]
+            assert entry[8][-2] == pub[:32] and entry[8][-3] == pub[32:]
+
+        # updateUserInformation updates name/display and persists/validates.
+        st, cm_tok = pin.get_token("1234", 0x04)
+        assert st == 0
+        upd = {2: {"id": c1["cred_id"], "type": "public-key"},
+               3: {"id": b"u1", "name": "uno", "displayName": "Uno Display"}}
+        st, _, _ = cm_call(host, sim, pin, 0x07, upd, token=cm_tok)
+        assert st == 0
+        creds = {c["cred_id"]: c for c in sim.creds()}
+        assert creds[c1["cred_id"]]["user_name"] == "uno"
+        assert creds[c1["cred_id"]]["user_display"] == "Uno Display"
+        bad_uid = {2: {"id": c1["cred_id"], "type": "public-key"},
+                   3: {"id": b"other", "name": "x"}}
+        assert cm_call(host, sim, pin, 0x07, bad_uid,
+                       token=cm_tok)[0] == 0x02
+        missing_user = {2: {"id": c1["cred_id"], "type": "public-key"}}
+        assert cm_call(host, sim, pin, 0x07, missing_user,
+                       token=cm_tok)[0] == 0x14
+        missing_cred = {3: {"id": b"u1", "name": "x"}}
+        assert cm_call(host, sim, pin, 0x07, missing_cred,
+                       token=cm_tok)[0] == 0x14
+        nonres_upd = {
+            2: {"id": c4["cred_id"], "type": "public-key"},
+            3: {"id": b"u4", "name": "changed"},
+        }
+        assert cm_call(host, sim, pin, 0x07, nonres_upd,
+                       token=cm_tok)[0] == 0x2E
+        # Wrong pinUvAuthParam for valid token.
+        body = {1: 0x06,
+                2: {2: {"id": c1["cred_id"], "type": "public-key"}},
+                3: pin.version, 4: b"\0" * 32}
+        assert ctap2_call(host, sim, 0x0A, cbor_encode(body))[0] == 0x33
+
+        # deleteCredential: requires auth, resident credential only.
+        assert cm_call(host, sim, pin, 0x06,
+                       {2: {"id": c1["cred_id"],
+                            "type": "public-key"}})[0] == 0x36
+        st, _, _ = cm_call(host, sim, pin, 0x06,
+                           {2: {"id": c1["cred_id"],
+                                "type": "public-key"}}, token=cm_tok)
+        assert st == 0
+        assert c1["cred_id"] not in {c["cred_id"] for c in sim.creds()}
+        assert cm_call(host, sim, pin, 0x06,
+                       {2: {"id": c1["cred_id"],
+                            "type": "public-key"}}, token=cm_tok)[0] == 0x2E
+        # Non-resident credential is not managed by CTAP2 credential mgmt.
+        assert cm_call(host, sim, pin, 0x06,
+                       {2: {"id": c4["cred_id"],
+                            "type": "public-key"}}, token=cm_tok)[0] == 0x2E
+        assert c4["cred_id"] in {c["cred_id"] for c in sim.creds()}
+
+        # Default getPinToken token (mc|ga) has no cm permission.
+        st, legacy_tok = pin.get_token("1234")
+        assert st == 0
+        assert cm_call(host, sim, pin, 0x01, token=legacy_tok)[0] == 0x33
+        # Preview command (0x41) accepts the default token without cm perm,
+        # but never a permissioned 0x09 token (which may also carry cm perms).
+        st, pmeta, _ = cm_call(host, sim, pin, 0x01,
+                               token=legacy_tok, cmd=0x41)
+        assert st == 0 and pmeta[1] == 2
+        st, scoped_tok = pin.get_token("1234", 0x04)
+        assert st == 0
+        assert cm_call(host, sim, pin, 0x01, token=scoped_tok,
+                       cmd=0x41)[0] == 0x40
+        assert cm_call(host, sim, pin, 0x06,
+                       {2: {"id": c2["cred_id"], "type": "public-key"}},
+                       token=scoped_tok, cmd=0x41)[0] == 0x40
+        assert c2["cred_id"] in {c["cred_id"] for c in sim.creds()}
+
+        # RP-restricted cm token (other.example) cannot access example.com
+        # credentials or global metadata.
+        st, other_tok = pin.get_token("1234", 0x04, "other.example")
+        assert st == 0
+        assert cm_call(host, sim, pin, 0x01, token=other_tok)[0] == 0x33
+        assert cm_call(host, sim, pin, 0x04, {1: ex_hash},
+                       token=other_tok)[0] == 0x33
+        st, _, _ = cm_call(host, sim, pin, 0x04,
+                           {1: hashlib.sha256(b"other.example").digest()},
+                           token=other_tok)
+        assert st == 0
+        assert cm_call(host, sim, pin, 0x06,
+                       {2: {"id": c2["cred_id"],
+                            "type": "public-key"}}, token=other_tok)[0] == 0x33
+        # Update c3 metadata to test persistence across lock/unlock.
+        st, other_tok = pin.get_token("1234", 0x04, "other.example")
+        assert st == 0
+        updc3 = {2: {"id": c3["cred_id"], "type": "public-key"},
+                 3: {"id": b"u3", "name": "trois"}}
+        assert cm_call(host, sim, pin, 0x07, updc3,
+                       token=other_tok)[0] == 0
+
+        # Locked-vault denial for clientPIN, credentialManagement and CTAP2.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        locked = HidHost(sim)
+        assert ctap2_call(locked, sim, 0x04)[0] == 0
+        assert ctap2_call(locked, sim, 0x06,
+                          cbor_encode({1: 2, 2: 1}))[0] == 0x27
+        assert ctap2_call(locked, sim, 0x0A,
+                          cbor_encode({1: 1, 3: 2,
+                                       4: b"\0" * 32}))[0] == 0x27
+        assert ctap2_call(
+            locked, sim, 0x01, make_credential_req(), action=None)[0] == 0x27
+        assert ctap2_call(
+            locked, sim, 0x02, get_assertion_req("example.com"),
+            action=None)[0] == 0x27
+        assert ctap2_call(locked, sim, 0x07, action=None)[0] == 0x27
+
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        unlocked = HidHost(sim)
+        pin = ClientPinSession(unlocked, sim, PinProtocolV2())
+        assert pin.retries() == (8, False)
+        creds = {c["cred_id"]: c for c in sim.creds()}
+        assert c3["cred_id"] in creds and creds[c3["cred_id"]]["user_name"] == "trois"
+        assert c1["cred_id"] not in creds
+
+
+def test_account_picker_selection_cancel_and_allowlist():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        users = [("first", b"u1", "First Display"),
+                 ("middle", b"u2", "Middle Display"),
+                 ("last", b"u3", "Last Display")]
+        for name, uid, disp in users:
+            make_credential_pin(host, sim, pin, rp_id="picker.example",
+                                rp_name="Picker RP", user_id=uid,
+                                user_name=name, display_name=disp)
+
+        # GetAssertion without allowList with PIN set -> on-device picker.
+        st, tok = pin.get_token("1234", 0x02, "picker.example")
+        assert st == 0
+        cdh = hashlib.sha256(b"picker-ga").digest()
+        ga = get_assertion_req(
+            "picker.example", client_data_hash=cdh,
+            pin_uv_param=pin.protocol.authenticate(tok, cdh),
+            pin_uv_protocol=2)
+        host.send(0x90, b"\x02" + ga)
+        time.sleep(0.03)
+        assert sim.state()["pending"] == 1
+        for i in range(3):
+            lines = sim.command(f"CMD:FIND_NAME:fido_picker_row:{i}",
+                                ("CMD:RECT:", "CMD:ERR:"))
+            assert any(l.startswith("CMD:RECT:") for l in lines), lines
+        lines = sim.command("CMD:FIND_NAME:fido_approve_btn",
+                            ("CMD:RECT:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:ERR:") for l in lines)
+        lines = sim.command("CMD:TEXT:fido_picker_rp", ("CMD:TEXT:",))
+        assert any(l.endswith("picker.example") for l in lines), lines
+        labels = []
+        for i in range(3):
+            lines = sim.command(f"CMD:TEXT:fido_picker_label:{i}",
+                                ("CMD:TEXT:",))
+            labels.append([l for l in lines if l.startswith("CMD:TEXT:")][0])
+        assert any("first" in l for l in labels)
+        assert any("middle" in l for l in labels)
+        assert any("last" in l for l in labels)
+        sim.command("CMD:SCREENSHOT:fido_picker",
+                    ("CMD:OK:screenshot:", "CMD:ERR:"))
+        tap_named_widget(sim, host, "fido_picker_row:1")
+        msg = host.wait(lambda m: m[0] == host.cid and m[1] in (0x90, 0xBF))
+        assert msg[1] == 0x90 and msg[2][0] == 0
+        val = assert_canonical_cbor(msg[2][1:])
+        assert "numberOfCredentials" not in val and 5 not in val
+        assert val.get(6) is True  # userSelected
+        assert val[4] == {"id": b"u2", "name": "middle",
+                          "displayName": "Middle Display"}
+        assert parse_auth_data(val[2])["flags"] == 0x05
+        creds = {c["cred_id"]: c for c in sim.creds()}
+        mid = next(c for c in creds.values() if c["user_id"] == b"u2")
+        assert val[1]["id"] == mid["cred_id"]
+        verify_es256(mid["pubkey"][:32], mid["pubkey"][32:],
+                     val[2] + cdh, val[3])
+        assert mid["sign_count"] == 1
+        assert next(c for c in creds.values()
+                    if c["user_id"] == b"u1")["sign_count"] == 0
+        assert next(c for c in creds.values()
+                    if c["user_id"] == b"u3")["sign_count"] == 0
+
+        # Cancel returns OPERATION_DENIED without signing or prompting a
+        # second time.
+        st, tok = pin.get_token("1234", 0x02, "picker.example")
+        assert st == 0
+        ga2 = get_assertion_req(
+            "picker.example", client_data_hash=cdh,
+            pin_uv_param=pin.protocol.authenticate(tok, cdh),
+            pin_uv_protocol=2)
+        host.send(0x90, b"\x02" + ga2)
+        time.sleep(0.03)
+        tap_named_widget(sim, host, "fido_picker_cancel_btn")
+        msg = host.wait(lambda m: m[0] == host.cid and m[1] in (0x90, 0xBF))
+        assert msg[1] == 0x90 and msg[2] == b"\x27"
+        assert sim.state()["pending"] == 0
+        assert next(c for c in sim.creds()
+                    if c["user_id"] == b"u2")["sign_count"] == 1
+
+        # allowList with multiple matching credentials does not show picker,
+        # has no userSelected/numberOfCredentials, and returns one assertion.
+        st, tok = pin.get_token("1234", 0x02, "picker.example")
+        assert st == 0
+        allow = [{"type": "public-key",
+                  "id": next(c["cred_id"] for c in sim.creds()
+                             if c["user_id"] == b"u1")},
+                 {"type": "public-key",
+                  "id": next(c["cred_id"] for c in sim.creds()
+                             if c["user_id"] == b"u3")}]
+        ga3 = get_assertion_req(
+            "picker.example", allow=allow, client_data_hash=cdh,
+            pin_uv_param=pin.protocol.authenticate(tok, cdh),
+            pin_uv_protocol=2)
+        host.send(0x90, b"\x02" + ga3)
+        time.sleep(0.03)
+        lines = sim.command("CMD:FIND_NAME:fido_approve_btn",
+                            ("CMD:RECT:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:RECT:") for l in lines)
+        assert not sim_has_widget(sim, "fido_picker_row:0")
+        host._ingest_lines(sim.command("CMD:FIDO_UP:approve",
+                                       ("CMD:OK:fido_up:approve", "CMD:ERR:")))
+        host._ingest_lines(sim.command("CMD:FIDO_STATE", ("CMD:FIDO_STATE:",)))
+        msg = host.wait(lambda m: m[0] == host.cid and m[1] == 0x90)
+        assert msg[2][0] == 0
+        val = cbor_decode(msg[2][1:])
+        assert 5 not in val and 6 not in val
+        assert val[1]["id"] in (allow[0]["id"], allow[1]["id"])
+        assert val[4]["id"] in (b"u1", b"u3")
+
+
+def sim_has_widget(sim, name):
+    lines = sim.command("CMD:FIND_NAME:" + name, ("CMD:RECT:", "CMD:ERR:"))
+    return any(l.startswith("CMD:RECT:") for l in lines)
+
+
+def test_account_picker_timeout():
+    with FidoSim(env_extra={"OSM_FIDO_UP_TIMEOUT_MS": "500"}) as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        for name, uid in (("a", b"ua"), ("b", b"ub")):
+            make_credential_pin(host, sim, pin, rp_id="timeout.example",
+                                user_id=uid, user_name=name)
+        st, tok = pin.get_token("1234", 0x02, "timeout.example")
+        assert st == 0
+        cdh = hashlib.sha256(b"picker-timeout").digest()
+        ga = get_assertion_req(
+            "timeout.example", client_data_hash=cdh,
+            pin_uv_param=pin.protocol.authenticate(tok, cdh),
+            pin_uv_protocol=2)
+        host.send(0x90, b"\x02" + ga)
+        msg = host.wait(lambda m: m[0] == host.cid and m[1] in (0x90, 0xBF),
+                        timeout=2.0)
+        assert msg[1] == 0x90 and msg[2] == b"\x2f"
+        assert sim.state()["pending"] == 0
+        assert all(c["sign_count"] == 0 for c in sim.creds())
+        assert not sim_has_widget(sim, "fido_picker_row:0")
+
+
+# ---- tests: counter-store wear separation and corrupt files ----
+
+def test_counter_store_separation_wear_and_persistence():
+    work = tempfile.mkdtemp(prefix="osm_fido_counters_")
+    sim = FidoSim(work_dir=work)
+    try:
+        host = HidHost(sim)
+        auth, _ = make_credential(host, sim, rp_id="wear.example",
+                                  user_id=b"w", user_name="wear", rk=True)
+        st = sim.state()
+        assert st["cred_writes"] == 1 and st["counter_writes"] == 1
+        allow = [{"type": "public-key", "id": auth["cred_id"]}]
+        for expected in (1, 2, 3):
+            status, ga, _ = ctap2_call(
+                host, sim, 0x02,
+                get_assertion_req("wear.example", allow=allow),
+                action="approve")
+            assert status == 0
+            assert parse_auth_data(ga[2])["sign_count"] == expected
+            st = sim.state()
+            # Assertions update only the small counter file.
+            assert st["cred_writes"] == 1
+            assert st["counter_writes"] == 1 + expected
+        assert sim.creds()[0]["sign_count"] == 3
+
+        # Preflight up=false also updates only the counter file.
+        status, ga, _ = ctap2_call(
+            host, sim, 0x02,
+            get_assertion_req("wear.example", allow=allow, up=False),
+            action=None)
+        assert status == 0 and parse_auth_data(ga[2])["sign_count"] == 4
+        st = sim.state()
+        assert st["cred_writes"] == 1 and st["counter_writes"] == 5
+
+        # Lock wipes FIDO RAM; unlock reloads credentials/counters/PIN state.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 0 and st["creds"] == 0 and st["pin_set"] == 0
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        assert sim.creds()[0]["sign_count"] == 4
+        host = HidHost(sim)
+        status, ga, _ = ctap2_call(
+            host, sim, 0x02,
+            get_assertion_req("wear.example", allow=allow),
+            action="approve")
+        assert status == 0 and parse_auth_data(ga[2])["sign_count"] == 5
+        sim.close(cleanup=False)
+
+        # Restart: counter persisted; credential file was not rewritten by
+        # assertions (stats restart at 0 per process).
+        sim = FidoSim(work_dir=work)
+        creds = sim.creds()
+        assert len(creds) == 1 and creds[0]["sign_count"] == 5
+        host = HidHost(sim)
+        allow = [{"type": "public-key", "id": creds[0]["cred_id"]}]
+        status, ga, _ = ctap2_call(
+            host, sim, 0x02,
+            get_assertion_req("wear.example", allow=allow),
+            action="approve")
+        assert status == 0 and parse_auth_data(ga[2])["sign_count"] == 6
+        verify_es256(creds[0]["pubkey"][:32], creds[0]["pubkey"][32:],
+                     ga[2] + bytes(range(32)), ga[3])
+        st = sim.state()
+        assert st["cred_writes"] == 0 and st["counter_writes"] == 1
+    finally:
+        sim.close(cleanup=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_pin_save_failure_is_storage_fault_not_blocked():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        lines = sim.command("CMD:TEST_FAIL_FIDO_PIN_SAVE",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        # Failed persistence restores the previous counter and reports
+        # PROCESSING rather than pretending retries hit zero.
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x21
+        st, val, _ = ctap2_call(host, sim, 0x04)
+        assert st == 0 and val[4]["clientPin"] is True
+        assert pin.retries() == (8, False)
+        state = sim.state()
+        assert state["storage_error"] == 0
+        # Lock/unlock reloads the PIN state, clearing the transient storage
+        # fault; the unpersisted mismatch did not consume a retry.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.retries() == (8, False)
+        assert pin.change_pin("0000", "1234") == 0x31
+        assert pin.retries() == (7, False)
+        assert pin.change_pin("1234", "5678") == 0
+        assert pin.retries() == (8, False)
+
+
+def test_v1_store_migrates_and_v2_requires_counter_file():
+    work = tempfile.mkdtemp(prefix="osm_fido_v1_migrate_")
+    sim = FidoSim(work_dir=work)
+    try:
+        host = HidHost(sim)
+        auth, _ = make_credential(host, sim, rp_id="legacy.example",
+                                  user_id=b"legacy", user_name="legacy",
+                                  rk=True)
+        assert sim.state()["cred_writes"] == 1
+        # Simulate a 0.5.0 vault: v1 credential header, no counter file.
+        lines = sim.command("CMD:TEST_FIDO_LEGACY_STORE",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 1 and st["creds"] == 1, st
+        assert st["storage_error"] == 0, st
+        creds = sim.creds()
+        assert creds[0]["cred_id"] == auth["cred_id"]
+
+        # Migration seeded the separate counter file and rewrote the store as
+        # v2: assertions still increment monotonically without rewriting creds.
+        before_assert = sim.state()
+        assert before_assert["cred_writes"] >= 2 and \
+            before_assert["counter_writes"] >= 1, before_assert
+        host = HidHost(sim)
+        allow = [{"type": "public-key", "id": auth["cred_id"]}]
+        status, ga, _ = ctap2_call(
+            host, sim, 0x02, get_assertion_req("legacy.example", allow=allow),
+            action="approve")
+        assert status == 0 and parse_auth_data(ga[2])["sign_count"] == 1
+        st = sim.state()
+        assert st["cred_writes"] == before_assert["cred_writes"], st
+        assert st["counter_writes"] > before_assert["counter_writes"], st
+
+        # A migrated v2 store with credentials fails closed if the mandatory
+        # counter file disappears (prevents counter rollback by deletion).
+        lines = sim.command("CMD:TEST_FIDO_REMOVE_COUNTERS",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 0 and st["creds"] == 0, st
+        lines = sim.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+        assert any("available=1" in l and "storage=1" in l for l in lines), lines
+    finally:
+        sim.close(cleanup=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_corrupt_pin_and_counter_files_fail_closed():
+    # Corrupt counter file -> locked-out fail-closed load/recovery.
+    work = tempfile.mkdtemp(prefix="osm_fido_badcnt_")
+    sim = FidoSim(work_dir=work)
+    try:
+        host = HidHost(sim)
+        make_credential(host, sim, rp_id="bad.example", rk=True)
+        lines = sim.command("CMD:TEST_CORRUPT:data_fido_counters.dat",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 0 and st["creds"] == 0
+        lines = sim.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+        assert any("available=1" in l and "storage=1" in l for l in lines), lines
+        sim.close(cleanup=False)
+        sim2 = FidoSim(work_dir=work)
+        try:
+            assert sim2.state()["unlocked"] == 0
+            lines = sim2.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+            assert any("available=1" in l for l in lines), lines
+            locked_host = HidHost(sim2)
+            assert ctap2_call(locked_host, sim2, 0x06,
+                              cbor_encode({1: 2, 2: 1}))[0] == 0x27
+            assert ctap2_call(
+                locked_host, sim2, 0x0A,
+                cbor_encode({1: 1, 3: 2, 4: b"\0" * 32}))[0] == 0x27
+        finally:
+            sim2.close(cleanup=True)
+    finally:
+        sim.close(cleanup=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+    # Corrupt PIN file -> fail closed even with no credentials.
+    work2 = tempfile.mkdtemp(prefix="osm_fido_badpin_")
+    sim = FidoSim(work_dir=work2)
+    try:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        lines = sim.command("CMD:TEST_CORRUPT:data_fido_pin.dat",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 0 and st["pin_set"] == 0
+        lines = sim.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+        assert any("available=1" in l and "storage=1" in l for l in lines), lines
+        sim.close(cleanup=False)
+        sim2 = FidoSim(work_dir=work2)
+        try:
+            assert sim2.state()["unlocked"] == 0
+            lines = sim2.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+            assert any("available=1" in l and "storage=1" in l
+                       for l in lines), lines
+        finally:
+            sim2.close(cleanup=True)
+    finally:
+        sim.close(cleanup=True)
+        shutil.rmtree(work2, ignore_errors=True)
+
+
+def test_ui_security_key_pin_credentials_delete_and_reset():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from osm_touch_helpers import start_ready, unlock_via_ui
+    work = tempfile.mkdtemp(prefix="osm_fido_ui_depth_")
+    o = None
+
+    def ui_fido_state():
+        o.p.stdin.write(b"CMD:FIDO_STATE\n")
+        o.p.stdin.flush()
+        lines = o._read_until(
+            lambda s: s.startswith("CMD:FIDO_STATE:"), timeout=2.0)
+        for line in lines:
+            if line.startswith("CMD:FIDO_STATE:"):
+                out = {}
+                for kv in line.split(":", 2)[2].split(","):
+                    if "=" in kv:
+                        k, v = kv.split("=", 1)
+                        out[k] = int(v)
+                return out
+        raise AssertionError(("no FIDO state", lines))
+
+    class UiHid:
+        def __init__(self, touch):
+            self.o = touch
+            self.msgs = []
+            lines = self.o.cmd("CMD:FIDO_HID:" + hid_packets(
+                0xFFFFFFFF, 0x86, b"12345678")[0].hex())
+            self._ingest(lines)
+            msg = self._take(lambda m: m[1] == 0x86)
+            assert msg, self.msgs
+            self.cid = struct.unpack(">I", msg[2][8:12])[0]
+
+        def _ingest(self, lines):
+            self.msgs.extend(decode_hid_messages(
+                extract_prefixed(lines, "CMD:FIDO_HID_OUT:")))
+
+        def _take(self, pred):
+            for i, m in enumerate(self.msgs):
+                if pred(m):
+                    return self.msgs.pop(i)
+            return None
+
+        def _drain(self):
+            self.o.p.stdin.write(b"CMD:FIDO_STATE\n")
+            self.o.p.stdin.flush()
+            lines = self.o._read_until(
+                lambda s: s.startswith("CMD:FIDO_STATE:"), timeout=2.0)
+            self._ingest(lines)
+
+        def send(self, cmd, data):
+            for pkt in hid_packets(self.cid, 0x90, bytes([cmd]) + data):
+                lines = self.o.cmd("CMD:FIDO_HID:" + pkt.hex())
+                self._ingest(lines)
+
+        def wait_resp(self, timeout=3.0):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                msg = self._take(lambda m: m[0] == self.cid and
+                                 m[1] in (0x90, 0xBF))
+                if msg:
+                    return msg
+                self._drain()
+                time.sleep(0.02)
+            raise AssertionError(("UI HID response timeout", self.msgs))
+
+        def call(self, cmd, payload, approve=False):
+            self.send(cmd, payload)
+            if approve:
+                time.sleep(0.03)
+                r = self.o.find("fido_approve_btn", name_only=True)
+                assert r, "FIDO approve prompt not visible"
+                lines = self.o.tap(r["cx"], r["cy"])
+                self._ingest(lines)
+            msg = self.wait_resp()
+            assert msg[1] == 0x90, msg[2].hex()
+            data = msg[2]
+            body = data[1:]
+            return data[0], (cbor_decode(body) if body else None), body
+
+        def cp(self, body):
+            return self.call(0x06, cbor_encode(body))
+
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False,
+                        open_contacts=False)
+        o.tap_obj("home_app_security_key")
+        o.wait_for(lambda: o.ui_state().get("screen") == "FIDO",
+                   desc="FIDO screen")
+        assert o.text("fido_counts") == "Stored credentials: 0 / 16 (16 free)"
+        assert o.text("fido_empty") == "No stored credentials."
+        assert "Not set" in (o.text("fido_pin_status") or "")
+        assert o.text("fido_transport") is not None and \
+            "BLE" in o.text("fido_transport")
+
+        # On-device FIDO PIN setup (independent from the vault PIN 123456).
+        o.tap_obj("fido_pin_btn")
+        assert o.ui_state()["modals"] == "1"
+        o.open_textarea("fido_pin_new_input")
+        o.type_text("1234")
+        o.open_textarea("fido_pin_confirm_input")
+        o.type_text("9999")
+        o.tap_obj("fido_pin_save_btn")
+        assert "do not match" in (o.text("fido_pin_error") or "")
+        o.open_textarea("fido_pin_confirm_input")
+        o.backspace(4)
+        o.type_text("1234")
+        o.tap_obj("fido_pin_save_btn")
+        o.wait_for(lambda: o.find("fido_pin_save_btn", name_only=True) is None,
+                   desc="pin modal closed")
+        assert "Set. 8 PIN retries remaining" in (o.text("fido_pin_status") or "")
+        assert ui_fido_state()["pin_set"] == 1
+        o.screenshot("fido_depth_01_pin_set")
+
+        # Host-side CTAP2 clientPIN + credential creation on the same input.
+        hid = UiHid(o)
+        proto = PinProtocolV2()
+
+        def pin_token(perms, rpid=None):
+            st, val, _ = hid.cp({1: 2, 2: 2})
+            assert st == 0, hex(st)
+            ka, shared = proto.encapsulate(val[1])
+            body = {1: 2, 2: 9, 3: ka,
+                    6: proto.encrypt(shared, pin_hash("1234")),
+                    9: perms}
+            if rpid is not None:
+                body[10] = rpid
+            st, val, _ = hid.cp(body)
+            assert st == 0, hex(st)
+            return proto.decrypt(shared, val[2])
+
+        def make_cred(rp, rp_name, user, uid, disp, rk=True):
+            tok = pin_token(0x01, rp)
+            cdh = hashlib.sha256((rp + "|" + user).encode()).digest()
+            req = {
+                1: cdh,
+                2: {"id": rp, "name": rp_name},
+                3: {"id": uid, "name": user, "displayName": disp},
+                4: [{"type": "public-key", "alg": -7}],
+                7: {"rk": rk},
+                8: proto.authenticate(tok, cdh),
+                9: 2,
+            }
+            st, val, _ = hid.call(0x01, cbor_encode(req), approve=True)
+            assert st == 0, hex(st)
+
+        make_cred("example.com", "Example RP", "alice", b"u1", "Alice A")
+        make_cred("other.example", "Other RP", "bob", b"u2", "Bob B")
+        make_cred("example.com", "Example RP", "carol", b"u3", "Carol C",
+                  rk=False)
+        o.wait_for(lambda: o.find("fido_cred_row:2", name_only=True),
+                   desc="credential rows rendered")
+        assert o.text("fido_counts") == "Stored credentials: 3 / 16 (13 free)"
+        assert o.text("fido_cred_list_title") == "Stored credentials (3)"
+        assert o.text("fido_cred_rp:0") == "example.com"
+        assert o.text("fido_cred_rpname:0") == "Example RP"
+        assert o.text("fido_cred_user:0") == "alice - Alice A"
+        assert o.text("fido_cred_badge:0") == "Resident"
+        assert o.text("fido_cred_badge:2") == "Non-resident"
+        o.screenshot("fido_depth_02_credential_list")
+
+        # Individual delete requires confirmation; cancel keeps the row.
+        o.tap_obj_scroll("fido_cred_delete:0")
+        assert o.ui_state()["modals"] == "1"
+        assert "example.com" in (o.text("fido_delete_text") or "")
+        o.tap_obj("fido_delete_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="delete cancel")
+        assert o.find("fido_cred_row:0", name_only=True)
+        o.tap_obj_scroll("fido_cred_delete:0")
+        o.tap_obj("fido_delete_confirm_btn")
+        o.wait_for(lambda: o.find("fido_cred_row:0", name_only=True) is None,
+                   desc="row deleted")
+        o.wait_for(lambda: o.text("fido_counts") ==
+                   "Stored credentials: 2 / 16 (14 free)",
+                   desc="counts after delete")
+        st = ui_fido_state()
+        assert st["creds"] == 2 and st["resident"] == 1
+        assert o.text("fido_cred_user:1") == "bob - Bob B"
+        assert o.text("fido_cred_user:2") == "carol - Carol C"
+
+        # On-device change PIN: wrong current decrements retries, then a
+        # correct change updates the PIN and resets retries.
+        o.tap_obj_scroll("fido_pin_btn")
+        o.open_textarea("fido_pin_current_input")
+        o.type_text("0000")
+        o.open_textarea("fido_pin_new_input")
+        o.type_text("5678")
+        o.open_textarea("fido_pin_confirm_input")
+        o.type_text("5678")
+        o.tap_obj("fido_pin_save_btn")
+        assert "Incorrect current FIDO PIN (7 retries left)" in \
+            (o.text("fido_pin_error") or "")
+        assert ui_fido_state()["pin_retries"] == 7
+        o.tap_obj("fido_pin_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="pin cancel")
+
+        o.tap_obj_scroll("fido_pin_btn")
+        o.open_textarea("fido_pin_current_input")
+        o.type_text("1234")
+        o.open_textarea("fido_pin_new_input")
+        o.type_text("5678")
+        o.open_textarea("fido_pin_confirm_input")
+        o.type_text("5678")
+        o.tap_obj("fido_pin_save_btn")
+        o.wait_for(lambda: o.find("fido_pin_save_btn", name_only=True) is None,
+                   desc="pin changed")
+        st = ui_fido_state()
+        assert st["pin_set"] == 1 and st["pin_retries"] == 8
+
+        # Host PIN token now uses the new FIDO PIN, not the vault PIN.
+        st, old_tok, _ = hid.cp({1: 2, 2: 2})
+        _, val, _ = hid.cp({1: 2, 2: 2})
+        ka, shared = proto.encapsulate(val[1])
+        st, _, _ = hid.cp({1: 2, 2: 9, 3: ka,
+                           6: proto.encrypt(shared, pin_hash("1234")),
+                           9: 0x03, 10: "example.com"})
+        assert st == 0x31
+        ka, shared = proto.encapsulate(hid.cp({1: 2, 2: 2})[1][1])
+        st, val, _ = hid.cp({1: 2, 2: 9, 3: ka,
+                             6: proto.encrypt(shared, pin_hash("5678")),
+                             9: 0x03, 10: "example.com"})
+        assert st == 0
+        assert ui_fido_state()["pin_retries"] == 8
+
+        # Lock/unlock with the vault PIN is unaffected and reloads the FIDO
+        # PIN/credentials from encrypted storage.
+        o.cmd("CMD:LOCK")
+        o.wait_for(lambda: o.ui_state()["screen"] == "LOCK",
+                   desc="lock screen")
+        assert ui_fido_state()["unlocked"] == 0
+        assert ui_fido_state()["pin_set"] == 0
+        unlock_via_ui(o, "123456", open_contacts=False)
+        st = ui_fido_state()
+        assert st["unlocked"] == 1 and st["pin_set"] == 1
+        assert st["creds"] == 2 and st["pin_retries"] == 8
+        o.tap_obj("home_app_security_key")
+        o.wait_for(lambda: o.ui_state().get("screen") == "FIDO",
+                   desc="FIDO after unlock")
+        o.wait_for(lambda: o.find("fido_cred_row:1", name_only=True),
+                   desc="rows after unlock")
+
+        # On-device reset requires confirmation and clears credentials + PIN.
+        o.tap_obj_scroll("fido_reset_btn")
+        assert o.ui_state()["modals"] == "1"
+        warning = o.text("fido_reset_warning") or ""
+        assert "Erases all stored FIDO credentials and the FIDO PIN" in warning
+        o.tap_obj("fido_reset_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="reset cancel")
+        assert ui_fido_state()["creds"] == 2
+        o.tap_obj_scroll("fido_reset_btn")
+        o.tap_obj("fido_reset_confirm_btn")
+        o.wait_for(lambda: o.find("fido_empty", name_only=True),
+                   desc="reset cleared credentials")
+        st = ui_fido_state()
+        assert st["creds"] == 0 and st["resident"] == 0
+        assert st["pin_set"] == 0
+        assert o.text("fido_counts") == "Stored credentials: 0 / 16 (16 free)"
+        assert "Not set" in (o.text("fido_pin_status") or "")
+        # Vault PIN/data still present after FIDO reset.
+        o.cmd("CMD:LOCK")
+        o.cmd("CMD:UNLOCK:123456")
+        assert o.ui_state()["screen"] != "LOCK"
     finally:
         if o:
             try:

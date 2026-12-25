@@ -17,6 +17,10 @@
 #define FIDO_RP_HASH_LEN        32
 
 #define FIDO_STORE_FILE         "data_fido.dat"
+/* Signature counters are persisted in a separate small vault-tier file so an
+ * assertion does not rewrite the full credential store. The credential file
+ * keeps its last structural snapshot; load merges max(snapshot, counter). */
+#define FIDO_COUNTERS_FILE      "data_fido_counters.dat"
 
 typedef struct {
     bool     used;
@@ -44,8 +48,13 @@ typedef enum {
 
 /* Vault-tier storage helpers. Caller must have an unlocked vault for load/save. */
 fido_store_load_result_t fido_store_load(void);
+/* Structural save: writes the counter file first, then the credential file
+ * (the counter file is mandatory once credentials exist). */
 bool fido_store_save(void);
+/* Counter-only save used after an assertion increments a signature counter. */
+bool fido_store_save_counters(void);
 void fido_store_clear_ram(void);
+void fido_store_get_write_stats(uint32_t *cred_writes, uint32_t *counter_writes);
 
 uint32_t fido_store_count(void);
 uint32_t fido_store_resident_count(void);

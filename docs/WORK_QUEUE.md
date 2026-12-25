@@ -1,13 +1,13 @@
 # Work Queue
 
-Agreed user-facing work items awaiting implementation. Complete an item only
-with matching simulator/hardware tests and synchronized documentation.
+Agreed user-facing work items. Each item is complete only with matching
+simulator/hardware tests and synchronized documentation.
 
 ## Agreed
 
 ### 1. Unify clock and time-entry format
 
-Status: pending
+Status: done
 
 - Use one shared 12-hour `H:MM AM/PM` formatter and matching input convention
   across every device surface: status bar, Home launcher clock tile, lock
@@ -20,11 +20,14 @@ Status: pending
 
 ### 2. Change PIN from Settings
 
-Status: pending
+Status: done
 
 - Add a Device & Hosts → Settings action to change the device PIN.
 - Require the current PIN and a new 6–12 digit PIN with confirmation; verify
-  the current PIN under existing cooldown rules.
+  the current PIN under existing cooldown rules. A wrong current PIN counts as
+  a failed unlock under the existing cooldown rules; an internal KDF failure
+  returns an error without incrementing the failed-attempt counter (same for
+  unlock).
 - Rewrap the existing `K_vault` with a fresh salt/nonce and PBKDF2-HMAC-SHA512
   at the current iteration count; persist atomically and roll back on failure.
 - Preserve vault data, identity, contacts, messages, hosts, microSD mirror and
@@ -34,18 +37,21 @@ Status: pending
 
 ### 3. Capacity visibility
 
-Status: pending
+Status: done
 
 - Surface used/total/remaining counts for fixed capacities: contacts (32),
   messages (256), outbox (32), locked inbox (32), pending keys (8), paired
   hosts (8), Password Manager entries and Authenticator entries.
 - Show the current counts in Diagnostics/Device and warn before a capacity is
   reached, with cleanup guidance rather than only a rejection after it is full.
+  Error/warning strings use the shared capacity totals/max constants (including
+  the Password Manager 8-field limit), the Hosts hint refreshes in place after
+  pair/unpair, and Diagnostics only recolors capacity rows when changed.
 - Test counts and near-full/full states on simulator and UI suites.
 
 ### 4. Screen timeout settings
 
-Status: pending
+Status: done
 
 - Expose persisted display dim and screen-off timeout settings in
   Device & Hosts → Settings alongside brightness and auto-lock.
@@ -58,7 +64,7 @@ Status: pending
 
 ### 5. Lock-screen clarity
 
-Status: pending
+Status: done
 
 - Show a live remaining-cooldown countdown on the lock screen while a persisted
   unlock cooldown is active.
@@ -70,19 +76,23 @@ Status: pending
 
 ### 6. Offline/PWA companion shell
 
-Status: pending
+Status: done
 
 - Add a web app manifest and service worker to the static Companion App so the
   shell launches from cache after the first successful load without a server.
 - Cache only versioned static shell assets; keep catalog/firmware downloads
   network-first with existing checksum validation, do not cache sensitive
   plaintext, and preserve all relative URLs for GitHub Pages project paths.
-- Cover cache update/invalidation, offline launch, and existing pairing/queue
-  flows in browser tests and update the companion README/User Guide.
+  Shell requests use network-first with a 3-second timeout before cache
+  fallback; the manifest declares three icon entries (192 `any`, 512 `any`,
+  512 `maskable`).
+- Cover cache update/invalidation, stalled-request fallback, offline launch,
+  and existing pairing/queue flows in browser tests and update the companion
+  README/User Guide.
 
 ### 7. FIDO2 practical depth
 
-Status: pending
+Status: done
 
 - Add CTAP2 `clientPIN` / user verification with an independent FIDO PIN
   (separate from the vault PIN), including PIN setup/change, host PIN entry,
@@ -102,3 +112,25 @@ Status: pending
 - Add protocol/UI/storage tests for PIN flows, lockout, credential list/delete,
   multi-credential selection, counter persistence and locked-device denial;
   update the FIDO exploration, user guide and validation docs.
+
+## Validation coverage
+
+- Simulator touch coverage for items 1-5 lives in `tests/ui_touch_test.py`
+  (unified 12-hour clock and Date & Time entry including the unsaved-edit
+  guard against host sync even with the keyboard hidden, Change PIN validation/
+  cooldown/rollback/reboot persistence, persisted screen timeout settings and
+  transitions/wake, capacity visibility/near-full guidance, and lock-screen
+  warnings/cooldown countdown/reboot/expiry/recovery).
+- Gated hardware coverage for items 1-5 is in `tests/firmware_features_test.py`
+  (`OSM_HARDWARE_FEATURES_TEST=1`): the original Home/PM/TOTP/Security Key test
+  plus clock/Change PIN/timeouts/capacity and lock warnings/cooldown tests.
+- Item 6 browser coverage is `companion-app/tests/pwa_test.py`, wired into
+  `./dev test webui` as `pwa-webui`: manifest link and three icon entries with
+  `any`/`maskable` purposes, stalled shell-request timeout fallback to cache,
+  offline reload, cache versioning/invalidation and blocked/unavailable
+  service-worker tolerance.
+- Item 7 protocol, UI, storage and validation coverage is described in
+  `docs/FIDO2_TOKEN_EXPLORATION.md` and `docs/HARDENING.md`; `tests/fido2_test.py`
+  contains 29 tests, including v1->v2 store migration, legacy getPinToken-only
+  preview `0x41` restriction, PIN storage-fault handling, Reset PIN-first order
+  and on-device delete by credential ID.

@@ -47,6 +47,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/fido/fido_crypto.c"
     "${OSM_SRC}/fido/fido_x509.c"
     "${OSM_SRC}/fido/fido_store.c"
+    "${OSM_SRC}/fido/fido_pin.c"
     "${OSM_SRC}/fido/fido_hid.c"
     "${OSM_SRC}/fido/fido_ble.c"
     "${OSM_SRC}/screens/scr_fido_prompt.c"
@@ -103,7 +104,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../VERSION" OSM_VERSION_STR LIMIT_COUNT 1)
 string(STRIP "${OSM_VERSION_STR}" OSM_VERSION_STR)
 if(NOT OSM_VERSION_STR)
-    set(OSM_VERSION_STR "0.5.0")
+    set(OSM_VERSION_STR "0.6.0")
 endif()
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../../SECURITY_VERSION" OSM_APP_SECURE_VERSION LIMIT_COUNT 1)
 string(STRIP "${OSM_APP_SECURE_VERSION}" OSM_APP_SECURE_VERSION)

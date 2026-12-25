@@ -208,3 +208,112 @@ def decode_ble_messages(fragments: list[bytes]):
                 msgs.append((current[0], bytes(current[1])))
                 current = None
     return msgs
+
+
+# ---- CTAP2 PIN/UV auth protocol helpers (host side) ----
+
+def pad_pin(pin: str) -> bytes:
+    """CTAP2 padded PIN: UTF-8, min 4 code points, <= 63 bytes, padded to 64."""
+    if not isinstance(pin, str):
+        raise ValueError("PIN must be a string")
+    if len(pin) < 4:
+        raise ValueError("PIN must be >= 4 code points")
+    raw = pin.encode("utf-8")
+    if len(raw) > 63:
+        raise ValueError("PIN must be <= 63 UTF-8 bytes")
+    return raw.ljust(64, b"\0")
+
+
+def pin_hash(pin: str) -> bytes:
+    import hashlib
+    return hashlib.sha256(pin.encode("utf-8")).digest()[:16]
+
+
+class PinProtocolV1:
+    VERSION = 1
+    IV = b"\x00" * 16
+
+    @staticmethod
+    def _aes_cbc(key: bytes, iv: bytes, data: bytes) -> bytes:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+        return enc.update(data) + enc.finalize()
+
+    @staticmethod
+    def _aes_cbc_dec(key: bytes, iv: bytes, data: bytes) -> bytes:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        dec = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+        return dec.update(data) + dec.finalize()
+
+    def kdf(self, z: bytes) -> bytes:
+        import hashlib
+        return hashlib.sha256(z).digest()
+
+    def encapsulate(self, peer_cose_key):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        sk = ec.generate_private_key(ec.SECP256R1())
+        pn = sk.public_key().public_numbers()
+        key_agreement = {
+            1: 2,
+            3: -25,
+            -1: 1,
+            -2: pn.x.to_bytes(32, "big"),
+            -3: pn.y.to_bytes(32, "big"),
+        }
+        peer = ec.EllipticCurvePublicNumbers(
+            int.from_bytes(peer_cose_key[-2], "big"),
+            int.from_bytes(peer_cose_key[-3], "big"),
+            ec.SECP256R1()).public_key()
+        shared = self.kdf(sk.exchange(ec.ECDH(), peer))
+        return key_agreement, shared
+
+    def encrypt(self, key: bytes, plaintext: bytes) -> bytes:
+        return self._aes_cbc(key, self.IV, plaintext)
+
+    def decrypt(self, key: bytes, ciphertext: bytes) -> bytes:
+        return self._aes_cbc_dec(key, self.IV, ciphertext)
+
+    def authenticate(self, key: bytes, message: bytes) -> bytes:
+        import hashlib
+        import hmac
+        return hmac.new(key, message, hashlib.sha256).digest()[:16]
+
+    def validate_token(self, token: bytes) -> bytes:
+        if len(token) not in (16, 32):
+            raise ValueError("PIN/UV token must be 16 or 32 bytes")
+        return token
+
+
+class PinProtocolV2(PinProtocolV1):
+    VERSION = 2
+
+    @staticmethod
+    def _hkdf(z: bytes, info: bytes) -> bytes:
+        import hashlib
+        import hmac
+        prk = hmac.new(b"\x00" * 32, z, hashlib.sha256).digest()
+        return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
+
+    def kdf(self, z: bytes) -> bytes:
+        return (self._hkdf(z, b"CTAP2 HMAC key") +
+                self._hkdf(z, b"CTAP2 AES key"))
+
+    def encrypt(self, key: bytes, plaintext: bytes) -> bytes:
+        import os
+        iv = os.urandom(16)
+        return iv + self._aes_cbc(key[32:], iv, plaintext)
+
+    def decrypt(self, key: bytes, ciphertext: bytes) -> bytes:
+        if len(ciphertext) < 32:
+            raise ValueError("short v2 ciphertext")
+        return self._aes_cbc_dec(key[32:], ciphertext[:16], ciphertext[16:])
+
+    def authenticate(self, key: bytes, message: bytes) -> bytes:
+        import hashlib
+        import hmac
+        return hmac.new(key[:32], message, hashlib.sha256).digest()
+
+    def validate_token(self, token: bytes) -> bytes:
+        if len(token) != 32:
+            raise ValueError("PIN/UV token must be 32 bytes")
+        return token

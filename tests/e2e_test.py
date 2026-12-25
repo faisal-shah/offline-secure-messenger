@@ -58,7 +58,7 @@ CHAR_UUID_RX = 0xFE03
 MTU = 200
 ACK_ID_LEN = 8
 
-DATA_FILES = ["device_root.bin", "osm_data.img"]
+DATA_FILES = ["device_root.bin", "osm_data.img", "device_clock.json"]
 
 
 def b64url_encode(data) -> str:

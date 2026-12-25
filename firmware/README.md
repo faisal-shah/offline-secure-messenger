@@ -47,8 +47,8 @@ firmware/
 ├── sdkconfig.lptest.defaults   # dev-only low-power bench overlay (disables USJ sleep guard + arms recovery reboot)
 ├── partitions.csv              # ES3C35P 16 MB dev layout: two 2 MB OTA slots + 2 MB LittleFS
 ├── partitions_production.csv   # ES3C35P production layout (table at 0x10000, two 2 MB OTA slots + 2 MB LittleFS)
-├── partitions_4mb.csv          # reference 4 MB dev layout: two 1.4375 MiB OTA slots + 1 MiB LittleFS
-├── partitions_4mb_production.csv # 4 MB production layout (Secure Boot v2 + flash encryption)
+├── partitions_4mb.csv          # reference 4 MB dev layout: two 0x170000 OTA slots + 1 MiB LittleFS (too small for current images)
+├── partitions_4mb_production.csv # reference 4 MB production layout (Secure Boot v2 + flash encryption; too small for current images)
 ├── partitions_qemu.csv         # QEMU 1 MB factory + dual 2 MB OTA + 2 MB LittleFS
 ├── dependencies.lock           # pinned managed component versions
 ├── components/osm_board/       # BSP: display, touch, I2C reset, WS2812
@@ -110,11 +110,17 @@ callout near edges).
 
 - Shared screen manager manages active brightness (5–100%, default 65%,
   persisted as `"brightness"` in `data_device.json` and editable by dragging
-  the slider in Device & Hosts), dims after 20 s idle (dim level scales with
-  the selected active brightness: `(brightness*15+32)/65` clamped to 2–15 and
-  always below active), turns
-  the backlight fully off and sends panel `DISPOFF` after 60 s, and wakes on
-  touch. The first touch while off is consumed by the transparent
+  the slider in Device & Hosts), dims after `screen_dim_ms` idle (default
+  20 s, persisted in `data_device.json` and editable via Settings SCREEN
+  TIMEOUT `dim_timeout_btn` presets 5/10/20/30 s, 1/2/5 min; dim level scales
+  with the selected active brightness: `(brightness*15+32)/65` clamped to
+  2–15 and always below active), turns the backlight fully off and sends
+  panel `DISPOFF` after `screen_off_ms` (default 60 s, persisted; Settings
+  `off_timeout_btn` presets 10/20/30 s, 1/2/5/10 min; raising dim at/past off
+  bumps off to the next valid preset; both validated 100..86400000 ms with
+  off >= dim; invalid/missing saved pairs fall back to 20000/60000; save
+  failure shows `Could not save timeout` and keeps previous values), and
+  wakes on touch. The first touch while off is consumed by the transparent
   `wake_overlay`; a touch while dimmed wakes and activates the widget.
   Incoming pairing prompts wake the screen. Busy progress overlays and an
   active firmware update refresh activity and suppress timeout transitions
@@ -307,9 +313,13 @@ physical confirmation on its touchscreen.
   `~/.config/osm/fw_prod_signing_key.hex`, CI secret `OSM_FW_SIGNING_KEY`).
   Tools: `tools/osm_dev/fw_pack.py` (`pack`, `keygen`, `inspect`) and
   `tools/ci/pack_firmware.py` for release builds (`pack_firmware.py` reads
-  and validates the image once, enforces the 2 MB dev ES3C35P / `0x170000`
-  production OTA slot limits, and verifies the signing seed matches the
-  built-in or `--update-keys-file` trust table). Self-owned builds replace the key table
+  and validates the image once, enforces the 2 MB dev ES3C35P / 2 MB
+  production (`0x200000` each) OTA slot limits, and verifies the signing seed
+  matches the built-in or `--update-keys-file` trust table). Local production
+  build/sign/package were validated with a local signing key (signed image
+  1,511,424 B / `0x171000`, `.osmfw` package 1,511,680 B; not flashed, no
+  eFuses burned); CI publishes production assets only when repository signing
+  secrets are configured. Self-owned builds replace the key table
   at configure time with `OSM_FW_UPDATE_KEYS_FILE` or `./dev firmware build
   --update-keys-file PATH` (up to 8 `label=64-hex` lines via
   `tools/ci/gen_update_keys.py`; diagnostics report `update_key: "custom"`);
@@ -385,15 +395,20 @@ physical confirmation on its touchscreen.
   rejects lower-version images as well. A signed package's header version must
   match its embedded app descriptor (production exact match; dev descriptor 0
   allowed).
-- **Dual flash layouts:** the 16 MB ES3C35P uses 2 MB OTA slots (`0x20000` and
-  `0x220000`) with LittleFS still at `0x420000` (existing data survives the
-  layout migration). The 4 MB ESP32-S3FH4R2 uses two `0x170000` (1.4375 MiB)
-  OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at `0x300000`;
-  production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
-  signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
-  unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~188 KiB
-  raw headroom. The merged dev image is 1,601,648 B (`0x187070`), over the
-  optional dev 4 MB slot but 23.6% free in the 2 MB ES3C35P slot.
+- **Dual flash layouts:** the 16 MB ES3C35P uses two 2 MB OTA slots (`0x20000`
+  and `0x220000`) with LittleFS still at `0x420000` (existing data survives
+  the layout migration). Production builds use
+  `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and `TINYUSB_DEBUG_LEVEL=0`: the
+  locally built signed Secure Boot production image is 1,511,424 B (`0x171000`;
+  1,507,328 B / `0x170000` unsigned plus 4 KiB signature), leaving `0x8f000`
+  B (585,728 B / ~28%) free in each 2 MB ES3C35P slot. The current dev image
+  is 1,639,424 B (`0x190400`), leaving `0x6fc00` B (457,728 B / ~22%) free in
+  each 2 MB slot. The optional 4 MB ESP32-S3FH4R2 layout has two `0x170000`
+  (1.4375 MiB) OTA slots at `0x20000`/`0x190000` and 1 MiB LittleFS at
+  `0x300000`, but it is too small for both current images without trimming
+  or partition changes: the dev image exceeds a slot by `0x20400` (132,096 B),
+  and the unsigned production image exactly fills a slot while the signed
+  image exceeds it by 4 KiB.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -418,8 +433,8 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 
 | File | Tier | Contents |
 |---|---|---|
-| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages (optional `"ch"` 32-hex ciphertext digest for replay dedupe), outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F prototype credentials/counters |
-| `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
+| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat`, `data_fido_counters.dat`, `data_fido_pin.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages (optional `"ch"` 32-hex ciphertext digest for replay dedupe), outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F credentials + separate signature-counter overlay + independent FIDO PIN verifier/retry state |
+| `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host + brightness/screen timeout settings, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
 
 - **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
   PIN-derived PBKDF2-HMAC-SHA512 key (16-byte salt, 96,000 iterations, 6–12
@@ -430,8 +445,17 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   five failures start a 30 s cooldown doubling per extra failure up to 5 min,
   and `lock_init()` re-arms the computed cooldown from the persisted failed
   count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
-  to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts → Settings).
-  Firmware boots locked once a PIN exists. The 96,000-iteration KDF uses the
+  to 5 min (cycle 5/15/1 min/Off, Lock now and Change PIN in Device & Hosts →
+  Settings). Change PIN verifies the current PIN under the same failure/
+  cooldown rules (an internal KDF derivation failure returns an error without
+  counting an attempt, matching unlock), rewraps the existing `K_vault` with a
+  fresh salt/nonce at `max(96,000, stored_iterations)` and restores the prior
+  lock config on save failure; success resets failures and keeps vault
+  data/hosts/SD mirror. The
+  lock screen shows failed-attempt warnings (`lock_attempt_warning`) and a
+  live one-second cooldown countdown (`Too many attempts. Wait Ns`) from boot
+  without changing the persisted counter/cooldown rules. Firmware boots
+  locked once a PIN exists. The 96,000-iteration KDF uses the
   ESP32-S3 SHA accelerator (~2.3 s) with busy progress UI and cooperative
   yields every 128-iteration block; unlock takes about 3.1 s end-to-end
   including vault loading. Digit-only PIN fields (Setup and Lock) open a
@@ -573,28 +597,45 @@ offset, no `TZ` dependency.
 - Before clock is set: status bar `--:--`, Date & Time "Clock not set".
 - Web Companion sends `OSM:TIME:<epoch>:<tz_minutes>` automatically after
   pairing/reconnect; validates 2000-2099 and -840..+840.
-- On-device Date & Time: tap status-bar clock (which shows 12-hour `H:MM
-  AM/PM`), enter 24-hour `HH:MM` and `YYYY-MM-DD` on numeric keyboard, Save;
-  Back returns to origin.
-- Messages/contacts use device clock; conversation bubbles/inbox show local
-  12-hour times with AM/PM and inbox sorts by timestamp.
+- On-device Date & Time: tap status-bar clock or Home tile (which shows
+  12-hour `H:MM AM/PM`), enter 12-hour `H:MM` (hour 1-12 with one or two digits, two minute digits),
+  toggle **AM/PM** (`time_ampm_btn`), and enter `YYYY-MM-DD` on the numeric
+  keyboard; Save validates hour/minute/calendar date 2000-2099 and shows
+  `Clock updated`; Back returns to origin. An unsaved edit (typed text or
+  AM/PM toggle, even with the keyboard hidden) sets `s_time_dirty` and blocks
+  host `OSM:TIME` from refreshing the fields; Save applies the edited time
+  while leaving and reopening picks up the synced clock.
+- The desktop simulator persists its host-time offset/timezone override in
+  `device_clock.json` (atomic temp+rename; malformed/out-of-range JSON is
+  ignored on load and save failures log without changing the in-memory clock).
+- Messages/contacts use device clock; status bar, Home clock tile, lock
+  screen, Date & Time display, conversation bubbles and Inbox all use the
+  shared 12-hour `H:MM AM/PM` formatter, and inbox sorts by timestamp.
 
 ### Identity, naming and diagnostics
 
 - Device ID from eFuse base MAC (`esp_read_mac(out, ESP_MAC_BASE)`) formatted
-  `OSM-AABBCCDDEEFF`; persists naturally across reflashes/resets. Device name
-  and active brightness (`brightness` 5–100, default 65) are user-editable in
-  Device & Hosts and saved in `data_device.json`; invalid persisted values
-  fall back to defaults. Rename broadcasts `OSM:DEV_NAME` and updates BLE
-  INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.5.0`), git short hash + `-dirty`
+  `OSM-AABBCCDDEEFF`; persists naturally across reflashes/resets. Device name,
+  active brightness (`brightness` 5–100, default 65) and persisted screen
+  timeouts (`screen_dim_ms`/`screen_off_ms`, defaults 20000/60000) are saved
+  in `data_device.json`; invalid persisted values fall back to defaults.
+  Rename broadcasts `OSM:DEV_NAME` and updates BLE INFO/status bar.
+- `version.c`: version from repo `VERSION` (`0.6.0`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`).
 - `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv`,
-  `screen` (`on`/`dim`/`off`), `brightness` (configured active %),
-  `screen_level` (effective output %), `board`, `ota_supported`, `fw_slot`
-  (`ota_0`/`ota_1`), `update_key` (`dev`/`prod`/`custom`), and `sd_mounted`. Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
+  `screen` (`on`/`dim`/`off`), `screen_dim_ms`, `screen_off_ms`, `brightness`
+  (configured active %), `screen_level` (effective output %), `board`,
+  `ota_supported`, `fw_slot` (`ota_0`/`ota_1`), `update_key`
+  (`dev`/`prod`/`custom`), and `sd_mounted`. The device Diagnostics screen
+  also shows the Capacity card for Contacts/Messages/Outbox/Locked inbox/
+  Pending keys/Hosts/Passwords/Authenticator counts with cleanup hints.
+  Capacity warning/error strings derive from the shared `app_capacity_get()`
+  totals/max constants (including the Password Manager 8-field limit); the
+  Device & Hosts Hosts hint refreshes in place after pair/unpair, and
+  Diagnostics only recolors a capacity row when its computed color changes.
+  Battery (GPIO8/ADC1_CH7) is refreshed every 10 s
   while the display is lit (30 s while off, and freshly forced for each
   `OSM:DIAG_REQ`, debug `CMD:BATTERY` and `CMD:DIAG`) in
   `app_transport_poll()`, shown in the device status bar as a compact vertical
@@ -654,18 +695,28 @@ offset, no `TZ` dependency.
   charging state is not reported; the low-battery guard uses voltage/percent
   only and is checked at update approval, periodically during an active
   transfer and at erase time.
-- All user-facing timestamps (status bar clock, conversation bubbles, Inbox
-  metadata) use 12-hour `H:MM AM/PM`; Date & Time input fields stay 24-hour
-  `HH:MM` for unambiguous manual entry.
+- All user-facing timestamps (status bar clock, Home sheet clock, lock screen,
+  Date & Time display/input, conversation bubbles, Inbox metadata) use
+  12-hour `H:MM AM/PM`; Date & Time input accepts `H:MM` plus an AM/PM toggle.
+  Host `OSM:TIME` sync skips refreshing Date & Time while a dirty edit is in
+  progress (even with the keyboard hidden); Save applies the edit and
+  reopening after leaving shows the synced clock.
 
 ### Memory
 
-- `g_app` (481,568 B including the 32-entry locked inbox; each `message_t`
-  stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest) in PSRAM
-  with `EXT_RAM_BSS_ATTR`
-  (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`). Static `.ext_ram.bss`
-  measures 497,304 B; on a 2 MB PSRAM layout this leaves 1,599,848 B before
-  LVGL/runtime heap allocations. Message history, outbox, locked inbox and
+- `g_app` (481,576 B including the 32-entry locked inbox; each
+  `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
+  in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
+  Static `.ext_ram.bss` measures 497,316 B; on a 2 MB PSRAM layout this leaves
+  1,599,836 B before LVGL/runtime heap allocations (the optional 4 MB FH4R2
+  flash layout's OTA slots are too small for current dev/prod images). Final
+  0.6.0 hardware diagnostics on the ES3C35P: `heap_free=83,179 B` (~81.2 KiB),
+  `heap_min=50,756 B` (~49.6 KiB), `heap_total=337,507 B`,
+  `psram_free=7,836,332 B` of `7,891,292 B`, `storage_used=57,344 B` of
+  `2,097,152 B`, `app_used=1,639,424 B`. Task stack-free marks all >=256 B
+  (taskLVGL 6,676, main 5,776, debug_ui 2,300, nimble_host 2,352, ipc1 548,
+  IDLE0 744, IDLE1 736, esp_timer 3,180, btController 2,040, ipc0 476,
+  Tmr Svc 1,384). Message history, outbox, locked inbox and
   password stores stream through 4 KiB OSM2 chunks and buffered JSON output/
   line readers: worst-case message save uses ~19 KB of transient heap (two
   writers when the SD mirror is mounted) and load ~15 KB (worst escaped line +
@@ -674,30 +725,40 @@ offset, no `TZ` dependency.
 - LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
-  stacks and per-SD-card FatFs/VFS state. Measured on the ES3C35P dev board
-  on the final dev build (stack protection enabled) this leaves 83,923 B (~82.0 KiB)
-  internal heap free and 51,596 B (~50.4 KiB) minimum free, with 7,836,704 B
-  (~7.47 MiB) of 7,891,304 B (~7.53 MiB) PSRAM heap free; runtime
-  `hal_sd_format()`/remount and SD archive writes were verified on real
-  hardware. The internal pool is 338,251 B (~331 KiB) after static
-  RAM/task/heap setup; tasks use roughly 50 KiB, NimBLE buffers and
-  LVGL/driver allocations use the rest, so ~82 KiB free and ~50 KiB minimum
+  stacks and per-SD-card FatFs/VFS state. Final 0.6.0 hardware diagnostics on
+  the ES3C35P dev board (`5ef36c7-dirty`, 1,639,424 B, stack protection
+  enabled) reported `heap_free=83,179 B` (~81.2 KiB), `heap_min=50,756 B`
+  (~49.6 KiB), `heap_total=337,507 B`, with `psram_free=7,836,332 B` of
+  `7,891,292 B`; runtime `hal_sd_format()`/remount and SD archive writes were
+  verified on real hardware. The internal pool is 337,507 B (~329.6 KiB) after
+  static RAM/task/heap setup; tasks use roughly 50 KiB, NimBLE buffers and
+  LVGL/driver allocations use the rest, so ~81 KiB free and ~50 KiB minimum
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
-  USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
-  Home launcher): **1,601,648 B app binary (`0x187070`, 23.6% free in each 2 MB
-  ES3C35P OTA slot)**; QEMU profile app 1,023,248 B (`0xf9d10`, ~2.4% free in
-  its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
-  production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
-  console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`, building a signed
-  image of **1,314,816 B (`0x141000`)** (`1,310,720 B` / `0x140000` unsigned
-  plus the 4 KiB signature sector; 37% free in a 2 MB slot and ~188 KiB raw
-  headroom in a 4 MB layout `0x170000` slot). Production signed bootloader is
-  `0xc000` (16 KiB free below the `0x10000` partition table). Shared static
-  PSRAM `.ext_ram.bss` is 497,304 B (`g_app` 481,568 B), leaving the measured internal
-  heap margins below plus the 2 KB USB CDC RX buffer and TinyUSB task stack.
+- Final 0.6.0 image/build (build ID `5ef36c7-dirty`; ESP-IDF v5.5.5, dev
+  defaults with stack protection, USB-OTG composite, protocol v2 crypto,
+  Password Manager, FIDO2/U2F, TOTP, Home launcher and work-queue features):
+  dev app is **1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in
+  each 2 MB ES3C35P OTA slot; `app_used=1,639,424 B` on hardware)**; final
+  QEMU profile app is **928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0`, ~11% free
+  in its 1 MB factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
+  `sdkconfig.qemu.defaults`; delete/regenerate stale `firmware/sdkconfig.qemu`
+  with `--fresh-config`; 123/123 checks across 3 boots in 73.1 s)**. The
+  production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with
+  logging/console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`; the 0.6.0
+  locally built signed production image is **1,511,424 B (`0x171000`)**
+  (`0x170000` / 1,507,328 B unsigned plus 4 KiB signature; 585,728 B / `0x8f000`
+  / ~28% free in each 2 MB ES3C35P slot; does not fit the optional 4 MB
+  `0x170000` slot — unsigned fills it exactly and signed exceeds it by 4 KiB).
+  Production signed bootloader is `c000` (49,152 B; 16 KiB free below the
+  `0x10000` partition table). Production build/sign/package were validated
+  locally with a local signing key (`.osmfw` package 1,511,680 B; not flashed,
+  no eFuses burned); CI publishes production assets only when repository
+  signing secrets are configured. Static PSRAM `.ext_ram.bss` is 497,316 B
+  (`g_app` 481,576 B), leaving final measured internal heap margins
+  (`heap_free=83,179 B`, `heap_min=50,756 B`) plus the 2 KB USB CDC RX buffer
+  and TinyUSB task stack.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
 ## Build, Flash and Debug
@@ -764,9 +825,11 @@ disabled in production and QEMU profiles) adds line-based `CMD:TAP`,
 `CMD:TOUCH_DOWN/MOVE/UP`, `CMD:LONGPRESS`, `CMD:SWIPE`, widget/key lookups,
 `CMD:UI_STATE`/`CMD:BUSY` queries, `CMD:UNPAIR_ALL`, `CMD:RESET` (software
 restart for persistence checks), `CMD:SD` status, `CMD:DIAG` (heap/PSRAM/reset
-reason JSON), `CMD:BATTERY`, `CMD:POWER` (query state/level/configured
-brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
-`POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM`/`CMD:PM:STATS`/`CMD:PM:RAW`
+reason JSON incl. `screen_dim_ms`/`screen_off_ms`), `CMD:BATTERY`,
+`CMD:POWER` (query state/level/configured brightness/effective timeouts/
+overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
+`POWER:TIMEOUT:<dim_ms>:<off_ms>` runtime-only override that does not persist),
+`CMD:PM`/`CMD:PM:STATS`/`CMD:PM:RAW`
 (PM configuration and profiling), `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`
 (low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
 state), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
@@ -791,21 +854,27 @@ after a device unpair).
 `./dev firmware qemu-test` builds the headless QEMU test profile
 (`CONFIG_OSM_QEMU_TEST`, `sdkconfig.qemu.defaults`) into `firmware/build-qemu/`
 and runs it on `qemu-system-xtensa -M esp32s3 -m 8M`. The profile uses UART0
-console, single-core FreeRTOS and DIO flash mode for QEMU compatibility,
-replaces the ES3C35P display/touch with a headless LVGL display and replaces
-NimBLE with an in-memory loopback transport harness. It runs real ESP-IDF NVS,
-LittleFS, PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox
-ACK and encrypted-at-rest raw-flash checks across a software reboot
+console, single-core FreeRTOS, DIO flash mode and
+`CONFIG_COMPILER_OPTIMIZATION_SIZE=y` for QEMU compatibility and to fit its
+1 MB factory partition; delete/regenerate a stale `firmware/sdkconfig.qemu`
+with `--fresh-config` after QEMU default changes. It replaces the ES3C35P
+display/touch with a headless LVGL display and replaces NimBLE with an
+in-memory loopback transport harness. It runs real ESP-IDF NVS, LittleFS,
+PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox ACK and
+encrypted-at-rest raw-flash checks across a software reboot
 (47 phase-1 + 64 phase-2 + 12 phase-3 checks, 123 total; real A/B OTA copies
 run factory→`ota_0` then `ota_0`→`ota_1` through `hal_ota_begin/write/finish/
 commit`, with boot confirmation and committed-slot verification; phase 2 runs
 `hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,
 and runs `app_factory_erase()`; phase 3 verifies the fresh boot after that real
-erase/reboot). `./dev firmware qemu` launches the same image
-interactively. QEMU does not emulate ST77922/ST7123, microSD, BLE radio or
-production fuses; see [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for
-scope and limitations. QEMU tests are supplemental to the desktop simulator UX
-suites and the physical checklist below.
+erase/reboot). Final 0.6.0 run: **123/123 checks across 3 boots in 73.1 s**
+(`RESULT:PASS pass=123 fail=0`), app **928,528 B (`0xe2b10`, 120,048 B /
+`0x1d4f0`, ~11% free in its 1 MB factory slot)**. `./dev firmware qemu`
+launches the same image interactively. QEMU does not emulate ST77922/ST7123,
+microSD, BLE radio or production fuses; see
+[`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for scope and limitations.
+QEMU tests are supplemental to the desktop simulator UX suites and the
+physical checklist below.
 
 Flash layout (`idf.py flash` / `./dev firmware flash`):
 
@@ -814,15 +883,17 @@ Flash layout (`idf.py flash` / `./dev firmware flash`):
 | `0x0` | bootloader (dev `0x5760`; production Secure Boot v2 + flash encryption + anti-rollback unsigned `0xa890` / signed `0xc000`, fits below `0x10000`) |
 | `0x8000` (dev) / `0x10000` (prod) | partition table (`partitions.csv` / `partitions_production.csv`) |
 | `0xf000` (dev) / `0x17000` (prod) | OTA data (`otadata`, supports two OTA slots) |
-| `0x20000` | OSM app `ota_0` (2 MB slot on 16 MB layouts; `0x170000` slot on 4 MB layouts) |
-| `0x220000` (16 MB) / `0x190000` (4 MB) | inactive slot `ota_1` (2 MB / `0x170000`) |
+| `0x20000` | OSM app `ota_0` (2 MB slot on 16 MB layouts; `0x170000` slot on 4 MB layouts, which are too small for current images) |
+| `0x220000` (16 MB) / `0x190000` (4 MB) | inactive slot `ota_1` (2 MB / `0x170000`, 4 MB reference layout too small for current images) |
 | `0x420000` (16 MB) / `0x300000` (4 MB) | LittleFS storage (2 MB / 1 MiB) |
 
 Production layout (`partitions_production.csv` +
 `sdkconfig.production.defaults`) moves `nvs` to `0x11000`, `otadata` to
 `0x17000` and `phy_init` to `0x19000` because the secure bootloader exceeds
 the dev `0x8000` offset; `partitions_4mb.csv` and
-`partitions_4mb_production.csv` are the matching 4 MB FH4R2 dual-OTA layouts.
+`partitions_4mb_production.csv` are the matching 4 MB FH4R2 dual-OTA
+reference layouts, but their `0x170000` slots are too small for current dev
+and signed production images without trimming or partition changes.
 QEMU uses `partitions_qemu.csv` (1 MB factory + two 2 MB OTA slots + 2 MB
 LittleFS at `0x620000`) and exercises real A/B OTA slot switching and boot
 confirmation.
@@ -852,14 +923,15 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,601,648 B (`0x187070`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~188 KiB raw headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | reference 4 MB layout too small for current images: dev binary 1,639,424 B (`0x190400`) exceeds a slot by 132,096 B (`0x20400`); signed production 1,511,424 B (`0x171000`; 1,507,328 B / `0x170000` unsigned + 4 KiB signature) also exceeds it (unsigned exactly fills a slot) |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
 
-- Static `.ext_ram.bss` (`g_app` + FIDO/NimBLE BSS) = **497,304 B**
-  (`g_app` 481,568 B), leaving **1,599,848 B (~1.53 MiB)** PSRAM before UI/
-  runtime heap allocations on a 2 MB PSRAM layout.
+- Static `.ext_ram.bss` (`g_app` + FIDO/NimBLE BSS) =
+  **497,316 B** (`g_app` 481,576 B), leaving **1,599,836 B (~1.53 MiB)**
+  PSRAM before UI/runtime heap allocations on a 2 MB PSRAM layout (final
+  ES3C35P hardware diagnostics: `psram_free=7,836,332 B` of `7,891,292 B`).
 - Largest transient heap use: streaming `messages_save()` with two 4 KiB
   OSM2 writers (internal + SD mirror) ≈ **19 KB**; `messages_load()` worst
   escaped line + reader ≈ **15 KB**; outbox/locked inbox/password streaming
@@ -881,15 +953,23 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   stay in flash rodata. Keep `CONFIG_FATFS_LFN_HEAP=y` for FAT long filenames
   and the 2 KiB SD DMA bounce buffer. Do not enable
   `CONFIG_SPIRAM_FETCH_INSTRUCTIONS`/`RODATA` without re-budgeting PSRAM.
-- The 4 MB layout uses dual OTA slots (`0x170000` each) so the same signed BLE
-  update/rollback flow works as on 16 MB boards. Production Secure Boot v2 +
-  flash encryption + anti-rollback adds bootloader/partition metadata and
-  signature overhead. With `-Os`, the signed production app is `0x141000`
-  (1,314,816 B), leaving ~188 KiB raw slot headroom; Secure Boot v2 pads to
-  64 KiB before appending the 4 KiB signature sector. The merged dev app is
-  1,601,648 B (`0x187070`, over the optional dev 4 MB slot). Re-check build
-  size before adding features or committing a custom PCB batch; update both
-  4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
+- The 4 MB layout provides dual OTA slots (`0x170000` each, 0x20000/0x190000)
+  and 1 MiB LittleFS at `0x300000` (partition table at `0x10000`, signed
+  secure bootloader `0xc000` fits below it) so the same signed update/rollback
+  flow could work as on 16 MB boards. However, at current image sizes the
+  layout is unsupported without trimming or partition changes: the merged dev
+  app is 1,639,424 B (`0x190400`, over a slot by 132,096 B / `0x20400`), and
+  the locally built signed production image is 1,511,424 B (`0x171000`;
+  1,507,328 B / `0x170000` unsigned + 4 KiB signature), so unsigned exactly
+  fills a slot and signed exceeds it by 4 KiB; Secure Boot v2 pads to 64 KiB
+  before appending the 4 KiB signature sector. The default 2 MB ES3C35P slots
+  fit the current dev image with `0x6fc00` B (457,728 B / ~22%) free and the
+  signed production image with `0x8f000` B (585,728 B / ~28%) free. Local
+  production build/sign/package succeeded (1,511,680 B `.osmfw`; CI publishes
+  production assets only with repository signing secrets configured). Re-check
+  build sizes before adding features or committing a custom PCB batch; the
+  4 MB layout would require app trimming or different partition sizes to be
+  usable at current image sizes.
 
 Custom-PCB constraints for this package:
 
@@ -950,22 +1030,38 @@ remaining:
    agree and hide when no plausible battery voltage is present. With USB
    attached and no cell, note that voltage-only sense may show a plausible
    charger rail; charging state is unavailable. On the bench dev board with a
-   connected cell while USB was attached, `CMD:BATTERY` read 4124-4204 mV
-   (92-100%) while increasing to full, Diagnostics showed matching percent/voltage plus
-   `GPIO8 ADC; charging state unavailable`, and the web top bar/Device tab
-   matched. The owner briefly unplugged USB and observed the device continuing
-   to run normally on battery (no charging indicator); reading voltage
-   telemetry while powered only from the cell still needs a bench measurement.
+   connected cell while USB was attached, final 0.6.0 bench state read battery
+   96% / 4.16 V; Diagnostics showed matching percent/voltage plus `GPIO8 ADC;
+   charging state unavailable`, and the web top bar/Device tab matched. The
+   owner briefly unplugged USB and observed the device continuing to run
+   normally on battery (no charging indicator); reading voltage telemetry while
+   powered only from the cell still needs a bench measurement.
    `OSM_BATTERY_PERCENT=10` in the simulator exercises the low-battery note,
    OTA approval/mid-transfer refusal and erase refusal; on hardware that
    requires a depleted cell/bench supply. `tests/firmware_recovery_test.py`
    (`OSM_HARDWARE_RECOVERY_TEST=1`) validates deliberate Task WDT resets,
    `crash_count`, 30 s healthy clear, safe mode after 3 hangs and Retry.
    `OSM_HARDWARE_FEATURES_TEST=1 ... pytest tests/firmware_features_test.py`
-   covers the Home launcher tiles and bottom-edge Home return swipe, Security
-   Key status screen, Password Manager CRUD with encrypted persistence and
-   `No keyboard connected` feedback when no keyboard sink is connected, and
-   local Authenticator TOTP add/delete across lock/unlock. The hardware
+   contains 3 tests: the original Home launcher tiles and bottom-edge Home
+   return swipe, Security Key status screen, Password Manager CRUD with
+   encrypted persistence and `No keyboard connected` feedback, and local
+   Authenticator TOTP add/delete across lock/unlock; plus work-queue tests
+   for 12-hour Date & Time/status/Home/lock across reset, persisted timeout
+   buttons and dim/off/wake, Change PIN mismatch/wrong/success/reboot, Device/
+   Diagnostics capacity rows/warnings, and lock warnings/cooldown countdown/
+   reboot/expiry/unlock recovery. Final 0.6.0 hardware validation on build
+   `5ef36c7-dirty` (1,639,424 B, no eFuses burned, production never flashed):
+   UI erase/fresh-setup 2/2 in 53.20 s, features 3/3 in 192.73 s, storage 1/1
+   in 21.16 s, web-app E2E 1/1 in 19.03 s, auth-site BLE 3/3 in 50.63 s, BLE
+   HOGP HID 1/1 in 19.29 s, USB composite 4/4 in 70.53 s, power-fault 10/10
+   in 387.98 s (6:27; 9 tests without ERASE gate), recovery + safe-mode erase
+   2/2 in 101.06 s and signed BLE OTA 1/1 in 698.28 s (11:38) all passed.
+   Final bench state after UI erase/re-provision: locked on `LOCK`, PIN
+   `123456`, hosts 0, contacts 0, messages 0, identity 0 (locked), corrupt 0,
+   failed 0, cooldown 0, SD mounted, battery 96% / 4.16 V, `crash_count=0`,
+   `safe_mode=0`, default 20 s/60 s timeouts, reset reason USB; final
+   board-side BLE bond was removed by erase, recreate OS bond before next BLE
+   test. The hardware
    web-app E2E test also provisions a TOTP entry from the Companion App over
    BLE, verifies the live on-device RFC code and deletes it through the touch
    UI. `OSM_HARDWARE_BLE_HID_TEST=1 pytest tests/ble_hid_hardware_test.py`
@@ -1022,10 +1118,12 @@ remaining:
 12. Brightness and display power: drag the brightness slider on Device & Hosts → Settings
     (5–100%, default 65%), verify PWM changes smoothly, reboot and confirm the
     value persists (`CMD:DIAG` `brightness`/`screen_level`, `CMD:POWER`);
-    confirm dim level scales with brightness, screen dims after 20 s, backlight
-    turns off after 60 s idle, touch wakes (first touch consumed when fully
-    off), pairing requests wake the screen, busy format/unlock/update keeps
-    the screen on, and the status LED clears while off. With USB attached
+    cycle **Dim after** and **Screen off** in Settings, reboot and confirm the
+    persisted values in `CMD:POWER`/`CMD:DIAG`; confirm dim level scales with
+    brightness, screen dims/off at the configured timeouts (defaults 20 s /
+    60 s), touch wakes (first touch consumed when fully off), pairing requests
+    wake the screen, busy format/unlock/update keeps the screen on, and the
+    status LED clears while off. With USB attached
     confirm `CMD:PM` reports `max_mhz=160,min_mhz=80,light_sleep=1`; note
     USB-attached dev boards intentionally hold NO_LIGHT_SLEEP so the
     USB-Serial/JTAG console stays alive (`sdkconfig.lptest.defaults` is a
@@ -1048,9 +1146,10 @@ remaining:
     path: browser hash/board guards, device denial/cancel, bad-signature,
     descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
     signed updates in both A/B directions, boot-confirmation resets and
-    token-authenticated reconnection. On a BLE 4.0 adapter the final
-    1,601,648 B dev image took 143.3 s and 144.9 s per
-    transfer (~10.8-10.9 KB/s; 410.18 s / 6:50 for the full two-way browser test); the device logs `BLE fast
+    token-authenticated reconnection. On a BLE 4.0 adapter the final 0.6.0
+    dev image (1,639,424 B, build `5ef36c7-dirty`) took 278.1 s and 279.1 s
+    per transfer (~5.8-5.9 KB/s; 698.28 s / 11:38 for the full two-way browser
+    test); the device logs `BLE fast
     conn params`, requests
     LE 2M PHY (`BLE fast PHY request ...`; old centrals report unsupported and
     stay on 1M), and logs `BLE low-power conn params` after failures. On a

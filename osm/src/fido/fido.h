@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "fido_store.h"
+#include "fido_pin.h"
 
 /* FIDO2 / CTAP2 / U2F authenticator prototype core.
  *
@@ -53,8 +54,16 @@ typedef enum {
     FIDO_CTAP2_ERR_NO_CREDENTIALS = 0x2E,
     FIDO_CTAP2_ERR_USER_ACTION_TIMEOUT = 0x2F,
     FIDO_CTAP2_ERR_NOT_ALLOWED = 0x30,
-    FIDO_CTAP2_ERR_PIN_NOT_SET = 0x35,
+    FIDO_CTAP2_ERR_PIN_INVALID = 0x31,
+    FIDO_CTAP2_ERR_PIN_BLOCKED = 0x32,
     FIDO_CTAP2_ERR_PIN_AUTH_INVALID = 0x33,
+    FIDO_CTAP2_ERR_PIN_AUTH_BLOCKED = 0x34,
+    FIDO_CTAP2_ERR_PIN_NOT_SET = 0x35,
+    FIDO_CTAP2_ERR_PUAT_REQUIRED = 0x36,
+    FIDO_CTAP2_ERR_PIN_POLICY_VIOLATION = 0x37,
+    FIDO_CTAP2_ERR_REQUEST_TOO_LARGE = 0x39,
+    FIDO_CTAP2_ERR_INVALID_SUBCOMMAND = 0x3E,
+    FIDO_CTAP2_ERR_UNAUTHORIZED_PERMISSION = 0x40,
     FIDO_CTAP1_ERR_OTHER = 0x7F,
 } fido_ctap2_status_t;
 
@@ -119,7 +128,30 @@ typedef struct {
     bool storage_error;
     uint32_t cred_count;
     uint32_t resident_count;
+    uint32_t cred_writes;
+    uint32_t counter_writes;
+    bool pin_set;
+    uint8_t pin_retries;
+    bool pin_blocked;
+    bool pin_power_cycle;
+    bool pin_storage_error;
 } fido_state_t;
 void fido_get_state(fido_state_t *st);
+
+/* On-device account picker for a multi-discoverable GetAssertion. While the
+ * picker is pending, fido_user_presence_pending() is true and the prompt
+ * layer displays the account list. */
+bool fido_picker_pending(void);
+uint8_t fido_picker_count(void);
+bool fido_picker_label(uint8_t index, char *out, size_t cap);
+bool fido_picker_select(uint8_t index);
+bool fido_picker_cancel(void);
+
+/* On-device Security Key screen operations (require unlocked vault). */
+fido_pin_result_t fido_set_pin_local(const char *pin);
+fido_pin_result_t fido_change_pin_local(const char *current,
+                                        const char *new_pin);
+bool fido_delete_credential(uint32_t index);
+bool fido_reset_local(void);
 
 #endif /* FIDO_H */

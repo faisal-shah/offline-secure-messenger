@@ -88,8 +88,21 @@ static void new_contact_changed_cb(lv_event_t *e)
 static void show_new_contact_cb(lv_event_t *e)
 {
     (void)e;
-    if (new_contact_error_lbl) lv_label_set_text(new_contact_error_lbl, "");
     lv_textarea_set_text(name_ta, "");
+    app_capacity_t cap;
+    app_capacity_get(APP_CAP_CONTACTS, &cap);
+    if (new_contact_error_lbl) {
+        if (app_capacity_is_full(&cap))
+            lv_label_set_text_fmt(new_contact_error_lbl,
+                                  "Contacts full (%u) - delete one first",
+                                  (unsigned)cap.total);
+        else if (app_capacity_near_full(&cap))
+            lv_label_set_text_fmt(new_contact_error_lbl,
+                                  "Near full (%u left) - delete old contacts",
+                                  (unsigned)(cap.total - cap.used));
+        else
+            lv_label_set_text(new_contact_error_lbl, "");
+    }
     ui_modal_open(new_contact_modal);
 }
 
@@ -122,7 +135,11 @@ static void confirm_new_cb(lv_event_t *e)
     }
     contact_t *c = contacts_add(name);
     if (!c) {
-        lv_label_set_text(new_contact_error_lbl, "Contact list is full (32)");
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_CONTACTS, &cap);
+        lv_label_set_text_fmt(new_contact_error_lbl,
+                              "Contacts full (%u) - delete one first",
+                              (unsigned)cap.total);
         return;
     }
     strncpy(c->public_key, pubkey, MAX_KEY_LEN - 1);
@@ -181,6 +198,7 @@ void scr_assign_key_create(void)
     lv_obj_set_style_text_color(badge_lbl, lv_color_hex(UI_COL_AMBER), 0);
     lv_obj_set_style_text_font(badge_lbl, &lv_font_montserrat_14, 0);
     lv_obj_align(badge_lbl, LV_ALIGN_RIGHT_MID, -10, 0);
+    ui_set_name(badge_lbl, "assign_badge");
 
     /* Body */
     body = lv_obj_create(scr);
@@ -201,6 +219,7 @@ void scr_assign_key_create(void)
     lv_obj_set_style_text_line_space(info_lbl, 3, 0);
     lv_obj_set_width(info_lbl, DEVICE_HOR_RES - 20);
     lv_label_set_long_mode(info_lbl, LV_LABEL_LONG_WRAP);
+    ui_set_name(info_lbl, "assign_info");
 
     key_display = lv_label_create(body);
     lv_obj_set_style_text_color(key_display, lv_color_hex(UI_COL_GREEN_TXT), 0);
@@ -288,15 +307,29 @@ void scr_assign_key_refresh(void)
     current_pending_idx = 0;
     const pending_key_t *pk = &g_app.pending_keys[current_pending_idx];
 
-    if (g_app.pending_key_count > 1) {
-        lv_label_set_text_fmt(badge_lbl, "%u keys", g_app.pending_key_count);
-    } else {
-        lv_label_set_text(badge_lbl, "1 key");
-    }
+    lv_label_set_text_fmt(badge_lbl, "%u/%u keys",
+                          (unsigned)g_app.pending_key_count,
+                          (unsigned)MAX_PENDING_KEYS);
 
-    lv_label_set_text(info_lbl,
-        "Received a public key. Assign it to a pending contact "
-        "or create a new one:");
+    {
+        app_capacity_t kcap;
+        app_capacity_get(APP_CAP_PENDING_KEYS, &kcap);
+        if (app_capacity_is_full(&kcap)) {
+            lv_label_set_text_fmt(info_lbl,
+                "Pending key queue full (%u/%u) - assign or dismiss keys "
+                "before new keys can arrive.",
+                (unsigned)kcap.used, (unsigned)kcap.total);
+        } else if (app_capacity_near_full(&kcap)) {
+            lv_label_set_text_fmt(info_lbl,
+                "Pending key queue %u/%u (%u left) - assign or dismiss keys.",
+                (unsigned)kcap.used, (unsigned)kcap.total,
+                (unsigned)(kcap.total - kcap.used));
+        } else {
+            lv_label_set_text(info_lbl,
+                "Received a public key. Assign it to a pending contact "
+                "or create a new one:");
+        }
+    }
     lv_label_set_text_fmt(key_display, "Key: %s", pk->pubkey_b64);
 
     bool has_pending = false;

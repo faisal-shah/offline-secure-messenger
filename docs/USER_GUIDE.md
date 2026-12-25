@@ -49,7 +49,25 @@ unlock; a successful unlock opens the **Home** app launcher.
 
 - **Wrong PIN:** an error appears immediately. Five wrong attempts start a
   30 s cooldown; each further wrong attempt doubles the cooldown up to 5
-  minutes. The counter and cooldown persist across reboot.
+  minutes. The counter and cooldown persist across reboot. After 1-4 failures
+  the lock screen shows `N failed attempt(s) - X left before lockout`; while a
+  cooldown is active `lock_error` shows a live one-second `Too many attempts.
+  Wait Ns` countdown immediately at boot and keeps it visible while typing.
+  After expiry the warning reads `N failed attempts - next wrong PIN waits
+  60s` (or the next doubled wait); a successful unlock clears the failure
+  count and cooldown. If key derivation itself fails, the screen reports an
+  error without incrementing the failed-attempt counter or starting a cooldown.
+- **Change PIN:** unlock the device, open **Device & Hosts → Settings** and
+  tap **Change PIN**. Enter the current PIN and a new 6–12 digit PIN twice on
+  the dedicated scrambled numeric keypads. A wrong current PIN counts as a
+  failed unlock and follows the same cooldown rules; mismatches and invalid
+  lengths are rejected before the KDF runs. Success rewraps the existing vault
+  key with a fresh salt/nonce at `max(96,000, stored iterations)` and shows
+  `PIN updated`; the old PIN stops working, while vault data, identity,
+  contacts, messages, hosts and the microSD mirror are preserved. If saving
+  fails, the previous PIN configuration is restored atomically and the change
+  can be retried. An internal KDF error reports `Could not change PIN`
+  without counting as a wrong current PIN attempt.
 - **Lost PIN:** there is no PIN recovery from the device UI or lock screen.
   Unlocking with the PIN, then using **Device & Hosts → Settings → RESET →
   Erase all data** removes the device's internal identity, vault, contacts,
@@ -88,8 +106,9 @@ unlock; a successful unlock opens the **Home** app launcher.
 
 After setup or unlock the device opens the **Home** app launcher (`Apps`): a
 2x4 grid of tiles — **Chats**, **Contacts**, **Settings**, **Date & Time**
-(with live clock), **Passwords**, **Authenticator**, **Security Key** and
-**Lock** — plus the device name and a small unread badge on Chats. Tapping a
+(with live 12-hour `H:MM AM/PM` clock), **Passwords**, **Authenticator**,
+**Security Key** and **Lock** — plus the device name and a small unread badge
+on Chats. Tapping a
 tile opens that app. Settings opens **Device & Hosts** on its Settings tab;
 Chats opens **Inbox**; Lock immediately locks the device.
 
@@ -117,10 +136,27 @@ their bottom **Contacts | Inbox** tabs.
   - Tapping the host indicator opens **Device & Hosts** directly on the
     **Hosts** tab.
 - **Screen timeout:** the display dims after 20 s of inactivity and turns off
-  after 60 s. The dim level scales with the brightness setting. The first
-  touch while the screen is fully off wakes it and is consumed; a touch while
-  dimmed wakes the screen and activates the control. Incoming pairing prompts
-  wake the screen.
+  after 60 s by default; both values are persisted in `data_device.json` and
+  selectable in **Device & Hosts → Settings → SCREEN TIMEOUT** (**Dim after**
+  cycles 5/10/20/30 s and 1/2/5 min; **Screen off** cycles 10/20/30 s and
+  1/2/5/10 min; raising dim past off bumps off automatically). The dim level
+  scales with the brightness setting. The first touch while the screen is
+  fully off wakes it and is consumed; a touch while dimmed wakes the screen
+  and activates the control. Incoming pairing prompts wake the screen.
+  Settings persist across reboot and are reset to defaults by factory erase.
+- **Date & Time:** open from the status-bar clock or the Home **Date & Time**
+  tile. The screen shows the local date and 12-hour `H:MM AM/PM` time. Time
+  entry accepts `H:MM` (hour 1-12 with one or two digits, two minute digits) on the numeric keyboard
+  and has an **AM/PM** toggle; date entry is `YYYY-MM-DD` and validates
+  calendar dates 2000-2099. Tap Save for `Clock updated`. Manual changes and
+  host `OSM:TIME` sync use the same 12-hour display everywhere and persist in
+  NVS `osmclock` on firmware and in `device_clock.json` on the desktop
+  simulator, so they survive restarts. A host sync updates the clock and
+  refreshes the Date & Time fields unless you have an unsaved edit in progress
+  (typed input or toggled AM/PM, even after the keyboard has been closed), so
+  it cannot overwrite work you are about to save. Save applies your edited
+  time; leaving without saving and reopening the screen picks up the synced
+  clock. An unset clock shows `--:--`.
 
 ## 4. Pairing with the Companion App
 
@@ -179,9 +215,17 @@ Rules and edge cases:
    the Companion App queue and your chosen channel. Paste their key envelope
    into the Companion App **Send** box.
 5. When the device receives an unknown peer key, **Assign Key** opens (or use
-   the pending-keys badge in the status bar). Assign the key to the pending
-   contact or create a new contact from it. The contact becomes
-   **established**.
+   the status-bar pending-keys badge, which shows the pending count). The
+   Assign Key header badge shows `N/8 keys`; assign the key to the pending
+   contact or create a new contact from it. The contact becomes **established**.
+   Near-full/full capacity guidance appears in the Assign Key info line
+   (`Pending key queue 7/8 (1 left) - assign or dismiss keys.` or `Pending key
+   queue full (8/8) - assign or dismiss keys before new keys can arrive.`) and
+   in the new-contact modal.
+
+Contact capacity is 32. When the last ~10% of slots are in use (from 29/32)
+the add-contact modal shows `Near full (3 left) - delete old contacts`; at
+32/32 it shows `Contacts full (32) - delete one first` and refuses the add.
 
 ### Send and receive messages
 
@@ -201,6 +245,12 @@ Rules and edge cases:
 5. Deleting a contact removes its messages and any still-queued `OSM:MSG` and
    `OSM:KEY` envelopes addressed to that contact, and updates the outbox
    badge immediately.
+
+Message capacity is 256. While the list is near full the Conversation screen
+banner shows `Messages 255/256 (1 left) - delete old messages`; at 256 the
+banner reads `Messages full (256) - delete old messages` and a send attempt is
+refused with `Message list full (256) - delete old messages` while preserving
+the typed draft in the reply field.
 
 ### Outbox screen
 
@@ -233,6 +283,9 @@ Important behavior:
   pairing, or you can use **Resend key** on the Key Exchange screen.
 - Locking the device clears the outbox from RAM and wipes the Outbox screen
   rows. Unlocking reloads the persisted queue from the encrypted vault.
+- Near full (from 29/32) the summary card shows `Outbox 29/32 (3 left) -
+  connect a host or drop envelopes.`; at 32/32 it warns `Outbox full (32/32) -
+  connect a host or drop envelopes.`
 
 ## 6. Device & Hosts screen
 
@@ -246,9 +299,17 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
 - **THIS DEVICE** card: tap the name row to rename the device (1–31 printable
   characters). Shows the unique device ID (`OSM-<12 hex>`) and firmware
   version/build ID. Device renames broadcast `OSM:DEV_NAME` to connected hosts.
+- **CAPACITY** card: four compact rows show Contacts, Messages, Outbox,
+  Locked inbox, Pending keys, Hosts, Passwords and Authenticator used/total
+  counts. A warning line beneath the rows lists near-full stores (within the
+  last ~10% of capacity, at least one slot) in amber or full stores in red
+  with cleanup guidance (for example `Near full: Contacts 29/32 (3 left) -
+  delete unused contacts`, up to two stores plus `+N more`). The Diagnostics
+  Capacity card colours each near-full/full store row individually.
 - **Diagnostics**: full-screen health view (firmware, build time, reset
   reason, uptime, internal heap, PSRAM, app/storage flash usage, battery
-  percent and voltage or `not detected`, task stack high-water marks). Battery
+  percent and voltage or `not detected`, **Capacity** card with per-store
+  counts and cleanup hints, task stack high-water marks). Battery
   telemetry is voltage-only from GPIO8; charging state is not reported. A
   reported battery at/below 15% shows `Low battery; GPIO8 ADC; charging
   unavailable` and the status-bar gauge/percent turn red; the warning does not
@@ -272,8 +333,13 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   connected keyboard sink: BLE HOGP over a bonded/encrypted link or the USB
   composite HID keyboard interface (both are sent when both are ready).
   Locking wipes password data and any typed-text record from RAM; factory
-  erase deletes saved entries as part of erasing internal storage. See
-  `docs/PASSWORD_MANAGER_EXPLORATION.md` for implementation details and
+  erase deletes saved entries as part of erasing internal storage. Capacity is
+  16 entries: the list shows `Password Manager 15/16 (1 left) - delete unused
+  entries` near full and `Password Manager full (16) - delete an entry first`
+  at full, and the add modal shows `Full (16) - delete an entry first` instead
+  of failing silently. An entry holds up to 8 fields; adding a ninth shows
+  `Field limit reached (8)`.
+  See `docs/PASSWORD_MANAGER_EXPLORATION.md` for implementation details and
   security limits (no secure element; typed plaintext leaves the encrypted
   boundary once sent to an operating-system keyboard target).
 - **Authenticator**: also opens directly from the Home **Authenticator**
@@ -291,23 +357,49 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   Companion App's **Authenticator** tab (URI, raw Base32 or QR code image).
   Locking wipes TOTP secrets from RAM and factory erase deletes the store;
   codes are shown on-screen like passwords, so guard against shoulder-surfing.
-  See `docs/TOTP_AUTHENTICATOR_EXPLORATION.md` for formats, protocol/security
+  Capacity is 16 entries; the list shows near-full (`Authenticator 15/16 (1
+  left) - delete unused entries`) and full (`Authenticator full (16) - delete
+  an entry first`) warnings with cleanup guidance, and the add modal reports
+  `Authenticator full (16) - delete an entry first` when full. See
+  `docs/TOTP_AUTHENTICATOR_EXPLORATION.md` for formats, protocol/security
   design and gaps (`OSM:TOTP:2` provisioning payloads use the independent
   per-host TOTP key).
 
 ### Security Key app
 
 Open from the Home **Security Key** tile. The screen shows FIDO2 / U2F
-credential-store status, stored/discoverable credential counts and host
-transports (BLE FIDO GATT `0xFFFD` and USB composite FIDO HID when connected).
-When a host sends CTAP2 MakeCredential/GetAssertion/GetNextAssertion/Reset or
-U2F register/authenticate requests, an Approve/Cancel prompt with RP ID (full
-value, smaller font for long IDs; bidi/format control characters rejected),
-account and a 30 s countdown appears over the current screen; lock and erase
-cancel a pending request, hide the prompt, reset transport channels/
-reassembly and wipe FIDO RAM state. See `docs/FIDO2_TOKEN_EXPLORATION.md` for
-protocol coverage, credential storage format, security limits (software
-ES256, no secure element/PIN/UV, placeholder AAGUID) and transport notes.
+credential-store status, capacity (`Stored credentials: N / 16 (M free)` and
+discoverable count), host transports (BLE FIDO GATT `0xFFFD` and USB composite
+FIDO HID when connected), the independent **FIDO PIN** state and the stored
+credential list. The FIDO PIN is separate from the 6–12 digit device vault
+PIN: use **Set PIN**/**Change PIN** here (masked fields via the on-screen
+keyboard; changing requires the current FIDO PIN) or let a host configure it
+through CTAP2 `clientPIN`. The FIDO PIN is at least 4 characters and at most
+63 UTF-8 bytes. After 3 consecutive wrong FIDO PIN attempts host PIN
+operations are blocked until the device is restarted; 8 wrong attempts in
+total block the PIN until **Reset key** (or CTAP2 Reset) with confirmation.
+**Reset key** erases all stored FIDO credentials and the FIDO PIN only; device
+data, contacts, Passwords, Authenticator and the device vault PIN are
+untouched.
+
+Each credential row shows the relying-party ID and name, user name/display
+name (or a short user-ID fallback), and a **Resident** (discoverable) or
+**Non-resident** badge. The trash button opens a confirmed per-credential
+delete dialog identified by credential ID (not list position), so a host-side
+credential change cannot redirect the delete. When a host sends CTAP2 MakeCredential/GetAssertion/
+GetNextAssertion/Reset or U2F register/authenticate requests, an Approve/Cancel
+prompt with RP ID (full value, smaller font for long IDs; bidi/format control
+characters rejected), account and a 30 s countdown appears over the current
+screen. With a FIDO PIN set, if a GetAssertion matches multiple discoverable
+credentials for a site, an on-device **Select account** picker lists the
+matching accounts (Cancel returns operation denied; timeout returns the user
+action timeout). Lock and erase cancel a pending request or picker, hide the
+prompt, reset transport channels/reassembly and wipe FIDO RAM state (PIN,
+tokens, credentials); host FIDO requests are denied while locked. See
+`docs/FIDO2_TOKEN_EXPLORATION.md` for protocol coverage, credential/storage
+files (`data_fido.dat`, `data_fido_counters.dat`, `data_fido_pin.dat`),
+counter-wear tradeoffs, security limits (software crypto, no secure
+element/attestation, placeholder AAGUID) and transport notes.
 
 ### Settings tab
 
@@ -316,10 +408,29 @@ ES256, no secure element/PIN/UV, placeholder AAGUID) and transport notes.
     shows the lock screen.
   - **Auto-lock**: cycles `5 min → 15 min → Off → 1 min → 5 min`. Auto-lock
     runs even while the display is off.
+  - **Change PIN**: opens **Change Device PIN** with three masked fields on
+    dedicated scrambled numeric keypads: current PIN, new 6–12 digit PIN and
+    confirm new PIN. Local validation rejects invalid lengths or mismatched
+    PINs; a wrong current PIN counts as a failed unlock and clears the fields
+    (cooldown shows `Too many attempts. Wait Ns`). On success the modal closes
+    and the Settings tab shows `PIN updated`. The existing vault key is
+    rewrapped with a fresh salt/nonce at `max(96,000, stored iterations)`;
+    vault data, identity, contacts, messages, hosts and the microSD mirror are
+    unchanged. A failed save restores the old configuration atomically and
+    shows `Could not change PIN` so it can be retried; an internal KDF error
+    also shows `Could not change PIN` without counting as a wrong attempt.
 - **DISPLAY**:
   - **Brightness** slider: 5–100%, default 65%. Dragging previews the change
     live; releasing persists it in `data_device.json`. The dim level scales
     with the selected active brightness.
+  - **SCREEN TIMEOUT** row: two side-by-side buttons, **Dim after** and
+    **Screen off**. Dim cycles 5/10/20/30 s and 1/2/5 min; Screen off cycles
+    10/20/30 s and 1/2/5/10 min. Both are persisted in `data_device.json`
+    (accepted range 100 ms to 24 h, off ≥ dim) and immediately drive the
+    dim/off state machine and wake behavior; raising dim at or past the
+    current off timeout automatically bumps off to the next valid preset. A
+    save failure shows `Could not save timeout` and leaves the previous values.
+    Factory erase resets both to 20 s / 60 s defaults.
 - **RESET** (shown when a PIN and unlocked vault exist):
   - **Erase all data** (red): opens the **Erase all device data?**
     confirmation. The warning states that erasing removes identity, PIN,
@@ -350,10 +461,15 @@ ES256, no secure element/PIN/UV, placeholder AAGUID) and transport notes.
 ### Hosts tab
 
 Lists paired hosts with status (`Active, Connected`, `Connected`,
-`Offline`, or `Active, Offline`). Tap a host row to make it the **active
-host** used for new outbound envelopes. Tap the red trash icon to unpair with
-a confirmation dialog. The host you unpair is notified, and any remaining
-active host is selected automatically.
+`Offline`, or `Active, Offline`) and a capacity hint (`Paired hosts N/8. Tap
+a host to make it active for sending.`). The hint refreshes in place after
+pairing or unpairing, turns amber from 7/8 (`Paired hosts 7/8 (1 left) -
+unpair unused hosts.`) and red at 8/8 (`Paired hosts full (8/8) - unpair
+unused hosts first.`), where new pairing is refused. Tap a host row to make
+it the **active host** used for new outbound
+envelopes. Tap the red trash icon to unpair with a confirmation dialog. The
+host you unpair is notified, and any remaining active host is selected
+automatically.
 
 ## 7. microSD card (optional)
 
@@ -396,6 +512,19 @@ GitHub Pages (HTTPS) or locally through the bridge.
 - **USB composite:** desktop Chrome/Edge with Web Serial (`Pair USB`) on
   firmware booted into the USB-OTG composite mode (`303a:8053`); see
   `docs/USB_OTG_COMPOSITE.md` for dev one-shot activation and recovery.
+- **Offline shell (PWA):** a web app manifest (`manifest.webmanifest`),
+  icons and a service worker (`sw.js`) cache the versioned static shell after
+  the first successful load, so the app can be installed/relaunched offline
+  from HTTPS or `localhost`. Shell requests are network-first with a 3-second
+  timeout before cache fallback, so a stalled connection still opens the
+  cached shell. The manifest declares three icon entries (192 `any`, 512
+  `any`, 512 `maskable`). Registration is best-effort: insecure contexts
+  or blocked service workers simply run the app online. The cache contains
+  only static shell assets; it never caches `localStorage`, pairing data,
+  plaintext, simulator bridge `/api/*` calls, or firmware catalog/package
+  downloads (`./firmware/...`), which still require network and verify
+  SHA-256/SHA-512. A new shell version activates immediately and removes old
+  shell caches; all URLs are relative for GitHub Pages project subpaths.
 - Safari/iOS and Firefox lack Web Bluetooth; browsers lacking both Web
   Bluetooth and Web Serial show the compatibility banner and can still use
   simulators through the local bridge.
@@ -413,7 +542,9 @@ GitHub Pages (HTTPS) or locally through the bridge.
 Open `http://127.0.0.1:8787/`. The bridge lists running simulators; click
 **Pair** and approve the prompt on the simulator's touch UI. The bridge binds
 only `127.0.0.1`. Simulator state persists under `/tmp/osm-dev-$UID/devices/`
-until reset.
+until reset, including `device_clock.json` (manual clock set and host
+`OSM:TIME` sync offset/timezone) alongside `osm_data.img` and
+`device_root.bin`.
 
 ### Queue, Send and Device tab
 
@@ -442,7 +573,10 @@ until reset.
   device records/tokens, queued ciphertext with recipient names, pending
   outbound envelopes and the last diagnostics snapshot. Clearing site data
   loses local host pairing state and queues; the device keeps its host record
-  until removed on-device or re-paired.
+  until removed on-device or re-paired. The PWA service-worker cache stores
+  only the versioned static shell assets, so offline launch restores the UI
+  and locally queued data without making pairing data or firmware packages
+  available offline.
 
 ## 9. Signed firmware updates
 
@@ -515,9 +649,11 @@ During an update the device requests a faster BLE connection interval
 (7.5 ms) and prefers LE 2M PHY when the phone/computer supports it, then
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
-transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY and
-take about 2.5 minutes for the ~1.6 MB dev image (~10.8-10.9 KB/s),
-still within the 15-minute limit. Progress and percentages stay visible on both the OSM screen and the
+transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY.
+On the final 0.6.0 bench run, full signed transfers of the 1,639,424 B dev
+image took 278.1 s and 279.1 s (~5.8-5.9 KB/s; full two-way OTA test 698.28 s
+/ 11:38), still within the 15-minute limit. Progress and percentages stay
+visible on both the OSM screen and the
 Companion App; keep the device powered and nearby until **Update installed**
 appears.
 
@@ -556,8 +692,10 @@ eFuses on a development board.
   locks it immediately.
 - Locking wipes vault plaintext, identity private key, contacts, messages,
   outbox and pending keys from RAM, clears input fields and hides modals, and
-  shows only the lock screen: clock/date, waiting-ciphertext count, numeric
-  PIN field and error/cooldown message.
+  shows only the lock screen: clock/date, waiting-ciphertext count (with
+  near-full/full guidance from 29/32: `Locked inbox 29/32 - unlock soon to
+  clear` or `Locked inbox full (32/32) - unlock to clear`), numeric PIN field,
+  error/cooldown line and attempt warning.
 - Already-paired hosts can still authenticate (v2 challenge/HMAC), sync the
   clock (`OSM:TIME`) and request diagnostics (`OSM:DIAG_REQ`) while locked.
 - Incoming `OSM:MSG`/`OSM:KEY` envelopes from paired hosts are stored as
@@ -566,7 +704,12 @@ eFuses on a development board.
 - New pairings are denied; firmware update messages are denied with
   `FW_DENIED:locked`; the lock screen hides host/contact/message UI.
 - Wrong PIN attempts are rate-limited by the persisted failure counter and
-  doubling cooldown. Power-cycling does not reset the counter or cooldown.
+  doubling cooldown. The lock screen displays the persisted attempt warning
+  after 1-4 failures and a live one-second cooldown countdown from the moment
+  a cooldown is active, including immediately after boot before any attempt.
+  The countdown stays visible while typing and clears on expiry, after which
+  the warning names the failure count and next cooldown; a successful unlock
+  clears both. Power-cycling does not reset the counter or cooldown.
 
 ### At rest and device theft
 
@@ -606,10 +749,12 @@ eFuses on a development board.
   version/build ID, build time, reset reason, uptime, free/min/total internal
   heap, PSRAM, app/storage flash usage, battery percent/voltage (or `Battery:
   not detected`; note `GPIO8 ADC; charging state unavailable`, or `Low
-  battery; GPIO8 ADC; charging unavailable` at <=15%) and per-task minimum
-  free stack. Device diagnostics JSON (`OSM:DIAG`) also carries
-  `crash_count`, `crash_limit` (3) and `safe_mode` from the persistent boot
-  guard.
+  battery; GPIO8 ADC; charging unavailable` at <=15%), a **Capacity** card
+  with all eight counts plus per-row cleanup hints/warnings, and per-task
+  minimum free stack. Device diagnostics JSON (`OSM:DIAG`) also carries
+  `crash_count`, `crash_limit` (3), `safe_mode` from the persistent boot
+  guard, and `screen_dim_ms`/`screen_off_ms` (along with `screen`, `brightness`
+  and `screen_level`).
 - **In Companion App:** Device tab snapshot and **Refresh** button. Works while
   locked for paired hosts over diagnostics only.
 
@@ -617,12 +762,14 @@ eFuses on a development board.
 
 | Symptom | What to check |
 |---|---|
-| Screen is black/unresponsive | Tap once to wake; verify brightness is not at minimum, check battery, and inspect Diagnostics after connecting the Companion App |
+| Screen is black/unresponsive | Tap once to wake; verify brightness is not at minimum, check the persisted Screen timeout setting in **Settings → SCREEN TIMEOUT**, check battery, and inspect Diagnostics after connecting the Companion App |
 | Pairing prompt does not appear | Device may be locked (unlock first), a firmware update may be active, or the 8-host limit may be full |
 | Browser cannot pair over Bluetooth | Use Chrome/Edge over HTTPS or localhost; Safari/Firefox lack Web Bluetooth. For simulators use `./companion-app/run_local.py` |
 | Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
-| Wrong PIN / cooldown message | Wait for the displayed cooldown; cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min |
+| Wrong PIN / cooldown message | Wait for the displayed live countdown; the warning shows failures remaining before lockout, the countdown is shown immediately at boot while a persisted cooldown is active, and keeping it visible while typing never changes the counter. Cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min; a successful unlock clears the counter |
+| Near-full or full capacity warning | Check **Device & Hosts → Device → CAPACITY** or **Diagnostics → Capacity** for counts and cleanup guidance. Delete contacts/messages/entries, assign or dismiss pending keys, connect a host or drop outbox envelopes, unpair unused hosts, or unlock to process the locked inbox; at full, the add/send action is rejected with guidance |
+| Change PIN fails | Verify the current PIN (wrong current entries count as failed unlocks and obey cooldown); use a 6–12 digit new PIN and confirm it. `Could not change PIN` means the save failed (the old configuration was restored) or an internal KDF error occurred without counting an attempt; retry |
 | Forgot PIN | No PIN recovery from the UI or lock screen: normal on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
 | Lock screen shows `Storage data damaged - recovery required` | Lock/vault integrity failed. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup; microSD and one-way eFuse keys are untouched. This is not a PIN bypass; it erases the vault |
 | Device shows **Safe mode** on startup | Startup reset abnormally 3 times in a row. Tap **Retry boot** (clears the crash streak, preserves data) or confirmed **Erase all data** (wipes to Setup; microSD/eFuse untouched). Repeated hangs can be diagnosed from `CMD:DIAG`/reset reason on dev builds |
@@ -635,14 +782,18 @@ eFuses on a development board.
 
 | Setting | Default / limit |
 |---|---|
-| PIN | 6–12 numeric digits; no recovery |
-| Unlock cooldown | 30 s after 5 failures, doubling to 5 min max; persisted across reboot |
+| PIN | 6–12 numeric digits; changeable from Settings with current-PIN verification; no recovery |
+| Unlock cooldown | 30 s after 5 failures, doubling to 5 min max; persisted across reboot; attempt warning and live countdown shown on the lock screen |
 | Auto-lock | 5 min default; cycle 5 → 15 → Off → 1 min; runs while display is off |
-| Brightness | 5–100%, default 65%, persisted; dim after 20 s, display off after 60 s |
+| Brightness | 5–100%, default 65%, persisted |
+| Screen timeouts | Dim default 20 s (presets 5/10/20/30 s, 1/2/5 min); screen off default 60 s (presets 10/20/30 s, 1/2/5/10 min); persisted, off ≥ dim, raising dim bumps off; reset to defaults on erase |
 | Paired hosts | Up to 8 |
 | Contacts / messages | Up to 32 contacts / 256 messages |
 | Outbox / locked inbox | Up to 32 queued envelopes / 32 encrypted locked inbox entries |
-| Firmware package | 256-byte header + raw app image, <= OTA slot size (2 MB dev slots, 4 MB layout slots `0x170000`) |
+| Pending keys | Up to 8 |
+| Password Manager / Authenticator | Up to 16 entries each; near-full/full warnings in list and add flows |
+| Capacity visibility | Device and Diagnostics count all stores, warn within the last ~10% (min 1 slot) or at full, and show cleanup guidance |
+| Firmware package | 256-byte header + raw app image, <= OTA slot size of the default 16 MB ES3C35P layout (two 2 MB slots for dev and production builds, `0x200000` each). The optional 4 MB FH4R2 layout's `0x170000` slots are too small for current dev (1,639,424 B) and signed production (1,511,424 B) images without trimming or partition changes |
 | Update timing | 120 s prompt timeout, 30 s receive timeout, 15 min absolute transfer budget, binary stream (BLE up to 244 B/8 KiB window, USB/TCP 1 KiB/32 KiB window), 1.5 s reboot delay |
 | microSD | Optional FAT32 card; internal LittleFS remains authoritative; not a backup; erased only via microSD menu/Format card |
 | Erase all data | Settings RESET section action (unlocked + vault ready, no update active); erases internal storage/NVS, restarts to Setup; leaves microSD and one-way eFuse keys |

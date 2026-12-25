@@ -12,7 +12,8 @@ CONFIG_OSM_USB_OTG=y
 CONFIG_OSM_USB_OTG_DEFAULT_ON=y
 CONFIG_TINYUSB_DEBUG_LEVEL=0
 # Size optimization keeps the production image (including TinyUSB composite
-# and protocol-v2 crypto) inside the optional 4 MB FH4R2 0x170000 OTA slots.
+# and protocol-v2 crypto) inside the ES3C35P 2 MB OTA slots (optional 4 MB
+# FH4R2 0x170000 slots are no longer large enough for the current production image).
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 # Secure Boot v2 + flash encryption + anti-rollback enlarge the bootloader

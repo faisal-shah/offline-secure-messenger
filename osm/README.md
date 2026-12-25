@@ -44,10 +44,10 @@ transport to the browser. User-facing instructions are in
 | **Assign Key** | Assign incoming anonymous public keys to a pending contact or create a new one; Later keeps keys pending; icon Back |
 | **Inbox** | Conversation list sorted by recency with numeric unread badges, latest message time (`inbox_meta:<name>`) or `N msgs` if clock unset |
 | **Conversation** | Chat bubbles with device-clock times (`bubble_time:<id>`), tap bubble to delete message, header trash deletes thread, reply bar + keyboard, paged history (20/page + Load earlier) |
-| **Date & Time** | Opened from status-bar clock; shows local date/time, manual `HH:MM` / `YYYY-MM-DD` entry, validates 2000-2099 & calendar dates, saves via `hal_time_set_epoch`; Back returns to origin |
-| **Device & Hosts** | Opened from Contacts gear icon (Device tab) or status-bar active-host pill (Hosts tab). Three tabs: **Device** (unique ID, editable device name, firmware version/build, Diagnostics, Outbox row with live queued count, microSD Card row with mount/free summary), **Settings** (Lock now + Auto-lock cycle when a PIN exists, brightness slider, and RESET section with destructive "Erase all data" after PIN/vault are ready: confirmed modal erases internal storage/NVS, leaves microSD/eFuse keys, restarts to Setup), **Hosts** (paired host rows: tap = active host for sending; trash = unpair); top-layer "Pair new host?" approval modal |
-| **Diagnostics** | Opened from the Device tab of Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, per-task minimum free stack; refreshes once per second while open |
-| **Outbox** | Opened from the Device tab Outbox row or by tapping the status-bar outbox badge. Lists queued encrypted envelopes (Message to contact / Key exchange to contact, envelope size, target host/routing and queued vs sent-awaiting-ACK state) without showing payload text; live-refreshes, drops one envelope after confirmation, shows empty state and persists across lock/unlock |
+| **Date & Time** | Opened from status-bar clock or Home tile; shows local date/time in 12-hour `H:MM AM/PM`, manual 12-hour `H:MM` entry + **AM/PM** toggle and `YYYY-MM-DD` on the numeric keyboard, validates hour 1-12/minute 0-59, dates 2000-2099 & calendar dates, saves via `hal_time_set_epoch`; Back returns to origin |
+| **Device & Hosts** | Opened from Contacts gear icon (Device tab), Home Settings tile (Settings tab) or status-bar active-host pill (Hosts tab). Three tabs: **Device** (unique ID, editable device name, firmware version/build, CAPACITY card with eight used/total counts and near/full guidance, Diagnostics, Outbox row with live queued count, microSD Card row with mount/free summary), **Settings** (Lock now + Auto-lock cycle + Change PIN when a PIN exists, brightness slider, SCREEN TIMEOUT `Dim after` / `Screen off` buttons with persisted presets, and RESET section with destructive "Erase all data" after PIN/vault are ready: confirmed modal erases internal storage/NVS, leaves microSD/eFuse keys, restarts to Setup), **Hosts** (host capacity hint, paired host rows: tap = active host for sending; trash = unpair); top-layer "Pair new host?" approval modal |
+| **Diagnostics** | Opened from the Device tab of Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, battery, Capacity card (eight counts + cleanup hints), per-task minimum free stack; refreshes once per second while open |
+| **Outbox** | Opened from the Device tab Outbox row or by tapping the status-bar outbox badge. Lists queued encrypted envelopes (Message to contact / Key exchange to contact, envelope size, target host/routing and queued vs sent-awaiting-ACK state) without showing payload text; near-full/full capacity warning in summary card; live-refreshes, drops one envelope after confirmation, shows empty state and persists across lock/unlock |
 | **microSD Card** | Opened from the microSD Card row on the Device tab. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card |
 
 ### Blocking-operation feedback
@@ -61,7 +61,9 @@ transport to the browser. User-facing instructions are in
 - Setup PIN mismatch shows entered digit counts when the fields differ in
   length (e.g. `PINs do not match (6 vs 5 digits)`); validation errors clear
   as soon as either field is edited. The active text field has a bright focus
-  outline. Lock-screen errors clear as soon as a new PIN is typed.
+  outline. Transient lock-screen errors clear as soon as a new PIN is typed;
+  an active cooldown countdown (`Too many attempts. Wait Ns`) stays visible
+  while typing and clears on expiry.
 - All user-initiated flash commits show a compact busy card while encrypted
   storage updates run: sending a message, deleting a message/conversation, adding,
   renaming or deleting a contact, completing a key exchange/assigning a key,
@@ -142,7 +144,7 @@ TweetNaCl (X25519 + XSalsa20-Poly1305):
 | `data_messages.json` | Message history + timestamps |
 | `data_outbox.json` | Queued outbound envelopes + ACK ID + target `host` |
 | `data_pending_keys.json` | Incoming anonymous keys awaiting assignment |
-| `data_device.json` | Unique device ID, name, active host ID, active brightness (5–100, default 65) |
+| `data_device.json` | Unique device ID, name, active host ID, active brightness (5–100, default 65), persisted `screen_dim_ms`/`screen_off_ms` (default 20000/60000) |
 | `data_hosts.json` | Paired hosts (host ID, name, token, paired time) |
 | `data_lock.json` | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, persisted failed attempts |
 | `data_locked_inbox.json` | Encrypted `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) |
@@ -153,7 +155,10 @@ rm osm_data.img   # clear simulator data (1 MB image, auto-created)
 
 Firmware stores LittleFS on the 2 MB `storage` partition; clock epoch/UTC
 offset live in NVS namespace `osmclock` (immediate on set + up to every 15 min,
-restored at boot). **Settings → RESET → Erase all data** (confirmed, unlocked
+restored at boot). The desktop simulator persists its host-time offset and
+timezone override in `device_clock.json` in the data directory (atomic
+temp+rename) so manual changes and host `OSM:TIME` sync survive restarts.
+**Settings → RESET → Erase all data** (confirmed, unlocked
 with PIN/vault ready and no active update) erases the entire `storage`
 partition and NVS (desktop removes `osm_data.img`), wipes RAM/UI
 vault/device/host/outbox/locked-inbox state and static keys, restarts to Setup
@@ -202,7 +207,10 @@ Auth: only PAIR2/HELLO/UNPAIR are handled before authentication; all other
 envelopes from unauthenticated connections are ignored. `OSM:DIAG:<json>`
 fields: `fw, build, built, reset, uptime, heap_free, heap_min, heap_total,
 psram_free, psram_total, storage_used, storage_total, app_used, app_total,
-tasks[{name, stack_free, stack_total, prio}]`.
+locked, screen, screen_dim_ms, screen_off_ms, brightness, screen_level, board,
+ota_supported, fw_slot, update_key, sd_mounted, sd_total, sd_free,
+battery_valid, battery_pct, battery_mv, tasks[{name, stack_free, stack_total,
+prio}]`.
 
 Key exchange flow:
 1. Alice adds "Bob" → OSM sends `OSM:KEY:<bob_b64>:<alice_pubkey>` to active host.
@@ -253,9 +261,13 @@ Runs 100 built-in checks, saves 33 screenshots to `osm/build/screenshots/`,
 exits 0. Python suites:
 
 - `tests/e2e_test.py` — protocol/adversarial integration tests
-- `tests/ui_touch_test.py` — touch-driven UI suites including brightness,
-  Outbox flows, settings tabs, and erase-all-data release flow (screenshots
-  use `OSM_SCREENSHOT_DIR` when set)
+- `tests/ui_touch_test.py` — touch-driven UI suites including unified 12-hour
+  clock/Date & Time, Change PIN/rollback, persisted screen timeouts, lock
+  warnings/cooldown countdown, capacity visibility, brightness, Outbox flows,
+  settings tabs, and erase-all-data release flow (screenshots use
+  `OSM_SCREENSHOT_DIR` when set)
+- `tests/firmware_features_test.py` (gated) — hardware feature/work-queue
+  checks including clock/Change PIN/timeouts/capacity and lock clarity
 - `tests/fw_update_test.py` — signed firmware update protocol/policy/UI tests
 - `tests/fuzz_soak_test.py` — fuzz/soak/lock-cooldown tests (`OSM_SOAK_ITERS`
   extends the soak loop)
@@ -263,6 +275,8 @@ exits 0. Python suites:
 - `companion-app/tests/*.test.mjs` — Node unit tests
 - `companion-app/tests/ui_test.py` — browser UI E2E against simulators (includes
   signed firmware update flow)
+- `companion-app/tests/pwa_test.py` — PWA offline shell/cache-boundary test
+  (also run via `./dev test webui` as `pwa-webui`)
 - `./dev test asan` / `./dev test qemu` — sanitizer and ESP32-S3 QEMU firmware suites
 
 ## Project Structure
@@ -343,12 +357,19 @@ Touch/introspection commands:
   simulator development and browser test automation.
 - **Paged conversation history**: max 20 bubbles at once + Load earlier.
 - **LittleFS + HAL**: storage/time/RNG/log/ID/diagnostics/power abstracted;
-  clock persists in NVS on firmware; desktop uses offset from host clock.
-- **Power/display timeout**: shared screen manager dims at 20 s, turns panel
-  off at 60 s, consumes the first touch as wake (transparent top-layer overlay),
-  skips redraw/timeout ticks while off and wakes on pairing prompts; hardware
-  HAL drives backlight/panel and a NO_LIGHT_SLEEP lock while lit, with PM/DFS,
-  tickless light sleep, BLE modem sleep and conservative BLE intervals.
+  clock persists in NVS `osmclock` on firmware and `device_clock.json` on the
+  desktop simulator; all device surfaces use shared 12-hour `H:MM AM/PM`
+  formatting.
+- **Power/display timeout**: shared screen manager uses persisted
+  `screen_dim_ms`/`screen_off_ms` (defaults 20 s / 60 s, editable in Settings
+  from dim presets 5/10/20/30 s, 1/2/5 min and off presets 10/20/30 s,
+  1/2/5/10 min; raising dim bumps off), consumes the first touch as wake
+  (transparent top-layer overlay), skips redraw/timeout ticks while off and
+  wakes on pairing prompts; hardware HAL drives backlight/panel and a
+  NO_LIGHT_SLEEP lock while lit, with PM/DFS, tickless light sleep, BLE modem
+  sleep and conservative BLE intervals. Desktop `OSM_SCREEN_DIM_MS`/
+  `OSM_SCREEN_OFF_MS` are in-memory test overrides applied after persisted
+  load.
 - **C11 minimal deps**: SDL2 desktop only + LVGL + TweetNaCl + LittleFS.
 - **Dark theme**: bg `#1A1A2E`, panel `#16213E`, card `#0F3460`, primary
   `#00B0FF`, green `#00C853`, red `#FF1744`, amber `#FF9100`.

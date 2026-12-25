@@ -64,7 +64,12 @@ static void add_contact_confirm_cb(lv_event_t *e)
     }
     contact_t *c = contacts_add(name);
     if (!c) {
-        lv_label_set_text(name_error_lbl, "Contact list is full (32)");
+        app_capacity_t cap;
+        app_capacity_get(APP_CAP_CONTACTS, &cap);
+        char msg[72];
+        snprintf(msg, sizeof(msg),
+                 "Contacts full (%u) - delete one first", (unsigned)cap.total);
+        lv_label_set_text(name_error_lbl, msg);
         return;
     }
     crypto_pubkey_to_b64(g_app.identity.pubkey,
@@ -100,8 +105,17 @@ static void settings_open_cb(lv_event_t *e)
 static void add_contact_cb(lv_event_t *e)
 {
     (void)e;
-    if (name_error_lbl) lv_label_set_text(name_error_lbl, "");
     lv_textarea_set_text(name_ta, "");
+    app_capacity_t cap;
+    app_capacity_get(APP_CAP_CONTACTS, &cap);
+    char msg[96] = "";
+    if (app_capacity_is_full(&cap))
+        snprintf(msg, sizeof(msg), "Contacts full (%u) - delete one first",
+                 (unsigned)cap.total);
+    else if (app_capacity_near_full(&cap))
+        snprintf(msg, sizeof(msg), "Near full (%u left) - delete old contacts",
+                 (unsigned)(cap.total - cap.used));
+    if (name_error_lbl) lv_label_set_text(name_error_lbl, msg);
     ui_modal_open(name_modal);
 }
 
