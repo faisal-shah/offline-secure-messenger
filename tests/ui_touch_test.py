@@ -32,6 +32,7 @@ import tempfile
 import time
 
 import pytest
+from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osm_touch_helpers import (  # noqa: E402
@@ -60,6 +61,33 @@ def host_label(name, connected=True):
 def clock_12h(hh, mm):
     hour = hh % 12 or 12
     return f"{hour}:{mm:02d} {'AM' if hh < 12 else 'PM'}"
+
+
+def pin_key_layout(o):
+    """Return digit positions and assert all ten digits occupy distinct keys."""
+    pos = {}
+    for d in "0123456789":
+        r = o.keypos(d)
+        assert r, f"PIN keypad is missing digit {d!r}"
+        pos[d] = (r["cx"], r["cy"])
+    assert len(set(pos.values())) == 10, pos
+    return tuple(pos[d] for d in "0123456789")
+
+
+def assert_pin_keypad(o):
+    """Assert the open keyboard is the large, digit-only PIN keypad."""
+    assert o.kb_mode == "num"
+    for key in ("q", "Shift", "123", "#+=", "ABC", "Space",
+                "[", ":", "-", "_", ",", "@"):
+        assert o.keypos(key) is None, f"PIN keypad exposes non-PIN key {key!r}"
+    assert o.keypos("BKSP") is not None
+    assert o.keypos("ENTER") is not None
+    rect_line = next((l for l in o.cmd("CMD:KEYPOS:1")
+                      if l.startswith("CMD:RECT:")), None)
+    assert rect_line
+    x1, y1, x2, y2 = map(int, rect_line.split(":")[4:8])
+    assert x2 - x1 + 1 >= 90 and y2 - y1 + 1 >= 40, (x1, y1, x2, y2)
+    return pin_key_layout(o)
 
 
 def _cleanup(*procs):
@@ -114,15 +142,29 @@ def test_setup_wizard_and_persistence():
         assert st["screen"] == "SETUP" and st["modals"] == "1", st
         assert o.find("setup_pin_input")
         o.screenshot("02b_setup_pin_modal")
-        # Numeric PIN fields reject letters/symbols even if keyboard mode changes.
+        # PIN fields open the large digit-only keypad (no letters or mode keys)
+        # and each keypad appearance/field switch reshuffles the digit slots.
         o.open_textarea("setup_pin_input")
-        assert o.kb_mode == "num"
-        o.type_text("a")
-        assert o.text("setup_pin_input") == ""
+        layout_pin = assert_pin_keypad(o)
+        pin_shot = o.screenshot("02c_setup_pin_keypad")
+        img = Image.open(pin_shot).convert("RGB")
+        # The gap between the 300x228 PIN card (ends y=241) and keypad (top
+        # y=272) must be uniform opaque dark backdrop, not underlying Setup text.
+        gap_colors = {img.getpixel((x, y))
+                      for x in range(2, 318) for y in range(242, 272)}
+        assert len(gap_colors) == 1, gap_colors
+        assert max(next(iter(gap_colors))) < 64, gap_colors
+        o.open_textarea("setup_pin_confirm")
+        layout_confirm = assert_pin_keypad(o)
+        assert layout_confirm != layout_pin
+        o.open_textarea("setup_pin_input")
+        layout_reopen = assert_pin_keypad(o)
+        assert layout_reopen != layout_confirm
         # Mismatch keeps the modal open, shows inline error and clears it on edit.
-        o.open_textarea("setup_pin_input")
         o.type_text("123456")
         o.open_textarea("setup_pin_confirm")
+        layout_confirm2 = assert_pin_keypad(o)
+        assert layout_confirm2 != layout_reopen
         o.type_text("12345")
         o.tap_obj("setup_pin_save_btn")
         st = o.ui_state()
@@ -1893,10 +1935,11 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
                                             for _, d in ms), timeout=2)
         assert diag
 
-        # Wrong PIN keeps the vault locked; correct PIN unlocks and processes queue
+        # Wrong PIN keeps the vault locked; correct PIN unlocks and processes queue.
+        # Every reopened PIN keypad gets a fresh digit scramble.
         o.open_textarea("lock_pin_input")
-        o.type_text("a")
-        assert o.text("lock_pin_input") == "", "PIN field accepted a letter"
+        layout_wrong = assert_pin_keypad(o)
+        assert o.text("lock_pin_input") == ""
         o.type_text("000000")
         o.tap_obj("unlock_btn")
         o.wait_for(lambda: o.text("lock_error") == "Incorrect PIN",
@@ -1905,6 +1948,8 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         o.screenshot("lock_05_wrong_pin")
 
         o.open_textarea("lock_pin_input")
+        layout_unlock = assert_pin_keypad(o)
+        assert layout_unlock != layout_wrong
         o.type_text("123456")
         o.tap_obj("unlock_btn")
         o.wait_for(lambda: o.ui_state().get("screen") == "HOME",

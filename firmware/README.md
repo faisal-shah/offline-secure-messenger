@@ -33,7 +33,8 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | Unused by firmware | ES8311 audio (I2C `0x18`), speaker amp GPIO 1 (active LOW), WiFi |
 
 The UI runs **portrait 320x480** (native orientation, no rotation), with
-capacitive touch and the shared on-screen keyboard.
+capacitive touch, the shared on-screen keyboard and a dedicated large
+CSPRNG-scrambled numeric PIN keypad.
 
 ## Layout
 
@@ -136,7 +137,7 @@ callout near edges).
   when a host is connected, and an 80-120 ms connection interval requested on
   each connection (`ble_gap_update_params`) to reduce radio/CPU wakeups.
   During an active signed firmware transfer `transport_set_fast_link()` asks
-  for a 7.5-15 ms interval and requests LE 2M PHY; both are best-effort
+  for a 7.5 ms interval and requests LE 2M PHY; both are best-effort
   (BLE 4.0 centrals stay on 1M PHY and accept the faster interval), and
   failure/cancel restores the 80-120 ms interval. NimBLE requests Data Length
   Extension on connection establishment; newer centrals negotiate it
@@ -180,7 +181,7 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   150-250 ms with no connection and 500-750 ms while a host is connected;
   each new connection requests an 80-120 ms connection interval
   (`ble_gap_update_params`) to reduce radio/CPU wakeups; active firmware
-  transfers switch that connection to 7.5-15 ms and prefer LE 2M PHY when the
+  transfers switch that connection to 7.5 ms and prefer LE 2M PHY when the
   central supports it. Older BLE 4.0 centrals (tested with a CSR 4.0 USB
   adapter) reject 2M PHY and continue on 1M at the faster interval; the binary
   update stream avoids base64 and per-chunk waits, while newer centrals can
@@ -391,8 +392,8 @@ physical confirmation on its touchscreen.
   production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
   signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
   unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~188 KiB
-  raw headroom. The merged dev image is 1,601,040 B (`0x186e10`), over the
-  optional dev 4 MB slot but 24% free in the 2 MB ES3C35P slot.
+  raw headroom. The merged dev image is 1,601,648 B (`0x187070`), over the
+  optional dev 4 MB slot but 23.6% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -421,7 +422,7 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 | `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
 
 - **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
-  PIN-derived PBKDF2-HMAC-SHA512 key (16-byte salt, 12,000 iterations, 6–12
+  PIN-derived PBKDF2-HMAC-SHA512 key (16-byte salt, 96,000 iterations, 6–12
   numeric digits) combined with device root wraps a random 32-byte `K_vault`
   via XSalsa20-Poly1305 (`data_lock.json`). Locking wipes vault data/keys from
   RAM, clears UI text, and shows the lock screen. Unlock reloads vault files
@@ -430,12 +431,16 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   and `lock_init()` re-arms the computed cooldown from the persisted failed
   count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
   to 5 min (cycle 5/15/1 min/Off and Lock now in Device & Hosts → Settings).
-  Firmware boots locked once a PIN exists. The 12,000-iteration KDF uses the
-  ESP32-S3 SHA accelerator (~0.29 s) with busy progress UI and cooperative
-  yields every 128-iteration block; unlock takes about 1.5 s end-to-end
-  including vault loading. See the threat-model notes in
-  `docs/PRODUCTION_PROVISIONING.md` for PIN-strength/offline-attack
-  considerations.
+  Firmware boots locked once a PIN exists. The 96,000-iteration KDF uses the
+  ESP32-S3 SHA accelerator (~2.3 s) with busy progress UI and cooperative
+  yields every 128-iteration block; unlock takes about 3.1 s end-to-end
+  including vault loading. Digit-only PIN fields (Setup and Lock) open a
+  dedicated large 3x4 numeric keypad with Backspace/Enter and no letters or
+  mode keys; the ten digits are shuffled with CSPRNG randomness on every
+  keypad open or field switch to spread smudges, and the Setup PIN modal has
+  an opaque backdrop so the Setup screen cannot show through. See the
+  threat-model notes in `docs/PRODUCTION_PROVISIONING.md` for
+  PIN-strength/offline-attack considerations.
 - **Durable ACK/storage ordering:** `messages_save`, `contacts_save`,
   `locked_inbox_save`, `app_pending_keys_save`, `app_outbox_save`,
   `hosts_save`, `device_save` and `identity_save` return persistence success.
@@ -670,11 +675,11 @@ offset, no `TZ` dependency.
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
   stacks and per-SD-card FatFs/VFS state. Measured on the ES3C35P dev board
-  on the final dev build (stack protection enabled) this leaves 84,003 B (~82.0 KiB)
-  internal heap free and 51,616 B (~50.4 KiB) minimum free, with 7,836,244 B
+  on the final dev build (stack protection enabled) this leaves 83,923 B (~82.0 KiB)
+  internal heap free and 51,596 B (~50.4 KiB) minimum free, with 7,836,704 B
   (~7.47 MiB) of 7,891,304 B (~7.53 MiB) PSRAM heap free; runtime
   `hal_sd_format()`/remount and SD archive writes were verified on real
-  hardware. The internal pool is 339,227 B (~331 KiB) after static
+  hardware. The internal pool is 338,251 B (~331 KiB) after static
   RAM/task/heap setup; tasks use roughly 50 KiB, NimBLE buffers and
   LVGL/driver allocations use the rest, so ~82 KiB free and ~50 KiB minimum
   are healthy margins rather than a near-OOM condition. FatFs uses
@@ -682,8 +687,8 @@ offset, no `TZ` dependency.
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
-  Home launcher): **1,601,040 B app binary (`0x186e10`, 24% free in each 2 MB
-  ES3C35P OTA slot)**; QEMU profile app 1,022,640 B (`0xf9ab0`, ~2.5% free in
+  Home launcher): **1,601,648 B app binary (`0x187070`, 23.6% free in each 2 MB
+  ES3C35P OTA slot)**; QEMU profile app 1,023,248 B (`0xf9d10`, ~2.4% free in
   its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
   console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`, building a signed
@@ -766,7 +771,7 @@ brightness/timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 (low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
 state), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
 (one-shot USB-OTG mode), `CMD:PBKDF2_KAT` (PBKDF2-HMAC-SHA512 known-answer
-vectors plus timed 12,000-iteration KDF) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
+vectors plus timed 96,000-iteration KDF) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
 `tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. In a dev
 one-shot USB-OTG composite boot the same `CMD:` lines are multiplexed on the
 OSM CDC serial interface. Use
@@ -847,7 +852,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,601,040 B (`0x186e10`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~188 KiB raw headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,601,648 B (`0x187070`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~188 KiB raw headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -882,7 +887,7 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   signature overhead. With `-Os`, the signed production app is `0x141000`
   (1,314,816 B), leaving ~188 KiB raw slot headroom; Secure Boot v2 pads to
   64 KiB before appending the 4 KiB signature sector. The merged dev app is
-  1,601,040 B (`0x186e10`, over the optional dev 4 MB slot). Re-check build
+  1,601,648 B (`0x187070`, over the optional dev 4 MB slot). Re-check build
   size before adding features or committing a custom PCB batch; update both
   4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
 
@@ -1044,8 +1049,8 @@ remaining:
     descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
     signed updates in both A/B directions, boot-confirmation resets and
     token-authenticated reconnection. On a BLE 4.0 adapter the final
-    1,601,040 B dev image took 143.6 s and 151.5 s per
-    transfer (~10.3-10.9 KB/s; 405.38 s / 6:45 for the full two-way browser test); the device logs `BLE fast
+    1,601,648 B dev image took 143.3 s and 144.9 s per
+    transfer (~10.8-10.9 KB/s; 410.18 s / 6:50 for the full two-way browser test); the device logs `BLE fast
     conn params`, requests
     LE 2M PHY (`BLE fast PHY request ...`; old centrals report unsupported and
     stay on 1M), and logs `BLE low-power conn params` after failures. On a

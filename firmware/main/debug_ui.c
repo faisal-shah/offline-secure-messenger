@@ -618,10 +618,10 @@ static void handle_command(char *cmd)
         uint8_t out[32];
         uint32_t t0 = hal_get_ms();
         bool bench_ok = crypto_pbkdf2_sha512(
-                            "123456", salt, sizeof(salt), 12000, out) &&
+                            "123456", salt, sizeof(salt), 96000, out) &&
                         hex_digest_matches(
                             out,
-                            "d75a126c3e20c111130c2636f2c2f66060b0410379be768a0c7db48b1b38adfd");
+                            "0ccab4f58942eb0113d5077ec1079b402ef871dbbd4a139d9e7996ee1e258a93");
         uint32_t elapsed = hal_get_ms() - t0;
         crypto_wipe(out, sizeof(out));
         reply("CMD:PBKDF2_KAT:vectors_ok=%d,bench_ok=%d,ms=%u",

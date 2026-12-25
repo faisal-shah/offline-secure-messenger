@@ -53,7 +53,7 @@ from the task doing the work; there is no timer/ISR/helper-task blind feeder.
 
 | Operation | Cooperative point |
 |---|---|
-| PIN KDF (`crypto_pbkdf2_sha512_ex`) | Precomputes HMAC-SHA512 inner/outer pad states once per password; ESP32-S3 runs two compression blocks per iteration directly on the SHA accelerator with one hardware lock per 128-iteration batch (~0.29 s for 12,000 iterations), while desktop/QEMU use the same pad reuse through mbedTLS; `hal_cooperate()` after each 128-iteration block before progress callback |
+| PIN KDF (`crypto_pbkdf2_sha512_ex`) | Precomputes HMAC-SHA512 inner/outer pad states once per password; ESP32-S3 runs two compression blocks per iteration directly on the SHA accelerator with one hardware lock per 128-iteration batch (~2.3 s for 96,000 iterations), while desktop/QEMU use the same pad reuse through mbedTLS; `hal_cooperate()` after each 128-iteration block before progress callback |
 | OSM2 encrypted read/write (`secure_storage.c`) | `hal_cooperate()` per 4 KB chunk; whole-file and streaming writer/reader APIs cover internal LittleFS and microSD mirror writes/reads with bounded 4 KiB chunk buffers |
 | LittleFS block backend (`hal_storage_flash.c`) | `hal_cooperate()` in `bd_read`/`bd_prog`/`bd_erase`, covering mount, format, reads/writes and renames |
 | Flash erase/verify (`hal_storage_flash.c`) | Partition erase in 64 KB slices with yield between slices; blank/verification scans yield each 256 B block |
@@ -173,7 +173,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   recoverable); missing battery does not block. There is no graceful
   low-battery shutdown. The owner observed the device continuing to run
   normally on battery after unplugging USB (no charging indicator); voltage
-  telemetry was read only while USB-powered (4.124-4.204 V / 92-100% while
+  telemetry was read only while USB-powered (4.110-4.204 V / 91-100% while
   rising), so battery-only discharge/charge voltage characterization still
   needs a bench measurement while powered from the cell alone.
 - **Memory safety:** GCC stack-canary protection
@@ -191,7 +191,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 - **Storage capacity/wear:** the 4 MB FH4R2 production layout has ~188 KiB
   raw OTA headroom for the `-Os` signed production image (1,314,816 B /
   `0x141000` in a `0x170000` slot) and 1 MiB LittleFS; current dev image is
-  1,601,040 B (`0x186e10`), over the optional dev 4 MB slot. Leftover `.tmp`
+  1,601,648 B (`0x187070`), over the optional dev 4 MB slot. Leftover `.tmp`
   files are ignored/replaced and a stale SD `.bak` is removed after a
   successful POSIX rename; LittleFS headroom/reserved-space refusal is not
   automated.
@@ -209,44 +209,44 @@ Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`.
 
 - **Simulator/current suites:** protocol v2 + auth test site + USB composite
-  work passed locally: tooling 21 (5.0 s), Node 43 (0.2 s), bridge 7 (2.8 s),
-  built-in 100 checks + 33 screenshots (4.6 s), touch 52 (142.1 s), storage 12
-  (85.5 s), firmware update 14 (26.2 s), fuzz/soak 5 (20.5 s), FIDO2 18
-  (19.6 s), E2E 20 (24.6 s), Playwright web UI 17 flows + 7 TOTP/QR flows
-  (13.6 s), authsite 3 (3.1 s); ASan/UBSan suite passed in 247.8 s (built-in
+  work passed locally: tooling 21 (5.0 s), Node 43 (0.3 s), bridge 7 (2.8 s),
+  built-in 100 checks + 33 screenshots (4.8 s), touch 52 (146.7 s), storage 12
+  (87.1 s), firmware update 14 (27.5 s), fuzz/soak 5 (21.0 s), FIDO2 18
+  (22.8 s), E2E 20 (31.3 s), Playwright web UI 17 flows + 7 TOTP/QR flows
+  (13.5 s), authsite 3 (3.1 s); ASan/UBSan suite passed in 264.3 s (built-in
   100, touch/Home 30, storage 12, 4 critical E2E, firmware update 14, fuzz 5,
   FIDO2 18). Extended 120-iteration fuzz/soak runs passed on seeds `0x5eed`
-  (23.0 s normal, 23.1 s under ASan) and `0xC0FFEE` (23.0 s normal). CI runs
+  (23.31 s normal, 24.90 s under ASan) and `0xC0FFEE` (23.45 s normal). CI runs
   `tools/ci/static_analysis.py` with GCC `-fanalyzer` over first-party sources
   (0 findings on 64 simulator + 25 firmware sources).
-- **ESP32-S3 QEMU:** 123/123 checks across three boots in 58.2 s
+- **ESP32-S3 QEMU:** 123/123 checks across three boots in 64.8 s
   (`RESULT:PASS pass=123 fail=0`) cover real NVS/LittleFS, PSRAM, crypto and a
   PBKDF2-HMAC-SHA512 known-answer vector, PIN
   vault, locked inbox, protocol v2 PAIR2/AUTH pair+reconnect and locked
   denial, raw-flash plaintext scans, full storage/NVS erase, injected erase
   failures and boot recovery, factory erase, and real A/B OTA
   copy/commit/confirmation under the panic-enabled Task WDT and cooperative
-  slicing (no false resets). QEMU app binary is 1,022,640 B (`0xf9ab0`,
-  25,936 B / ~2.5% free in its 1 MB factory slot; QEMU uses software mbedTLS
+  slicing (no false resets). QEMU app binary is 1,023,248 B (`0xf9d10`,
+  25,328 B / ~2.4% free in its 1 MB factory slot; QEMU uses software mbedTLS
   crypto and a 12288-B main test stack).
-- **Physical dev board (final dev build `0x186e10`, 1,601,040 B, stack
+- **Physical dev board (final dev build `0x187070`, 1,601,648 B, stack
   protection enabled, no eFuses burned):**
   - Signed two-way BLE browser OTA (`OSM_HARDWARE_OTA_TEST=1 ...
-    firmware_ota_test.py`) passed 1/1 in 405.38 s (6:45; transfers 143.6 s
-    and 151.5 s, ~10.3-10.9 KB/s on a BLE 4.0 CSR adapter),
+    firmware_ota_test.py`) passed 1/1 in 410.18 s (6:50; transfers 143.3 s
+    and 144.9 s, ~10.8-10.9 KB/s on a BLE 4.0 CSR adapter),
     including browser guards, device denial/cancel, bad
     signature/metadata/image rejection, reset mid-transfer, boot confirmation
     across resets, reconnect and unpair.
   - USB composite (`OSM_HARDWARE_USB_TEST=1 ...
-    usb_composite_hardware_test.py`) passed 4/4 in 58.27 s with CDC protocol
+    usb_composite_hardware_test.py`) passed 4/4 in 53.58 s with CDC protocol
     v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth test site
     (resident + U2F-style), HID keyboard evdev capture (`OSMtest123`), and
-    signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`) in 20.08 s
-    stream / 20.99 s stream+verify/install (74.5 KB/s) with reboot into the
+    signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`) in 19.91 s
+    stream / 20.82 s stream+verify/install (75.1 KB/s) with reboot into the
     inactive slot.
   - Power-fault (`OSM_HARDWARE_POWER_FAULT_TEST=1
     OSM_HARDWARE_POWER_FAULT_ERASE=1 ... hardware_power_fault_test.py`)
-    passed 10/10 in 338.69 s (9 non-destructive tests without the ERASE gate)
+    passed 10/10 in 368.10 s (9 non-destructive tests without the ERASE gate)
     covering one-shot timeout recovery, cold power-cycle recovery from
     composite, power cuts mid-BLE/USB OTA preserving running slot/hosts/storage,
     power cuts after final image ACK (verify/commit) and after `FW_INSTALLED`
@@ -256,27 +256,28 @@ Validation is layered; commands write isolated logs/screenshots under
     PBKDF2 vault creation (no partial PIN config), followed by normal Setup
     and unlock.
   - UI erase/fresh-setup (`OSM_HARDWARE_UI_TEST=1
-    OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py`) passed 2/2 in 43.51 s
-    (PBKDF2 known-answer/12,000-iteration bench 287 ms, hardware KDF progress,
+    OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py`) passed 2/2 in 50.15 s
+    (PBKDF2 known-answer/96,000-iteration bench 2,295 ms, hardware KDF progress,
+    large scrambled digit-only PIN keypad re-shuffle and opaque setup modal,
     keyboard callout, contact gestures, PIN mismatch/busy feedback, lock
     screen); storage (`OSM_HARDWARE_STORAGE_TEST=1 ...
-    firmware_storage_test.py`) passed 1/1 in 14.61 s; features
+    firmware_storage_test.py`) passed 1/1 in 21.01 s; features
     (`OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py`) passed 1/1
-    in 19.19 s; browser web-app E2E with BLE proxy/TOTP provisioning
+    in 26.04 s; browser web-app E2E with BLE proxy/TOTP provisioning
     (`OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py`) passed 1/1 in
-    13.92 s; recovery/WDT/safe-mode (`OSM_HARDWARE_RECOVERY_TEST=1 ...
-    firmware_recovery_test.py`) passed 1/1 in 69.57 s (destructive erase
+    26.02 s; recovery/WDT/safe-mode (`OSM_HARDWARE_RECOVERY_TEST=1 ...
+    firmware_recovery_test.py`) passed 1/1 in 70.20 s (destructive erase
     skipped) with `reset=Task WDT, crash_count=1`, safe mode after 3 hangs,
     and Retry preserving lock/storage; the gated destructive
     `OSM_HARDWARE_RECOVERY_ERASE=1` safe-mode erase test passed 1/1 in
-    33.64 s (fresh Setup with no PIN/vault).
-  - Final diagnostics: `heap_free=84,003`, `heap_min=51,616`
-    (`heap_total=338,331`,
-    `psram_free=7,836,244` of
+    31.15 s (fresh Setup with no PIN/vault).
+  - Final diagnostics: `heap_free=83,923`, `heap_min=51,596`
+    (`heap_total=338,251`,
+    `psram_free=7,836,704` of
     `7,891,304`), `crash_count=0`, main/taskLVGL stack-free
-    5,912/6,828 B. Battery telemetry was read on hardware with a
+    6,044/6,828 B. Battery telemetry was read on hardware with a
     connected cell while USB was attached (GPIO8 ADC/curve/Diagnostics card;
-    4.124-4.204 V / 92-100% while rising to full, Companion top-bar/Device tab
+    4.110-4.204 V / 91-100% while rising to full, Companion top-bar/Device tab
     matching), consistent with charging; the owner observed the device running
     normally on battery after unplugging USB. Voltage telemetry while
     battery-only still needs a bench measurement because the USB host cannot

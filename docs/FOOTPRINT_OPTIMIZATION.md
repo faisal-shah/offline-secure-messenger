@@ -17,12 +17,12 @@ transient allocations removed.
 
 | Metric | v0.4.0 baseline | Current | Delta |
 |---|---:|---:|---:|
-| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,601,040 B (`0x186e10`) | +11,344 B |
-| `.flash.text` | 1,069,544 B | 1,080,128 B | +10,584 B |
-| `.flash.rodata` | 377,472 B | 378,176 B | +704 B |
+| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,601,648 B (`0x187070`) | +11,952 B |
+| `.flash.text` | 1,069,544 B | 1,080,660 B | +11,116 B |
+| `.flash.rodata` | 377,472 B | 378,256 B | +784 B |
 | `.dram0.data` | 24,428 B | 24,476 B | +48 B |
 | Signed production app | 1,314,816 B (`0x141000`) | 1,314,816 B (`0x141000`) | 0 (same 4 MB slot) |
-| `.dram0.bss` | 31,984 B (`0x7cf0`) | 30,640 B (`0x77b0`) | -1,344 B |
+| `.dram0.bss` | 31,984 B (`0x7cf0`) | 30,720 B (`0x7800`) | -1,264 B |
 | `.ext_ram.bss` | 1,017,448 B (`0xf8668`) | 497,304 B (`0x79698`) | -520,144 B |
 | `g_app` | 1,001,712 B (`0xf48f0`) | 481,568 B (`0x75920`) | -520,144 B |
 | `message_t` | 3,096 B | 1,064 B | -2,032 B per message |
@@ -92,7 +92,7 @@ is bounded by chunk/line buffers instead of stored messages or entries.
   still reduces each iteration to two SHA-512 compression blocks, but the
   ESP32-S3 build now drives the SHA accelerator directly through the mbedTLS
   port state-resume API with one hardware lock per 128-iteration batch
-  (~0.29 s for 12,000 iterations, ~1.5 s full unlock with vault load/UI),
+  (~2.3 s for 96,000 iterations, ~3.1 s full unlock with vault load/UI),
   while desktop and QEMU builds share the HMAC logic through mbedTLS
   contexts. This also adds a dev-only `CMD:PBKDF2_KAT` known-answer/bench
   command and a QEMU PBKDF2 vector check.
@@ -153,21 +153,21 @@ next tuning knob without giving back the idle PSRAM win.
 ## Verification
 
 - `./dev test standard` passed on the final build: tooling 21 (5.0 s), Node
-  43 (0.2 s), bridge 7 (2.8 s), built-in 100 + 33 screenshots (4.6 s), touch
-  52 (142.1 s), storage 12 (85.5 s), firmware_update 14 (26.2 s), fuzz/soak 5
-  (20.5 s), FIDO2 18 (19.6 s), E2E 20 (24.6 s), webui 17 flows + 7 TOTP/QR
-  flows (13.6 s), authsite 3 (3.1 s).
+  43 (0.3 s), bridge 7 (2.8 s), built-in 100 + 33 screenshots (4.8 s), touch
+  52 (146.7 s), storage 12 (87.1 s), firmware_update 14 (27.5 s), fuzz/soak 5
+  (21.0 s), FIDO2 18 (22.8 s), E2E 20 (31.3 s), webui 17 flows + 7 TOTP/QR
+  flows (13.5 s), authsite 3 (3.1 s).
 - `./dev test asan` passed (ASan/UBSan: built-in 100, touch/Home 30, storage
-  12, 4 critical E2E tests, firmware_update 14, fuzz 5, FIDO2 18) in 247.8 s;
-  the ASan run used `OSM_SOAK_ITERS=120` and `OSM_FUZZ_SEED=0x5eed` (fuzz 5 in
-  23.1 s).
-- `./dev test qemu` passed **123/123** across three boots in 58.2 s, including
+  12, 4 critical E2E tests, firmware_update 14, fuzz 5, FIDO2 18) in 264.3 s.
+- Extended 120-iteration fuzz/soak runs passed on seeds `0x5eed` (23.31 s
+  normal, 24.90 s under ASan) and `0xC0FFEE` (23.45 s normal).
+- `./dev test qemu` passed **123/123** across three boots in 64.8 s, including
   the PBKDF2-HMAC-SHA512 known-answer check, persisted replay-digest checks
-  and the live diagnostics task snapshot; QEMU app 1,022,640 B (`0xf9ab0`,
-  25,936 B / ~2.5% free in its 1 MB factory slot).
+  and the live diagnostics task snapshot; QEMU app 1,023,248 B (`0xf9d10`,
+  25,328 B / ~2.4% free in its 1 MB factory slot).
 - `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
   firmware C sources, 0 analyzer findings.
-- Dev build: 1,601,040 B (`0x186e10`, 24% free in each 2 MB ES3C35P OTA slot);
+- Dev build: 1,601,648 B (`0x187070`, 23.6% free in each 2 MB ES3C35P OTA slot);
   production Secure Boot signed build with an ephemeral local key: 1,314,816 B
   (`0x141000`, 1,310,720 B unsigned + 4 KiB signature) with the 8 KiB CDC RX
   FIFO, leaving 192,512 B (~188 KiB) raw headroom in each `0x170000` 4 MB
@@ -176,21 +176,21 @@ next tuning knob without giving back the idle PSRAM win.
   3-chunk SD mirror (12,368 B) and 12 persisted outbox entries; restart kept
   all messages/outbox entries under the ASan/UBSan simulator build.
 - Dev-board hardware validation on the final build (no eFuses burned):
-  USB composite suite 4/4 in 58.27 s (1,601,040 B USB OTA stream 20.08 s,
-  stream+verify/install 20.99 s, 74.5 KB/s); hub power-fault suite 10/10 in
-  338.69 s (mid-transfer, verify/commit, post-commit cold boot, in-app
+  USB composite suite 4/4 in 53.58 s (1,601,648 B USB OTA stream 19.91 s,
+  stream+verify/install 20.82 s, 75.1 KB/s); hub power-fault suite 10/10 in
+  368.10 s (mid-transfer, verify/commit, post-commit cold boot, in-app
   factory-erase recovery, PIN setup, cooldown, pairing prompt and TOTP cuts);
-  BLE browser OTA suite 1/1 in 405.38 s
-  (6:45), transfers 143.6 s and 151.5 s (~10.3-10.9 KB/s on BLE 4.0), including boot
+  BLE browser OTA suite 1/1 in 410.18 s
+  (6:50), transfers 143.3 s and 144.9 s (~10.8-10.9 KB/s on BLE 4.0), including boot
   confirmation, reconnect and unpair. Hardware UI erase/fresh-setup 2/2 in
-  43.51 s, storage 1/1 in 14.61 s, features 1/1 in 19.19 s, web-app E2E 1/1
-  in 13.92 s, non-destructive recovery 1/1 in 69.57 s and destructive
-  safe-mode erase 1/1 in 33.64 s.
+  50.15 s, storage 1/1 in 21.01 s, features 1/1 in 26.04 s, web-app E2E 1/1
+  in 26.02 s, non-destructive recovery 1/1 in 70.20 s and destructive
+  safe-mode erase 1/1 in 31.15 s.
 
 ## Lazy screen verification
 
-- Final code passed the full standard suite, ASan/UBSan (247.8 s with
-  120-iteration fuzz soak), QEMU 123/123 (58.2 s) and static analysis (64
+- Final code passed the full standard suite, ASan/UBSan (264.3 s), extended
+  120-iteration fuzz/soak runs, QEMU 123/123 (64.8 s) and static analysis (64
   simulator + 25 firmware first-party C files, 0 findings).
 - Simulator LVGL allocator idle heap dropped from 368,184 B eager to 42,592 B
   lazy; host screen creation measured 0.17–1.15 ms and destruction 10–41 µs.

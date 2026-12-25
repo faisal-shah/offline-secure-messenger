@@ -139,11 +139,11 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
     HID/FIDO connection state are shared between the NimBLE host task and the
     LVGL task; short `portMUX` critical sections copy/update plain fields while
     NimBLE API calls stay outside the lock. NimBLE switches connected slots to
-    7.5-15 ms (`itvl_min=6`, `itvl_max=12`), requests LE 2M PHY, and restores
+    7.5 ms (`itvl_min=6`, `itvl_max=6`), requests LE 2M PHY, and restores
     80-120 ms low-power intervals afterwards.
   - BLE 4.0 CSR-style adapters reject 2M PHY (`BLE_ERR_UNSUPP_REM_FEATURE`,
     rc 538; logged `BLE fast PHY request failed rc=538`) and stay on 1M while
-    still accepting the faster 7.5-15 ms interval. NimBLE requests Data Length
+    still accepting the faster 7.5 ms interval. NimBLE requests Data Length
     Extension automatically after connect; modern centrals negotiate it, older
     ones ignore it. Other transports (`transport_tcp.c`,
     `transport_ble_bluez.c`, `transport_qemu.c`) implement
@@ -151,8 +151,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   - Transfer timing: prompt timeout 120 s, receive-inactivity timeout
     30 s, absolute transfer deadline 15 min (`FW_TRANSFER_TIMEOUT_MS = 900000`),
     installed reboot delay 1.5 s. On a BLE 4.0 CSR adapter the full
-    1,601,040 B dev image takes about 2.5 min
-    (~10.3-10.9 KB/s) at the 7.5-15 ms interval; DLE/2M-capable centrals
+    1,601,648 B dev image takes about 2.5 min
+    (~10.8-10.9 KB/s) at the 7.5 ms interval; DLE/2M-capable centrals
     are much faster.
   - NimBLE `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` in
     `firmware/sdkconfig.defaults` (upstream default 12) prevents burst
@@ -174,15 +174,15 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   plus negative/reset cases), starts by clearing hosts/resetting to a clean
   update state, and leaves the board unlocked with hosts removed. The bench
   board currently uses PIN `123456` (`OSM_HW_PIN` default). Fresh bench run on
-  the final 1,601,040 B dev image (`0x186e10`): the full two-way test passed
-  1/1 in 405.38 s (6:45; transfers 143.6 s and 151.5 s, ~10.3-10.9 KB/s on BLE 4.0)
-  with whole-KB progress; the same build passed USB composite 4/4 in 58.27 s
-  (USB OTA 20.08 s stream / 20.99 s full, 74.5 KB/s), power-fault 10/10 in
-  338.69 s (including the destructive erase/PIN-setup cuts with
-  `OSM_HARDWARE_POWER_FAULT_ERASE=1`), UI erase/fresh-setup 2/2 in 43.51 s,
-  storage 1/1 in 14.61 s, features 1/1 in 19.19 s, Companion web-app E2E 1/1
-  in 13.92 s, non-destructive recovery 1/1 in 69.57 s and destructive
-  safe-mode erase 1/1 in 33.64 s. A pass still requires a completed fresh run
+  the final 1,601,648 B dev image (`0x187070`): the full two-way test passed
+  1/1 in 410.18 s (6:50; transfers 143.3 s and 144.9 s, ~10.8-10.9 KB/s on BLE 4.0)
+  with whole-KB progress; the same build passed USB composite 4/4 in 53.58 s
+  (USB OTA 19.91 s stream / 20.82 s full, 75.1 KB/s), power-fault 10/10 in
+  368.10 s (including the destructive erase/PIN-setup cuts with
+  `OSM_HARDWARE_POWER_FAULT_ERASE=1`), UI erase/fresh-setup 2/2 in 50.15 s,
+  storage 1/1 in 21.01 s, features 1/1 in 26.04 s, Companion web-app E2E 1/1
+  in 26.02 s, non-destructive recovery 1/1 in 70.20 s and destructive
+  safe-mode erase 1/1 in 31.15 s. A pass still requires a completed fresh run
   log.
 - **Static analysis (implemented):** `tools/ci/static_analysis.py` runs GCC
   `-fanalyzer` with each build's compile flags over the 64 first-party
@@ -268,19 +268,19 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   normal Setup and leaves the board locked with PIN `123456`. BLE bench tests
   on this CSR/BlueZ host use an OS-bonded link; full-chip or in-app erase
   removes the board-side bond, so recreate it before BLE hardware tests.
-  Latest recorded runs on the final 1,601,040 B dev build (`0x186e10`):
+  Latest recorded runs on the final 1,601,648 B dev build (`0x187070`):
   `./dev test standard` passed (tooling 21, Node 43, bridge 7, builtin 100 +
   33 screenshots, touch 52, storage 12, firmware_update 14, fuzz 5, FIDO2 18,
-  E2E 20, webui 17 + 7 TOTP/QR flows, authsite 3; ~5 min 45 s);
-  `./dev test asan` 247.8 s (with `OSM_SOAK_ITERS=120`, seed `0x5eed`); QEMU
-  123/123 in 58.2 s; USB composite hardware 4/4 in 58.27 s (USB OTA 20.08 s
-  stream / 20.99 s full, 74.5 KB/s); power-fault 10/10 in 338.69 s; hardware
-  UI erase/fresh-setup 2/2 in 43.51 s; storage 1/1 in 14.61 s; features 1/1
-  in 19.19 s; webapp E2E over BLE 1/1 in 13.92 s; non-destructive recovery 1/1
-  in 69.57 s; destructive safe-mode erase 1/1 in 33.64 s; two-way BLE OTA 1/1
-  in 405.38 s. Extended 120-iteration fuzz soak passed on seeds `0x5eed` and
-  `0xC0FFEE` (~23 s each). GCC static analysis: 64 simulator + 25 firmware
-  sources, 0 findings.
+  E2E 20, webui 17 + 7 TOTP/QR flows, authsite 3; ~6 min 6 s);
+  `./dev test asan` 264.3 s; QEMU 123/123 in 64.8 s; USB composite hardware
+  4/4 in 53.58 s (USB OTA 19.91 s stream / 20.82 s full, 75.1 KB/s);
+  power-fault 10/10 in 368.10 s; hardware UI erase/fresh-setup 2/2 in 50.15 s;
+  storage 1/1 in 21.01 s; features 1/1 in 26.04 s; webapp E2E over BLE 1/1 in
+  26.02 s; non-destructive recovery 1/1 in 70.20 s; destructive safe-mode
+  erase 1/1 in 31.15 s; two-way BLE OTA 1/1 in 410.18 s. Extended
+  120-iteration fuzz soak passed on seeds `0x5eed` (23.31 s, 24.90 s under
+  ASan) and `0xC0FFEE` (23.45 s). GCC static analysis: 64 simulator + 25
+  firmware sources, 0 findings.
 
 ## Environment Variables
 
@@ -357,10 +357,11 @@ Board reference: <https://github.com/jlmeredith/ES3C35P>.
 | Battery | Single-cell Li-ion sense on GPIO8 (ADC1_CH7) through 100K/100K divider (ratio 2:1); compact vertical fill gauge + percent shown on device status bar, chip on web top bar, Device tab and diagnostics; no charger status line |
 | Other | ES8311 audio I2C 0x18, speaker amp GPIO1 (active LOW), microSD 4-bit SDMMC CLK 5/CMD 4/D0 6/D1 7/D2 2/D3 3 used for encrypted message mirror |
 
-**Orientation is portrait 320x480** on every target (native panel orientation,
-no rotation). UI is **touch-only**: all text entry goes through the custom
-full-width on-screen keyboard (208 px on `lv_layer_top()`); the simulator maps
-the mouse to the touch digitizer.
+**Orientation is portrait 320x480** on every target (native panel
+orientation, no rotation). UI is **touch-only**: text entry uses the custom
+full-width on-screen keyboard (208 px on `lv_layer_top()`), while digit-only
+PIN fields use a dedicated large 3x4 numeric keypad with CSPRNG-scrambled
+digits; the simulator maps the mouse to the touch digitizer.
 
 ## Architecture
 
@@ -455,7 +456,7 @@ connection per host (new auth kicks old session). Desktop simulator tests set
   random key in NVS `osmdev/root`; desktop `device_root.bin`) →
   `K_device = SHA-512("osm-device-store-v1"\0 || root)` for device-tier files;
   `K_wrap` = `SHA-512("osm-pin-wrap-v1" || base || PBKDF2-HMAC-SHA512(PIN, salt,
-  12000))` with 16-byte salt, 6–12 digit numeric PIN; random 32-byte `K_vault`
+  96000))` with 16-byte salt, 6–12 digit numeric PIN; random 32-byte `K_vault`
   wrapped by XSalsa20-Poly1305 under `K_wrap` in `data_lock.json`. Unlock
   authenticates the unwrap; five wrong PINs start a 30 s persisted cooldown
   doubling per extra failure up to 5 min, and `lock_init()` re-arms the
@@ -464,10 +465,10 @@ connection per host (new auth kicks old session). Desktop simulator tests set
   now. `crypto_pbkdf2_sha512_ex` precomputes the HMAC-SHA512 inner/outer pad
   states once per password so each iteration hashes only the changing block;
   the ESP32-S3 build runs those blocks directly on the SHA accelerator with
-  one hardware lock per 128-iteration batch (~0.29 s for 12,000 iterations),
+  one hardware lock per 128-iteration batch (~2.3 s for 96,000 iterations),
   while desktop/QEMU use the same pad reuse through mbedTLS. The busy progress
   overlay renders every percent change at most once per 100 ms and always
-  reaches 100%; full unlock takes about 1.5 s including vault load.
+  reaches 100%; full unlock takes about 3.1 s including vault load.
 - **File format (`OSM2`):** 32-byte header `magic|version u32|random salt 16|
   random 8`, then sealed 4096-byte plaintext chunks (`4112 B` each). Chunk
   plaintext = `total_len u32 LE || payload (up to 4092 B) || zeros`; nonce =
@@ -593,11 +594,11 @@ connection per host (new auth kicks old session). Desktop simulator tests set
   `OSM_SD_DISABLE=1` disables). FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`; a persistent 2 KiB
   internal DMA bounce buffer and `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`
-  leave 84,003 B (~82.0 KiB) internal heap free in the final snapshot (51,616 B /
+  leave 83,923 B (~82.0 KiB) internal heap free in the final snapshot (51,596 B /
   ~50.4 KiB minimum) so runtime remount/format and SD writes work; PSRAM has
-  7,836,244 B (~7.47 MiB) free of 7,891,304 B (~7.53 MiB). Stack protection plus the low-battery,
+  7,836,704 B (~7.47 MiB) free of 7,891,304 B (~7.53 MiB). Stack protection plus the low-battery,
   NimBLE-liveness, crash-guard, safe-mode and feature code produce the
-  current dev 1,601,040 B (`0x186e10`) app / `-Os` production 1,314,816 B
+  current dev 1,601,648 B (`0x187070`) app / `-Os` production 1,314,816 B
   (`0x141000`). `messages_save()`
   always writes the internal vault copy first and also streams
   `osm_messages.dat` under `K_vault`; if the SD archive is valid and newer at
@@ -922,7 +923,7 @@ specifics:
   is called by `fw_update_user_approve()` after `hal_ota_begin()` succeeds and
   restored by `fail_update()`/`clear_session()` on failure, cancel, lock,
   timeout, disconnect or session teardown. While receiving, it switches
-  connected slots to 7.5-15 ms (`itvl_min=6`, `itvl_max=12`) and requests LE
+  connected slots to 7.5 ms (`itvl_min=6`, `itvl_max=6`) and requests LE
   2M PHY; BLE 4.0
   centrals reject 2M PHY (`BLE_ERR_UNSUPP_REM_FEATURE`, rc 538; logged `BLE
   fast PHY request failed rc=538`) and stay on 1M while still accepting the
@@ -1254,7 +1255,7 @@ timeouts/overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 `POWER:TIMEOUT:<dim_ms>:<off_ms>`), `CMD:PM:STATS`/`PM:RAW`,
 `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`, `CMD:FW_STATE`,
 `CMD:PBKDF2_KAT` (PBKDF2-HMAC-SHA512 known-answer vectors plus timed
-12,000-iteration KDF) and dev-only
+96,000-iteration KDF) and dev-only
 `CMD:TEST_HANG[:ms]` (deliberately blocks the subscribed LVGL task for the
 Task WDT reset/crash-counter/safe-mode hardware test) on the
 USB-Serial/JTAG console for hardware UI automation, low-power bench and
@@ -1326,7 +1327,7 @@ fallback. `TcpClient` performs pairing automatically on connect
 (`OSM_AUTO_PAIR=1`); e2e processes inherit `OSM_AUTO_UNLOCK_PIN=123456` and
 `OSM_SD_DISABLE=1` unless a test overrides them (lock/SD tests do). Reconnect
 tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
-`tests/storage_data_test.py` (12 tests, ~86 s) covers multi-chunk OSM2
+`tests/storage_data_test.py` (12 tests, ~87 s) covers multi-chunk OSM2
 roundtrip, SD mirror adoption without rewriting the card, six tamper/truncate/
 append/reorder variants rejected with internal fallback, leftover `.tmp`/`.bak`
 handling, corrupt device/host/locked-inbox files failing closed, and JSON
@@ -1341,12 +1342,13 @@ SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with cryptography \
     tests/password_manager_data_test.py tests/ui_totp_test.py \
     tests/totp_data_test.py tests/totp_protocol_test.py \
     tests/protocol_v2_test.py tests/usb_cdc_client_test.py \
-    -v                                         # 52 tests (~141 s)
+    -v                                         # 52 tests (~147 s)
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
 on-screen keyboard via `CMD:KEYPOS`+`CMD:TAP`, callout/slide correction,
-mode cycle). `start_ready(auto_pair=True)` completes touch Setup (keygen +
+mode cycle, and large digit-only scrambled PIN keypad layout/re-shuffle
+checks). `start_ready(auto_pair=True)` completes touch Setup (keygen +
 PIN entry/confirm `123456`); restarts boot on `LOCK` and `unlock_via_ui()`
 types the PIN. Pairing tests use `auto_pair=False` to exercise the approval
 modal. Covers setup + PIN setup/lock screen/boot lock, lock screen wrong PIN
@@ -1452,7 +1454,7 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 
 | Test | Gate | Coverage | Leaves board |
 |---|---|---|---|
-| `tests/firmware_ui_test.py` | `OSM_HARDWARE_UI_TEST=1`; destructive flow also `OSM_HARDWARE_UI_ERASE=1` | Debug console state/lock/busy queries; with `ERASE=1`: fresh erase + dev build/flash, Setup keygen/PIN mismatch/PIN busy progress, keyboard callout, contact long-press+swipe delete, wrong PIN/unlock busy progress | Query-only: unchanged; `ERASE=1`: locked on `LOCK`, PIN `123456` |
+| `tests/firmware_ui_test.py` | `OSM_HARDWARE_UI_TEST=1`; destructive flow also `OSM_HARDWARE_UI_ERASE=1` | Debug console state/lock/busy queries; with `ERASE=1`: fresh erase + dev build/flash, Setup keygen/PIN mismatch on the large scrambled numeric keypad (layout re-shuffle/opaque modal) and PIN busy progress, keyboard callout, contact long-press+swipe delete, wrong PIN/unlock busy progress | Query-only: unchanged; `ERASE=1`: locked on `LOCK`, PIN `123456` |
 | `tests/firmware_storage_test.py` | `OSM_HARDWARE_STORAGE_TEST=1` | LittleFS vault writes, `CMD:RESET` twice, boot-locked/vault-absent, unlock restores contact/messages, deletion persists, `corrupt=0`; removes `ResetPeer` | Unlocked on Contacts; `ResetPeer` removed |
 | `tests/firmware_webapp_test.py` | `OSM_HARDWARE_WEBAPP_TEST=1` | Browser pairing approval via debug console, hardware diagnostics in Device tab, queue metadata/clipboard, encrypted message device->web and web->device with ACK, web-app unpair removes host, locked-device pairing denial message | Locked; `WebPeer` removed, hosts removed |
 | `tests/firmware_ota_test.py` | `OSM_HARDWARE_OTA_TEST=1` | Browser SHA-512/board guards; device prompt host/version/board metadata, device denial and web cancel; device-side `bad_signature`, `bad_image` (descriptor mismatch), `ota_failed` (invalid ESP image); reset mid-transfer keeps old slot/pairing; full signed A/B transfers; boot confirmation across extra `CMD:RESET`; HELLO reconnect with stored token; web-app unpair | Unlocked; hosts removed; running slot unchanged from initial (A->B->A) |
@@ -1468,7 +1470,7 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 drives prompts/state via `tools/osm_dev/hw_ui.py`. It starts by removing hosts,
 unlocking if needed, and resetting the board to a clean update-engine state.
 It takes about 7 min on a BLE 4.0 CSR adapter
-(143.6 s + 151.5 s full transfers plus negative/reset
+(143.3 s + 144.9 s full transfers plus negative/reset
 cases); treat only a completed fresh run log showing every PASS step as a
 verified pass. The bench board currently uses PIN `123456`.
 
@@ -1674,9 +1676,12 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   password textarea `lock_pin_input` (6–12 digits), `lock_error` line, green
   `unlock_btn`. Fits above the keyboard (controls at y<=254; keyboard top 272).
   Setup PIN modal (`scr_setup.c`) is 300x228 at y=14 with two numeric password
-  fields (`setup_pin_input`, `setup_pin_confirm`), error line, icon cancel/save
-  buttons, visible above the keyboard. Locking hides all modals, closes
-  keyboard and wipes text/labels in sensitive lists.
+  fields (`setup_pin_input`, `setup_pin_confirm`) on the dedicated large
+  scrambled numeric PIN keypad, error line, icon cancel/save buttons, visible
+  above the keyboard. Its modal backdrop is opaque `UI_COL_BG` so the
+  underlying Setup screen/status bar/public key cannot show through the gap
+  between the card and keyboard. Locking hides all modals, closes keyboard and
+  wipes text/labels in sensitive lists.
 - `ui_wipe_text_tree()` overwrites label/textarea buffers before rebuilding
   lists (`scr_contacts`, `scr_inbox`, `scr_conversation`, `scr_assign_key`) and
   `app_clear_ui_sensitive()` masks textareas/labels on live screens outside
@@ -1689,14 +1694,23 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   `diag_task:0..15` toggled visible; `scr_diag_tick()` refreshes once per
   second while active.
 - On-screen keyboard: custom `lv_buttonmatrix` on `lv_layer_top()` built by
-  `ui_keyboard_init()`. Three full-width rows + bottom function row
-  `Shift | 123/#+=/ABC | Space | Backspace | Enter`; mode cycles
+  `ui_keyboard_init()`. Text fields use three full-width rows + bottom function
+  row `Shift | 123/#+=/ABC | Space | Backspace | Enter`; mode cycles
   letters→numbers→symbols→letters; numeric/symbol pages drop Shift and widen
-  Space (~140 px). Keys commit on release (`CLICK_TRIG`), show an 84x84
-  magnified callout (`kb_popup`) above the finger, slide-to-correct and
-  slide-off cancel. No arrows/hide key/checkmark key; Enter sends in
-  Conversation or dismisses keyboard in one-line forms. Numeric fields call
-  `ui_textarea_set_numeric()` so keyboard opens on the num page.
+  Space (~140 px). Numeric time/date fields call `ui_textarea_set_numeric()` so
+  the keyboard opens on the num page. Digit-only PIN fields call
+  `ui_textarea_set_pin_keypad()` and show a dedicated 3x4 large-button keypad
+  (3 ~103x48 px columns: 10 digit slots + Backspace bottom-left, Enter
+  bottom-right; 24 px digits, no letters/mode/Space keys). The ten digits are
+  Fisher-Yates shuffled with `hal_random_bytes()` CSPRNG randomness and with a
+  guaranteed-different layout every time the keypad opens or switches PIN
+  field (same-field retap keeps layout), spreading touch oils across slots.
+  Keys commit on release (`CLICK_TRIG`), show an 84x84 magnified callout
+  (`kb_popup`) above the finger, slide-to-correct and slide-off cancel. No
+  arrows/hide key/checkmark key; Enter sends in Conversation or dismisses
+  keyboard in one-line forms. Setup's PIN modal uses an opaque `UI_COL_BG`
+  backdrop so no underlying Setup content/status bar shows around the card or
+  keypad gap.
 - Modals: `ui_modal_create/card/open/close`; backdrop blocks touches.
   Conversation shifts reply bar/message list via keyboard visibility callback.
 - Conversation renders latest 20 messages (`MSG_WINDOW_STEP`) with Load earlier.
@@ -1835,24 +1849,24 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
   `osm_messages.dat`. Measured runtime on the final dev build (stock ESP-IDF tasks,
   no extra PSRAM task stacks; with stack protection) on the ES3C35P dev board:
-  84,003 B (~82.0 KiB) free internal heap, 51,616 B (~50.4 KiB) minimum,
-  7,836,244 B (~7.47 MiB) free PSRAM of 7,891,304 B (~7.53 MiB) allocator
-  pool, of a 339,227 B (~331 KiB) internal heap after static allocations. The
+  83,923 B (~82.0 KiB) free internal heap, 51,596 B (~50.4 KiB) minimum,
+  7,836,704 B (~7.47 MiB) free PSRAM of 7,891,304 B (~7.53 MiB) allocator
+  pool, of a 338,251 B (~331 KiB) internal heap after static allocations. The
   internal heap is healthy for this board (tasks/stacks ~50 KiB, NimBLE
   buffers, LVGL/driver allocations); PSRAM holds bulk data/UI allocations,
   not near OOM.
 - Firmware build sizes (IDF 5.5.5, dev defaults with USB-OTG composite,
   protocol v2 crypto, crash guard/safe mode, password manager, FIDO2/U2F,
   TOTP authenticator, Home launcher and `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  dev app binary **1,601,040 B (`0x186e10`, 24% free in each 2 MB OTA slot)**,
+  dev app binary **1,601,648 B (`0x187070`, 23.6% free in each 2 MB OTA slot)**,
   larger than the optional FH4R2 4 MB layout's `0x170000` OTA slots (trim or
-  adjust partitions before using that layout); QEMU profile app **1,022,640 B
-  (`0xf9ab0`, ~2.5% free in its 1 MB factory slot)** with software crypto
+  adjust partitions before using that layout); QEMU profile app **1,023,248 B
+  (`0xf9d10`, ~2.4% free in its 1 MB factory slot)** with software crypto
   accelerators and 12288-B main-task stack for deterministic protocol-v2 tests;
   2 KiB static internal DMA bounce buffer in `hal_sd_esp.c`; static
   `.ext_ram.bss` is 497,304 B in PSRAM (481,568 B `g_app`, 486 KiB total). On the
   ES3C35P (8 MB PSRAM) the allocator has 7,891,304 B (~7.53 MiB) and measured
-  7,836,244 B (~7.47 MiB) free; on the 4 MB FH4R2 layout (2 MB PSRAM) it leaves
+  7,836,704 B (~7.47 MiB) free; on the 4 MB FH4R2 layout (2 MB PSRAM) it leaves
   1,599,848 B (~1.53 MiB) before runtime UI/stack allocations, and the
   worst-case `messages_save` transient is 557,312 B. Production uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
   and `TINYUSB_DEBUG_LEVEL=0` (console/logging/debug UI compiled out) and
@@ -1867,8 +1881,8 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 - FH4R2 (4 MB flash + 2 MB Quad PSRAM) migration is config/partition-only
   (`partitions_4mb.csv` dev / `partitions_4mb_production.csv`, two `0x170000`
   OTA slots at `0x20000`/`0x190000` + 1 MiB LittleFS at `0x300000`, Quad mode,
-  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,601,040 B
-  (`0x186e10`) exceeds the optional dev `0x170000` slot; the `-Os` signed
+  4 MB flash, GPIO26-32 reserved, larger EPAD); current dev binary 1,601,648 B
+  (`0x187070`) exceeds the optional dev `0x170000` slot; the `-Os` signed
   production image is 1,314,816 B (`0x141000`, 1,310,720 B unsigned plus 4 KiB
   signature) and fits `0x170000` with ~188 KiB raw headroom; production
   partition table at `0x10000` (secure bootloader `0xc000 <= 0x10000`); static

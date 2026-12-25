@@ -35,8 +35,10 @@ On first boot the device shows the **Setup** wizard:
 
 1. Tap **Generate Keypair**. The device creates its X25519 identity keypair.
 2. Tap **Continue** to open the PIN modal.
-3. Enter a **6–12 digit numeric PIN** and confirm it. Mismatches show the
-   entered digit counts and clear as soon as you edit a field.
+3. Enter a **6–12 digit numeric PIN** on the large scrambled numeric keypad
+   and confirm it. The digits are rearranged each time the keypad opens or
+   you switch fields to disperse screen smudges. Mismatches show the entered
+   digit counts and clear as soon as you edit a field.
 4. Tap the green save button. Creating the encrypted vault runs
    PBKDF2-HMAC-SHA512 and shows a progress overlay. On success the **Home**
    app launcher opens.
@@ -69,8 +71,13 @@ unlock; a successful unlock opens the **Home** app launcher.
   clears the reset streak and restarts without erasing data; **Erase all
   data** opens a confirmation and wipes internal storage/NVS to Setup (microSD
   and eFuse keys untouched). A healthy boot clears the streak after 30 s.
-- **On-screen keyboard:** every text and numeric field uses the built-in
-  keyboard; numbers and symbols have their own pages. Tap a field to open it.
+- **On-screen keyboard:** text fields and date/time inputs use the built-in
+  full keyboard (letters, numbers and symbols pages). Numeric PIN fields use a
+  dedicated large digit-only keypad with Backspace and Enter; there are no
+  letter or mode keys. The ten PIN digits are randomly rearranged in their
+  usual key locations every time the keypad opens or you switch PIN field, so
+  finger smudges do not reveal which positions belong to which digits. Tap a
+  field to open it.
 - **Tap activation:** a button or row activates only when the finger lifts on
   that same control and has stayed within a small tap tolerance (~12 px).
   Swiping/dragging that starts on a button and releases elsewhere does not
@@ -505,11 +512,11 @@ and the current firmware remains selected. Invalid or test packages can consume 
 inactive slot only; the running slot is never modified.
 
 During an update the device requests a faster BLE connection interval
-(7.5-15 ms) and prefers LE 2M PHY when the phone/computer supports it, then
+(7.5 ms) and prefers LE 2M PHY when the phone/computer supports it, then
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY and
-take about 2.5 minutes for the ~1.6 MB dev image (~10.3-10.9 KB/s),
+take about 2.5 minutes for the ~1.6 MB dev image (~10.8-10.9 KB/s),
 still within the 15-minute limit. Progress and percentages stay visible on both the OSM screen and the
 Companion App; keep the device powered and nearby until **Update installed**
 appears.

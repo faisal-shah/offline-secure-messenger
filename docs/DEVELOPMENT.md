@@ -455,12 +455,12 @@ automatically without the USB-Serial/JTAG console.
 | `CMD:SWIPE:x1:y1:x2:y2[:steps[:step_ms]]` | interpolated swipe, default 8 steps x 8 ms |
 | `CMD:TAP_OBJ:name`, `CMD:TAP_KEY:key` | resolve a named widget or keyboard key, then tap its centre |
 | `CMD:FIND_NAME:name`, `CMD:FIND_SUB:q`, `CMD:FIND:text` | `CMD:RECT:cx:cy:x1:y1:x2:y2` or `CMD:ERR:not_found` (hidden objects excluded) |
-| `CMD:KEYPOS:key` | keyboard key rectangle by legend (`a`, `1`, `Shift`, `Space`, `BKSP`, `ENTER`, ...) |
+| `CMD:KEYPOS:key` | keyboard key rectangle by legend (`a`, `1`, `Shift`, `Space`, `BKSP`, `ENTER`, ...); on the scrambled PIN keypad digits resolve to their current scrambled slots |
 | `CMD:TEXT:name` | textarea/label/button text (`CMD:TEXT:...`) |
 | `CMD:UI_STATE` | `CMD:UI:screen=...,keyboard=...,ta=...,text=...,modals=...,locked=...,busy=...,busy_pct=...` |
 | `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity/hosts/connected_hosts/cooldown flags |
 | `CMD:IDENTITY` | device identity public key (`CMD:IDENTITY:<base64>`) |
-| `CMD:PBKDF2_KAT` | Run PBKDF2-HMAC-SHA512 known-answer vectors plus a timed 12,000-iteration KDF (`CMD:PBKDF2_KAT:vectors_ok=1,bench_ok=1,ms=<n>`) |
+| `CMD:PBKDF2_KAT` | Run PBKDF2-HMAC-SHA512 known-answer vectors plus a timed 96,000-iteration KDF (`CMD:PBKDF2_KAT:vectors_ok=1,bench_ok=1,ms=<n>`) |
 | `CMD:ADD_CONTACT:<name>:<status>:<pubkey>` | test setup: add contact (status `0` pending sent, `1` pending received, `2` established) |
 | `CMD:SEND:<name>:<text>` | encrypt and queue a message to an established contact |
 | `CMD:RECV_COUNT:<name>` | count received messages for a contact (`CMD:OK:recv_count:<name>:<n>`) |
@@ -529,9 +529,9 @@ OSM_HARDWARE_UI_TEST=1 uv run --with pytest --no-project \
     pytest tests/firmware_ui_test.py -v
 
 # Full fresh-setup flow: rebuilds dev firmware, erases NVS/LittleFS (no eFuses),
-# flashes, then drives setup/PIN mismatch/PIN progress/keyboard callout/
-# contact long-press+swipe delete/PIN unlock progress, ending on the lock screen
-# with PIN 123456 set.
+# flashes, then drives setup/PIN mismatch/large scrambled PIN keypad/PIN
+# progress/keyboard callout/contact long-press+swipe delete/PIN unlock
+# progress, ending on the lock screen with PIN 123456 set.
 OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 \
     uv run --with pytest --no-project pytest tests/firmware_ui_test.py -v
 ```
@@ -615,13 +615,13 @@ mid-transfer leaving the running slot selected; and full signed updates across b
 (`ota_1` → `ota_0` → `ota_1` in the final run) through the web app, including automatic reboot,
 boot confirmation surviving a further `CMD:RESET`, and authenticated reconnection with
 the stored host token. It leaves hosts removed and the board unlocked. The
-firmware requests a 7.5-15 ms connection interval and LE 2M PHY during the
+firmware requests a 7.5 ms connection interval and LE 2M PHY during the
 transfer, restores 80-120 ms after failures, and raises the absolute transfer
 budget to 15 minutes (30 s receive inactivity still aborts stalls). On the BLE
-4.0 CSR adapter used for bench tests, the final 1,601,040 B dev image completed
-the two signed transfers in 143.6 s and 151.5 s
-(405.38 s / 6:45 for the whole two-way
-test, ~10.3-10.9 KB/s); a modern DLE/2M adapter should be substantially
+4.0 CSR adapter used for bench tests, the final 1,601,648 B dev image completed
+the two signed transfers in 143.3 s and 144.9 s
+(410.18 s / 6:50 for the whole two-way
+test, ~10.8-10.9 KB/s); a modern DLE/2M adapter should be substantially
 faster. The board must
 be running the dev firmware with the debug console and already provisioned
 with PIN `123456` (`OSM_HW_PIN` override).
@@ -744,9 +744,9 @@ The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
 USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x141000`
 (1,314,816 B; 1,310,720 B `0x140000` unsigned + 4 KiB signature), leaving
 ~188 KiB raw headroom in the 4 MB `0x170000` slots and 37% free in the 2 MB
-ES3C35P slots. The merged dev image is 1,601,040 B (`0x186e10`, 24% free in
-the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,022,640 B
-(`0xf9ab0`, ~2.5% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
+ES3C35P slots. The merged dev image is 1,601,648 B (`0x187070`, 23.6% free in
+the 2 MB ES3C35P slot, over the optional dev 4 MB slot); QEMU app 1,023,248 B
+(`0xf9d10`, ~2.4% free in its 1 MB factory slot). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,

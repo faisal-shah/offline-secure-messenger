@@ -4,7 +4,7 @@ Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
 HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
 links) and/or the USB-OTG composite HID keyboard interface; see
 [`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). Current dev firmware image is
-1,601,040 B (`0x186e10`, 24% free in a 2 MiB OTA slot).
+1,601,648 B (`0x187070`, 23.6% free in a 2 MiB OTA slot).
 
 ## 1. Data model and encrypted storage
 
@@ -214,22 +214,22 @@ Feasible in hardware but conflicts with the current developer workflow:
   and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of
   `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed +
   recovery erase, and factory erase removing the store.
-- `./dev test asan` passed in 247.8 s (built-in 100, touch/Home 30, storage 12,
+- `./dev test asan` passed in 264.3 s (built-in 100, touch/Home 30, storage 12,
   4 critical E2E, firmware_update 14, fuzz 5, fido2 18); GCC analyzer reports 0
   findings over 64 first-party simulator and 25 firmware sources.
-- Firmware builds: dev 1,601,040 B (`0x186e10`, 24% free in the 2 MB ES3C35P
-  slot), QEMU 1,022,640 B (`0xf9ab0`, 2.5% / 25,936 B free in its 1 MB factory
+- Firmware builds: dev 1,601,648 B (`0x187070`, 23.6% free in the 2 MB ES3C35P
+  slot), QEMU 1,023,248 B (`0xf9d10`, 2.4% / 25,328 B free in its 1 MB factory
   slot), signed production 1,314,816 B (`0x141000`, `-Os`); `./dev test qemu`
-  passed 123/123 in 58.2 s.
-- Physical dev board (final dev build `0x186e10`, 1,601,040 B, no fuses
-  burned): UI erase/fresh-setup 2/2 in 43.51 s; feature UI 1/1 in 19.19 s
+  passed 123/123 in 64.8 s.
+- Physical dev board (final dev build `0x187070`, 1,601,648 B, no fuses
+  burned): UI erase/fresh-setup 2/2 in 50.15 s; feature UI 1/1 in 26.04 s
   (Password Manager create/edit/delete with username/password fields,
   encrypted persistence across lock/unlock, and `No keyboard connected` HID
-  feedback, plus Home/TOTP/Security Key); storage 1/1 in 14.61 s; Companion
-  web-app E2E 1/1 in 13.92 s; recovery 1/1 in 69.57 s; destructive
-  safe-mode erase 1/1 in 33.64 s; USB composite 4/4 in 58.27 s (HID keyboard evdev capture
+  feedback, plus Home/TOTP/Security Key); storage 1/1 in 21.01 s; Companion
+  web-app E2E 1/1 in 26.02 s; recovery 1/1 in 70.20 s; destructive
+  safe-mode erase 1/1 in 31.15 s; USB composite 4/4 in 53.58 s (HID keyboard evdev capture
   `OSMtest123`, FIDO HID, CDC protocol v2, signed USB OTA); hub power-fault
-  10/10 in 338.69 s; signed BLE OTA 1/1 (see `HARDENING.md`).
+  10/10 in 368.10 s; signed BLE OTA 1/1 (see `HARDENING.md`).
 - Screenshots inspected for list, empty view/edit, field editor with keyboard,
   security-question editor with both inputs above the keyboard, view with all
   fields, delete confirmation, no-keyboard feedback and fail-closed lock.

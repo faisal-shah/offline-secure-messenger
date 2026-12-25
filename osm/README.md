@@ -15,16 +15,20 @@ transport to the browser. User-facing instructions are in
 
 - **Resolution**: 320x480 portrait (native ST77922 panel orientation). Simulator
   window is 320x480 at 1x zoom; `--zoom 2` gives 640x960.
-- **Touch-only UI**: mouse clicks act as capacitive touch. Every text entry
-  opens the custom full-width on-screen keyboard and keeps the active field
-  visible. Physical desktop keyboard is optional convenience, no workflow
-  requires it.
+- **Touch-only UI**: mouse clicks act as capacitive touch. Text fields open
+  the custom full-width on-screen keyboard and keep the active field visible;
+  PIN fields open the dedicated scrambled numeric keypad. Physical desktop
+  keyboard is optional convenience, no workflow requires it.
 - **Keyboard layout**: three full-width rows (`qwertyuiop` ~30 px keys,
   `asdfghjkl` ~33 px, `zxcvbnm` ~43 px) plus `Shift | 123/#+=/ABC | Space |
   Backspace | Enter`. One mode button cycles letters → numbers → symbols;
-  numeric/symbol pages drop Shift so Space grows to ~140 px. Keys commit on
-  release with a magnified callout above the fingertip, slide-to-correct and
-  slide-off cancel. Date/time fields open on the number page directly.
+  numeric/symbol pages drop Shift so Space grows to ~140 px. Date/time fields
+  open on the number page directly. PIN fields instead open a dedicated large
+  3x4 numeric keypad (~103x47 px keys, 24 px digits, no letters/mode keys) with
+  Backspace bottom-left and Enter bottom-right; all ten digits are randomly
+  reshuffled into the ten digit slots with CSPRNG randomness on every open or
+  field switch to spread smudges. Keys commit on release with a magnified
+  callout above the fingertip, slide-to-correct and slide-off cancel.
 - **Shared layout metrics** (`src/screens/ui_common.h`): status bar 32 px,
   header 48 px, tab bar 56 px, list row 68 px, keyboard 208 px (top y=272).
 - Fixed-height ellipsis labels (`LV_LABEL_LONG_DOT` needs explicit height in
@@ -49,7 +53,7 @@ transport to the browser. User-facing instructions are in
 ### Blocking-operation feedback
 
 - PIN setup and unlock derive the wrapping key with hardware-accelerated
-  PBKDF2-HMAC-SHA512 (12,000 iterations, about 0.3 s for the KDF and 1.5 s
+  PBKDF2-HMAC-SHA512 (96,000 iterations, about 2.3 s for the KDF and 3.1 s
   end-to-end for unlock on the ESP32-S3). They show a top-layer dimmed busy
   overlay with a progress bar/percentage driven by chunked PBKDF2 callbacks
   (`crypto_pbkdf2_sha512_ex` + `lock_set_progress_callback`) so the screen
@@ -325,7 +329,11 @@ Touch/introspection commands:
   16-20 px primary text.
 - **On-screen keyboard shared across screens**: custom `lv_buttonmatrix` on
   `lv_layer_top()`, release-commit + magnified callout + slide correction;
-  Conversation shifts reply bar above it.
+  Conversation shifts reply bar above it. Digit-only PIN fields open a large
+  3x4 numeric keypad with Backspace/Enter and no letters or mode keys; the
+  ten digits are reshuffled with `hal_random_bytes()` on every keypad open or
+  field change to spread smudges. Time/date fields keep the full keyboard's
+  number page.
 - **Multi-host pairing in app layer**: transport stays generic fragmentation;
   `client_sessions` per connection implements pairing/auth and active-host
   routing with per-host outbox target IDs. Host tokens gate all non-pairing
