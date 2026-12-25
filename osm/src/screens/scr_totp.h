@@ -9,4 +9,6 @@ void scr_totp_tick(void);
 void scr_totp_open(screen_id_t back);
 void scr_totp_leave(void);
 
+void scr_totp_destroy(void);
+
 #endif /* SCR_TOTP_H */

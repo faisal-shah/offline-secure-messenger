@@ -12,4 +12,6 @@ lv_obj_t *scr_assign_key_get_new_contact_btn(void);
 lv_obj_t *scr_assign_key_get_name_ta(void);
 lv_obj_t *scr_assign_key_get_name_ok_btn(void);
 
+void scr_assign_key_destroy(void);
+
 #endif

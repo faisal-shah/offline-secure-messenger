@@ -384,6 +384,7 @@ void scr_contacts_create(void)
 
 void scr_contacts_refresh(void)
 {
+    if (!list_cont) return;
     ui_status_bar_refresh(status_bar);
     ui_tab_bar_refresh(tab_bar);
     ui_wipe_text_tree(list_cont);
@@ -560,3 +561,29 @@ void scr_contacts_refresh(void)
 lv_obj_t *scr_contacts_get_add_btn(void) { return add_btn_hdr; }
 lv_obj_t *scr_contacts_get_name_ta(void) { return name_ta; }
 lv_obj_t *scr_contacts_get_name_ok_btn(void) { return ok_btn_dialog; }
+
+void scr_contacts_destroy(void)
+{
+    if (g_app.screens[SCR_CONTACTS]) {
+        ui_wipe_text_tree(g_app.screens[SCR_CONTACTS]);
+        lv_obj_delete(g_app.screens[SCR_CONTACTS]);
+        g_app.screens[SCR_CONTACTS] = NULL;
+    }
+    status_bar = NULL;
+    tab_bar = NULL;
+    list_cont = NULL;
+    name_modal = NULL;
+    name_ta = NULL;
+    add_btn_hdr = NULL;
+    settings_btn_hdr = NULL;
+    ok_btn_dialog = NULL;
+    name_error_lbl = NULL;
+    rename_modal = NULL;
+    rename_ta = NULL;
+    rename_error_lbl = NULL;
+    rename_contact_id = 0;
+    press_start_x = 0;
+    press_start_y = 0;
+    press_idx = 0;
+    swipe_consumed = false;
+}

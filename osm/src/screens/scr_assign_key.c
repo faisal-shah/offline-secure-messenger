@@ -249,6 +249,7 @@ void scr_assign_key_create(void)
 
 void scr_assign_key_refresh(void)
 {
+    if (!contact_list) return;
     ui_status_bar_refresh(ak_status_bar);
     ui_wipe_text_tree(contact_list);
     lv_obj_clean(contact_list);
@@ -332,3 +333,24 @@ lv_obj_t *scr_assign_key_get_contact_list(void) { return contact_list; }
 lv_obj_t *scr_assign_key_get_name_ta(void) { return name_ta; }
 lv_obj_t *scr_assign_key_get_name_ok_btn(void) { return new_contact_ok_btn; }
 lv_obj_t *scr_assign_key_get_new_contact_btn(void) { return new_contact_btn; }
+
+void scr_assign_key_destroy(void)
+{
+    if (g_app.screens[SCR_ASSIGN_KEY]) {
+        ui_wipe_text_tree(g_app.screens[SCR_ASSIGN_KEY]);
+        lv_obj_delete(g_app.screens[SCR_ASSIGN_KEY]);
+        g_app.screens[SCR_ASSIGN_KEY] = NULL;
+    }
+    ak_status_bar = NULL;
+    body = NULL;
+    info_lbl = NULL;
+    key_display = NULL;
+    contact_list = NULL;
+    new_contact_modal = NULL;
+    name_ta = NULL;
+    badge_lbl = NULL;
+    new_contact_error_lbl = NULL;
+    new_contact_ok_btn = NULL;
+    new_contact_btn = NULL;
+    current_pending_idx = 0;
+}

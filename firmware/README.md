@@ -379,7 +379,7 @@ physical confirmation on its touchscreen.
   production builds use `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`; the measured
   signed Secure Boot production app is 1,314,816 B (`0x141000`, 1,310,720 B
   unsigned plus 4 KiB signature) and fits the `0x170000` slot with ~196 KiB
-  raw headroom. The merged dev image is 1,594,432 B (`0x185440`), over the
+  raw headroom. The merged dev image is 1,597,120 B (`0x185ec0`), over the
   optional dev 4 MB slot but 24% free in the 2 MB ES3C35P slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
@@ -670,7 +670,7 @@ offset, no `TZ` dependency.
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
 - Measured image/build (ESP-IDF v5.5.5, dev defaults with stack protection,
   USB-OTG composite, protocol v2 crypto, Password Manager, FIDO2/U2F, TOTP and
-  Home launcher): **1,594,432 B app binary (`0x185440`, 24% free in each 2 MB
+  Home launcher): **1,597,120 B app binary (`0x185ec0`, 24% free in each 2 MB
   ES3C35P OTA slot)**; QEMU profile app 1,014,176 B (`0xf79d0`, ~3% free in
   its 1 MB factory slot; QEMU disables hardware crypto accelerators); the
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with logging/
@@ -834,7 +834,7 @@ selected by the default ES3C35P build. Flash maths (4,194,304 bytes total):
 | Region | Offset | Size | Notes |
 |---|---|---|---|
 | Bootloader/partition/otadata/phy | `0x0..0x20000` | 128 KiB | dev/standard offsets; production table at `0x10000`, signed bootloader `0xc000` |
-| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,594,432 B (`0x185440`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
+| `ota_0` / `ota_1` | `0x20000` / `0x190000` | `0x170000` each (1,507,328 B) | merged dev binary 1,597,120 B (`0x185ec0`) is over the optional dev slot; signed production binary 1,314,816 B (`0x141000`) fits with ~196 KiB raw headroom |
 | `storage` LittleFS | `0x300000` | 1,048,576 B (1 MiB) | worst-case JSON data ~0.6 MB + OSM2 overhead; sufficient with ~40% headroom |
 
 PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
@@ -847,6 +847,13 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   escaped line + reader ≈ **15 KB**; outbox/locked inbox/password streaming
   save/load ≈ **9–11 KB**. All are bounded and shorter-lived than the LVGL
   screen heap; no full-history plaintext copy is materialized in RAM.
+- App screens are created on demand when navigated to and the previous screen
+  is wiped and deleted on the next LVGL tick. In the simulator LVGL allocator
+  the steady-state widget heap drops from 368,184 B (all 18 screens eager) to
+  42,592 B with the active screen; peak during an 18-screen navigation tour was
+  87,864 B. Native simulator screen creation measured 0.17–1.15 ms (largest:
+  Hosts 1.15 ms, PM entry 0.88 ms, TOTP entry 0.64 ms, Contacts 0.63 ms) and
+  destruction 10–41 µs; see `../docs/FOOTPRINT_OPTIMIZATION.md`.
 - Internal SRAM/DIRAM is identical across ESP32-S3 variants; with the update
   engine and debug console excluded, static DIRAM use is ~148 KB of 342 KB
   before heap allocations. Keep
@@ -862,7 +869,7 @@ PSRAM/RAM budget (2 MB PSRAM = 2,097,152 B):
   signature overhead. With `-Os`, the signed production app is `0x141000`
   (1,314,816 B), leaving ~196 KiB raw slot headroom; Secure Boot v2 pads to
   64 KiB before appending the 4 KiB signature sector. The merged dev app is
-  1,594,432 B (`0x185440`, over the optional dev 4 MB slot). Re-check build
+  1,597,120 B (`0x185ec0`, over the optional dev 4 MB slot). Re-check build
   size before adding features or committing a custom PCB batch; update both
   4 MB CSV files if `VERSION`, `SECURITY_VERSION` or the app grow materially.
 

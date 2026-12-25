@@ -14,12 +14,12 @@ transient allocations removed.
 
 | Metric | v0.4.0 baseline | Current | Delta |
 |---|---:|---:|---:|
-| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,594,432 B (`0x185440`) | +4,736 B |
-| `.flash.text` | 1,069,544 B | 1,074,244 B | +4,700 B |
-| `.flash.rodata` | 377,472 B | 377,504 B | +32 B |
+| Dev app binary | 1,589,696 B (`0x1841c0`) | 1,597,120 B (`0x185ec0`) | +7,424 B |
+| `.flash.text` | 1,069,544 B | 1,076,904 B | +7,360 B |
+| `.flash.rodata` | 377,472 B | 377,536 B | +64 B |
 | `.dram0.data` | 24,428 B | 24,428 B | 0 |
 | Signed production app | 1,314,816 B (`0x141000`) | 1,314,816 B (`0x141000`) | 0 (same 4 MB slot) |
-| `.dram0.bss` | 31,984 B (`0x7cf0`) | 24,976 B (`0x6190`) | -7,008 B |
+| `.dram0.bss` | 31,984 B (`0x7cf0`) | 25,072 B (`0x61f0`) | -6,912 B |
 | `.ext_ram.bss` | 1,017,448 B (`0xf8668`) | 497,256 B (`0x79668`) | -520,192 B |
 | `g_app` | 1,001,712 B (`0xf48f0`) | 481,520 B (`0x758f0`) | -520,192 B |
 | `message_t` | 3,096 B | 1,064 B | -2,032 B per message |
@@ -27,6 +27,9 @@ transient allocations removed.
 | Outbox save/load transient heap | ~70 KB | ~10 KB save, ~11 KB load | ~-60 KB |
 | Locked inbox save/load transient heap | ~77 KB | ~10 KB save, ~11 KB load | ~-67 KB |
 | Password store save/load transient heap | ~27–65 KB | ~10 KB save, ~9 KB load | ~-17–55 KB |
+| LVGL heap at idle (simulator allocator, fresh Setup) | 368,184 B (all 18 screens eager) | 42,592 B (active screen only) | -325,592 B (-88.4%) |
+| Peak LVGL heap during 18-screen tour | 368,184 B | 87,864 B | -280,320 B |
+| Screen create/load/destroy (native simulator `-O2`) | n/a | 0.17–1.15 ms / 1–3 µs / 10–41 µs | first-screen build bounded |
 | Firmware update parse buffer (internal BSS) | 4,097 B `s_env_buf` | 0 (parse receive slice) | -4,097 B |
 | Diagnostics envelope buffer (internal BSS) | 2,048 B `static env` | heap during request | -2,048 B |
 | Diagnostics task snapshot (internal BSS) | 864 B `static tasks[24]` | heap during request | -864 B |
@@ -67,6 +70,44 @@ by chunk/line buffers instead of the number of stored messages or entries.
 - **Diagnostics buffers on heap** (`app.c`, `hal_diag_esp.c`): the 2,048 B static
   diag envelope and the 864 B task-snapshot array are allocated only while
   building a diagnostic reply; request paths are unchanged.
+- **Lazy LVGL screen lifecycle** (`app.c`, `ui_common.c`, `scr_*.c/.h`): the
+  18 app screens are no longer built in `app_init()`; `app_navigate_to()`
+  creates the target screen on demand, loads it, and schedules destruction of
+  the previous screen on the next LVGL timer tick (`lv_async_call`), so
+  callbacks that navigate and then touch their old widgets remain safe. Every
+  screen has a `scr_*_destroy()` that wipes textareas, deletes its root,
+  unregisters its status bar (delete callback), and resets static widget
+  pointers/state. Start-from-scratch hooks refresh/leave/guard paths tolerate
+  absent screens; the top-layer pairing prompt is split from the Hosts screen
+  and created lazily; hardware keyboard focus no longer opens the on-screen
+  keyboard during automatic screen construction.
+
+## Screen rebuild timing
+
+Native simulator (`-O2`, x86) measured per-screen first construction with
+`clock_gettime(CLOCK_MONOTONIC)` around `app_navigate_to()` and teardown of the
+same destroy path (microseconds; teardown now runs from the next-tick async
+callback):
+
+| Screen | Create | Destroy | Screen | Create | Destroy |
+|---|---:|---:|---|---:|---:|
+| CONTACTS | 626 | 23 | OUTBOX | 238 | 16 |
+| KEY_EXCHANGE | 194 | 13 | PASSWORDS | 398 | 17 |
+| INBOX | 166 | 13 | PM_ENTRY | 881 | 33 |
+| CONVERSATION | 482 | 21 | TOTP | 501 | 18 |
+| ASSIGN_KEY | 423 | 17 | TOTP_ENTRY | 642 | 26 |
+| TIME | 422 | 18 | LOCK | 246 | 10 |
+| HOSTS | 1,152 | 41 | HOME | 367 | 21 |
+| DIAG | 300 | 21 | FIDO | 199 | 13 |
+| SD | 333 | 18 | SETUP | 578–601 | ~20 |
+
+`lv_screen_load()` itself measured 1–3 µs. In ESP32-S3 QEMU emulation the same
+tour measured 29–130 ms for create+refresh and 12–53 ms for the following
+`lv_timer_handler()` full render (emulated instruction speed is not hardware
+timing; physical-board timing was not collected to keep the bench board
+untouched). If hardware measurements show first-open latency is noticeable,
+a small LRU screen cache or keeping the active/previous screen alive is the
+next tuning knob without giving back the idle PSRAM win.
 
 ## Deliberately not changed
 
@@ -76,9 +117,12 @@ by chunk/line buffers instead of the number of stored messages or entries.
 - No lowering of `MAX_MESSAGES`, `MAX_CONTACTS`, outbox/locked-inbox/PM/TOTP
   caps or message/cipher/plaintext lengths; no protocol or UI behavior
   changes.
-- Remaining larger PSRAM savings require data-model/UI work (for example lazy
-  LVGL screen creation/destruction saves ~180–240 KB of PSRAM at idle; lean
-  capacity Kconfig overlays trade history/queue depth for 1 MB PSRAM targets).
+- Lean capacity build options (e.g. 64 messages / 16 contacts / 16 outbox for
+  1 MB PSRAM targets) were explicitly deferred by product decision.
+- Remaining easy PSRAM savings: lazy-create the always-present OTA/FIDO prompt
+  top-layer overlays (~12 KB simulator), and share one status bar instead of
+  per-screen copies; larger savings require data-model windowing for
+  no-PSRAM targets.
 
 ## Verification
 
@@ -87,7 +131,7 @@ by chunk/line buffers instead of the number of stored messages or entries.
   webui 16 + 7 TOTP/QR flows, authsite 3); built-in/screenshot smoke and
   quick suites reran on the final build.
 - `./dev test asan` passed (ASan/UBSan: built-in 99, touch/Home 30, critical
-  E2E 4, firmware update 10, fuzz 4, FIDO2 13) in 251.1 s.
+  E2E 4, firmware update 10, fuzz 4, FIDO2 13) in 233.4 s.
 - `./dev test quick` passed on the final build (tooling 12, Node 36, bridge 5,
   built-in 99 + 33 screenshots, FIDO2 13).
 - `./dev firmware qemu-test` passed **122/122** across three boots, including
@@ -98,7 +142,19 @@ by chunk/line buffers instead of the number of stored messages or entries.
   all messages/outbox entries, including under the ASan/UBSan simulator build.
 - `tools/ci/static_analysis.py`: 64 first-party simulator C sources and 25
   firmware C sources, 0 analyzer findings.
-- Dev build: 1,594,432 B (`0x185440`); production Secure Boot signed build
+- Dev build: 1,597,120 B (`0x185ec0`); production Secure Boot signed build
   with an ephemeral local key: 1,314,816 B (`0x141000`), still fitting both
   `0x170000` 4 MB production OTA slots. No board flashing or eFuse operations
   were performed.
+
+## Lazy screen verification
+
+- Final committed code passed the full standard suite (tooling 12, Node 36,
+  bridge 5, built-in 99 + 33 screenshots, touch 50, firmware_update 10,
+  fuzz 4, FIDO2 13, E2E 59, webui 16 + 7 scenarios, authsite 3),
+  ASan/UBSan (233.4 s), QEMU firmware tests 122/122, and static analysis
+  (64 simulator + 25 firmware first-party C files, 0 findings).
+- Simulator LVGL allocator idle heap dropped from 368,184 B eager to 42,592 B
+  lazy; host screen creation measured 0.17–1.15 ms and destruction 10–41 µs.
+  Physical-board timing was not measured to keep the bench board untouched;
+  QEMU emulator timings are listed above as a firmware-scale indication.

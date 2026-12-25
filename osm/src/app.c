@@ -2679,24 +2679,6 @@ void app_init(lv_display_t *disp,
     ui_wake_overlay_init();
     ui_home_swipe_set_callback(app_home_swipe_cb);
     ui_home_swipe_set_blocked_cb(app_home_gesture_blocked);
-    scr_home_create();
-    scr_fido_create();
-    scr_setup_create();
-    scr_contacts_create();
-    scr_key_exchange_create();
-    scr_inbox_create();
-    scr_conversation_create();
-    scr_assign_key_create();
-    scr_time_create();
-    scr_hosts_create();
-    scr_diag_create();
-    scr_sd_create();
-    scr_outbox_create();
-    scr_passwords_create();
-    scr_pm_entry_create();
-    scr_totp_create();
-    scr_totp_entry_create();
-    scr_lock_create();
     scr_update_create();
     scr_fido_prompt_create();
     fido_set_ui_hooks(app_fido_ui_show, app_fido_ui_hide);
@@ -2918,15 +2900,124 @@ static void app_screen_leave(screen_id_t scr)
     }
 }
 
+static bool app_screen_create(screen_id_t scr)
+{
+    switch (scr) {
+    case SCR_SETUP: scr_setup_create(); break;
+    case SCR_CONTACTS: scr_contacts_create(); break;
+    case SCR_KEY_EXCHANGE: scr_key_exchange_create(); break;
+    case SCR_INBOX: scr_inbox_create(); break;
+    case SCR_CONVERSATION: scr_conversation_create(); break;
+    case SCR_ASSIGN_KEY: scr_assign_key_create(); break;
+    case SCR_TIME: scr_time_create(); break;
+    case SCR_HOSTS: scr_hosts_create(); break;
+    case SCR_DIAG: scr_diag_create(); break;
+    case SCR_SD: scr_sd_create(); break;
+    case SCR_OUTBOX: scr_outbox_create(); break;
+    case SCR_PASSWORDS: scr_passwords_create(); break;
+    case SCR_PM_ENTRY: scr_pm_entry_create(); break;
+    case SCR_TOTP: scr_totp_create(); break;
+    case SCR_TOTP_ENTRY: scr_totp_entry_create(); break;
+    case SCR_LOCK: scr_lock_create(); break;
+    case SCR_HOME: scr_home_create(); break;
+    case SCR_FIDO: scr_fido_create(); break;
+    default: return false;
+    }
+    return g_app.screens[scr] != NULL;
+}
+
+static void app_screen_destroy(screen_id_t scr)
+{
+    switch (scr) {
+    case SCR_SETUP: scr_setup_destroy(); break;
+    case SCR_CONTACTS: scr_contacts_destroy(); break;
+    case SCR_KEY_EXCHANGE: scr_key_exchange_destroy(); break;
+    case SCR_INBOX: scr_inbox_destroy(); break;
+    case SCR_CONVERSATION: scr_conversation_destroy(); break;
+    case SCR_ASSIGN_KEY: scr_assign_key_destroy(); break;
+    case SCR_TIME: scr_time_destroy(); break;
+    case SCR_HOSTS: scr_hosts_destroy(); break;
+    case SCR_DIAG: scr_diag_destroy(); break;
+    case SCR_SD: scr_sd_destroy(); break;
+    case SCR_OUTBOX: scr_outbox_destroy(); break;
+    case SCR_PASSWORDS: scr_passwords_destroy(); break;
+    case SCR_PM_ENTRY: scr_pm_entry_destroy(); break;
+    case SCR_TOTP: scr_totp_destroy(); break;
+    case SCR_TOTP_ENTRY: scr_totp_entry_destroy(); break;
+    case SCR_LOCK: scr_lock_destroy(); break;
+    case SCR_HOME: scr_home_destroy(); break;
+    case SCR_FIDO: scr_fido_destroy(); break;
+    default: break;
+    }
+}
+
+#define PENDING_DESTROYS 8
+typedef struct {
+    lv_obj_t *root;
+    screen_id_t scr;
+    bool active;
+} pending_destroy_t;
+
+static pending_destroy_t s_pending_destroy[PENDING_DESTROYS];
+
+static void app_async_destroy_cb(void *user_data)
+{
+    pending_destroy_t *p = (pending_destroy_t *)user_data;
+    if (!p || !p->active) return;
+    p->active = false;
+    lv_obj_t *root = p->root;
+    screen_id_t scr = p->scr;
+    p->root = NULL;
+    if (scr >= SCR_COUNT || g_app.screens[scr] != root ||
+        g_app.current_screen == scr)
+        return;
+    app_screen_destroy(scr);
+}
+
+static void app_cancel_pending_destroy(screen_id_t scr)
+{
+    for (int i = 0; i < PENDING_DESTROYS; i++) {
+        if (s_pending_destroy[i].active && s_pending_destroy[i].scr == scr) {
+            s_pending_destroy[i].active = false;
+            s_pending_destroy[i].root = NULL;
+        }
+    }
+}
+
+static void app_schedule_destroy(screen_id_t scr, lv_obj_t *root)
+{
+    for (int i = 0; i < PENDING_DESTROYS; i++) {
+        pending_destroy_t *p = &s_pending_destroy[i];
+        if (p->active) continue;
+        p->scr = scr;
+        p->root = root;
+        p->active = true;
+        if (lv_async_call(app_async_destroy_cb, p) == LV_RESULT_OK) return;
+        p->active = false;
+        p->root = NULL;
+        break;
+    }
+    app_screen_destroy(scr);
+}
+
 void app_navigate_to(screen_id_t scr)
 {
-    if (scr >= SCR_COUNT || !g_app.screens[scr]) return;
-    if (g_app.current_screen != scr &&
-        g_app.current_screen < SCR_COUNT)
-        app_screen_leave(g_app.current_screen);
+    if (scr >= SCR_COUNT) return;
+    screen_id_t prev = g_app.current_screen;
+    bool had_prev = prev < SCR_COUNT && g_app.screens[prev] != NULL;
+    if (g_app.screens[scr]) app_cancel_pending_destroy(scr);
+    if (had_prev && prev != scr) app_screen_leave(prev);
     ui_keyboard_hide();
-    g_app.current_screen = scr;
+    if (!g_app.screens[scr]) {
+        if (!app_screen_create(scr)) {
+            app_log("UI", "Screen creation failed");
+            return;
+        }
+    }
     lv_screen_load(g_app.screens[scr]);
+    g_app.current_screen = scr;
+    if (had_prev && prev != scr)
+        app_schedule_destroy(prev, g_app.screens[prev]);
 }
 
 /*---------- Outbox (queued messages for CA) ----------*/
@@ -3620,7 +3711,7 @@ static void app_home_swipe_cb(void)
     screen_id_t cur = g_app.current_screen;
     if (cur == SCR_HOME || cur == SCR_LOCK || cur == SCR_SETUP)
         return;
-    if (!g_app.screens[SCR_HOME] || app_home_gesture_blocked())
+    if (app_home_gesture_blocked())
         return;
     app_navigate_to(SCR_HOME);
     scr_home_refresh();
@@ -5751,6 +5842,9 @@ static void test_execute_step(void)
 
     case 40: { /* Verify UI dialogs exist on contacts and conversation screens */
         printf("[Step 40] Verify delete UI elements exist\n");
+        app_navigate_to(SCR_CONTACTS);
+        scr_contacts_refresh();
+        lv_timer_handler();
         /* Contacts screen should have the confirm_del_cont overlay */
         lv_obj_t *cscr = g_app.screens[SCR_CONTACTS];
         uint32_t cc = lv_obj_get_child_count(cscr);
@@ -5759,6 +5853,9 @@ static void test_execute_step(void)
         else test_fail("Contacts screen missing delete dialog");
 
         /* Conversation screen should have dialogs */
+        app_navigate_to(SCR_CONVERSATION);
+        scr_conversation_refresh();
+        lv_timer_handler();
         lv_obj_t *cvscr = g_app.screens[SCR_CONVERSATION];
         uint32_t cvc = lv_obj_get_child_count(cvscr);
         /* Expected: status_bar(0), header(1), msg_list(2), reply_bar(3), confirm_del_thread(4), confirm_del_msg(5) */
@@ -5841,12 +5938,11 @@ static void test_execute_step(void)
 
     case 45: { /* Setup screen existence test */
         printf("[Step 45] Setup screen exists\n");
-        if (g_app.screens[SCR_SETUP] != NULL) test_pass("Setup screen created");
-        else test_fail("Setup screen missing");
-
         app_navigate_to(SCR_SETUP);
         scr_setup_refresh();
         lv_timer_handler();
+        if (g_app.screens[SCR_SETUP] != NULL) test_pass("Setup screen created");
+        else test_fail("Setup screen missing");
         /* Since identity is valid (test mode), should show continue */
         if (g_app.identity.valid) test_pass("Identity valid in test mode");
         else test_fail("No identity in test mode");

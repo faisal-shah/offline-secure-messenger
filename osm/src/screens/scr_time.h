@@ -8,4 +8,6 @@ void scr_time_refresh(void);
 void scr_time_open(screen_id_t back_screen);
 void scr_time_leave(void);
 
+void scr_time_destroy(void);
+
 #endif /* SCR_TIME_H */

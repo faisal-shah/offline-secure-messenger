@@ -438,6 +438,18 @@ static int status_badge_set(lv_obj_t *b, const char *prefix, uint32_t count,
 static lv_obj_t *s_status_bars[12];
 static int s_status_bar_count;
 
+static void status_bar_delete_cb(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target(e);
+    for (int i = 0; i < s_status_bar_count; i++) {
+        if (s_status_bars[i] != obj) continue;
+        s_status_bars[i] = s_status_bars[s_status_bar_count - 1];
+        s_status_bars[s_status_bar_count - 1] = NULL;
+        s_status_bar_count--;
+        break;
+    }
+}
+
 void ui_status_bar_refresh_all(void)
 {
     for (int i = 0; i < s_status_bar_count; i++)
@@ -594,6 +606,7 @@ lv_obj_t *ui_status_bar_create(lv_obj_t *parent)
     lv_obj_add_flag(sd_icon, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(sd_icon, "status_sd_icon");
 
+    lv_obj_add_event_cb(bar, status_bar_delete_cb, LV_EVENT_DELETE, NULL);
     if (s_status_bar_count < (int)(sizeof(s_status_bars) / sizeof(s_status_bars[0])))
         s_status_bars[s_status_bar_count++] = bar;
 
@@ -1419,7 +1432,6 @@ void ui_textarea_attach(lv_obj_t *ta)
     lv_obj_set_style_outline_width(ta, 2, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(ta, 0, LV_STATE_FOCUSED);
     lv_obj_add_event_cb(ta, ta_clicked_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(ta, ta_clicked_cb, LV_EVENT_FOCUSED, NULL);
 }
 
 void ui_textarea_set_numeric(lv_obj_t *ta, bool numeric)

@@ -10,4 +10,6 @@ void scr_conversation_refresh(void);
 lv_obj_t *scr_conversation_get_reply_ta(void);
 lv_obj_t *scr_conversation_get_send_btn(void);
 
+void scr_conversation_destroy(void);
+
 #endif

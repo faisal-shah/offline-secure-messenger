@@ -77,7 +77,7 @@ def ensure_visible(o, name, top=112, bottom=476, max_swipes=12):
             o.swipe(160, 220, 160, 360, steps=8)
         else:
             o.swipe(160, 420, 160, 280, steps=8)
-        time.sleep(0.05)
+        time.sleep(0.18)  # let LVGL scroll momentum settle before tapping
         r = o.find(name, name_only=True)
         assert r, f"widget disappeared while scrolling: {name}"
     assert r["y1"] >= top and r["y2"] <= bottom, (name, r)

@@ -580,3 +580,36 @@ void scr_totp_entry_tick(void)
     totp_entry_t *entry = s_entry_id ? totp_find(s_entry_id) : NULL;
     if (entry) update_live(entry);
 }
+
+void scr_totp_entry_destroy(void)
+{
+    if (g_app.screens[SCR_TOTP_ENTRY]) {
+        ui_wipe_text_tree(g_app.screens[SCR_TOTP_ENTRY]);
+        lv_obj_delete(g_app.screens[SCR_TOTP_ENTRY]);
+        g_app.screens[SCR_TOTP_ENTRY] = NULL;
+    }
+    status_bar = NULL;
+    content = NULL;
+    code_lbl = NULL;
+    title_lbl = NULL;
+    subtitle_lbl = NULL;
+    meta_lbl = NULL;
+    issuer_lbl = NULL;
+    account_lbl = NULL;
+    secret_lbl = NULL;
+    hint_lbl = NULL;
+    remaining_lbl = NULL;
+    progress_bar = NULL;
+    clock_warn_lbl = NULL;
+    edit_btn = NULL;
+    done_btn = NULL;
+    rename_btn = NULL;
+    delete_btn = NULL;
+    rename_modal = NULL;
+    rename_ta = NULL;
+    rename_error_lbl = NULL;
+    delete_modal = NULL;
+    delete_prompt_lbl = NULL;
+    s_entry_id = 0;
+    s_editing = false;
+}

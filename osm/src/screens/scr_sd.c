@@ -330,3 +330,25 @@ void scr_sd_open(screen_id_t back)
     app_navigate_to(SCR_SD);
     scr_sd_refresh();
 }
+
+void scr_sd_destroy(void)
+{
+    if (g_app.screens[SCR_SD]) {
+        ui_wipe_text_tree(g_app.screens[SCR_SD]);
+        lv_obj_delete(g_app.screens[SCR_SD]);
+        g_app.screens[SCR_SD] = NULL;
+    }
+    status_bar = NULL;
+    state_lbl = NULL;
+    usage_lbl = NULL;
+    history_lbl = NULL;
+    note_lbl = NULL;
+    message_lbl = NULL;
+    mount_btn = NULL;
+    format_btn = NULL;
+    eject_btn = NULL;
+    format_modal = NULL;
+    message_text[0] = '\0';
+    message_color = UI_COL_MUTED;
+    last_step = NULL;
+}

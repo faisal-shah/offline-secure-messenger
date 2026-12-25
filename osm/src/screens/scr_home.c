@@ -275,3 +275,20 @@ void scr_home_tick(void)
     refresh_clock_tile();
     refresh_chats_badge();
 }
+
+void scr_home_destroy(void)
+{
+    if (g_app.screens[SCR_HOME]) {
+        ui_wipe_text_tree(g_app.screens[SCR_HOME]);
+        lv_obj_delete(g_app.screens[SCR_HOME]);
+        g_app.screens[SCR_HOME] = NULL;
+    }
+    status_bar = NULL;
+    device_lbl = NULL;
+    clock_tile_lbl = NULL;
+    chats_badge = NULL;
+    s_last_clock_set = -1;
+    s_last_hour = -1;
+    s_last_min = -1;
+    s_last_unread = 0xFFFFFFFFu;
+}

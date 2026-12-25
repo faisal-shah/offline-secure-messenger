@@ -946,3 +946,37 @@ void scr_pm_entry_refresh(void)
         else build_view_field(i, &entry->fields[i]);
     }
 }
+
+void scr_pm_entry_destroy(void)
+{
+    if (g_app.screens[SCR_PM_ENTRY]) {
+        ui_wipe_text_tree(g_app.screens[SCR_PM_ENTRY]);
+        lv_obj_delete(g_app.screens[SCR_PM_ENTRY]);
+        g_app.screens[SCR_PM_ENTRY] = NULL;
+    }
+    status_bar = NULL;
+    content = NULL;
+    status_lbl = NULL;
+    edit_btn = NULL;
+    done_btn = NULL;
+    field_modal = NULL;
+    field_card = NULL;
+    field_title_lbl = NULL;
+    field_q_caption = NULL;
+    field_q_ta = NULL;
+    field_v_caption = NULL;
+    field_v_ta = NULL;
+    field_error_lbl = NULL;
+    field_cancel_btn = NULL;
+    field_save_btn = NULL;
+    type_modal = NULL;
+    rename_modal = NULL;
+    rename_ta = NULL;
+    rename_error_lbl = NULL;
+    delete_modal = NULL;
+    delete_prompt_lbl = NULL;
+    s_entry_id = 0;
+    s_editing = false;
+    s_edit_field_idx = -1;
+    s_edit_field_type = PM_FIELD_EMAIL;
+}

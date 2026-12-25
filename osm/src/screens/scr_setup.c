@@ -240,6 +240,7 @@ void scr_setup_create(void)
 
 void scr_setup_refresh(void)
 {
+    if (!status_bar) return;
     ui_status_bar_refresh(status_bar);
 
     if (g_app.identity.valid) {
@@ -264,4 +265,22 @@ void scr_setup_refresh(void)
         lv_obj_clear_flag(generate_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(continue_btn, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+void scr_setup_destroy(void)
+{
+    if (g_app.screens[SCR_SETUP]) {
+        ui_wipe_text_tree(g_app.screens[SCR_SETUP]);
+        lv_obj_delete(g_app.screens[SCR_SETUP]);
+        g_app.screens[SCR_SETUP] = NULL;
+    }
+    status_bar = NULL;
+    info_lbl = NULL;
+    pubkey_lbl = NULL;
+    generate_btn = NULL;
+    continue_btn = NULL;
+    pin_modal = NULL;
+    pin_ta = NULL;
+    pin_confirm_ta = NULL;
+    pin_error_lbl = NULL;
 }
