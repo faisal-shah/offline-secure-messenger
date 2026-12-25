@@ -80,8 +80,25 @@ Status: pending
 - Cover cache update/invalidation, offline launch, and existing pairing/queue
   flows in browser tests and update the companion README/User Guide.
 
-## Pending decision (not queued)
+### 7. FIDO2 practical depth
 
-- **FIDO2 depth:** optional `clientPIN` / user verification, resident-credential
-  management list/delete, account picker, extensions and attestation. Awaiting
-  scope decision before scheduling.
+Status: pending
+
+- Add CTAP2 `clientPIN` / user verification with an independent FIDO PIN
+  (separate from the vault PIN), including PIN setup/change, host PIN entry,
+  spec-compliant retry counters/lockout behavior and power-cycle rules.
+- Add resident-credential management: an on-device Security Key list showing
+  stored credentials with individual delete (confirmed) and capacity state;
+  add an account picker when multiple discoverable credentials match a site.
+  Include CTAP2 resident-credential management/account selection as required
+  for those flows while keeping vault-locked FIDO denial.
+- Reduce credential-store wear: persist signature counters separately or batch
+  updates instead of rewriting the full encrypted store on every assertion,
+  preserving monotonic signature counters and lock/unlock wipe semantics.
+- Keep existing self-attestation behavior; explicitly out of scope here:
+  vendor/enterprise attestation, AAGUID registration, FIDO 2.1/enterprise
+  features, and optional extensions such as `hmac-secret`, `credBlob`,
+  `largeBlobKey` or `credProtect`.
+- Add protocol/UI/storage tests for PIN flows, lockout, credential list/delete,
+  multi-credential selection, counter persistence and locked-device denial;
+  update the FIDO exploration, user guide and validation docs.
