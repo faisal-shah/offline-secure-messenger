@@ -31,7 +31,6 @@ typedef struct {
 
     bool token_valid;
     bool token_in_use;
-    bool legacy; /* issued by legacy getPinToken (0x05), not 0x09 */
     uint8_t token[32];
     uint8_t perms;
     bool has_rp;
@@ -65,7 +64,6 @@ static void token_state_clear(fido_pin_proto_state_t *p)
     crypto_wipe(p->token, sizeof(p->token));
     p->token_valid = false;
     p->token_in_use = false;
-    p->legacy = false;
     p->perms = 0;
     p->has_rp = false;
     crypto_wipe(p->rp_hash, sizeof(p->rp_hash));
@@ -1098,7 +1096,6 @@ static uint8_t cp_get_token(uint8_t proto, uint64_t sub,
                                   FIDO_PIN_PERM_CM));
     st->token_valid = true;
     st->token_in_use = true;
-    st->legacy = (sub == 0x05);
     st->perms = perms;
     st->has_rp = false;
     if (sub != 0x05 && req->have_rpid) {
@@ -1194,8 +1191,7 @@ uint8_t fido_pin_verify_param(uint8_t protocol,
                               const uint8_t *param, size_t param_len,
                               const uint8_t *msg, size_t msg_len,
                               uint8_t required_perm, bool require_no_rp,
-                              const uint8_t *rp_hash, bool associate_rp,
-                              bool preview)
+                              const uint8_t *rp_hash, bool associate_rp)
 {
     if (!fido_pin_protocol_supported(protocol))
         return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
@@ -1218,24 +1214,18 @@ uint8_t fido_pin_verify_param(uint8_t protocol,
               fido_bytes_equal(param, mac, mac_len);
     crypto_wipe(mac, sizeof(mac));
     if (!ok) return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
-    if (!preview) {
-        if ((st->perms & required_perm) == 0)
-            return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
-        if (require_no_rp && st->has_rp)
-            return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
-        if (rp_hash) {
-            if (st->has_rp) {
-                if (!fido_bytes_equal(st->rp_hash, rp_hash, 32))
-                    return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
-            } else if (associate_rp) {
-                memcpy(st->rp_hash, rp_hash, 32);
-                st->has_rp = true;
-            }
+    if ((st->perms & required_perm) == 0)
+        return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
+    if (require_no_rp && st->has_rp)
+        return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
+    if (rp_hash) {
+        if (st->has_rp) {
+            if (!fido_bytes_equal(st->rp_hash, rp_hash, 32))
+                return FIDO_CTAP2_ERR_PIN_AUTH_INVALID;
+        } else if (associate_rp) {
+            memcpy(st->rp_hash, rp_hash, 32);
+            st->has_rp = true;
         }
-    } else if (!st->legacy) {
-        /* Credential-management preview predates permissioned tokens; only a
-         * legacy getPinToken token may use it, never a scoped 0x09 token. */
-        return FIDO_CTAP2_ERR_UNAUTHORIZED_PERMISSION;
     }
     st->used_ms = now_ms();
     return FIDO_CTAP2_OK;

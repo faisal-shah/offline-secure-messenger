@@ -263,10 +263,12 @@ the key value is not readable.
   `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_production.csv"`,
 - `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` and
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (must match repo
-  `SECURITY_VERSION`; CMake fails a `--prod` configure/build if eFuse root,
-  Secure Boot v2, release flash encryption, anti-rollback, reproducible build
-  or matching secure version are missing, and `hal_ota_esp.c` also has a
-  compile-time `#error` guard if the version diverges),
+  `SECURITY_VERSION`; CMake configure aborts if `VERSION` or
+  `SECURITY_VERSION` is missing/empty, and a `--prod` configure/build fails if
+  eFuse root, Secure Boot v2, release flash encryption, anti-rollback,
+  reproducible build or matching secure version are missing, and
+  `hal_ota_esp.c` also has a compile-time `#error` guard if the version
+  diverges),
 - `CONFIG_APP_REPRODUCIBLE_BUILD=y` with `OSM_BUILD_DATE` derived from
   `SOURCE_DATE_EPOCH` or the git commit time, giving byte-identical unsigned
   production images (Secure Boot signed files differ only in RSA-PSS
@@ -285,16 +287,8 @@ therefore move the partition table to `0x10000` and use
 `firmware/partitions_production.csv`: `nvs` at `0x11000`, `otadata` at
 `0x17000`, `phy_init` at `0x19000`, two 2 MB OTA slots `ota_0` at `0x20000`
 and `ota_1` at `0x220000`, and 2 MB LittleFS `storage` at `0x420000` (dev
-builds keep `partitions.csv` at offset `0x8000`; the old 4 MB app slot was
-split into the two OTA slots while storage stayed at `0x420000` to preserve
-data). For ESP32-S3FH4R2, an override can layer
-`CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_4mb_production.csv"` plus
-the 4 MB/Quad PSRAM settings; that reference layout has two `0x170000` OTA
-slots (`0x20000`, `0x190000`) and 1 MiB LittleFS at `0x300000`, but it is
-unsupported at current image sizes without trimming or partition changes: the
-1,639,424 B dev image exceeds a `0x170000` slot by `0x20400` (132,096 B), and
-the 1,511,424 B signed production image (`0x171000`) exceeds it by 4 KiB (the
-1,507,328 B / `0x170000` unsigned image exactly fills a slot).
+builds keep `partitions.csv` at offset `0x8000` with the same two 2 MB OTA
+slots and 2 MB `storage` at `0x420000`).
 
 Use a separate build directory and layer the base, production and local
 signing-key defaults (absolute paths keep the list unambiguous):
@@ -323,9 +317,8 @@ build output is signed
 `CONFIG_TINYUSB_DEBUG_LEVEL=0`, `flash_args` writes the partition table at
 `0x10000`, OTA data at `0x17000`, app at `0x20000`). The locally built 0.6.0
 signed production app is 1,511,424 B (`0x171000`; 1,507,328 B / `0x170000` unsigned
-plus 4 KiB signature), fitting default 2 MB ES3C35P OTA slots with 585,728 B
-(`0x8f000`, ~28%) free but not the optional 4 MB layout's `0x170000` slot
-(unsigned fills it exactly; signed exceeds it by 4 KiB). Production
+plus 4 KiB signature), fitting each 2 MB ES3C35P OTA slot with 585,728 B
+(`0x8f000`, ~28%) free. Production
 build/sign/package were validated locally with a local signing key (`.osmfw`
 1,511,680 B; not flashed, no eFuses burned); CI publishes production assets
 only when repository `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets
@@ -333,8 +326,7 @@ are configured. Final 0.6.0 dev-board validation passed all simulator, QEMU and
 gated hardware suites on build `5ef36c7-dirty` (1,639,424 B; no eFuses burned;
 see `HARDENING.md`), while production-unit hardware validation remains pending.
 The current 0.6.0 dev image (`5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B
-= 457,728 B / ~22% free in 2 MB ES3C35P slots; over the optional dev 4 MB slot
-by 132,096 B / `0x20400`); re-check size before new features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
+= 457,728 B / ~22% free in each 2 MB ES3C35P OTA slot); re-check size before new features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
 updates use Web Serial CDC unless ROM download mode is entered before fuses
 lock it down. Keep separate build directories for dev (`build/`) and production
@@ -421,8 +413,8 @@ lock it down. Keep separate build directories for dev (`build/`) and production
   `osm_firmware-dev.osmfw`; when `OSM_PRODUCTION_SIGNING_KEY` is set it also
   builds production firmware, and when `OSM_FW_SIGNING_KEY` is also set it
   signs `osm_firmware-prod.osmfw` via `tools/ci/pack_firmware.py`, validating
-  the app descriptor, version, `SECURITY_VERSION`, 2 MB dev ES3C35P /
-  2 MB production (`0x200000` each) OTA slot limits
+  the app descriptor, version, `SECURITY_VERSION`, and the 2 MB ES3C35P OTA
+  slot limit (`0x200000`)
   and that the signing seed matches the built-in production public key (use
   `--update-keys-file` for custom owner trust tables). Local production
   build/sign/package were validated with a local signing key (signed image
@@ -506,39 +498,23 @@ Run these checks on a sample from each production batch (and record results):
 
 ---
 
-## 6. Hardware Notes (ES3C35P and ESP32-S3FH4R2 Custom PCB)
+## 6. Hardware Notes (ES3C35P)
 
 - **ES3C35P**: 16 MB flash / 8 MB PSRAM; microSD slot wired to SDMMC 4-bit
   pins CLK 5, CMD 4, D0 6, D1 7, D2 2, D3 3 (already configured in
   `osm_board_pins.h`). Status LED is WS2812 on GPIO40. USB-Serial/JTAG is the
-  native USB-C port. Do not route GPIO26–32 on FH4R2.
-- **ESP32-S3FH4R2 custom PCB**: 4 MB in-package Quad flash + 2 MB Quad PSRAM
-  (3.3 V VDD_SPI, –40..85 °C, larger QFN56 EPAD). Use Quad PSRAM mode and
-  `firmware/partitions_4mb_production.csv` (two `0x170000` OTA slots at
-  `0x20000`/`0x190000`, 1 MiB `storage` at `0x300000`; partition table at
-  `0x10000` for the secure bootloader), but that layout is unsupported at
-  current image sizes without trimming or partition changes: the current dev
-  image is 1,639,424 B (`0x190400`, over a `0x170000` slot by `0x20400` /
-  132,096 B), and the locally built signed production image is 1,511,424 B
-  (`0x171000`; 1,507,328 B / `0x170000` unsigned + 4 KiB signature), so the
-  unsigned image exactly fills a slot and the signed image exceeds it by
-  4 KiB. The default 2 MB ES3C35P slots fit the signed production image with
-  585,728 B (`0x8f000`, ~28%) free. Production bootloader is 49,152 B
-  (`0xc000`), leaving 16,384 B (`0x4000`) below the `0x10000` partition-table
-  offset. Verify build size before committing a batch.
-  GPIO26–32 are used by in-package flash/PSRAM; route microSD and other
-  peripherals only to free GPIOs and adjust `OSM_SD_*` in `osm_board_pins.h`.
-  Keep `CONFIG_LV_USE_CLIB_MALLOC=y` and PSRAM budgets as documented in
-  `firmware/README.md`; static `.ext_ram.bss` is 497,316 B (`g_app` 481,576 B
-  including the 32-entry locked inbox), leaving 1,599,836 B (~1.53 MiB) of
-  2 MB PSRAM before UI/runtime heap allocations; worst-case streaming
-  `messages_save` transient is ~19 KB (~15 KB load). Final 0.6.0 hardware
-  diagnostics on the ES3C35P dev build (`5ef36c7-dirty`, 1,639,424 B / `0x190400`):
-  `heap_free=83,179 B`, `heap_min=50,756 B`, `heap_total=337,507 B`,
-  `psram_free=7,836,332 B` of `7,891,292 B`, `storage_used=57,344 B` of
-  `2,097,152 B`, `app_used=1,639,424 B`. The optional 4 MB FH4R2 layout's
-  `0x170000` OTA slots do not fit current images without trimming or partition
-  changes.
+  native USB-C port. Keep `CONFIG_LV_USE_CLIB_MALLOC=y` and PSRAM budgets as
+  documented in `firmware/README.md`; static `.ext_ram.bss` is 497,316 B
+  (`g_app` 481,576 B including the 32-entry locked inbox), and worst-case
+  streaming `messages_save` transient is ~19 KB (~15 KB load).
+- Production bootloader is 49,152 B (`0xc000`), leaving 16,384 B (`0x4000`)
+  below the `0x10000` partition-table offset; the signed production image is
+  1,511,424 B (`0x171000`), leaving 585,728 B (`0x8f000`, ~28%) free in each
+  2 MB ES3C35P OTA slot. Final 0.6.0 hardware diagnostics on the ES3C35P dev
+  build (`5ef36c7-dirty`, 1,639,424 B / `0x190400`): `heap_free=83,179 B`,
+  `heap_min=50,756 B`, `heap_total=337,507 B`, `psram_free=7,836,332 B` of
+  `7,891,292 B`, `storage_used=57,344 B` of `2,097,152 B`,
+  `app_used=1,639,424 B`. Verify build size before committing a batch.
 - Production provisioning is board-agnostic at the firmware level (eFuse root
   + Secure Boot + flash encryption); eFuse burning, key injection fixtures and
   test points must be customized for the final PCB.

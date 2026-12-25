@@ -131,6 +131,7 @@ Status: done
   service-worker tolerance.
 - Item 7 protocol, UI, storage and validation coverage is described in
   `docs/FIDO2_TOKEN_EXPLORATION.md` and `docs/HARDENING.md`; `tests/fido2_test.py`
-  contains 29 tests, including mandatory missing-counter fail-closed, legacy getPinToken-only
-  preview `0x41` restriction, PIN storage-fault handling, Reset PIN-first order
-  and on-device delete by credential ID.
+  contains 29 tests, including mandatory missing-counter fail-closed,
+  credential management `0x0A` only (`0x41` returns `INVALID_COMMAND` `0x01`),
+  PIN storage-fault handling, Reset PIN-first order and on-device delete by
+  credential ID.

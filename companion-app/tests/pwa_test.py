@@ -302,7 +302,7 @@ def main():
                     }],
                     "toDevice": [],
                     "diag": {
-                        "fw": "0.5.0", "board": "es3c35p", "update_key": "dev",
+                        "fw": "0.6.0", "board": "es3c35p", "update_key": "dev",
                         "locked": 0, "ota_supported": 1,
                     },
                     "diagUpdated": 1700000000000,

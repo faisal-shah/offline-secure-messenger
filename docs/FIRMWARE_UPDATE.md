@@ -124,11 +124,10 @@ Final validation used the 0.6.0 dev build (`5ef36c7-dirty`, 1,639,424 B /
 `0x190400`, `app_used=1,639,424 B` on hardware); no eFuses were burned and no
 production provisioning or flashing was performed. The 0.6.0 locally built
 signed production image is 1,511,424 B (`0x171000`; 1,507,328 B `0x170000`
-unsigned + 4 KiB signature), fitting default 2 MB ES3C35P slots with 585,728 B
-(`0x8f000`, ~28%) free and not fitting the optional 4 MB FH4R2 `0x170000`
-layout (unsigned fills a slot exactly; signed exceeds it by 4 KiB); local
-packaging produced a 1,511,680 B `.osmfw`, while CI publishes production
-assets only when repository signing secrets are configured.
+unsigned + 4 KiB signature), fitting each 2 MB ES3C35P OTA slot with 585,728 B
+(`0x8f000`, ~28%) free; local packaging produced a 1,511,680 B `.osmfw`, while
+CI publishes production assets only when repository signing secrets are
+configured.
 
 | Suite | Result | Measured detail |
 |---|---|---|

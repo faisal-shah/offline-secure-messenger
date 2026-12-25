@@ -66,15 +66,13 @@ uint8_t fido_pin_handle_clientpin(const uint8_t *body, size_t body_len,
  * msg is the command-specific signed message, required_perm is one of
  * FIDO_PIN_PERM_*. require_no_rp rejects a token restricted to an RP;
  * rp_hash (optional) is the request RP hash; associate_rp lets a default
- * getPinToken token bind to the first RP it is used with; preview skips the
- * permission check for the FIDO_2_1_PRE credentialManagement command.
+ * getPinToken token bind to the first RP it is used with.
  * Returns CTAP2 status (OK or errors). */
 uint8_t fido_pin_verify_param(uint8_t protocol,
                               const uint8_t *param, size_t param_len,
                               const uint8_t *msg, size_t msg_len,
                               uint8_t required_perm, bool require_no_rp,
-                              const uint8_t *rp_hash, bool associate_rp,
-                              bool preview);
+                              const uint8_t *rp_hash, bool associate_rp);
 /* Check that the current token's permissions RP ID (if any) matches rp_hash
  * for credential-management operations. Returns OK or PIN_AUTH_INVALID. */
 uint8_t fido_pin_check_token_rp(uint8_t protocol, const uint8_t *rp_hash);

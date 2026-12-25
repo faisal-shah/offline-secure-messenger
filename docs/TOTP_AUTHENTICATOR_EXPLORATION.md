@@ -310,9 +310,8 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   `--fresh-config`), 123/123 checks across 3 boots in 73.1 s; locally built
   signed production **1,511,424 B (`0x171000`)** — `0x170000` unsigned + 4 KiB
   signature, 585,728 B (`0x8f000`, ~28%) free in each 2 MB ES3C35P OTA slot
-  (does not fit the optional 4 MB `0x170000` slot; local `.osmfw` package
-  1,511,680 B; CI publishes production assets only when repository signing
-  secrets are configured). Shared firmware
+  (local `.osmfw` package 1,511,680 B; CI publishes production assets only
+  when repository signing secrets are configured). Shared firmware
   sources include `proto_crypto.c`, `totp.c`, `data/totp_store.c`,
   `scr_totp.c`, `scr_totp_entry.c`, `text_util.c`; sdkconfig defaults enable
   `CONFIG_MBEDTLS_ECDH_C`, SHA1/SHA512/GCM. PBKDF2 pad-state precomputation

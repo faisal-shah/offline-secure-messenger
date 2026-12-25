@@ -468,7 +468,7 @@ def test_pack_firmware_checks_image_and_trust_table(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert ok.is_file()
 
-    # Enforce profile OTA slot limits: ES3C35P 2 MB dev and production slots.
+    # Enforce the ES3C35P 2 MB OTA slot limit for dev and production.
     huge = tmp_path / "huge.bin"
     huge.write_bytes(raw + b"\x00" * 0x200000)
     res = subprocess.run(

@@ -211,14 +211,12 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py \
 `--key-file` takes precedence over `OSM_FW_SIGNING_KEY` and prints `key custom`
 when used. Packing checks that the seed's public key is present in the built-in
 production table or in `--update-keys-file` (required for custom owner keys),
-reads/validates the image once and enforces the 2 MB dev ES3C35P /
-2 MB production (`0x200000` each) OTA slot limits. The build output is
-`firmware/build-prod/osm_firmware.bin` with either build option above; local
-production build/sign/package were validated with a local signing key (signed
-image 1,511,424 B / `0x171000`, `.osmfw` package 1,511,680 B; not flashed, no
-eFuses burned), and CI publishes production assets only when repository
-signing secrets are configured. The optional 4 MB FH4R2 `0x170000` layout is
-too small for current images without trimming or partition changes.
+reads/validates the image once and enforces the 2 MB ES3C35P OTA slot limit
+(`0x200000`). The build output is `firmware/build-prod/osm_firmware.bin` with
+either build option above; local production build/sign/package were validated
+with a local signing key (signed image 1,511,424 B / `0x171000`, `.osmfw`
+package 1,511,680 B; not flashed, no eFuses burned), and CI publishes
+production assets only when repository signing secrets are configured.
 
 Upload the `.osmfw` through the Companion App's **Firmware update** card and
 approve physically on the device. The browser checks the package structure and
