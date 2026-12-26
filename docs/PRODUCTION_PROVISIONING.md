@@ -315,19 +315,19 @@ build output is signed
 (`Generating signed binary image`; expected signed bootloader `0xc000` /
 49,152 B, signed app `0x151000` with `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and
 `CONFIG_TINYUSB_DEBUG_LEVEL=0`, `flash_args` writes the partition table at
-`0x10000`, OTA data at `0x17000`, app at `0x20000`). The locally built 0.6.1
+`0x10000`, OTA data at `0x17000`, app at `0x20000`). The locally built 0.6.2
 signed production app is 1,380,352 B (`0x151000`; 1,376,256 B / `0x150000` unsigned
 plus 4 KiB signature), fitting each 2 MB ES3C35P OTA slot with 716,800 B
 (`0xaf000`, ~34%) free. The Secure Boot-signed production image was built
 locally with a local signing key (not flashed, no eFuses burned); a `.osmfw`
 adds the 256-byte header (1,380,608 B total), and CI publishes production
 packages only when repository `OSM_PRODUCTION_SIGNING_KEY`/
-`OSM_FW_SIGNING_KEY` secrets are configured. The 0.6.1 dev-board validation
-passed simulator, QEMU and gated hardware suites on build `c3fb0f5-dirty`
-(1,646,016 B; no eFuses burned; see `HARDENING.md`), while production-unit
+`OSM_FW_SIGNING_KEY` secrets are configured. The 0.6.2 dev-board validation
+passed simulator, QEMU and gated hardware suites on build `d1701f8-dirty`
+(1,648,592 B; no eFuses burned; see `HARDENING.md`), while production-unit
 hardware validation remains pending. Sizes/timings below are snapshots of the
 validated working tree, not current-tree measurements: the validated dev image
-(`c3fb0f5-dirty`) is 1,646,016 B (`0x191dc0`, `0x6e240` B = 451,136 B / ~21.5%
+(`d1701f8-dirty`) is 1,648,592 B (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4%
 free in each 2 MB ES3C35P OTA slot); re-check size before new features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
 updates use Web Serial CDC unless ROM download mode is entered before fuses
@@ -514,11 +514,11 @@ Run these checks on a sample from each production batch (and record results):
 - Production bootloader is 49,152 B (`0xc000`), leaving 16,384 B (`0x4000`)
   below the `0x10000` partition-table offset; the signed production image is
   1,380,352 B (`0x151000`), leaving 716,800 B (`0xaf000`, ~34%) free in each
-  2 MB ES3C35P OTA slot. 0.6.1 hardware diagnostics snapshot on the ES3C35P dev
-  build (`c3fb0f5-dirty`, 1,646,016 B / `0x191dc0`): `heap_free=82,707 B`,
-  `heap_min=50,356 B`, `heap_total=337,123 B`, `psram_free=7,836,312 B` of
-  `7,891,292 B`, `storage_used=57,344 B` of `2,097,152 B`,
-  `app_used=1,646,016 B`. Verify build size before committing a batch.
+  2 MB ES3C35P OTA slot. 0.6.2 hardware diagnostics snapshot on the ES3C35P dev
+  build (`d1701f8-dirty`, 1,648,592 B / `0x1927d0`): `heap_free=82,711 B`,
+  `heap_min=50,420 B`, `heap_total=337,091 B`, `psram_free=7,836,368 B` of
+  `7,891,292 B`, `storage_used=73,728 B` of `2,097,152 B`,
+  `app_used=1,648,592 B`. Verify build size before committing a batch.
 - Production provisioning is board-agnostic at the firmware level (eFuse root
   + Secure Boot + flash encryption); eFuse burning, key injection fixtures and
   test points must be customized for the final PCB.

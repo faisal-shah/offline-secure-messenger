@@ -633,7 +633,7 @@ class OsmProc:
                 return None
             if r["y1"] >= top and r["y2"] <= bottom:
                 return r
-            if r["cy"] > bottom:
+            if r["y2"] > bottom:
                 self.swipe(160, 430, 160, 220, steps=8)
             else:
                 self.swipe(160, 180, 160, 390, steps=8)

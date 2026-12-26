@@ -699,7 +699,7 @@ def test_power_cut_during_erase_and_pin_setup_recovers():
         ui.wait_for(lambda: ui.ui_state()["screen"] == "HOSTS", timeout=5.0,
                     desc="HOSTS before erase")
         ui.tap_obj("hosts_tab_settings")
-        ui.tap_obj("erase_device_btn")
+        ui.tap_obj_scroll("erase_device_btn", top=132, bottom=476)
         assert ui.find_rect("erase_device_confirm_btn") is not None
         # The confirm callback runs the multi-second erase directly; stay in
         # the erase window and cut VBUS after the pending marker is staged.

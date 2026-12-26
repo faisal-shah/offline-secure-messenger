@@ -1411,6 +1411,26 @@ void app_screen_get_timeouts(uint32_t *dim_ms, uint32_t *off_ms)
     if (off_ms) *off_ms = s_screen_off_ms;
 }
 
+int app_utc_offset_minutes(void)
+{
+    return hal_time_tz_offset_minutes();
+}
+
+bool app_set_utc_offset_minutes(int minutes)
+{
+    if (minutes < -840 || minutes > 840) return false;
+    if (!hal_time_set_tz_offset_minutes(minutes)) {
+        app_log("Clock", "Could not save UTC offset");
+        return false;
+    }
+    ui_status_bar_refresh_all();
+    scr_hosts_refresh_if_active();
+    if (g_app.current_screen == SCR_TIME && !ui_keyboard_is_visible() &&
+        !scr_time_is_editing())
+        scr_time_refresh();
+    return true;
+}
+
 static void screen_set_touch_poll_period(uint32_t period_ms)
 {
     if (!g_app.mouse) return;
@@ -2138,7 +2158,8 @@ static void handle_time_msg(const char *arg)
         app_log("CA->OSM", "TIME message out of range");
         return;
     }
-    hal_time_set_tz_offset_minutes(tz_min);
+    if (!hal_time_set_tz_offset_minutes(tz_min))
+        app_log("CA->OSM", "Failed to persist timezone offset");
     if (!hal_time_set_epoch((time_t)epoch_ll)) {
         app_log("CA->OSM", "Failed to set clock");
         return;
@@ -2148,9 +2169,10 @@ static void handle_time_msg(const char *arg)
     char msg[80];
     snprintf(msg, sizeof(msg), "Clock set %04d-%02d-%02d %02d:%02d (UTC%+d min)",
              lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
-             lt.tm_hour, lt.tm_min, tz_min);
+             lt.tm_hour, lt.tm_min, hal_time_tz_offset_minutes());
     app_log("CA->OSM", msg);
     ui_status_bar_refresh_all();
+    scr_hosts_refresh_if_active();
     if (g_app.current_screen == SCR_TIME && !ui_keyboard_is_visible() &&
         !scr_time_is_editing())
         scr_time_refresh();

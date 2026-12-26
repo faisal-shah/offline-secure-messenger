@@ -118,11 +118,11 @@ and the flash driver yields between erase blocks.
   data plane. There is no legacy chunk uploader or two-field `FW_READY`
   fallback; the Companion App and firmware must be deployed together.
 
-## 5. Hardware validation (dev board, 0.6.1 release snapshot)
+## 5. Hardware validation (dev board, 0.6.2 release snapshot)
 
-Sizes and timings below are snapshots of the validated 0.6.1 working tree,
+Sizes and timings below are snapshots of the validated 0.6.2 working tree,
 not current-tree measurements. The validation used the dev build
-(`c3fb0f5-dirty`, 1,646,016 B / `0x191dc0`, `app_used=1,646,016 B` on
+(`d1701f8-dirty`, 1,648,592 B / `0x1927d0`, `app_used=1,648,592 B` on
 hardware); no eFuses were burned and no production provisioning or flashing
 was performed. The locally built Secure Boot-signed production image (local
 signing key) is 1,380,352 B (`0x151000`; 1,376,256 B `0x150000` unsigned +
@@ -133,27 +133,27 @@ update-signing secrets are configured.
 
 | Suite | Result | Measured detail |
 |---|---|---|
-| `OSM_HARDWARE_OTA_TEST=1 pytest tests/firmware_ota_test.py -v -s` | 1/1 in 701.34 s (11:41) | BLE 4.0 CSR adapter, browser -> bridge -> BLE proxy -> dev board starting on `ota_0` (fw 0.6.1, image 1,646,016 B): transfers 277.7 s and 279.9 s (~5.9 KB/s); slots `ota_0 -> ota_1 -> ota_0`, boot confirmation across an extra reset, reconnect with stored token, rejection/reset/cancel/unpair all passed. |
-| `OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py -q -s` | 5/5 in 72.29 s | CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth site (resident + U2F-style), HID keyboard evdev capture, signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`, image 1,646,016 B: 20.50 s stream, 21.41 s stream+verify/install, 75.1 KB/s, version 0.6.1 build `usb-hardware`), and composite-CDC debug `CMD:RESET` reply flush/reboot-to-USJ with one-shot flag and lock/data state preserved; leaves board in USJ mode. |
+| `OSM_HARDWARE_OTA_TEST=1 pytest tests/firmware_ota_test.py -v -s` | 1/1 in 701.34 s (11:41) | BLE 4.0 CSR adapter, browser -> bridge -> BLE proxy -> dev board starting on `ota_0` (fw 0.6.2, image 1,648,592 B): transfers 277.7 s and 279.9 s (~5.9 KB/s); slots `ota_0 -> ota_1 -> ota_0`, boot confirmation across an extra reset, reconnect with stored token, rejection/reset/cancel/unpair all passed. |
+| `OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py -q -s` | 5/5 in 72.29 s | CDC protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth site (resident + U2F-style), HID keyboard evdev capture, signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`, image 1,648,592 B: 20.50 s stream, 21.41 s stream+verify/install, 75.1 KB/s, version 0.6.2 build `usb-hardware`), and composite-CDC debug `CMD:RESET` reply flush/reboot-to-USJ with one-shot flag and lock/data state preserved; leaves board in USJ mode. |
 | `OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_HARDWARE_POWER_FAULT_ERASE=1 pytest tests/hardware_power_fault_test.py -q -s` | 10/10 in 360.63 s (6:00; 9 tests without the ERASE gate) | One-shot timeout recovery, cold power-cycle from composite, power cuts mid-OTA over BLE and USB, after final image ACK (verify/commit), after `FW_INSTALLED` before cold boot, persisted PIN cooldown, pairing-prompt loss, TOTP persistence, interrupted in-app factory erase (boot recovery to Setup) and interrupted PBKDF2 PIN setup, then normal Setup/unlock; leaves board provisioned locked PIN `123456`. |
 | `OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 ... firmware_ui_test.py` | 2/2 in 53.29 s | Hardware PBKDF2 KAT `vectors_ok`/`bench_ok` and 96,000-iteration bench (2,295 ms; hardware KDF ~2.3 s, unlock ~3.1 s), fresh erase/flash/setup, large CSPRNG-scrambled numeric PIN keypad re-shuffle and opaque setup modal, KDF progress, contact gestures, PIN mismatch/busy feedback and lock screen. |
 | `OSM_HARDWARE_STORAGE_TEST=1 ... firmware_storage_test.py` | 1/1 in 18.56 s | Reset persistence across locked boot/unlock/delete cycles; leaves board unlocked on Contacts. |
-| `OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py` | 3/3 in 192.13 s | Original Home tiles/edge swipe, Security Key status, Password Manager CRUD, TOTP local add/delete; work-queue clock/Date & Time across reset, Change PIN, persisted timeouts + dim/off/wake, capacity rows/warnings and lock warnings/cooldown/reboot/expiry/unlock recovery; leaves board locked with original PIN/default timeouts restored and temporary data removed. |
+| `OSM_HARDWARE_FEATURES_TEST=1 ... firmware_features_test.py` | 3/3 in 200.42 s | Original Home tiles/edge swipe, Security Key status, Password Manager CRUD, TOTP local add/delete; work-queue clock/Date & Time across reset, Change PIN, persisted timeouts + dim/off/wake, capacity rows/warnings and lock warnings/cooldown/reboot/expiry/unlock recovery; leaves board locked with original PIN/default timeouts restored and temporary data removed. |
 | `OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py` | 1/1 in 45.25 s | Browser pairing approval, TOTP provisioning, message delivery/ACK, unpair and locked pairing denial over BLE; leaves board locked, test contact removed, host unpaired, TOTP deleted. |
 | `OSM_HARDWARE_RECOVERY_TEST=1 OSM_HARDWARE_RECOVERY_ERASE=1 ... firmware_recovery_test.py` | 2/2 in 104.46 s | Real Task WDT reset (`reset=Task WDT`, `crash_count=1`, `crash_limit=3`), 30 s healthy clear, safe mode after 3 hangs, Retry (`reset=Software, crash_count=0, safe_mode=0`) preserves lock/storage, heap/stack floors; destructive confirmed safe-mode erase reaches fresh Setup with `pin=0, identity=0, locked=0`. Board then re-provisioned by the final UI erase/fresh-setup run. |
 | `OSM_HARDWARE_AUTH_SITE_TEST=1 ... auth_site_hardware_test.py` | 3/3 in 57.96 s | Device TOTP code login, BLE FIDO resident + U2F-style flows, CTAP2 Reset. |
 | `OSM_HARDWARE_BLE_HID_TEST=1 ... ble_hid_hardware_test.py` | 1/1 in 29.92 s | BLE HOGP keyboard capture from Password Manager. |
-| Host suites (final 0.6.1) | Passed | `./dev test standard --no-build` all 12 groups (tooling 25 in 5.11 s, Node 47 in 0.3 s, bridge 7 in 2.58 s, builtin 100 + 33 screenshots in 5.0 s, touch 62 in 195.85 s, storage 20 in 23.37 s, firmware_update 14 in 23.91 s, fuzz 5 in 14.73 s, FIDO2 29 in 31.92 s, E2E 20 in 26.92 s, webui 20.5 s [18 UI flows + 7 TOTP/QR flows + `pwa-webui`], authsite 3 in 2.78 s); `./dev test asan --no-build` passed in 282.8 s (builtin 100, touch/Home 40 in 143.86 s, storage 20 in 29.08 s, 4 critical E2E in 16.72 s, firmware_update 14 in 25.91 s, fuzz 5 in 15.61 s, FIDO2 29 in 37.48 s); extended 120-iteration fuzz soak 5 passed each on seed `0x5eed` (17.16 s normal / 18.07 s ASan/UBSan) and `0xC0FFEE` (17.33 s normal); `./dev firmware qemu-test` 125/125 across 3 boots in 73.6 s (`RESULT:PASS pass=125 fail=0`, app 931,904 B / `0xe3840`, 116,672 B / `0x1c7c0` ~11.1% free in its 1 MB factory slot); GCC analyzer 66 simulator + 25 firmware sources, 0 findings. |
+| Host suites (final 0.6.2) | Passed | `./dev test standard --no-build` all 12 groups (tooling 25 in 5.35 s, Node 47 in 0.5 s, bridge 7 in 2.58 s, builtin 100 + 33 screenshots in 4.8 s, touch 62 in 194.81 s, storage 20 in 21.97 s, firmware_update 14 in 23.56 s, fuzz 5 in 14.74 s, FIDO2 29 in 31.89 s, E2E 20 in 26.39 s, webui 20.5 s [18 UI flows + 7 TOTP/QR flows + `pwa-webui`], authsite 3 in 2.83 s); `./dev test asan --no-build` passed in 287.8 s (builtin 100, touch/Home 40 in 147.49 s, storage 20 in 29.58 s, 4 critical E2E in 16.67 s, firmware_update 14 in 26.61 s, fuzz 5 in 15.60 s, FIDO2 29 in 38.13 s); extended 120-iteration fuzz soak 5 passed each on seed `0x5eed` (17.27 s normal / 18.08 s ASan/UBSan) and `0xC0FFEE` (17.31 s normal); `./dev firmware qemu-test` 125/125 across 3 boots in 74.5 s (`RESULT:PASS pass=125 fail=0`, app 934,240 B / `0xe4160`, 114,336 B / `0x1bea0` ~10.9% free in its 1 MB factory slot); GCC analyzer 66 simulator + 25 firmware sources, 0 findings. |
 
 Final bench state after the last UI erase/fresh-setup run: locked on `LOCK`,
 PIN `123456`, hosts 0, contacts 0, messages 0, identity 0 (locked), corrupt 0,
-failed 0, cooldown 0, microSD mounted, battery 92% / 4.12 V,
+failed 0, cooldown 0, microSD mounted, battery 94% / 4.15 V,
 `crash_count=0`, `safe_mode=0`, `screen_dim_ms=20000`, `screen_off_ms=60000`,
-fw 0.6.1 build `c3fb0f5-dirty`, slot `ota_0`, reset reason USB; no eFuses
-burned. Final hardware diagnostics: `heap_free=82,707 B`,
-`heap_min=50,356 B` (`heap_total=337,123 B`), `psram_free=7,836,312 B` of
-`7,891,292 B`, `storage_used=57,344 B` of `2,097,152 B`, task stack-free
-marks 476-6,756 B (all >=256 B), `app_used=1,646,016 B`. The bench CSR/BlueZ link was OS-bonded
+fw 0.6.2 build `d1701f8-dirty`, slot `ota_0`, reset reason USB; no eFuses
+burned. Final hardware diagnostics: `heap_free=82,711 B`,
+`heap_min=50,420 B` (`heap_total=337,091 B`), `psram_free=7,836,368 B` of
+`7,891,292 B`, `storage_used=73,728 B` of `2,097,152 B`, task stack-free
+marks 448-6,756 B (all >=256 B), `app_used=1,648,592 B`. The bench CSR/BlueZ link was OS-bonded
 and full-chip erase removed the board-side bond; recreate the OS bond before
 the next BLE test. Production-key/DLE-2M timing and production provisioning
 remain pending.

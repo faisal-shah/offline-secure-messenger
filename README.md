@@ -76,11 +76,13 @@ and web-app captures with annotated architecture slides and voice-over.
   messages, outbox, locked inbox, pending keys, paired hosts, Password Manager
   and Authenticator against fixed limits, with near-full/full warnings and
   cleanup guidance on those screens and in add/edit flows.
-- **Configurable screen timeouts and lock clarity:** Device & Hosts → Settings
-  persists dim and screen-off timeouts (defaults 20 s / 60 s) alongside
-  brightness and auto-lock; the lock screen shows failed-attempt warnings and a
-  live cooldown countdown from boot without changing the failure counter or
-  cooldown policy.
+- **Configurable screen timeouts, UTC offset and lock clarity:** Device &
+  Hosts → Settings persists dim and screen-off timeouts (defaults 20 s / 60 s)
+  alongside brightness and auto-lock, and exposes a **TIME → UTC offset**
+  row/editor (sign toggle + `HH:MM`, `UTC-14:00`..`UTC+14:00`) so the local
+  clock can be corrected without the Companion App; the lock screen shows
+  failed-attempt warnings and a live cooldown countdown from boot without
+  changing the failure counter or cooldown policy.
 - **Outbox visibility:** inspect or drop queued encrypted envelopes without
   decrypting them or exposing payload text.
 - **Locked receive:** already-paired hosts can deliver encrypted envelopes
@@ -145,7 +147,7 @@ say 240x320 are incorrect.
 | microSD | Optional FAT card on the SDMMC slot, mounted at `/sdcard` |
 | Battery | Single-cell Li-ion voltage sense on GPIO8/ADC1_CH7; status-bar icon/percent, Diagnostics voltage/percent (or not detected), Companion App telemetry and <=15% warning/OTA/factory-erase gating; no charger-status signal is connected |
 | Status LED | WS2812 RGB on GPIO40: blue idle, green connected, amber pending keys, purple locked, orange storage error, red storage full |
-| Clock | No battery-backed RTC; the ESP32-S3 internal RTC is restored from NVS `osmclock` and synced by the Companion App or set on-device in 12-hour `H:MM` + AM/PM format. The desktop simulator persists its clock offset and timezone override in `device_clock.json` in its data directory (malformed/out-of-range files fall back to host time; save failures are logged without changing the in-memory clock) |
+| Clock | No battery-backed RTC; the ESP32-S3 internal RTC is restored from NVS `osmclock` and synced by the Companion App or set on-device in 12-hour `H:MM` + AM/PM format. The UTC offset is shown and adjustable in **Device & Hosts → Settings → TIME** (`UTC-14:00`..`UTC+14:00`; Companion `OSM:TIME` sync also updates clock + offset). The desktop simulator persists its clock offset and timezone override in `device_clock.json` in its data directory (malformed/out-of-range files fall back to host time; save failures are logged and failed offset saves roll back) |
 | Identity | Unique device ID `OSM-<12 hex>` derived from the ESP32-S3 eFuse base MAC; user-editable device name |
 
 The display dims after 20 s and turns off after 60 s of inactivity by default;
@@ -386,7 +388,10 @@ The main screen has two bottom tabs: **Contacts** and **Inbox**.
   6-12 digit PIN and confirmation, with "PIN updated" feedback), the
   **Brightness** slider, the **SCREEN TIMEOUT** row (side-by-side **Dim
   after** and **Screen off** cycle buttons: dim 5/10/20/30 s, 1/2/5 min; off
-  10/20/30 s, 1/2/5/10 min; raising dim past off bumps off automatically) and
+  10/20/30 s, 1/2/5/10 min; raising dim past off bumps off automatically), the
+  **TIME → UTC offset** setting (shows `UTC±HH:MM`; opens an editor with a
+  `UTC+`/`UTC-` toggle, `HH:MM` numeric field and live preview for offsets
+  `UTC-14:00` to `UTC+14:00`, persisted with the clock) and
   **RESET → Erase all data**. The **Hosts** tab lists paired hosts with
   connection state, shows a hosts capacity hint (`Paired hosts N/8`, with
   amber near-full guidance from 7/8 and red full guidance at 8/8) that updates
@@ -400,13 +405,16 @@ The main screen has two bottom tabs: **Contacts** and **Inbox**.
   contact pending; it can be re-queued on unlock/pairing or with **Resend key**
   on the Key Exchange screen.
 - **Date & Time:** the Companion App automatically sends `OSM:TIME` after
-  pairing/reconnect. To set the clock manually, tap the status-bar clock and
+  pairing/reconnect, updating both the clock and its UTC offset from the
+  browser timezone. To set the clock manually, tap the status-bar clock and
   enter 12-hour `H:MM` (hour 1-12 with one or two digits, two minute digits), toggle **AM/PM**, and
-  enter `YYYY-MM-DD`; all device surfaces (status bar, Home clock tile, lock
-  screen, conversation bubbles and Inbox metadata) use the same 12-hour
-  formatting. The last epoch and UTC offset persist in NVS `osmclock` on
-  firmware and in `device_clock.json` in the simulator data directory, so
-  manual changes and host sync survive restarts. A host sync updates the clock
+  enter `YYYY-MM-DD`; this uses the stored UTC offset, which can be viewed and
+  adjusted in **Device & Hosts → Settings → TIME → UTC offset**. All device
+  surfaces (status bar, Home clock tile, lock screen, conversation bubbles and
+  Inbox metadata) use the same 12-hour formatting. The last epoch and UTC
+  offset persist in NVS `osmclock` on firmware and in `device_clock.json` in
+  the simulator data directory, so manual changes and host sync survive
+  restarts. A host sync updates the clock
   and refreshes Date & Time fields unless you have an unsaved edit in progress
   (typed input or toggled AM/PM, even after the keyboard is closed). Save
   applies your edited time; leaving without saving and reopening Date & Time
@@ -553,8 +561,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  (~5.9 KB/s on the 0.6.1 release snapshot run: 277.7 s / 279.9 s full signed
-  transfers for the 1,646,016 B dev image, 701.34 s / 11:41 for the full
+  (~5.9 KB/s on the 0.6.2 release snapshot run: 277.7 s / 279.9 s full signed
+  transfers for the 1,648,592 B dev image, 701.34 s / 11:41 for the full
   two-way browser test), within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
   [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
@@ -678,28 +686,28 @@ browser ACK-after-acceptance/rollback and old-link cleanup), the `fido2` suite
 contains 29 tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning
-and blocked-service-worker tolerance. Recorded 0.6.1 validation results below
-are snapshots of the validated working tree for dev build `c3fb0f5-dirty`
-(1,646,016 B) and signed production `0x151000` (1,380,352 B), not current-tree
-measurements. The 0.6.1 validation passed: standard
+and blocked-service-worker tolerance. Recorded 0.6.2 validation results below
+are snapshots of the validated working tree for dev build `d1701f8-dirty`
+(1,648,592 B) and signed production `0x151000` (1,380,352 B), not current-tree
+measurements. The 0.6.2 validation passed: standard
 all 12 groups (tooling 25, Node 47, bridge 7, builtin 100 + 33 screenshots,
 touch 62, storage 20, firmware_update 14, fuzz 5, FIDO2 29, E2E 20, webui 18
-UI flows + 7 TOTP/QR flows + `pwa-webui`, authsite 3), ASan/UBSan (282.8 s;
+UI flows + 7 TOTP/QR flows + `pwa-webui`, authsite 3), ASan/UBSan (287.8 s;
 builtin 100, touch/Home 40, storage 20, 4 critical E2E, firmware_update 14,
-fuzz 5, FIDO2 29), extended 120-iteration soak (`0x5eed` 17.16 s normal /
-18.07 s ASan/UBSan, `0xC0FFEE` 17.33 s normal), GCC analyzer 66 simulator + 25
-firmware sources with 0 findings, QEMU 125/125 across 3 boots in 73.6 s (app
-931,904 B / `0xe3840`, 116,672 B / `0x1c7c0` ~11.1% free in its 1 MB factory
-slot), and gated hardware suites on the 0.6.1 dev build `c3fb0f5-dirty`
-(1,646,016 B; no eFuses burned, production never flashed): UI erase/fresh-setup
-2/2 in 53.29 s, features 3/3 in 192.13 s, storage 1/1 in 18.56 s, web-app E2E
+fuzz 5, FIDO2 29), extended 120-iteration soak (`0x5eed` 17.27 s normal /
+18.08 s ASan/UBSan, `0xC0FFEE` 17.31 s normal), GCC analyzer 66 simulator + 25
+firmware sources with 0 findings, QEMU 125/125 across 3 boots in 74.5 s (app
+934,240 B / `0xe4160`, 114,336 B / `0x1bea0` ~10.9% free in its 1 MB factory
+slot), and gated hardware suites on the 0.6.2 dev build `d1701f8-dirty`
+(1,648,592 B; no eFuses burned, production never flashed): UI erase/fresh-setup
+2/2 in 53.29 s, features 3/3 in 200.42 s, storage 1/1 in 18.56 s, web-app E2E
 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE HOGP HID 1/1 in 29.92 s,
 USB composite 5/5 in 72.29 s, power-fault 10/10 in 360.63 s, recovery +
 safe-mode erase 2/2 in 104.46 s, and signed BLE OTA 1/1 in 701.34 s (11:41;
 transfers 277.7 s / 279.9 s, ~5.9 KB/s). Final bench state: locked on
-`LOCK`, PIN `123456`, hosts/contacts/messages 0, slot `ota_0`, battery
-92% / 4.12 V, `crash_count=0`, `safe_mode=0`, reset reason USB; full matrix
-in `docs/HARDENING.md`. The local
+`LOCK`, PIN `123456`, hosts/contacts/messages 0, slot `ota_0`, UTC offset
+`UTC-06:00` (local CST), battery 94% / 4.15 V, `crash_count=0`, `safe_mode=0`,
+reset reason USB; full matrix in `docs/HARDENING.md`. The local
 password/TOTP/WebAuthn test site is described in
 [`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md).
 

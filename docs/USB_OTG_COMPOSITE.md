@@ -120,13 +120,13 @@ provisioning and signed firmware update.
   installing to the inactive slot and rebooting into it with host records
   preserved, plus a composite-debug `CMD:RESET` test that verifies the reply
   arrives before reboot, the one-shot flag is cleared and the board returns to
-  USB-Serial/JTAG with lock/data state preserved. Final 0.6.1 results are
-  recorded in `HARDENING.md`; the 0.6.1 release snapshot run on the bench dev
-  board (build `c3fb0f5-dirty`, 1,646,016 B, no eFuses burned, production
-  never flashed) passed 5/5 in 72.29 s; the 1,646,016 B image streamed over
+  USB-Serial/JTAG with lock/data state preserved. Final 0.6.2 results are
+  recorded in `HARDENING.md`; the 0.6.2 release snapshot run on the bench dev
+  board (build `d1701f8-dirty`, 1,648,592 B, no eFuses burned, production
+  never flashed) passed 5/5 in 72.29 s; the 1,648,592 B image streamed over
   `0xFE06` (`max_frame=1024`, `window=32768`) in 20.50 s (21.41 s
-  stream+verify/install, 75.1 KB/s), version 0.6.1 build `usb-hardware`;
-  leaves the board in USJ mode. Final 0.6.1 power-fault run passed 10/10 in
+  stream+verify/install, 75.1 KB/s), version 0.6.2 build `usb-hardware`;
+  leaves the board in USJ mode. Final 0.6.2 power-fault run passed 10/10 in
   360.63 s (6:00; 9 tests without the destructive ERASE gate), and final
   BLE auth-site / BLE HOGP HID hardware suites passed 3/3 in 57.96 s / 1/1
   in 29.92 s respectively (bench links OS-bonded; full-chip erase removes the

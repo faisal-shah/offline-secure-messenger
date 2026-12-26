@@ -155,13 +155,16 @@ their bottom **Contacts | Inbox** tabs.
   and activates the control. Incoming pairing prompts wake the screen.
   Settings persist across reboot and are reset to defaults by factory erase.
 - **Date & Time:** open from the status-bar clock or the Home **Date & Time**
-  tile. The screen shows the local date and 12-hour `H:MM AM/PM` time. Time
-  entry accepts `H:MM` (hour 1-12 with one or two digits, two minute digits) on the numeric keyboard
-  and has an **AM/PM** toggle; date entry is `YYYY-MM-DD` and validates
-  calendar dates 2000-2099. Tap Save for `Clock updated`. Manual changes and
-  host `OSM:TIME` sync use the same 12-hour display everywhere and persist in
-  NVS `osmclock` on firmware and in `device_clock.json` on the desktop
-  simulator, so they survive restarts. A host sync updates the clock and
+  tile. The screen shows the local date and 12-hour `H:MM AM/PM` time according
+  to the stored UTC offset (set automatically by host sync or manually in
+  **Device & Hosts → Settings → TIME**). Time entry accepts `H:MM` (hour 1-12
+  with one or two digits, two minute digits) on the numeric keyboard and has
+  an **AM/PM** toggle; date entry is `YYYY-MM-DD` and validates calendar dates
+  2000-2099. Manual time entry is interpreted using the stored UTC offset.
+  Tap Save for `Clock updated`. Manual changes and host `OSM:TIME` sync use
+  the same 12-hour display everywhere and persist in NVS `osmclock` on
+  firmware and in `device_clock.json` on the desktop simulator, so they
+  survive restarts. A host sync updates the clock and
   refreshes the Date & Time fields unless you have an unsaved edit in progress
   (typed input or toggled AM/PM, even after the keyboard has been closed), so
   it cannot overwrite work you are about to save. Save applies your edited
@@ -451,6 +454,18 @@ element/attestation, placeholder AAGUID) and transport notes.
     Device name and brightness saves likewise roll back with
     `Could not save device name` or restored brightness/slider values on a
     storage write failure. Factory erase resets both to 20 s / 60 s defaults.
+- **TIME**:
+  - **UTC offset**: the button shows the stored offset as `UTC+HH:MM` or
+    `UTC-HH:MM` (for example `UTC-06:00`). Tapping opens **UTC Offset** with a
+    `UTC+`/`UTC-` sign toggle, an `HH:MM` field on the numeric keyboard, a
+    live preview (for example `UTC+05:45`) and the range
+    `UTC-14:00` to `UTC+14:00`. Save validates the offset, persists it with the
+    clock state and immediately refreshes the clock on every screen; invalid
+    input shows `Invalid UTC offset` and a storage failure shows
+    `Could not save UTC offset`, keeping the previous offset. Cancel discards
+    edits. A paired Companion App's automatic `OSM:TIME` sync also updates the
+    clock and UTC offset from the browser's timezone; factory erase resets the
+    offset to `UTC+00:00`.
 - **RESET** (shown when a PIN and unlocked vault exist):
   - **Erase all data** (red): opens the **Erase all device data?**
     confirmation. The warning states that erasing removes identity, PIN,
@@ -670,7 +685,7 @@ During an update the device requests a faster BLE connection interval
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY.
-On the 0.6.1 release snapshot bench run, full signed transfers of the 1,646,016 B dev
+On the 0.6.2 release snapshot bench run, full signed transfers of the 1,648,592 B dev
 image took 277.7 s and 279.9 s (~5.9 KB/s; full two-way OTA test 701.34 s
 / 11:41), still within the 15-minute limit. Progress and percentages stay
 visible on both the OSM screen and the

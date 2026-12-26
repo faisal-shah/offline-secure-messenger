@@ -358,6 +358,14 @@ void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms);
 bool app_screen_set_timeout_settings(uint32_t dim_ms, uint32_t off_ms);
 void app_screen_get_timeouts(uint32_t *dim_ms, uint32_t *off_ms);
 
+/* Displayed local UTC offset in minutes (-840..+840). Persisted with the
+ * device clock; the Companion App's OSM:TIME sync updates it from the host
+ * browser timezone after pairing/reconnect. */
+int app_utc_offset_minutes(void);
+/* Persist a manually chosen UTC offset; returns false and leaves the previous
+ * offset active when invalid or when persistence fails. */
+bool app_set_utc_offset_minutes(int minutes) OSM_WARN_UNUSED_RESULT;
+
 bool app_pairing_has_prompt(void);
 const char *app_pairing_host_name(void);
 const char *app_pairing_host_id(void);

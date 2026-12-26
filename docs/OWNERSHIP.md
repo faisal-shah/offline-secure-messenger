@@ -213,7 +213,7 @@ when used. Packing checks that the seed's public key is present in the built-in
 production table or in `--update-keys-file` (required for custom owner keys),
 reads/validates the image once and enforces the 2 MB ES3C35P OTA slot limit
 (`0x200000`). The build output is `firmware/build-prod/osm_firmware.bin` with
-either build option above; the 0.6.1 validation snapshot of the locally built
+either build option above; the 0.6.2 validation snapshot of the locally built
 Secure Boot-signed production image (local signing key; not flashed, no eFuses
 burned) is 1,380,352 B / `0x151000` (unsigned 1,376,256 B / `0x150000` + 4 KiB
 signature; a `.osmfw` adds the 256-byte header → 1,380,608 B total), and CI

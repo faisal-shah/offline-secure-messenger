@@ -162,7 +162,7 @@ def test_totp_authenticator_erased_by_factory_erase():
             o.tap_obj("settings_btn")
         assert o.ui_state()["screen"] == "HOSTS"
         o.tap_obj("hosts_tab_settings")
-        o.tap_obj("erase_device_btn")
+        o.tap_obj_scroll("erase_device_btn")
         assert o.ui_state()["modals"] == "1"
         o.screenshot("totp_data_03_erase_confirm")
         o.tap_obj("erase_device_confirm_btn")

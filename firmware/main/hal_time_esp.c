@@ -29,15 +29,25 @@ void hal_delay_ms(uint32_t ms)
     vTaskDelay(pdMS_TO_TICKS(ms));
 }
 
-static void clock_persist(time_t epoch)
+static bool clock_persist(time_t epoch)
 {
     nvs_handle_t h;
-    if (nvs_open(CLOCK_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i64(h, CLOCK_NVS_EPOCH, (int64_t)epoch);
-    nvs_set_i32(h, CLOCK_NVS_TZ, (int32_t)s_tz_minutes);
-    nvs_commit(h);
+    if (nvs_open(CLOCK_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        hal_log("Clock", "Could not persist clock state");
+        return false;
+    }
+    esp_err_t err = nvs_set_i64(h, CLOCK_NVS_EPOCH, (int64_t)epoch);
+    if (err == ESP_OK)
+        err = nvs_set_i32(h, CLOCK_NVS_TZ, (int32_t)s_tz_minutes);
+    if (err == ESP_OK)
+        err = nvs_commit(h);
     nvs_close(h);
+    if (err != ESP_OK) {
+        hal_log("Clock", "Could not persist clock state");
+        return false;
+    }
     s_last_saved = epoch;
+    return true;
 }
 
 void hal_time_init(void)
@@ -75,7 +85,7 @@ void hal_time_tick(void)
     if (!s_time_loaded) return;
     time_t now = hal_time_now();
     if (now >= HAL_TIME_MIN_EPOCH && now - s_last_saved >= CLOCK_PERSIST_SECS) {
-        clock_persist(now);
+        (void)clock_persist(now);
     }
 }
 
@@ -91,7 +101,7 @@ bool hal_time_set_epoch(time_t epoch)
     if (!s_time_loaded) hal_time_init();
     struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
     if (settimeofday(&tv, NULL) != 0) return false;
-    clock_persist(epoch);
+    (void)clock_persist(epoch);
     return true;
 }
 
@@ -101,13 +111,17 @@ int hal_time_tz_offset_minutes(void)
     return s_tz_minutes;
 }
 
-void hal_time_set_tz_offset_minutes(int minutes)
+bool hal_time_set_tz_offset_minutes(int minutes)
 {
-    if (minutes < -840) minutes = -840;
-    if (minutes > 840) minutes = 840;
+    if (minutes < -840 || minutes > 840) return false;
     if (!s_time_loaded) hal_time_init();
-    if (minutes == s_tz_minutes) return;
+    if (minutes == s_tz_minutes) return true;
+    int previous = s_tz_minutes;
     s_tz_minutes = minutes;
     time_t now = hal_time_now();
-    if (now >= HAL_TIME_MIN_EPOCH) clock_persist(now);
+    if (!clock_persist(now)) {
+        s_tz_minutes = previous;
+        return false;
+    }
+    return true;
 }

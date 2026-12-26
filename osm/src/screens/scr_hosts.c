@@ -65,6 +65,13 @@ static lv_obj_t *change_pin_status_lbl;
 static lv_obj_t *dim_timeout_btn;
 static lv_obj_t *off_timeout_btn;
 static lv_obj_t *timeout_status_lbl;
+static lv_obj_t *utc_offset_btn;
+static lv_obj_t *utc_offset_modal;
+static lv_obj_t *utc_offset_sign_btn;
+static lv_obj_t *utc_offset_input;
+static lv_obj_t *utc_offset_preview_lbl;
+static lv_obj_t *utc_offset_error_lbl;
+static bool s_utc_offset_negative;
 
 static lv_obj_t *change_pin_modal;
 static lv_obj_t *change_pin_current_ta;
@@ -649,6 +656,143 @@ static void off_timeout_cycle_cb(lv_event_t *e)
     timeout_save(dim, next_off);
 }
 
+/* ---- UTC offset setting ---- */
+static void format_utc_offset_minutes(int minutes, char *out, size_t out_len)
+{
+    char sign = '+';
+    int total = minutes;
+    if (total < 0) {
+        sign = '-';
+        total = -total;
+    }
+    snprintf(out, out_len, "UTC%c%02d:%02d", sign, total / 60, total % 60);
+}
+
+static bool parse_utc_offset_text(const char *text, int *total_minutes)
+{
+    if (!text || !total_minutes) return false;
+    const char *colon = strchr(text, ':');
+    if (!colon) return false;
+    size_t hlen = (size_t)(colon - text);
+    size_t mlen = strlen(colon + 1);
+    if (hlen < 1 || hlen > 2 || mlen != 2) return false;
+    int hours = 0, mins = 0;
+    for (size_t i = 0; i < hlen; i++) {
+        if (text[i] < '0' || text[i] > '9') return false;
+        hours = hours * 10 + (text[i] - '0');
+    }
+    for (size_t i = 0; i < mlen; i++) {
+        char c = colon[1 + i];
+        if (c < '0' || c > '9') return false;
+        mins = mins * 10 + (c - '0');
+    }
+    if (hours > 14 || mins > 59) return false;
+    int total = hours * 60 + mins;
+    if (total > 840) return false;
+    *total_minutes = total;
+    return true;
+}
+
+static void utc_offset_clear_error(void)
+{
+    if (utc_offset_error_lbl) lv_label_set_text(utc_offset_error_lbl, "");
+}
+
+static void utc_offset_update_preview(void)
+{
+    if (!utc_offset_preview_lbl || !utc_offset_input) return;
+    int total = 0;
+    if (!parse_utc_offset_text(lv_textarea_get_text(utc_offset_input),
+                               &total)) {
+        lv_label_set_text(utc_offset_preview_lbl, "Enter HH:MM");
+        lv_obj_set_style_text_color(utc_offset_preview_lbl,
+                                    lv_color_hex(UI_COL_MUTED), 0);
+        return;
+    }
+    int minutes = s_utc_offset_negative ? -total : total;
+    char buf[16];
+    format_utc_offset_minutes(minutes, buf, sizeof(buf));
+    lv_label_set_text(utc_offset_preview_lbl, buf);
+    lv_obj_set_style_text_color(utc_offset_preview_lbl,
+                                lv_color_hex(UI_COL_PRIMARY), 0);
+}
+
+static void utc_offset_cursor_end_cb(lv_event_t *e)
+{
+    lv_obj_t *ta = lv_event_get_target(e);
+    lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
+}
+
+static void utc_offset_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    utc_offset_clear_error();
+    utc_offset_update_preview();
+}
+
+static void utc_offset_sign_cb(lv_event_t *e)
+{
+    (void)e;
+    s_utc_offset_negative = !s_utc_offset_negative;
+    if (utc_offset_sign_btn)
+        ui_button_set_text(utc_offset_sign_btn,
+                           s_utc_offset_negative ? "UTC-" : "UTC+");
+    utc_offset_clear_error();
+    utc_offset_update_preview();
+}
+
+static void utc_offset_open_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!utc_offset_modal) return;
+    int current = app_utc_offset_minutes();
+    s_utc_offset_negative = current < 0;
+    int total = current < 0 ? -current : current;
+    if (utc_offset_sign_btn)
+        ui_button_set_text(utc_offset_sign_btn,
+                           s_utc_offset_negative ? "UTC-" : "UTC+");
+    if (utc_offset_input) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%02d:%02d", total / 60, total % 60);
+        lv_textarea_set_text(utc_offset_input, buf);
+    }
+    utc_offset_clear_error();
+    utc_offset_update_preview();
+    ui_modal_open(utc_offset_modal);
+}
+
+static void utc_offset_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_keyboard_hide();
+    utc_offset_clear_error();
+    if (utc_offset_modal) ui_modal_close(utc_offset_modal);
+}
+
+static void utc_offset_save_cb(lv_event_t *e)
+{
+    (void)e;
+    int total = 0;
+    const char *text = utc_offset_input ?
+        lv_textarea_get_text(utc_offset_input) : "";
+    if (!parse_utc_offset_text(text, &total)) {
+        if (utc_offset_error_lbl)
+            lv_label_set_text(utc_offset_error_lbl, "Invalid UTC offset");
+        return;
+    }
+    int minutes = s_utc_offset_negative ? -total : total;
+    if (!app_set_utc_offset_minutes(minutes)) {
+        if (utc_offset_error_lbl)
+            lv_label_set_text(utc_offset_error_lbl,
+                              "Could not save UTC offset");
+        return;
+    }
+    ui_keyboard_hide();
+    utc_offset_clear_error();
+    if (utc_offset_modal) ui_modal_close(utc_offset_modal);
+    scr_hosts_refresh();
+}
+
 static void fmt_capacity(uint64_t bytes, char *out, size_t out_len)
 {
     if (bytes >= 1024ULL * 1024ULL * 1024ULL)
@@ -1132,6 +1276,15 @@ void scr_hosts_create(void)
     lv_obj_add_flag(timeout_status_lbl, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(timeout_status_lbl, "timeout_status");
 
+    /* Keep the UTC offset row visible without scrolling on the 320x480
+     * Settings tab (it sits directly below the timeout controls). */
+    utc_offset_btn = ui_button_create(settings_panel,
+                                      LV_SYMBOL_SETTINGS " UTC offset: UTC+00:00",
+                                      300, 44, UI_COL_CARD,
+                                      utc_offset_open_cb, NULL);
+    ui_button_set_font(utc_offset_btn, &lv_font_montserrat_14);
+    ui_set_name(utc_offset_btn, "utc_offset_btn");
+
     /* Reset / release ownership: destructive data erase, no eFuse changes */
     reset_section = lv_obj_create(settings_panel);
     lv_obj_set_size(reset_section, 300, LV_SIZE_CONTENT);
@@ -1369,6 +1522,85 @@ void scr_hosts_create(void)
                                               "erase_device_confirm_btn");
     lv_obj_set_pos(econfirm, 222, 174);
 
+    /* UTC offset editor modal (fits above the 208 px on-screen keyboard) */
+    utc_offset_modal = ui_modal_create(scr);
+    lv_obj_t *ucard = ui_modal_card(utc_offset_modal, 300, 218, 14);
+    lv_obj_t *utitle = lv_label_create(ucard);
+    lv_label_set_text(utitle, "UTC Offset");
+    lv_obj_set_style_text_color(utitle, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(utitle, &lv_font_montserrat_16, 0);
+    lv_obj_set_pos(utitle, 14, 8);
+
+    utc_offset_sign_btn = ui_button_create(ucard, "UTC+", 72, 46,
+                                           UI_COL_CARD, utc_offset_sign_cb,
+                                           NULL);
+    lv_obj_set_pos(utc_offset_sign_btn, 14, 36);
+    ui_button_set_font(utc_offset_sign_btn, &lv_font_montserrat_16);
+    ui_set_name(utc_offset_sign_btn, "utc_offset_sign_btn");
+
+    utc_offset_input = ui_textarea_create(ucard, 192, 46, "HH:MM",
+                                          "utc_offset_input");
+    lv_obj_set_pos(utc_offset_input, 94, 36);
+    lv_obj_set_style_text_font(utc_offset_input, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_pad_ver(utc_offset_input, 6, 0);
+    lv_obj_set_style_pad_hor(utc_offset_input, 6, 0);
+    lv_obj_set_style_text_align(utc_offset_input, LV_TEXT_ALIGN_CENTER, 0);
+    ui_textarea_attach(utc_offset_input);
+    lv_obj_add_event_cb(utc_offset_input, utc_offset_cursor_end_cb,
+                        LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(utc_offset_input, utc_offset_cursor_end_cb,
+                        LV_EVENT_FOCUSED, NULL);
+    lv_textarea_set_max_length(utc_offset_input, 5);
+    lv_textarea_set_accepted_chars(utc_offset_input, "0123456789:");
+    ui_textarea_set_numeric(utc_offset_input, true);
+    lv_obj_add_event_cb(utc_offset_input, utc_offset_changed_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
+
+    utc_offset_preview_lbl = lv_label_create(ucard);
+    lv_label_set_text(utc_offset_preview_lbl, "UTC+00:00");
+    lv_obj_set_style_text_color(utc_offset_preview_lbl,
+                                lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(utc_offset_preview_lbl,
+                               &lv_font_montserrat_16, 0);
+    lv_obj_set_width(utc_offset_preview_lbl, 272);
+    lv_obj_set_height(utc_offset_preview_lbl, 22);
+    lv_obj_set_style_text_align(utc_offset_preview_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(utc_offset_preview_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(utc_offset_preview_lbl, 14, 90);
+    ui_set_name(utc_offset_preview_lbl, "utc_offset_preview");
+
+    lv_obj_t *uhint = lv_label_create(ucard);
+    lv_label_set_text(uhint, "Range UTC-14:00 to UTC+14:00");
+    lv_obj_set_style_text_color(uhint, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(uhint, &lv_font_montserrat_10, 0);
+    lv_obj_set_width(uhint, 272);
+    lv_obj_set_height(uhint, 14);
+    lv_obj_set_style_text_align(uhint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(uhint, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(uhint, 14, 115);
+    ui_set_name(uhint, "utc_offset_hint");
+
+    utc_offset_error_lbl = lv_label_create(ucard);
+    lv_label_set_text(utc_offset_error_lbl, "");
+    lv_obj_set_style_text_color(utc_offset_error_lbl,
+                                lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(utc_offset_error_lbl,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(utc_offset_error_lbl, 272);
+    lv_obj_set_height(utc_offset_error_lbl, 16);
+    lv_label_set_long_mode(utc_offset_error_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(utc_offset_error_lbl, 14, 133);
+    ui_set_name(utc_offset_error_lbl, "utc_offset_error");
+
+    lv_obj_t *ucancel = ui_icon_button_create(ucard, LV_SYMBOL_CLOSE, 64, 44,
+                                              0x424242, utc_offset_cancel_cb,
+                                              NULL, "utc_offset_cancel_btn");
+    lv_obj_set_pos(ucancel, 14, 162);
+    lv_obj_t *usave = ui_icon_button_create(ucard, LV_SYMBOL_OK, 64, 44,
+                                            UI_COL_GREEN, utc_offset_save_cb,
+                                            NULL, "utc_offset_save_btn");
+    lv_obj_set_pos(usave, 222, 162);
+
 }
 
 void scr_hosts_refresh(void)
@@ -1461,6 +1693,12 @@ void scr_hosts_refresh(void)
             lv_color_hex(mounted ? UI_COL_GREEN_TXT : UI_COL_AMBER), 0);
     }
 
+    if (utc_offset_btn) {
+        char off[16], ubuf[48];
+        format_utc_offset_minutes(app_utc_offset_minutes(), off, sizeof(off));
+        snprintf(ubuf, sizeof(ubuf), LV_SYMBOL_SETTINGS " UTC offset: %s", off);
+        ui_button_set_text(utc_offset_btn, ubuf);
+    }
     if (lock_section) {
         if (lock_has_pin()) lv_obj_clear_flag(lock_section, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(lock_section, LV_OBJ_FLAG_HIDDEN);
@@ -1634,6 +1872,13 @@ void scr_hosts_destroy(void)
     dim_timeout_btn = NULL;
     off_timeout_btn = NULL;
     timeout_status_lbl = NULL;
+    utc_offset_btn = NULL;
+    utc_offset_modal = NULL;
+    utc_offset_sign_btn = NULL;
+    utc_offset_input = NULL;
+    utc_offset_preview_lbl = NULL;
+    utc_offset_error_lbl = NULL;
+    s_utc_offset_negative = false;
     change_pin_modal = NULL;
     change_pin_current_ta = NULL;
     change_pin_new_ta = NULL;

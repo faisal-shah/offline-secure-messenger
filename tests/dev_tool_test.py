@@ -933,8 +933,8 @@ def test_docs_version_and_validation_snapshot_consistency():
     assert f"`SECURITY_VERSION` (`{security}`)" in root_line, root_line
 
     snapshot_tokens = (
-        "c3fb0f5-dirty", "1,646,016", "0x191dc0", "1,380,352",
-        "0x151000", "1,380,608", "931,904", "0xe3840",
+        "d1701f8-dirty", "1,648,592", "0x1927d0", "1,380,352",
+        "0x151000", "1,380,608", "934,240", "0xe4160",
     )
     docs = [
         REPO / "README.md", REPO / "AGENTS.md",

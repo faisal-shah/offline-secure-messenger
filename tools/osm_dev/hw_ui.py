@@ -464,7 +464,7 @@ class FirmwareUi:
                 raise AssertionError(f"widget not found: {name}")
             if r["y1"] >= top and r["y2"] <= bottom:
                 return self.tap_obj(name, timeout)
-            if r["cy"] > bottom:
+            if r["y2"] > bottom:
                 self.swipe(160, 420, 160, 320, steps=6, step_ms=8)
             else:
                 self.swipe(160, 240, 160, 340, steps=6, step_ms=8)

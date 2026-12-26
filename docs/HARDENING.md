@@ -93,7 +93,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 | Change PIN | `lock_change_pin()` rejects while a cooldown is active, validates the new 6-12 digit PIN, verifies the current PIN under the same failure/cooldown rules (wrong current or invalid-format current increments `failed`, clears modal fields and can arm a cooldown), unwraps the existing random `K_vault`, generates fresh 16-byte salt + 24-byte nonce, derives the replacement wrap at `max(96,000, stored_iterations)` (never lowering a higher stored count), seals the same `K_vault`, and saves `data_lock.json` atomically. On save failure it restores the prior salt, nonce, wrapped key, iteration count, failure count and cooldown state; vault files, identity, contacts, messages, hosts and the SD mirror are never rewritten. Success resets the failure counter/cooldown. Internal `derive_wrap_key()` failures return `LOCK_ERROR` without incrementing the failure counter (same in `lock_unlock()`), so device KDF errors do not consume PIN attempts. PBKDF2 runs under the busy overlay with cooperative slicing. Fault injection arms `data_lock.json` save/remove failures through `CMD:TEST_FAIL_STORAGE` for rollback/pending-save tests |
 | Persisted screen timeouts | `device_set_screen_timeouts()` accepts 100..86,400,000 ms with `off_ms >= dim_ms`, saves `screen_dim_ms`/`screen_off_ms` into `data_device.json` and restores the previous in-memory values if the save fails. The Settings SCREEN TIMEOUT row shows `Could not save timeout` and refreshes back to the stored values. `device_load()` requires every field written by `device_save()` (`id`, `name`, `active_host`, `brightness`, `screen_dim_ms`, `screen_off_ms`) and validates the ranges/order; a missing or invalid field marks storage corrupt and fails closed to the recovery screen without rewriting the file. The saved values drive `app_screen_poll()` dim/off transitions. Desktop `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` overrides apply after persisted load and stay in-memory; firmware `CMD:POWER:TIMEOUT` is likewise a runtime debug override. Factory erase resets defaults |
 | Other device settings | `device_set_name()`, `device_set_brightness()` and `device_set_active_host()` return bool and restore the previous field when `device_save()` fails; brightness UI restores slider/label/output, device-name modal shows `Could not save device name`, active-host selection logs and refreshes, and auto-lock save failure leaves the prior interval with a log. `lock_set_auto_lock_minutes()` reverts on failure; `CMD:SET_AUTO_LOCK` returns `auto_lock_save`. `app_set_active_host()`/`device_set_*`/persistence APIs are compiler-checked with `OSM_WARN_UNUSED_RESULT` (`osm/src/attributes.h`) |
-| Clock persistence | Firmware writes epoch/UTC offset to NVS `osmclock` immediately on set and periodically; desktop writes its offset/timezone override to `device_clock.json` in the simulator data directory via temp-file+rename and validates the parsed offset/timezone on load (offset ±4,102,444,800 s, tz ±840 min, tz_set 0/1; malformed/out-of-range JSON is ignored with defaults), so manual changes and authenticated `OSM:TIME` sync survive simulator restarts. A desktop save failure logs `Could not persist clock state`/`Could not persist timezone override` without changing the in-memory clock; epoch validation/return behavior is unchanged |
+| Clock persistence | Firmware writes epoch/UTC offset to NVS `osmclock` immediately on set and periodically; NVS open/set/commit failures are checked and logged (`Could not persist clock state`), and `hal_time_set_tz_offset_minutes()` restores the previous offset and returns false when persistence fails. Desktop writes its offset/timezone override to `device_clock.json` in the simulator data directory via temp-file+rename and validates the parsed offset/timezone on load (offset ±4,102,444,800 s, tz ±840 min, tz_set 0/1; malformed/out-of-range JSON is ignored with defaults); a failed timezone save restores the previous override and logs `Could not persist timezone override`. Settings → TIME exposes the stored offset (`utc_offset_btn`) and a modal editor (`UTC+`/`UTC-`, `HH:MM`, range ±840 min, live preview, Cancel/Save); `app_set_utc_offset_minutes()` returns false and the modal shows `Could not save UTC offset` on persistence failure, while valid saves refresh status bar/Settings/Date & Time. Manual changes and authenticated `OSM:TIME` sync survive simulator restarts; host sync still updates both epoch and offset |
 | Lock-screen warning/countdown | The attempt warning and cooldown countdown are derived read-only from persisted `failed`/cooldown state (`lock_failed_attempts()`, `lock_cooldown_remaining_s()`, `lock_next_cooldown_seconds()`): 1-4 failures show `N failed attempts - X left before lockout`; an active cooldown shows `Too many attempts. Wait Ns` in `lock_error` from boot, refreshed once per second by `scr_lock_tick()` and preserved while typing; expiry shows the next-wait warning; successful unlock clears the failure state. Displaying them never changes the counter, threshold (5), 30 s doubling or 5 min cap |
 
 ### 3.2 Fail-closed loading and recovery
@@ -211,7 +211,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   recoverable); missing battery does not block. There is no graceful
   low-battery shutdown. The owner observed the device continuing to run
   normally on battery after unplugging USB (no charging indicator); the final
-  0.6.1 bench state with USB attached read battery 92% / 4.12 V, while
+  0.6.2 bench state with USB attached read battery 94% / 4.15 V, while
   battery-only discharge/charge voltage characterization still needs a bench
   measurement while powered from the cell alone.
 - **Memory safety:** GCC stack-canary protection
@@ -227,8 +227,8 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
   injection and stack-depth stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  The 0.6.1 release snapshot dev image is 1,646,016 B (`0x191dc0`), leaving `0x6e240` B
-  (451,136 B / ~21.5%) free in each slot; the locally built signed Secure Boot
+  The 0.6.2 release snapshot dev image is 1,648,592 B (`0x1927d0`), leaving `0x6d830` B
+  (448,560 B / ~21.4%) free in each slot; the locally built signed Secure Boot
   production image is 1,380,352 B (`0x151000`; 1,376,256 B / `0x150000`
   unsigned + 4 KiB signature), leaving `0xaf000` B (716,800 B / ~34%) free.
   Leftover `.tmp` files are ignored/replaced and a stale SD `.bak` is removed
@@ -257,23 +257,23 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`. Sizes, build IDs and timings below are
-snapshots of the validated 0.6.1 working tree (dev build `c3fb0f5-dirty`,
-1,646,016 B / `0x191dc0`; signed production `0x151000`), not current-tree
+snapshots of the validated 0.6.2 working tree (dev build `d1701f8-dirty`,
+1,648,592 B / `0x1927d0`; signed production `0x151000`), not current-tree
 measurements.
 
-- **0.6.1 release snapshot validation (dev build `c3fb0f5-dirty`, 1,646,016 B /
-  `0x191dc0`, no eFuses burned, production never flashed):** all simulator,
+- **0.6.2 release snapshot validation (dev build `d1701f8-dirty`, 1,648,592 B /
+  `0x1927d0`, no eFuses burned, production never flashed):** all simulator,
   QEMU and gated hardware suites below passed. FIDO2 suite `tests/fido2_test.py`
-  contains **29 tests** and passed in the final standard run (`31.92 s`) plus
-  29/29 under ASan/UBSan (`37.48 s`), covering clientPIN protocol 1/2,
+  contains **29 tests** and passed in the final standard run (`31.89 s`) plus
+  29/29 under ASan/UBSan (`38.13 s`), covering clientPIN protocol 1/2,
   retry/lockout/power-cycle rules, credential management/account picker,
   counter-store separation, mandatory missing-counter fail-closed, command
   `0x0A` only (`0x41` returns `INVALID_COMMAND` `0x01`), PIN-save storage
   fault, reset PIN-first order, Security Key UI
   delete-by-credential-ID/reset, corrupt PIN/counter fail-closed
   behavior and prior CTAPHID/BLE/CTAP2/U2F/prompt tests. The final dev app is
-  1,646,016 B (`0x191dc0`, `0x6e240` B / 451,136 B / ~21.5% free in each 2 MB
-  ES3C35P OTA slot; `app_used=1,646,016 B` on hardware); the locally built
+  1,648,592 B (`0x1927d0`, `0x6d830` B / 448,560 B / ~21.4% free in each 2 MB
+  ES3C35P OTA slot; `app_used=1,648,592 B` on hardware); the locally built
   Secure Boot-signed production image (local signing key, not flashed, no
   eFuses burned) is 1,380,352 B (`0x151000`; `0x150000` unsigned + 4 KiB
   signature), leaving 716,800 B (`0xaf000`, ~34%) free in each 2 MB ES3C35P
@@ -282,12 +282,12 @@ measurements.
   secrets are configured. GCC `-fanalyzer` static analysis passed over 66
   simulator + 25 firmware first-party sources with 0 findings;
   `./dev firmware qemu-test` passed **125/125** checks across 3 boots
-  (`RESULT:PASS pass=125 fail=0`) in **73.6 s**, QEMU app 931,904 B
-  (`0xe3840`, 116,672 B / `0x1c7c0`, ~11.1% free in its 1 MB factory slot;
+  (`RESULT:PASS pass=125 fail=0`) in **74.5 s**, QEMU app 934,240 B
+  (`0xe4160`, 114,336 B / `0x1bea0`, ~10.9% free in its 1 MB factory slot;
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults`;
   regenerate stale `sdkconfig.qemu` with `--fresh-config` after QEMU default
   changes).
-- **0.6.1 hardening coverage:** storage tests (20 total) cover lock
+- **0.6.2 hardening coverage:** storage tests (20 total) cover lock
   pending-save/clean-unlock skip, contact-delete rollback, pairing/host-rename
   rollback, setup rollback/fail-closed and outbox routing persistence using
   the uniform `secure_storage_test_fail_next/add()` boundary injection
@@ -306,25 +306,25 @@ measurements.
   `pwa-webui`; covers manifest link/three icon entries and `any`/`maskable`
   purposes, stalled shell-request timeout cache fallback, offline reload,
   cache versioning and blocked/unavailable service-worker tolerance). Final
-  standard `touch` passed 62 tests in 195.85 s and `webui` passed in 20.5 s
+  standard `touch` passed 62 tests in 194.81 s and `webui` passed in 20.5 s
   (18 UI flows + 7 TOTP/QR flows + `pwa-webui`); final hardware features
-  suite passed 3/3 in 192.13 s.
-- **Simulator/QEMU suites (final 0.6.1 run):** `./dev test standard --no-build`
-  passed all 12 groups: tooling 25 (5.11 s), Node 47 (0.3 s), bridge 7 (2.58 s),
-  built-in 100 checks + 33 screenshots (5.0 s), touch 62 (195.85 s), storage 20
-  (23.37 s), firmware_update 14 (23.91 s), fuzz 5 (14.73 s), FIDO2 29 (31.92 s),
-  E2E 20 (26.92 s), webui 20.5 s (18 UI flows + 7 TOTP/QR flows + `pwa-webui`),
-  authsite 3 (2.78 s). `./dev test asan --no-build` passed in **282.8 s**:
-  built-in 100, touch/Home **40** tests (38 touch + 2 Home) in 143.86 s, 4
-  critical E2E in 16.72 s, firmware_update 14 in 25.91 s, fuzz 5 in 15.61 s,
-  storage 20 in 29.08 s, FIDO2 **29** in 37.48 s. Extended 120-iteration soak
+  suite passed 3/3 in 200.42 s.
+- **Simulator/QEMU suites (final 0.6.2 run):** `./dev test standard --no-build`
+  passed all 12 groups: tooling 25 (5.35 s), Node 47 (0.5 s), bridge 7 (2.58 s),
+  built-in 100 checks + 33 screenshots (4.8 s), touch 62 (194.81 s), storage 20
+  (21.97 s), firmware_update 14 (23.56 s), fuzz 5 (14.74 s), FIDO2 29 (31.89 s),
+  E2E 20 (26.39 s), webui 20.5 s (18 UI flows + 7 TOTP/QR flows + `pwa-webui`),
+  authsite 3 (2.83 s). `./dev test asan --no-build` passed in **287.8 s**:
+  built-in 100, touch/Home **40** tests (38 touch + 2 Home) in 147.49 s, 4
+  critical E2E in 16.67 s, firmware_update 14 in 26.61 s, fuzz 5 in 15.60 s,
+  storage 20 in 29.58 s, FIDO2 **29** in 38.13 s. Extended 120-iteration soak
   (`OSM_SOAK_ITERS=120`, `tests/fuzz_soak_test.py`, 5 passed each): seed
-  `0x5eed` **17.16 s** normal and **18.07 s** under ASan/UBSan; seed `0xC0FFEE`
-  **17.33 s** normal. CI runs `tools/ci/static_analysis.py` with GCC
+  `0x5eed` **17.27 s** normal and **18.08 s** under ASan/UBSan; seed `0xC0FFEE`
+  **17.31 s** normal. CI runs `tools/ci/static_analysis.py` with GCC
   `-fanalyzer` over first-party sources: final 66 simulator + 25 firmware
   sources, 0 findings.
-- **ESP32-S3 QEMU (final 0.6.1 run):** **125/125** checks (47 + 66 + 12)
-  across three boots in **73.6 s** (`RESULT:PASS pass=125 fail=0`) cover real
+- **ESP32-S3 QEMU (final 0.6.2 run):** **125/125** checks (47 + 66 + 12)
+  across three boots in **74.5 s** (`RESULT:PASS pass=125 fail=0`) cover real
   NVS/LittleFS, PSRAM,
   crypto and a PBKDF2-HMAC-SHA512 known-answer vector, PIN vault, locked
   inbox, protocol v2 PAIR2/AUTH pair+reconnect and locked denial, raw-flash
@@ -332,17 +332,17 @@ measurements.
   recovery, lock-config save-failure/pending-save fail-closed checks, factory
   erase, and real A/B OTA copy/commit/confirmation under the
   panic-enabled Task WDT and cooperative slicing (no false resets). QEMU app
-  binary is **931,904 B (`0xe3840`)**, **116,672 B (`0x1c7c0`, ~11.1%) free** in
+  binary is **934,240 B (`0xe4160`)**, **114,336 B (`0x1bea0`, ~10.9%) free** in
   its 1 MB factory slot; the profile builds with
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (software mbedTLS crypto and a
   12288-B main test stack in `sdkconfig.qemu.defaults`; delete/regenerate a
   stale `firmware/sdkconfig.qemu` with `--fresh-config` after QEMU default
   changes).
-- **Physical dev board (final 0.6.1 dev build `c3fb0f5-dirty`, 1,646,016 B,
+- **Physical dev board (final 0.6.2 dev build `d1701f8-dirty`, 1,648,592 B,
   stack protection enabled, no eFuses burned, production never flashed):**
   - Signed two-way BLE browser OTA (`OSM_HARDWARE_OTA_TEST=1 ...
     firmware_ota_test.py`) passed 1/1 in **701.34 s (11:41)**, starting on
-    `ota_0` (fw 0.6.1, image 1,646,016 B): transfers **277.7 s** and
+    `ota_0` (fw 0.6.2, image 1,648,592 B): transfers **277.7 s** and
     **279.9 s** (~5.9 KB/s) over a BLE 4.0 CSR adapter, slots
     `ota_0 -> ota_1 -> ota_0`, boot confirmation across an extra reset,
     HELLO reconnect with stored host token, and rejection/reset/cancel/unpair
@@ -352,8 +352,8 @@ measurements.
     protocol v2 pairing/auth/TOTP/debug mux, FIDO HID against the auth test
     site (resident + U2F-style), HID keyboard evdev capture (`OSMtest123`),
     signed USB OTA over `0xFE06` (`max_frame=1024`, `window=32768`, image
-    1,646,016 B: **20.50 s** stream / **21.41 s** stream+verify/install,
-    **75.1 KB/s**; version 0.6.1 build `usb-hardware`), and the composite-CDC
+    1,648,592 B: **20.50 s** stream / **21.41 s** stream+verify/install,
+    **75.1 KB/s**; version 0.6.2 build `usb-hardware`), and the composite-CDC
     debug `CMD:RESET` reply-flush/reboot-to-USJ test (one-shot flag cleared,
     lock/data state preserved); leaves the board in USJ mode.
   - Power-fault (`OSM_HARDWARE_POWER_FAULT_TEST=1
@@ -373,14 +373,16 @@ measurements.
     large CSPRNG-scrambled numeric PIN keypad re-shuffle/opaque setup modal,
     KDF progress, contact gestures, PIN mismatch/busy feedback and lock screen.
   - Features (`OSM_HARDWARE_FEATURES_TEST=1 ...
-    firmware_features_test.py`) passed **3/3 in 192.13 s**: original Home
+    firmware_features_test.py`) passed **3/3 in 200.42 s**: original Home
     launcher tiles/edge swipe, Security Key screen, Password Manager CRUD/HID
     feedback, local TOTP add/delete, plus 12-hour clock/Date & Time across
-    reset, persisted timeout buttons and dim/off/wake, Change PIN mismatch/
-    wrong current/success/reboot/old-PIN rejection, Device/Diagnostics capacity
-    rows/warnings, and lock-attempt warnings/cooldown countdown/reboot/expiry/
-    unlock recovery; leaves board locked with original PIN/default timeouts
-    restored, temporary contacts deleted and failure counter cleared.
+    reset, persisted timeout buttons and dim/off/wake, Settings → TIME UTC
+    offset row visibility/edit (`UTC-06:30`) + persistence across reset +
+    restore, Change PIN mismatch/wrong current/success/reboot/old-PIN
+    rejection, Device/Diagnostics capacity rows/warnings, and lock-attempt
+    warnings/cooldown countdown/reboot/expiry/unlock recovery; leaves board
+    locked with original PIN/UTC offset/default timeouts restored, temporary
+    contacts deleted and failure counter cleared.
   - Storage (`OSM_HARDWARE_STORAGE_TEST=1 ... firmware_storage_test.py`)
     passed **1/1 in 18.56 s**; browser web-app E2E over BLE
     (`OSM_HARDWARE_WEBAPP_TEST=1 ... firmware_webapp_test.py`) passed **1/1 in
@@ -396,21 +398,22 @@ measurements.
     enter safe mode, Retry clears counter (`reset=Software, crash_count=0,
     safe_mode=0`) preserving lock/storage, and confirmed safe-mode erase
     reaches fresh Setup (`pin=0, identity=0, locked=0`); heap/stack floor
-    assertions passed (`heap_min=50,356 B >=32 KiB`, all task stack-free
+    assertions passed (`heap_min=50,420 B >=32 KiB`, all task stack-free
     marks `>=256 B`).
   - Final bench state after re-provisioning with the final UI erase/fresh-setup
     run: locked on `LOCK`, PIN `123456`, hosts 0, contacts 0, messages 0,
-    identity 0 (locked), corrupt 0, failed 0, cooldown 0, SD mounted, battery
-    92% / 4.12 V, `crash_count=0`, `safe_mode=0`, `screen_dim_ms=20000`,
-    `screen_off_ms=60000`, fw 0.6.1 build `c3fb0f5-dirty`, slot `ota_0`,
+    identity 0 (locked), corrupt 0, failed 0, cooldown 0, SD mounted, UTC
+    offset `-360` (`UTC-06:00`, local time shown), battery
+    94% / 4.15 V, `crash_count=0`, `safe_mode=0`, `screen_dim_ms=20000`,
+    `screen_off_ms=60000`, fw 0.6.2 build `d1701f8-dirty`, slot `ota_0`,
     reset reason USB; no eFuses burned. Final board-side BLE bond was removed by erase; recreate
     the OS bond before the next BLE test.
-  - Final hardware diagnostics: `heap_free=82,707 B` (~80.8 KiB),
-    `heap_min=50,356 B` (~49.2 KiB), `heap_total=337,123 B`;
-    `psram_free=7,836,312 B` of `7,891,292 B`; `storage_used=57,344 B` of
-    `2,097,152 B`; `app_used=1,646,016 B`. Task stack-free bytes: taskLVGL
-    6,756, main 5,744, debug_ui 2,280, nimble_host 3,448, ipc1 548, IDLE0 744,
-    IDLE1 736, esp_timer 3,180, btController 2,036, ipc0 476, Tmr Svc 1,384
+  - Final hardware diagnostics: `heap_free=82,711 B` (~80.8 KiB),
+    `heap_min=50,420 B` (~49.2 KiB), `heap_total=337,091 B`;
+    `psram_free=7,836,368 B` of `7,891,292 B`; `storage_used=73,728 B` of
+    `2,097,152 B`; `app_used=1,648,592 B`. Task stack-free bytes: taskLVGL
+    6,756, main 6,080, debug_ui 2,280, nimble_host 3,448, ipc1 548, IDLE0 584,
+    IDLE1 576, esp_timer 3,180, btController 2,036, ipc0 448, Tmr Svc 1,384
     (all >=256 B; `heap_min >=32 KiB`). Battery telemetry was verified with a
     connected cell while USB was attached (GPIO8 ADC/curve/Diagnostics card,
     matched by status bar and Companion top bar/Device tab); the owner

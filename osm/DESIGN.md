@@ -331,13 +331,13 @@ returns TX fragments). Same `OsmConnection` and UI for both.
 
 ## 7. Firmware Resource Map & Diagnostics
 
-Measured ESP-IDF v5.5.5 (historical 0.6.1 release snapshot; not current-tree measurements):
+Measured ESP-IDF v5.5.5 (historical 0.6.2 release snapshot; not current-tree measurements):
 
 | Resource | Value |
 |---|---|
-| App binary (0.6.1 release snapshot) | 1,646,016 B (`0x191dc0`) -> ~21.5% free in each 2 MB OTA slot (signed production app 1,380,352 B / `0x151000`) |
+| App binary (0.6.2 release snapshot) | 1,648,592 B (`0x1927d0`) -> ~21.4% free in each 2 MB OTA slot (signed production app 1,380,352 B / `0x151000`) |
 | Static internal DIRAM | 157,735 / 341,760 B (46.2%, 184,025 B / ~179.7 KiB free before heap allocations for dev build with debug console) |
-| `g_app` + static PSRAM | 497,316 B `.ext_ram.bss` (`g_app` 481,576 B; 7,836,312 B PSRAM free of 7,891,292 B) |
+| `g_app` + static PSRAM | 497,316 B `.ext_ram.bss` (`g_app` 481,576 B; 7,836,368 B PSRAM free of 7,891,292 B) |
 | Display draw buffers | ~51 KB internal DMA RAM (double-buffered 40 lines) |
 | LVGL task stack | 16 KB (`esp_lvgl_port`), runs UI + `app_transport_poll` |
 | Main task stack | 8 KB (`CONFIG_ESP_MAIN_TASK_STACK_SIZE`) |

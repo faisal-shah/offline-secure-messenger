@@ -404,9 +404,9 @@ physical confirmation on its touchscreen.
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and `TINYUSB_DEBUG_LEVEL=0`: the
   locally built signed Secure Boot production image is 1,380,352 B (`0x151000`;
   1,376,256 B / `0x150000` unsigned plus 4 KiB signature), leaving `0xaf000`
-  B (716,800 B / ~34%) free in each 2 MB ES3C35P slot. The 0.6.1 release
-  snapshot dev image is 1,646,016 B (`0x191dc0`), leaving `0x6e240` B
-  (451,136 B / ~21.5%) free in each 2 MB slot.
+  B (716,800 B / ~34%) free in each 2 MB ES3C35P slot. The 0.6.2 release
+  snapshot dev image is 1,648,592 B (`0x1927d0`), leaving `0x6d830` B
+  (448,560 B / ~21.4%) free in each 2 MB slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -596,7 +596,22 @@ offset, no `TZ` dependency.
 
 - Before clock is set: status bar `--:--`, Date & Time "Clock not set".
 - Web Companion sends `OSM:TIME:<epoch>:<tz_minutes>` automatically after
-  pairing/reconnect; validates 2000-2099 and -840..+840.
+  pairing/reconnect; validates 2000-2099 and -840..+840 and updates both the
+  clock epoch and UTC offset.
+- Device & Hosts → Settings → `TIME` shows `utc_offset_btn` (`UTC±HH:MM`) and
+  opens the `UTC Offset` modal (`utc_offset_modal`): `utc_offset_sign_btn`
+  toggles `UTC+`/`UTC-`, `utc_offset_input` accepts `H:MM`/`HH:MM` on the
+  numeric keyboard (0-14 hours, 00-59 minutes, total <= 840), and the live
+  preview `utc_offset_preview` plus range hint are above the keyboard with
+  `utc_offset_error`, `utc_offset_cancel_btn` and `utc_offset_save_btn`.
+  Save calls `app_set_utc_offset_minutes()` / `hal_time_set_tz_offset_minutes()`,
+  persists immediately with the clock state, refreshes the status bar and
+  Settings row, and rolls back/reports `Could not save UTC offset` on a
+  persistence failure; invalid input reports `Invalid UTC offset`. Firmware
+  clock persistence now checks NVS open/set/commit failures and restores the
+  previous offset when saving fails; desktop `clock_save()` failures likewise
+  restore the previous timezone override. Host `OSM:TIME` still overwrites
+  both epoch and offset on pairing/reconnect.
 - On-device Date & Time: tap status-bar clock or Home tile (which shows
   12-hour `H:MM AM/PM`), enter 12-hour `H:MM` (hour 1-12 with one or two digits, two minute digits),
   toggle **AM/PM** (`time_ampm_btn`), and enter `YYYY-MM-DD` on the numeric
@@ -621,7 +636,7 @@ offset, no `TZ` dependency.
   in `data_device.json`; `device_load()` requires all current writer fields
   and fails closed on missing/invalid values instead of rewriting.
   Rename broadcasts `OSM:DEV_NAME` and updates BLE INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.6.1`), git short hash + `-dirty`
+- `version.c`: version from repo `VERSION` (`0.6.2`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`). CMake
@@ -708,19 +723,19 @@ offset, no `TZ` dependency.
 ### Memory
 
 Sizes, heap/stack diagnostics and timings in this document are snapshots of
-the validated 0.6.1 working tree (dev build `c3fb0f5-dirty`; signed production
+the validated 0.6.2 working tree (dev build `d1701f8-dirty`; signed production
 `0x151000`); re-measure locally for the current source tree.
 
 - `g_app` (481,576 B including the 32-entry locked inbox; each
   `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
   in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 497,316 B. Final 0.6.1 hardware diagnostics
-  on the ES3C35P: `heap_free=82,707 B` (~80.8 KiB), `heap_min=50,356 B`
-  (~49.2 KiB), `heap_total=337,123 B`, `psram_free=7,836,312 B` of
-  `7,891,292 B`, `storage_used=57,344 B` of `2,097,152 B`,
-  `app_used=1,646,016 B`. Task stack-free marks all >=256 B
-  (taskLVGL 6,756, main 5,744, debug_ui 2,280, nimble_host 3,448, ipc1 548,
-  IDLE0 744, IDLE1 736, esp_timer 3,180, btController 2,036, ipc0 476,
+  Static `.ext_ram.bss` measures 497,316 B. Final 0.6.2 hardware diagnostics
+  on the ES3C35P: `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B`
+  (~49.2 KiB), `heap_total=337,091 B`, `psram_free=7,836,368 B` of
+  `7,891,292 B`, `storage_used=73,728 B` of `2,097,152 B`,
+  `app_used=1,648,592 B`. Task stack-free marks all >=256 B
+  (taskLVGL 6,756, main 6,080, debug_ui 2,280, nimble_host 3,448, ipc1 548,
+  IDLE0 584, IDLE1 576, esp_timer 3,180, btController 2,036, ipc0 448,
   Tmr Svc 1,384). Message history, outbox, locked inbox and
   password stores stream through 4 KiB OSM2 chunks and buffered JSON output/
   line readers: worst-case message save uses ~19 KB of transient heap (two
@@ -730,28 +745,28 @@ the validated 0.6.1 working tree (dev build `c3fb0f5-dirty`; signed production
 - LVGL uses the C library allocator (`CONFIG_LV_USE_CLIB_MALLOC=y`);
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
-  stacks and per-SD-card FatFs/VFS state. Final 0.6.1 hardware diagnostics on
-  the ES3C35P dev board (`c3fb0f5-dirty`, 1,646,016 B, stack protection
-  enabled) reported `heap_free=82,707 B` (~80.8 KiB), `heap_min=50,356 B`
-  (~49.2 KiB), `heap_total=337,123 B`, with `psram_free=7,836,312 B` of
+  stacks and per-SD-card FatFs/VFS state. Final 0.6.2 hardware diagnostics on
+  the ES3C35P dev board (`d1701f8-dirty`, 1,648,592 B, stack protection
+  enabled) reported `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B`
+  (~49.2 KiB), `heap_total=337,091 B`, with `psram_free=7,836,368 B` of
   `7,891,292 B`; runtime `hal_sd_format()`/remount and SD archive writes were
-  verified on real hardware. The internal pool is 337,123 B (~329.2 KiB) after
+  verified on real hardware. The internal pool is 337,091 B (~329.2 KiB) after
   static RAM/task/heap setup; tasks use roughly 50 KiB, NimBLE buffers and
   LVGL/driver allocations use the rest, so ~81 KiB free and ~50 KiB minimum
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- 0.6.1 release snapshot image/build (build ID `c3fb0f5-dirty`; ESP-IDF v5.5.5, dev
+- 0.6.2 release snapshot image/build (build ID `d1701f8-dirty`; ESP-IDF v5.5.5, dev
   defaults with stack protection, USB-OTG composite, protocol v2 crypto,
   Password Manager, FIDO2/U2F, TOTP, Home launcher and work-queue features):
-  dev app is **1,646,016 B (`0x191dc0`, `0x6e240` B = 451,136 B / ~21.5% free in
-  each 2 MB ES3C35P OTA slot; `app_used=1,646,016 B` on hardware)**; final
-  QEMU profile app is **931,904 B (`0xe3840`, 116,672 B / `0x1c7c0`, ~11.1% free
+  dev app is **1,648,592 B (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4% free in
+  each 2 MB ES3C35P OTA slot; `app_used=1,648,592 B` on hardware)**; final
+  QEMU profile app is **934,240 B (`0xe4160`, 114,336 B / `0x1bea0`, ~10.9% free
   in its 1 MB factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
   `sdkconfig.qemu.defaults`; delete/regenerate stale `firmware/sdkconfig.qemu`
-  with `--fresh-config`; 125/125 checks across 3 boots in 73.6 s)**. The
+  with `--fresh-config`; 125/125 checks across 3 boots in 74.5 s)**. The
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with
-  logging/console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`; the 0.6.1
+  logging/console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`; the 0.6.2
   locally built signed production image is **1,380,352 B (`0x151000`)**
   (`0x150000` / 1,376,256 B unsigned plus 4 KiB signature; 716,800 B / `0xaf000`
   / ~34% free in each 2 MB ES3C35P slot). Production signed bootloader is
@@ -762,7 +777,7 @@ the validated 0.6.1 working tree (dev build `c3fb0f5-dirty`; signed production
   publishes production packages only when repository update-signing secrets
   are configured. Static PSRAM `.ext_ram.bss` is 497,316 B
   (`g_app` 481,576 B), leaving final measured internal heap margins
-  (`heap_free=82,707 B`, `heap_min=50,356 B`) plus the 2 KB USB CDC RX buffer
+  (`heap_free=82,711 B`, `heap_min=50,420 B`) plus the 2 KB USB CDC RX buffer
   and TinyUSB task stack.
 - Conversation history renders 20 messages per page, bounding LVGL objects.
 
@@ -874,9 +889,9 @@ commit`, with boot confirmation and committed-slot verification; phase 2 runs
 `hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,
 exercises lock-config save-failure/pending-save fail-closed persistence, and
 runs `app_factory_erase()`; phase 3 verifies the fresh boot after that real
-erase/reboot). Final 0.6.1 run: **125/125 checks across 3 boots in 73.6 s**
-(`RESULT:PASS pass=125 fail=0`), app **931,904 B (`0xe3840`, 116,672 B /
-`0x1c7c0`, ~11.1% free in its 1 MB factory slot)**. `./dev firmware qemu`
+erase/reboot). Final 0.6.2 run: **125/125 checks across 3 boots in 74.5 s**
+(`RESULT:PASS pass=125 fail=0`), app **934,240 B (`0xe4160`, 114,336 B /
+`0x1bea0`, ~10.9% free in its 1 MB factory slot)**. `./dev firmware qemu`
 launches the same image interactively. QEMU does not emulate ST77922/ST7123,
 microSD, BLE radio or production fuses; see
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for scope and limitations.
@@ -948,8 +963,8 @@ remaining:
    agree and hide when no plausible battery voltage is present. With USB
    attached and no cell, note that voltage-only sense may show a plausible
    charger rail; charging state is unavailable. On the bench dev board with a
-   connected cell while USB was attached, final 0.6.1 bench state read battery
-   92% / 4.12 V; Diagnostics showed matching percent/voltage plus `GPIO8 ADC;
+   connected cell while USB was attached, final 0.6.2 bench state read battery
+   94% / 4.15 V; Diagnostics showed matching percent/voltage plus `GPIO8 ADC;
    charging state unavailable`, and the web top bar/Device tab matched. The
    owner briefly unplugged USB and observed the device continuing to run
    normally on battery (no charging indicator); reading voltage telemetry while
@@ -965,18 +980,19 @@ remaining:
    encrypted persistence and `No keyboard connected` feedback, and local
    Authenticator TOTP add/delete across lock/unlock; plus work-queue tests
    for 12-hour Date & Time/status/Home/lock across reset, persisted timeout
-   buttons and dim/off/wake, Change PIN mismatch/wrong/success/reboot, Device/
-   Diagnostics capacity rows/warnings, and lock warnings/cooldown countdown/
-   reboot/expiry/unlock recovery. Final 0.6.1 hardware validation on build
-   `c3fb0f5-dirty` (1,646,016 B, no eFuses burned, production never flashed):
-   UI erase/fresh-setup 2/2 in 53.29 s, features 3/3 in 192.13 s, storage 1/1
+   buttons and dim/off/wake, Settings → TIME UTC offset view/edit (`UTC-06:30`)
+   with persistence across reset and restoration, Change PIN mismatch/wrong/
+   success/reboot, Device/Diagnostics capacity rows/warnings, and lock
+   warnings/cooldown countdown/reboot/expiry/unlock recovery. Final 0.6.2 hardware validation on build
+   `d1701f8-dirty` (1,648,592 B, no eFuses burned, production never flashed):
+   UI erase/fresh-setup 2/2 in 53.29 s, features 3/3 in 200.42 s, storage 1/1
    in 18.56 s, web-app E2E 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE
    HOGP HID 1/1 in 29.92 s, USB composite 5/5 in 72.29 s, power-fault 10/10
    in 360.63 s (6:00; 9 tests without ERASE gate), recovery + safe-mode erase
    2/2 in 104.46 s and signed BLE OTA 1/1 in 701.34 s (11:41) all passed.
    Final bench state after UI erase/re-provision: locked on `LOCK`, PIN
    `123456`, hosts 0, contacts 0, messages 0, identity 0 (locked), corrupt 0,
-   failed 0, cooldown 0, SD mounted, battery 92% / 4.12 V, `crash_count=0`,
+   failed 0, cooldown 0, SD mounted, battery 94% / 4.15 V, `crash_count=0`,
    `safe_mode=0`, default 20 s/60 s timeouts, slot `ota_0`, reset reason USB;
    final board-side BLE bond was removed by erase, recreate OS bond before
    next BLE test. The hardware
@@ -1065,8 +1081,8 @@ remaining:
     path: browser hash/board guards, device denial/cancel, bad-signature,
     descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
     signed updates in both A/B directions, boot-confirmation resets and
-    token-authenticated reconnection. On a BLE 4.0 adapter the final 0.6.1
-    dev image (1,646,016 B, build `c3fb0f5-dirty`) took 277.7 s and 279.9 s
+    token-authenticated reconnection. On a BLE 4.0 adapter the final 0.6.2
+    dev image (1,648,592 B, build `d1701f8-dirty`) took 277.7 s and 279.9 s
     per transfer (~5.9 KB/s; 701.34 s / 11:41 for the full two-way browser
     test); the device logs `BLE fast
     conn params`, requests

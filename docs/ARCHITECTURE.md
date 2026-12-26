@@ -224,13 +224,17 @@ shows `Could not save device name`). `app_screen_set_timeout_settings()`
 applies the validated values to the shared display state machine. Desktop
 `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` test overrides are applied after the
 persisted load and remain in-memory only. The clock uses the existing device
-HAL: firmware persists epoch/UTC offset in NVS `osmclock`; the desktop simulator
-persists its host-time offset and timezone override in `device_clock.json`
-(atomic temp+rename, bounded offset/timezone validation; malformed or
-out-of-range JSON falls back to defaults on load and save failures log
-`Could not persist clock state`/timezone without changing the in-memory
-values) in its data directory
+HAL: firmware persists epoch/UTC offset in NVS `osmclock` (NVS save errors
+checked; failed offset saves restore the previous offset); the desktop
+simulator persists its host-time offset and timezone override in
+`device_clock.json` (atomic temp+rename, bounded offset/timezone validation;
+malformed or out-of-range JSON falls back to defaults on load; save failures
+log `Could not persist clock state`/timezone and failed offset saves restore
+the prior override without changing the in-memory epoch) in its data directory
 so manual changes and authenticated `OSM:TIME` sync survive restarts.
+Settings → TIME exposes the stored offset (`utc_offset_btn` `UTC±HH:MM`) and a
+compact sign + `HH:MM` modal editor persisted via `app_set_utc_offset_minutes()`
+(rollback on failure; host `OSM:TIME` updates both epoch and offset).
 An unsaved Date & Time edit (typed input or toggled AM/PM, even after the
 keyboard is dismissed) sets `s_time_dirty`/`scr_time_is_editing()` and is not
 overwritten by host sync; Save applies the edited time and leaving/reopening
@@ -586,11 +590,16 @@ counts plus warnings/guidance), Diagnostics, Outbox and microSD rows and
 shortcuts; **Diagnostics** adds the Capacity card and the configured
 `screen_dim_ms`/`screen_off_ms` values are exposed in `OSM:DIAG`. Its **Settings** tab includes the PIN/security
 controls (**Lock now**, **Auto-lock**, **Change PIN** modal), the brightness
-slider, the **SCREEN TIMEOUT** row (`dim_timeout_btn` / `off_timeout_btn`) and
+slider, the **SCREEN TIMEOUT** row (`dim_timeout_btn` / `off_timeout_btn`),
+the **TIME → UTC offset** row/modal (`utc_offset_btn`; `UTC+`/`UTC-` sign
+toggle + `HH:MM` numeric field, live preview, `UTC-14:00`..`UTC+14:00`,
+persisted with the clock and rolling back on save failure; host `OSM:TIME`
+sync also updates it) and
 the gated **RESET → Erase all data** confirmation flow described in Section 3
 (confirmed erase wipes internal storage/NVS, resets screen timeout defaults
 and restarts to Setup; microSD and eFuse keys remain). **Date & Time** shows
-and edits 12-hour `H:MM` + AM/PM using the shared clock formatter (an
+and edits 12-hour `H:MM` + AM/PM using the stored UTC offset and shared clock
+formatter (an
 unsaved edit, including one after the keyboard is hidden, is preserved
 against host `OSM:TIME` until save or leaving); **Lock**
 shows the persisted attempt warning (`lock_attempt_warning`) and live cooldown

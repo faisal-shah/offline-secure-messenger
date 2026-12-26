@@ -1130,7 +1130,7 @@ def test_diagnostics_battery_voltage_and_missing_state():
         assert "Low battery" in note and "GPIO8 ADC" in note
         o.tap_obj("back_btn")
         o.tap_obj("hosts_tab_settings")
-        o.tap_obj("erase_device_btn")
+        o.tap_obj_scroll("erase_device_btn")
         o.tap_obj("erase_device_confirm_btn")
         err = o.text("erase_device_error") or ""
         assert "Battery too low" in err, err
@@ -1373,7 +1373,7 @@ def test_erase_all_device_data_release_flow():
         o.screenshot("erase_01_settings")
 
         # Cancel leaves all device state and storage untouched.
-        o.tap_obj("erase_device_btn")
+        o.tap_obj_scroll("erase_device_btn")
         assert o.ui_state()["modals"] == "1"
         warn = o.text("erase_device_warning") or ""
         assert "microSD" in warn and "cannot be undone" in warn, warn
@@ -1388,7 +1388,7 @@ def test_erase_all_device_data_release_flow():
         if os.geteuid() != 0:
             os.chmod(work, 0o555)
             try:
-                o.tap_obj("erase_device_btn")
+                o.tap_obj_scroll("erase_device_btn")
                 o.tap_obj("erase_device_confirm_btn")
                 err = o.wait_for(lambda: o.text("erase_device_error"),
                                  desc="erase failure error")
@@ -1407,7 +1407,7 @@ def test_erase_all_device_data_release_flow():
 
         # Confirming erases internal storage, exits cleanly on desktop and
         # restarts into a fresh Setup wizard. microSD is left untouched.
-        o.tap_obj("erase_device_btn")
+        o.tap_obj_scroll("erase_device_btn")
         o.tap_obj("erase_device_confirm_btn")
         o.wait_for(lambda: o.p.poll() is not None, timeout=6.0,
                    desc="simulator exits after erase")
@@ -1712,7 +1712,132 @@ def test_clock_sync_from_companion():
         assert clk_after["local"].startswith("2032-05-06T05:45"), clk_after
         assert clk_after["tz"] == -300
 
-        # Host-synced clock + timezone persist across a simulator restart.
+        # Device & Hosts -> Settings shows the stored UTC offset and opens a
+        # modal to edit it (sign toggle + HH:MM numeric field).
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] != "TIME",
+                   desc="leave TIME before settings")
+        o.swipe(160, 470, 160, 300, steps=10)
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   desc="HOME before settings")
+        _open_settings_tab(o)
+        r = o.find("utc_offset_btn", name_only=True)
+        assert r and r["y1"] >= 132 and r["y2"] <= 480, r
+        o.tap_obj_scroll("utc_offset_btn")
+        assert "UTC offset: UTC-05:00" in (o.text("utc_offset_btn") or "")
+        assert o.ui_state()["modals"] == "1"
+        assert o.text("utc_offset_sign_btn") == "UTC-"
+        assert o.text("utc_offset_input") == "05:00"
+        assert o.text("utc_offset_preview") == "UTC-05:00"
+        assert o.text("utc_offset_error") == ""
+
+        # Out-of-range/malformed offsets are rejected without changing the
+        # clock; the modal stays open with the keyboard attached to the field.
+        epoch_before = o.clock()["epoch"]
+        o.open_textarea("utc_offset_input")
+        for bad in ("14:01", "15:00", "00:60", "5:5", "125:00"):
+            cur = o.text("utc_offset_input") or ""
+            if cur:
+                o.backspace(len(cur))
+            o.type_text(bad)
+            assert o.text("utc_offset_preview") == "Enter HH:MM", bad
+            o.tap_obj("utc_offset_save_btn")
+            assert o.text("utc_offset_error") == "Invalid UTC offset", bad
+            assert o.ui_state()["modals"] == "1"
+            assert o.clock()["tz"] == -300
+
+        # Fix the field, flip the sign and save UTC+05:45. Changing the offset
+        # shifts every displayed clock but leaves the UTC epoch intact.
+        assert o.ui_state()["keyboard"] == "1"
+        cur = o.text("utc_offset_input") or ""
+        if cur:
+            o.backspace(len(cur))
+        o.type_text("05:45")
+        assert o.text("utc_offset_error") == ""
+        assert o.text("utc_offset_preview") == "UTC-05:45"
+        o.tap_obj("utc_offset_sign_btn")
+        assert o.text("utc_offset_sign_btn") == "UTC+"
+        assert o.text("utc_offset_preview") == "UTC+05:45"
+        o.tap_obj("utc_offset_save_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="UTC offset modal closed after save")
+        assert o.ui_state()["keyboard"] == "0"
+        assert "UTC offset: UTC+05:45" in (o.text("utc_offset_btn") or "")
+        clk_manual = o.clock()
+        assert clk_manual["tz"] == 345, clk_manual
+        assert epoch_before <= clk_manual["epoch"] < epoch_before + 120, (
+            clk_manual, epoch_before)
+        assert clk_manual["local"] == time.strftime(
+            "%Y-%m-%dT%H:%M:%S", time.gmtime(clk_manual["epoch"] + 345 * 60)), clk_manual
+        exp = clock_12h(int(clk_manual["local"][11:13]),
+                        int(clk_manual["local"][14:16]))
+        assert o.text("status_clock") == exp, (clk_manual, o.text("status_clock"))
+
+        # Cancel discards modal edits.
+        o.tap_obj_scroll("utc_offset_btn")
+        assert o.text("utc_offset_sign_btn") == "UTC+"
+        assert o.text("utc_offset_input") == "05:45"
+        o.open_textarea("utc_offset_input")
+        o.backspace(5)
+        o.type_text("00:00")
+        o.tap_obj("utc_offset_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="UTC offset modal cancel")
+        assert o.clock()["tz"] == 345
+        assert "UTC offset: UTC+05:45" in (o.text("utc_offset_btn") or "")
+
+        # Boundary offsets UTC+14:00 and UTC-14:00 are accepted; 14:01 above
+        # was rejected.
+        for want_tz, sign in ((840, "UTC+"), (-840, "UTC-")):
+            o.tap_obj_scroll("utc_offset_btn")
+            o.open_textarea("utc_offset_input")
+            cur = o.text("utc_offset_input") or ""
+            if cur:
+                o.backspace(len(cur))
+            o.type_text("14:00")
+            if o.text("utc_offset_sign_btn") != sign:
+                o.tap_obj("utc_offset_sign_btn")
+            assert o.text("utc_offset_preview") == f"{sign}14:00"
+            o.tap_obj("utc_offset_save_btn")
+            o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                       desc=f"boundary offset {sign}14:00 saved")
+            assert o.clock()["tz"] == want_tz, (want_tz, o.clock())
+
+        # Authenticated OSM:TIME sync updates the offset and refreshes the
+        # Settings row while open; then set a manual offset to verify
+        # persistence across process restart.
+        epoch3 = calendar.timegm((2032, 5, 6, 10, 50, 0))
+        ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{epoch3}:-240".encode())
+        o.wait_for(lambda: (o.clock() or {}).get("tz") == -240,
+                   desc="host sync updates timezone")
+        o.wait_for(lambda: "UTC offset: UTC-04:00" in (o.text("utc_offset_btn") or ""),
+                   desc="UTC offset row refreshed by host sync")
+        o.tap_obj_scroll("utc_offset_btn")
+        assert o.text("utc_offset_sign_btn") == "UTC-"
+        assert o.text("utc_offset_input") == "04:00"
+        o.open_textarea("utc_offset_input")
+        o.backspace(5)
+        o.type_text("06:30")
+        if os.geteuid() != 0:
+            # A failed persistence write must leave the prior offset active,
+            # keep the modal open and show an error; retry succeeds.
+            os.chmod(work, 0o555)
+            try:
+                o.tap_obj("utc_offset_save_btn")
+                assert o.text("utc_offset_error") == "Could not save UTC offset"
+                assert o.ui_state()["modals"] == "1"
+                assert o.clock()["tz"] == -240
+                assert "UTC offset: UTC-04:00" in (o.text("utc_offset_btn") or "")
+            finally:
+                os.chmod(work, 0o755)
+            assert o.ui_state()["keyboard"] == "1"
+        o.tap_obj("utc_offset_save_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="manual UTC offset saved")
+        assert o.clock()["tz"] == -390, o.clock()
+        assert "UTC offset: UTC-06:30" in (o.text("utc_offset_btn") or "")
+
+        # Persisted clock + manually adjusted timezone survive a restart.
         ca.disconnect()
         ca = None
         o.stop()
@@ -1721,13 +1846,15 @@ def test_clock_sync_from_companion():
         o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
                     desc="LOCK after clock-sync restart")
         clk2 = o2.clock()
-        assert clk2["tz"] == -300, clk2
-        assert clk2["local"].startswith("2032-05-06T05:4"), clk2
+        assert clk2["tz"] == -390, clk2
+        assert clk2["local"].startswith("2032-05-06T04:2"), clk2
         unlock_via_ui(o2, open_contacts=False)
         expected = clock_12h(int(clk2["local"][11:13]),
                              int(clk2["local"][14:16]))
         assert o2.text("status_clock") == expected
         assert o2.text("home_clock_tile") == expected
+        _open_settings_tab(o2)
+        assert "UTC offset: UTC-06:30" in (o2.text("utc_offset_btn") or "")
     finally:
         if ca:
             ca.disconnect()

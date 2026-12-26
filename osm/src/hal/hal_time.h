@@ -23,7 +23,10 @@ void    hal_time_tick(void);              /* periodic persistence hook */
 time_t  hal_time_now(void);               /* current UTC epoch seconds */
 bool    hal_time_set_epoch(time_t epoch); /* returns false for invalid range */
 int     hal_time_tz_offset_minutes(void);
-void    hal_time_set_tz_offset_minutes(int minutes);
+/* Set the displayed local UTC offset in minutes (-840..+840). Persists with
+ * the clock state and returns false (leaving the previous offset in effect)
+ * when the value is invalid or cannot be saved. */
+bool    hal_time_set_tz_offset_minutes(int minutes);
 
 /* Local-time conversions using the stored UTC offset (no TZ env dependency). */
 void    hal_time_localtime(time_t epoch, struct tm *out);

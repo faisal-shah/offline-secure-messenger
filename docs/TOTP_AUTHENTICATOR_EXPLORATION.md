@@ -270,13 +270,13 @@ Back from the list returns to Home (or Device & Hosts when opened there).
 
 ## 5. Validation performed
 
-- `./dev test standard --no-build` (0.6.1 release snapshot): passed all 12 groups —
-  tooling 25 (5.11 s), Node 47 (0.3 s), bridge 7 (2.58 s), builtin 100 + 33
-  screenshots (5.0 s), touch 62 (195.85 s), storage 20 (23.37 s),
-  firmware_update 14 (23.91 s), fuzz 5 (14.73 s), FIDO2 29 (31.92 s), E2E 20
-  (26.92 s), webui 20.5 s (18 UI flows + 7 TOTP/QR flows + `pwa-webui`),
-  authsite 3 (2.78 s).
-- Touch suites (62 tests in 195.85 s) include TOTP protocol/UI/data coverage:
+- `./dev test standard --no-build` (0.6.2 release snapshot): passed all 12 groups —
+  tooling 25 (5.35 s), Node 47 (0.5 s), bridge 7 (2.58 s), builtin 100 + 33
+  screenshots (4.8 s), touch 62 (194.81 s), storage 20 (21.97 s),
+  firmware_update 14 (23.56 s), fuzz 5 (14.74 s), FIDO2 29 (31.89 s), E2E 20
+  (26.39 s), webui 20.5 s (18 UI flows + 7 TOTP/QR flows + `pwa-webui`),
+  authsite 3 (2.83 s).
+- Touch suites (62 tests in 194.81 s) include TOTP protocol/UI/data coverage:
   RFC 6238 SHA1/SHA256/SHA512 vectors through shared C code; URI
   percent-decoding/escaping/defaults/HOTP/unsupported/invalid secrets/errors;
   Base32 tolerance; authenticated provisioning success, idempotent duplicate,
@@ -295,19 +295,19 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   explicitly left unchanged), rapid two-file decode race (newest started wins),
   send ACK `#N`, device entry verification, locked-device error and retry after
   unlock.
-- `./dev test asan --no-build` (final 0.6.1) passed in 282.8 s: built-in 100,
-  touch/Home 40 in 143.86 s, storage 20 in 29.08 s, 4 critical E2E in
-  16.72 s, firmware_update 14 in 25.91 s, fuzz 5 in 15.61 s, FIDO2 29 in
-  37.48 s. Extended 120-iteration soak (5 passed each) ran seed `0x5eed` in
-  17.16 s normal / 18.07 s ASan/UBSan and `0xC0FFEE` in 17.33 s normal.
+- `./dev test asan --no-build` (final 0.6.2) passed in 287.8 s: built-in 100,
+  touch/Home 40 in 147.49 s, storage 20 in 29.58 s, 4 critical E2E in
+  16.67 s, firmware_update 14 in 26.61 s, fuzz 5 in 15.60 s, FIDO2 29 in
+  38.13 s. Extended 120-iteration soak (5 passed each) ran seed `0x5eed` in
+  17.27 s normal / 18.08 s ASan/UBSan and `0xC0FFEE` in 17.31 s normal.
 - `tools/ci/static_analysis.py`: final 66 first-party simulator C sources and
   25 firmware C sources, 0 analyzer findings.
-- Firmware builds: final 0.6.1 dev `c3fb0f5-dirty` **1,646,016 B
-  (`0x191dc0`)** — `0x6e240` B = 451,136 B / ~21.5% free in each 2 MB ES3C35P
-  OTA slot; final QEMU **931,904 B (`0xe3840`)** — 116,672 B (`0x1c7c0`,
-  ~11.1%) free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
+- Firmware builds: final 0.6.2 dev `d1701f8-dirty` **1,648,592 B
+  (`0x1927d0`)** — `0x6d830` B = 448,560 B / ~21.4% free in each 2 MB ES3C35P
+  OTA slot; final QEMU **934,240 B (`0xe4160`)** — 114,336 B (`0x1bea0`,
+  ~10.9%) free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
   in `sdkconfig.qemu.defaults`; regenerate stale `sdkconfig.qemu` with
-  `--fresh-config`), 125/125 checks across 3 boots in 73.6 s; locally built
+  `--fresh-config`), 125/125 checks across 3 boots in 74.5 s; locally built
   signed production **1,380,352 B (`0x151000`)** — `0x150000` unsigned + 4 KiB
   signature, 716,800 B (`0xaf000`, ~34%) free in each 2 MB ES3C35P OTA slot
   (a `.osmfw` adds the 256-byte header → 1,380,608 B total; CI publishes
@@ -319,9 +319,9 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   plus direct hardware SHA-512 block state resume (one hardware lock per
   128-iteration batch) cut the 96,000-iteration KDF to ~2.3 s and full
   hardware unlock to ~3.1 s.
-- Physical dev board (final 0.6.1 dev build `c3fb0f5-dirty`, 1,646,016 B, no
+- Physical dev board (final 0.6.2 dev build `d1701f8-dirty`, 1,648,592 B, no
   fuses burned, production never flashed): UI erase/fresh-setup 2/2 in
-  53.29 s; storage/persistence 1/1 in 18.56 s; feature UI 3/3 in 192.13 s
+  53.29 s; storage/persistence 1/1 in 18.56 s; feature UI 3/3 in 200.42 s
   (original feature tests + clock/Change PIN/timeouts/capacity and lock
   warnings/cooldown); Companion web-app E2E over BLE 1/1 in 45.25 s
   (encrypted TOTP provisioning, live on-device code verify, delete, message
@@ -332,7 +332,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   (6:00; 9 tests without ERASE gate) including TOTP persistence across a hub
   VBUS cut; signed BLE OTA 1/1 in 701.34 s (11:41). Final bench state locked
   on `LOCK`, PIN `123456`, no test data, default 20 s/60 s timeouts, battery
-  92% / 4.12 V, `app_used=1,646,016 B`; see `HARDENING.md` and
+  94% / 4.15 V, `app_used=1,648,592 B`; see `HARDENING.md` and
   `FIRMWARE_UPDATE.md` for the complete final validation matrix.
 - Fixtures generated with `qrcode`/`pillow`; Node tests additionally decode
   generated PNG files through `vendor/jsQR.js` (including non-QR image).

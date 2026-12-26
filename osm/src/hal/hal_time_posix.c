@@ -116,13 +116,20 @@ int hal_time_tz_offset_minutes(void)
     return (int)((local_as_utc - now) / 60);
 }
 
-void hal_time_set_tz_offset_minutes(int minutes)
+bool hal_time_set_tz_offset_minutes(int minutes)
 {
     clock_load();
-    if (minutes < -840) minutes = -840;
-    if (minutes > 840) minutes = 840;
+    if (minutes < -840 || minutes > 840) return false;
+    int previous_min = s_tz_override_min;
+    bool previous_set = s_tz_override_set;
+    if (previous_set && minutes == previous_min) return true;
     s_tz_override_min = minutes;
     s_tz_override_set = true;
-    if (!clock_save())
+    if (!clock_save()) {
+        s_tz_override_min = previous_min;
+        s_tz_override_set = previous_set;
         hal_log("Time", "Could not persist timezone override");
+        return false;
+    }
+    return true;
 }

@@ -314,6 +314,35 @@ def _cycle_timeout_hw(ui: FirmwareUi, button: str, wanted: str) -> None:
     assert wanted in (ui.text(button) or ""), (button, ui.text(button))
 
 
+def _fmt_utc_offset(minutes: int) -> str:
+    sign = "-" if minutes < 0 else "+"
+    total = abs(minutes)
+    return f"UTC{sign}{total // 60:02d}:{total % 60:02d}"
+
+
+def _set_utc_offset_hw(ui: FirmwareUi, minutes: int) -> None:
+    ui.tap_obj_scroll("utc_offset_btn", top=132, bottom=476)
+    ui.wait_for(lambda: ui.ui_state()["modals"] == "1",
+                timeout=5.0, desc="UTC offset modal")
+    ui.open_textarea("utc_offset_input")
+    old = ui.text("utc_offset_input") or ""
+    if old:
+        ui.backspace(len(old))
+    total = abs(minutes)
+    ui.type_text(f"{total // 60:02d}:{total % 60:02d}")
+    want_sign = "UTC-" if minutes < 0 else "UTC+"
+    if (ui.text("utc_offset_sign_btn") or "") != want_sign:
+        ui.tap_obj("utc_offset_sign_btn")
+    assert ui.text("utc_offset_preview") == _fmt_utc_offset(minutes), (
+        ui.text("utc_offset_preview"), _fmt_utc_offset(minutes))
+    ui.tap_obj("utc_offset_save_btn", timeout=15.0)
+    ui.wait_for(lambda: ui.ui_state()["modals"] == "0",
+                timeout=5.0, desc="UTC offset saved")
+    assert ui.clock()["tz"] == minutes, ui.clock()
+    assert f"UTC offset: {_fmt_utc_offset(minutes)}" in (
+        ui.text("utc_offset_btn") or "")
+
+
 def test_work_queue_clock_change_pin_timeouts_and_capacity():
     pin = os.environ.get("OSM_HW_PIN", "123456")
     port = os.environ.get("OSM_PORT")
@@ -327,6 +356,9 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
             pytest.skip("hardware board has no provisioned PIN")
         _unlock_to_home(ui, current_pin)
         assert _open_board is not None
+        start_clock = ui.clock()
+        assert start_clock is not None
+        tz_before = start_clock["tz"]
         base_lk = ui.lock_state()
         base_outbox = _outbox_count(ui)
         peer_pk = base64.b64encode(os.urandom(32)).decode()
@@ -366,7 +398,13 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         assert ui.text("home_clock_tile") == expected_clock
 
         # Persisted timeout controls drive dim/off and wake over the overlay.
+        # Also view and adjust the persisted UTC offset from Settings.
         _open_settings(ui)
+        row = ui.find_rect("utc_offset_btn")
+        assert row and row["y1"] >= 132 and row["y2"] <= 480, row
+        assert f"UTC offset: {_fmt_utc_offset(tz_before)}" in (
+            ui.text("utc_offset_btn") or "")
+        _set_utc_offset_hw(ui, -390)
         _cycle_timeout_hw(ui, "dim_timeout_btn", "Dim after: 5 s")
         _cycle_timeout_hw(ui, "off_timeout_btn", "Screen off: 10 s")
         pwr = ui.power()
@@ -420,6 +458,7 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
                     timeout=8.0, desc="LOCK after reset")
         clock2 = ui.clock()
         assert clock2 is not None
+        assert clock2["tz"] == -390, clock2
         assert ui.text("lock_clock") == _clock_12h_from_local(clock2["local"])
         _unlock_to_home(ui, current_pin)
         preserved = ui.lock_state()
@@ -434,6 +473,7 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         _cycle_timeout_hw(ui, "off_timeout_btn", "Screen off: 1 min")
         pwr = ui.power()
         assert pwr["dim_ms"] == 20000 and pwr["off_ms"] == 60000, pwr
+        _set_utc_offset_hw(ui, tz_before)
         _change_pin_hw(ui, current_pin, pin)
         current_pin = pin
         ui.tap_obj_scroll("lock_now_btn", top=132, bottom=476)
