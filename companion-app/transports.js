@@ -90,20 +90,32 @@ export class OsmConnection {
     if (result.kind === "message") {
       const data = result.data;
       const text = utf8Decode(data);
-      /* Process complete messages strictly in arrival order. Hashing/ACKing
-       * each message independently can resolve out of order (WebCrypto digest
-       * and the serialized ACK write), which would deliver OSM:KEY before
-       * PAIR_OK2 during pairing and let the handshake discard it after ACKing. */
+      /* Process complete messages strictly in arrival order and ACK only
+       * after the application accepts (and durably saves) the envelope.
+       * Hashing/ACKing independently can resolve out of order, and ACKing
+       * before an async handler or failed localStorage save would make the
+       * device clear an envelope this browser did not actually retain. */
       this.inboundChain = this.inboundChain.then(async () => {
+        if (this.closed || this.disconnected) return;
         let id = null;
         try {
           id = await sha512Short(data);
+        } catch {
+          return;
+        }
+        if (this.closed || this.disconnected) return;
+        let accepted = false;
+        try {
+          const result = await this.onEnvelope?.(text, bytesToHex(id));
+          accepted = result !== false;
+        } catch {
+          accepted = false;
+        }
+        if (!accepted || this.closed || this.disconnected) return;
+        try {
           await this.sendRawFragment(buildAckFragment(id));
         } catch {
           /* ACK failure is handled by reconnect/resend. */
-        }
-        if (id && !this.closed && !this.disconnected) {
-          this.onEnvelope?.(text, bytesToHex(id));
         }
       }).catch(() => {});
     }

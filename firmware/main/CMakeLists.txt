@@ -52,6 +52,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/fido/fido_ble.c"
     "${OSM_SRC}/screens/scr_fido_prompt.c"
     "${OSM_SRC}/transport/transport_common.c"
+    "${OSM_SRC}/transport/ble_session.c"
     "${OSM_SRC}/hal/hal_time_util.c"
     "${OSM_SRC}/version.c"
 )

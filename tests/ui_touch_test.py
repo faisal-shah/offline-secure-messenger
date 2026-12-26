@@ -2711,7 +2711,8 @@ def test_change_pin_failed_save_rolls_back_and_allows_retry():
         _open_settings_tab(o)
         o.tap_obj("change_pin_btn")
         _fill_change_pin_modal(o, "123456", "654321", "654321")
-        assert "CMD:OK:lock_save_fail_armed" in o.cmd("CMD:TEST_FAIL_LOCK_SAVE")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_lock.json:write:io")
         o.tap_obj("change_pin_save_btn")
         o.wait_for(lambda: o.text("change_pin_error") == "Could not change PIN",
                    timeout=10.0, desc="injected save failure error")
@@ -3344,4 +3345,97 @@ def test_capacity_visibility_passwords_and_authenticator():
             except Exception:
                 pass
         _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_storage_failure_rollbacks_in_device_ui():
+    work = tempfile.mkdtemp(prefix="osm_ui_store_fail_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        pk_b64 = base64.b64encode(peer_pk).decode()
+        assert o.cmd(f"CMD:ADD_CONTACT:DelPeer:2:{pk_b64}")[-1].startswith("CMD:OK:")
+        assert o.find("contact_row:DelPeer", name_only=True)
+
+        # Contact deletion storage failure keeps the row and shows an error;
+        # after dismissing, a retry succeeds.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io")
+        o.swipe_right_on_row("contact_row:DelPeer")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: o.find("contact_delete_error_ok_btn",
+                                  name_only=True) is not None,
+                   desc="contact delete error modal")
+        assert any(c["name"] == "DelPeer" for c in o.state()["contacts"])
+        assert "storage" in (o.text("contact_delete_error_msg") or "")
+        assert o.find("contact_row:DelPeer", name_only=True)
+        o.tap_obj("contact_delete_error_ok_btn")
+        o.wait_for(lambda: o.find("contact_delete_error_ok_btn",
+                                  name_only=True) is None,
+                   desc="delete error dismissed")
+        o.swipe_right_on_row("contact_row:DelPeer")
+        o.tap_obj("inline_delete_confirm_btn")
+        o.wait_for(lambda: not any(c["name"] == "DelPeer"
+                                   for c in o.state()["contacts"]),
+                   desc="contact deleted after retry")
+        o.screenshot("store_fail_01_contact_retry")
+
+        o.tap_obj("settings_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
+                   desc="HOSTS")
+        # Device rename failure keeps the modal/input and old name.
+        o.tap_obj("device_name_btn")
+        o.open_textarea("device_name_input")
+        o.backspace(len("Alice"))
+        o.type_text("NewDesk")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_device.json:write:io")
+        o.tap_obj("device_name_save_btn")
+        o.wait_for(lambda: o.text("device_name_error") ==
+                   "Could not save device name", desc="rename error")
+        assert o.ui_state()["modals"] == "1"
+        assert o.device_info()["name"] == "Alice"
+        assert o.text("device_name_input") == "NewDesk"
+        o.tap_obj("device_name_save_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="rename retry")
+        assert o.device_info()["name"] == "NewDesk"
+
+        # Brightness release save failure restores label, slider and output.
+        o.tap_obj("hosts_tab_settings")
+        assert o.text("brightness_value") == "65%"
+        orig = o.diag()["brightness"]
+        assert orig == 65
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_device.json:write:io")
+        _drag_slider(o, 65, 30, steps=8)
+        o.wait_for(lambda: o.text("brightness_value") == "65%",
+                   desc="brightness restored after failed save")
+        d = o.diag()
+        assert d["brightness"] == 65 and d["screen_level"] == 65, d
+        _drag_slider(o, 65, 30, steps=8)
+        saved = int(o.text("brightness_value").rstrip("%"))
+        assert 28 <= saved <= 32, saved
+        assert o.diag()["brightness"] == saved
+        o.screenshot("store_fail_02_brightness_retry")
+
+        # Timeout save failure reports inline and keeps the stored values.
+        before = o.diag()
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_device.json:write:io")
+        _tap_timeout_btn(o, "dim_timeout_btn")
+        o.wait_for(lambda: o.text("timeout_status") ==
+                   "Could not save timeout", desc="timeout save error")
+        after = o.diag()
+        assert after["screen_dim_ms"] == before["screen_dim_ms"], after
+        assert after["screen_off_ms"] == before["screen_off_ms"], after
+        assert "Dim after: 20 s" in (o.text("dim_timeout_btn") or "")
+        _tap_timeout_btn(o, "dim_timeout_btn")
+        o.wait_for(lambda: o.diag()["screen_dim_ms"] == 30000,
+                   desc="timeout retry saved")
+        o.screenshot("store_fail_03_timeout_retry")
+    finally:
+        if o:
+            o.cleanup()
         shutil.rmtree(work, ignore_errors=True)

@@ -51,7 +51,7 @@ sys.path.insert(0, str(ROOT / "tools" / "auth_test_site"))
 
 import server as auth_server  # noqa: E402
 from fido2_helpers import cbor_decode, cbor_encode  # noqa: E402
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 SERVER = ROOT / "tools" / "auth_test_site" / "server.py"
 BLE_ADDR = os.environ.get("OSM_BLE_ADDRESS", "CC:68:C7:8D:F3:BE")
@@ -146,21 +146,7 @@ class SiteClient:
 
 
 def open_board() -> FirmwareUi:
-    deadline = time.time() + 20
-    last = None
-    while time.time() < deadline:
-        ui = None
-        try:
-            ui = FirmwareUi(PORT)
-            ui.wait_ready(timeout=4.0)
-            break
-        except Exception as exc:
-            last = exc
-            if ui:
-                ui.close()
-            time.sleep(0.3)
-    else:
-        raise AssertionError(f"board did not become ready: {last!r}")
+    ui = wait_for_console(PORT, timeout=20.0, ready_timeout=4.0)
     try:
         if ui.lock_state()["locked"]:
             try:

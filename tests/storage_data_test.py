@@ -64,10 +64,11 @@ def _env(**values):
                 os.environ[k] = v
 
 
-def _start_ready(work: str, sd: bool = False, name: str = "Alice"):
+def _start_ready(work: str, sd: bool = False, name: str = "Alice",
+                 auto_pair: bool = True):
     with _env(OSM_AUTO_UNLOCK_PIN=None,
               OSM_SD_DISABLE="0" if sd else "1"):
-        return start_ready(name, work_dir=work, auto_pair=True)
+        return start_ready(name, work_dir=work, auto_pair=auto_pair)
 
 
 def _spawn(work: str, *, sd: bool = False, auto_unlock=PIN,
@@ -659,3 +660,279 @@ def test_json_escaping_unicode_and_control_roundtrip(tmp_path):
             ca.disconnect()
         if o:
             o.cleanup()
+
+
+# ---- Persistence failure injection and rollback semantics -------------------
+
+def _arm(o: OsmProc, rule: str) -> None:
+    assert _has(o.cmd(f"CMD:TEST_FAIL_STORAGE:{rule}"),
+                "CMD:OK:test_fail_storage")
+
+
+def test_lock_storage_faults_block_unlock_and_pending_save(tmp_path):
+    work = tmp_path / "lock_faults"
+    work.mkdir()
+    o = _start_ready(str(work), sd=False)
+    try:
+        assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
+        # A clean unlock does not rewrite data_lock.json: an armed write fault
+        # must remain unconsumed and the unlock still succeeds.
+        _arm(o, "data_lock.json:write:io")
+        assert _has(o.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+        assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
+
+        # The armed fault is still pending, so recording this wrong attempt
+        # fails closed and reports a storage error instead of a plain retry.
+        assert _has(o.cmd("CMD:UNLOCK:000000"), "CMD:ERR:storage_fault")
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "locked=1") and _has(st, "failed=1"), st
+
+        # Pending save: even the correct PIN is refused until persistence
+        # succeeds; the vault key stays unavailable.
+        _arm(o, "data_lock.json:write:io")
+        assert _has(o.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:ERR:storage_fault")
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "locked=1") and _has(st, "failed=1"), st
+        pm = o.cmd("CMD:PM_STATE")
+        assert _has(pm, "locked=1") and _has(pm, "vault=0"), pm
+
+        # Once storage recovers, the pending save is retried before PIN
+        # verification, then a successful unlock clears and persists failure.
+        assert _has(o.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "locked=0") and _has(st, "failed=0"), st
+
+        # Clearing a persisted failure streak must fail closed if the save
+        # fails after PIN verification: lock the vault and keep the old state.
+        assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
+        assert _has(o.cmd("CMD:UNLOCK:000000"), "CMD:ERR:wrong_pin")
+        assert _has(o.cmd("CMD:LOCK_STATE"), "failed=1")
+        _arm(o, "data_lock.json:write:io")
+        assert _has(o.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:ERR:storage_fault")
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "locked=1") and _has(st, "failed=1"), st
+        pm = o.cmd("CMD:PM_STATE")
+        assert _has(pm, "vault=0"), pm
+
+        assert _has(o.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "locked=0") and _has(st, "failed=0"), st
+    finally:
+        _kill_proc(o)
+
+
+def test_contact_delete_rolls_back_and_reports_storage_failures(tmp_path):
+    work = tmp_path / "contact_delete"
+    work.mkdir()
+    o = _start_ready(str(work), sd=False)
+    ca = None
+    try:
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True), ca.last_error
+        ca, _sk, _pk = _pair_and_establish(o, ca)
+        ca.disconnect()
+        ca = None
+        assert _has(o.cmd("CMD:SEND:Peer:keep-me"),
+                    "CMD:OK:send:Peer:")
+        st = o.state()
+        assert any(c["name"] == "Peer" for c in st["contacts"])
+        assert any(m["text"] == "keep-me" for m in st["messages"])
+        assert st["outbox"] == 1
+
+        # Message-store failure aborts before deleting anything.
+        _arm(o, "data_messages.json:write:io")
+        assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:ERR:delete_failed:Peer")
+        st = o.state()
+        assert any(c["name"] == "Peer" for c in st["contacts"])
+        assert any(m["text"] == "keep-me" for m in st["messages"])
+        assert st["outbox"] == 1
+
+        # Outbox-store failure reloads the persisted queue and keeps the
+        # contact; the already-persisted message removal is not resurrected.
+        _arm(o, "data_outbox.json:write:io")
+        assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:ERR:delete_failed:Peer")
+        st = o.state()
+        assert any(c["name"] == "Peer" for c in st["contacts"])
+        assert not any(m["text"] == "keep-me" for m in st["messages"])
+        assert st["outbox"] == 1
+
+        # Contact-store failure restores the row at its original index; the
+        # dependent deletions remain persisted so a retry can complete.
+        _arm(o, "data_contacts.json:write:io")
+        assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:ERR:delete_failed:Peer")
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["Peer"]
+        assert st["outbox"] == 0
+
+        assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:OK:delete:Peer")
+        st = o.state()
+        assert not st["contacts"] and st["outbox"] == 0
+        assert not st["messages"]
+    finally:
+        if ca:
+            ca.disconnect()
+        _kill_proc(o)
+
+
+def test_pairing_and_host_rename_storage_rollbacks(tmp_path):
+    work = tmp_path / "pair_rollback"
+    work.mkdir()
+    o = _start_ready(str(work), sd=False, auto_pair=False)
+    ca = None
+    try:
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=False), ca.last_error
+        ca.pair_request(host_name="Laptop")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   desc="pair prompt")
+        _arm(o, "data_hosts.json:write:io")
+        assert _has(o.cmd("CMD:PAIR_APPROVE"), "CMD:ERR:pair_failed")
+        assert o.state()["hosts"] == []
+        # The prompt remains available for retry and no encrypted token was
+        # sent to the browser.
+        assert o.find("pair_approve_btn", name_only=True)
+        extra = ca._poll_new(0.3)
+        assert not any(d.startswith(b"OSM:PAIR_OK2:") for _, d in extra), extra
+
+        assert _has(o.cmd("CMD:PAIR_APPROVE"), "CMD:OK:pair_approve")
+        assert ca._wait_auth(b"OSM:PAIR_OK2:", 3.0), ca.last_error
+        st = o.state()
+        assert len(st["hosts"]) == 1 and st["hosts"][0]["name"] == "Laptop"
+        host_id = st["hosts"][0]["id"]
+        assert st["active_host"] == host_id
+        ca.disconnect()
+
+        # Reconnect with a new name: host-name persistence failure rejects
+        # auth and keeps the stored name unchanged.
+        _arm(o, "data_hosts.json:write:io")
+        assert not ca.connect(pair=True, host_name="Renamed")
+        assert "HELLO_ERR:storage" in ca.last_error, ca.last_error
+        st = o.state()
+        assert len(st["hosts"]) == 1 and st["hosts"][0]["name"] == "Laptop", st
+        ca.disconnect()
+
+        assert ca.connect(pair=True, host_name="Renamed"), ca.last_error
+        st = o.state()
+        assert len(st["hosts"]) == 1 and st["hosts"][0]["name"] == "Renamed", st
+        assert st["hosts"][0]["id"] == host_id
+        assert st["active_host"] == host_id
+    finally:
+        if ca:
+            ca.disconnect()
+        _kill_proc(o)
+
+
+def test_setup_identity_failure_rolls_back_and_allows_retry(tmp_path):
+    work = tmp_path / "setup_rollback"
+    work.mkdir()
+    o = None
+    try:
+        with _env(OSM_AUTO_UNLOCK_PIN=None, OSM_SD_DISABLE="1"):
+            o = OsmProc(name="Alice", work_dir=str(work), clean=True,
+                        auto_pair=True).start()
+        o.wait_for(lambda: o.ui_state().get("screen") == "SETUP",
+                   desc="fresh setup screen")
+        o.tap_obj("generate_keypair_btn")
+        o.tap_obj("setup_continue_btn")
+        o.open_textarea("setup_pin_input")
+        o.type_text(PIN)
+        o.open_textarea("setup_pin_confirm")
+        o.type_text(PIN)
+
+        _arm(o, "data_identity.json:write:io")
+        o.tap_obj("setup_pin_save_btn")
+        o.wait_for(lambda: o.text("setup_pin_error") == "Could not create vault",
+                   timeout=10.0, desc="identity save error")
+        assert o.ui_state()["screen"] == "SETUP", o.ui_state()
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "pin=0"), st
+
+        # Retry after storage recovers: the rolled-back vault config can be
+        # recreated and the same modal fields finish setup.
+        o.tap_obj("setup_pin_save_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOME",
+                   timeout=10.0, desc="home after retry")
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "pin=1") and _has(st, "locked=0"), st
+    finally:
+        _kill_proc(o)
+
+
+def test_setup_rollback_failure_fails_closed_to_recovery(tmp_path):
+    work = tmp_path / "setup_rollback_fail"
+    work.mkdir()
+    o = None
+    try:
+        with _env(OSM_AUTO_UNLOCK_PIN=None, OSM_SD_DISABLE="1"):
+            o = OsmProc(name="Alice", work_dir=str(work), clean=True,
+                        auto_pair=True).start()
+        o.wait_for(lambda: o.ui_state().get("screen") == "SETUP",
+                   desc="fresh setup screen")
+        o.tap_obj("generate_keypair_btn")
+        o.tap_obj("setup_continue_btn")
+        o.open_textarea("setup_pin_input")
+        o.type_text(PIN)
+        o.open_textarea("setup_pin_confirm")
+        o.type_text(PIN)
+
+        # Identity save fails after the lock config was written; removing
+        # that lock config also fails. The vault must fail closed to the
+        # lock-screen recovery path rather than leaving an inconsistent setup.
+        _arm(o, "data_identity.json:write:io")
+        _arm(o, "data_lock.json:remove:io")
+        o.tap_obj("setup_pin_save_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=10.0, desc="lock recovery screen")
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        st = o.cmd("CMD:LOCK_STATE")
+        assert _has(st, "locked=1") and _has(st, "pin=1"), st
+    finally:
+        _kill_proc(o)
+
+
+def test_outbox_routing_is_persisted_before_sending(tmp_path):
+    work = tmp_path / "outbox_routing"
+    work.mkdir()
+    o = _start_ready(str(work), sd=False, auto_pair=False)
+    ca = None
+    try:
+        # Queue a key-exchange envelope while no host is paired: it has no
+        # routing host yet.
+        assert _has(o.cmd("CMD:ADD:PendingPeer"),
+                    "CMD:OK:add:PendingPeer")
+        st = o.state()
+        assert st["outbox"] == 1 and st["active_host"] == ""
+
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=False), ca.last_error
+        ca.pair_request(host_name="Laptop")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   desc="pair prompt")
+        # Fail outbox persistence while the host is connected and the poll
+        # loop keeps trying to route/flush the queued envelope. Nothing may
+        # be transmitted before the routing write succeeds.
+        _arm(o, "data_outbox.json:write:io:0:100000")
+        assert _has(o.cmd("CMD:PAIR_APPROVE"), "CMD:OK:pair_approve")
+        assert ca._wait_auth(b"OSM:PAIR_OK2:", 3.0), ca.last_error
+        extra = ca.poll(timeout=0.6)
+        assert not any(d.startswith(b"OSM:KEY:") for _, d in extra), extra
+        st = o.state()
+        assert len(st["hosts"]) == 1 and st["outbox"] == 1, st
+
+        # Once storage recovers, the routing write is persisted before the
+        # envelope is transmitted; the client ACK clears the queued entry.
+        assert _has(o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR"),
+                    "CMD:OK:test_fail_storage")
+        host_id = st["hosts"][0]["id"]
+        assert _has(o.cmd(f"CMD:SET_ACTIVE_HOST:{host_id}"),
+                    "CMD:OK:set_active_host")
+        msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms),
+            timeout=3.0)
+        assert any(d.startswith(b"OSM:KEY:") for _, d in msgs), msgs
+        o.wait_for(lambda: o.state()["outbox"] == 0, desc="outbox ACKed")
+    finally:
+        if ca:
+            ca.disconnect()
+        _kill_proc(o)

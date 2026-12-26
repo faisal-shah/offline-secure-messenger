@@ -48,9 +48,6 @@ static uint8_t s_mismatch;       /* consecutive mismatches since power-on */
 static bool s_auth_blocked;      /* PIN_AUTH_BLOCKED until power cycle */
 static uint32_t s_token_gen;
 static fido_pin_proto_state_t s_proto[2];
-#ifndef OSM_MCU_BUILD
-static bool s_test_fail_save_once;
-#endif
 
 static bool token_time_ok(size_t idx);
 
@@ -318,12 +315,6 @@ fido_pin_load_result_t fido_pin_load(void)
 bool fido_pin_save(void)
 {
     if (!secure_storage_vault_ready()) return false;
-#ifndef OSM_MCU_BUILD
-    if (s_test_fail_save_once) {
-        s_test_fail_save_once = false;
-        return false;
-    }
-#endif
     char buf[160];
     int n = 0;
     if (s_set) {
@@ -1356,10 +1347,3 @@ bool fido_pin_reset_and_save(void)
     if (!ok) s_storage_fault = true;
     return ok;
 }
-
-#ifndef OSM_MCU_BUILD
-void fido_pin_test_fail_next_save(void)
-{
-    s_test_fail_save_once = true;
-}
-#endif

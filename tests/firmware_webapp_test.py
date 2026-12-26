@@ -54,7 +54,7 @@ APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 sys.path.insert(0, str(REPO / "tests"))
 from totp_test_helpers import expected_totp  # noqa: E402
@@ -169,9 +169,9 @@ def test_hardware_companion_webapp_e2e():
     bridge_log = work / "bridge.log"
     proxy = bridge = None
     browser = None
-    ui = FirmwareUi(os.environ.get("OSM_PORT"))
+    ui = wait_for_console(os.environ.get("OSM_PORT"), timeout=25.0,
+                          ready_timeout=15.0)
     try:
-        ui.wait_ready(timeout=15.0)
         lk = ui.lock_state()
         if lk["pin"] == 0:
             pytest.skip("hardware board has no PIN configured; run setup first")

@@ -205,7 +205,8 @@ static void ensure_pending_kex_queued(void)
         }
         app_send_key_exchange(c->name, own_b64);
     }
-    if (changed) contacts_save();
+    if (changed && !contacts_save())
+        app_log("Contacts", "Could not persist pending key exchange state");
 }
 
 app_kex_state_t app_contact_kex_state(const contact_t *c)
@@ -323,6 +324,8 @@ void app_take_screenshot(const char *name)
 #endif /* !OSM_MCU_BUILD */
 
 /*---------- Logging ----------*/
+static void save_best_effort(bool ok) { (void)ok; }
+
 void app_log(const char *context, const char *data)
 {
     hal_log(context, data);
@@ -507,8 +510,9 @@ static void outbox_reassign_removed_host(const char *host_id)
             changed = true;
         }
     }
-    if (changed) {
-        app_outbox_save();
+    if (changed && !app_outbox_save()) {
+        app_log("Outbox", "Could not persist host-removal routing; reloading");
+        (void)app_outbox_load();
         scr_outbox_refresh_if_active();
     }
 }
@@ -548,9 +552,13 @@ const char *app_active_host_id(void)
     return g_app.active_host_id;
 }
 
-void app_set_active_host(const char *host_id)
+bool app_set_active_host(const char *host_id)
 {
-    if (!device_set_active_host(host_id)) return;
+    if (!device_set_active_host(host_id)) {
+        scr_hosts_refresh_if_active();
+        ui_status_bar_refresh_all();
+        return false;
+    }
     if (host_id && host_id[0]) {
         char msg[96];
         snprintf(msg, sizeof(msg), "Active host set: %.64s", host_id);
@@ -559,6 +567,7 @@ void app_set_active_host(const char *host_id)
     scr_hosts_refresh_if_active();
     ui_status_bar_refresh_all();
     app_outbox_flush();
+    return true;
 }
 
 bool app_set_device_name(const char *name)
@@ -586,10 +595,11 @@ static void normalize_active_host(void)
     if (g_app.active_host_id[0] &&
         hosts_find_by_id(g_app.active_host_id))
         return;
-    if (g_app.host_count > 0)
-        device_set_active_host(g_app.hosts[0].host_id);
-    else if (g_app.active_host_id[0])
-        device_set_active_host("");
+    const char *fallback = g_app.host_count > 0
+        ? g_app.hosts[0].host_id : "";
+    if ((fallback[0] || g_app.active_host_id[0]) &&
+        !device_set_active_host(fallback))
+        app_log("Hosts", "Could not persist normalized active host");
 }
 
 static bool app_unpair_host_impl(const char *host_id, bool notify_host)
@@ -636,8 +646,15 @@ static bool app_unpair_host_impl(const char *host_id, bool notify_host)
             if (!still) session_clear(i);
         }
     }
-    if (strcmp(g_app.active_host_id, removed_id) == 0)
-        device_set_active_host(g_app.host_count ? g_app.hosts[0].host_id : "");
+    if (strcmp(g_app.active_host_id, removed_id) == 0) {
+        const char *fallback = g_app.host_count ? g_app.hosts[0].host_id : "";
+        if (!device_set_active_host(fallback)) {
+            snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s",
+                     fallback);
+            g_app.storage_error = true;
+            app_log("Hosts", "Could not persist active host after unpair");
+        }
+    }
     outbox_reassign_removed_host(removed_id);
     app_pairing_show_next();
 
@@ -769,7 +786,14 @@ static bool pair_approve_session(int client_idx)
         } else {
             hosts_remove(new_host_id);
         }
-        (void)hosts_save();
+        if (!hosts_save()) {
+            /* The compensating write failed: reload what is actually on
+             * disk so RAM matches storage, and keep the prompt retryable.
+             * The stale host record can be retried by the same host_id. */
+            app_log("Hosts", "Pairing rollback not persisted; reloading hosts");
+            hosts_load();
+            g_app.storage_error = true;
+        }
         sess->state = CLIENT_SESS_PAIR_PROMPT;
         sess->host_idx = -1;
         app_log("Hosts", "Pairing failed: PAIR_OK2 not delivered");
@@ -789,9 +813,8 @@ static bool pair_approve_session(int client_idx)
     snprintf(sess->host_name, sizeof(sess->host_name), "%s", h->host_name);
 
     session_kick_host_except(h->host_id, client_idx);
-    if (!g_app.active_host_id[0]) {
-        device_set_active_host(h->host_id);
-    }
+    if (!g_app.active_host_id[0] && !device_set_active_host(h->host_id))
+        app_log("Hosts", "Could not persist active host after pairing");
 
     char logbuf[128];
     snprintf(logbuf, sizeof(logbuf), "Paired host '%s' (%.40s)",
@@ -1143,8 +1166,8 @@ static void handle_auth_response(int client_idx, const char *arg)
     memset(sess->auth_nonce, 0, sizeof(sess->auth_nonce));
     app_pairing_show_next();
 
-    if (!g_app.active_host_id[0])
-        device_set_active_host(h->host_id);
+    if (!g_app.active_host_id[0] && !device_set_active_host(h->host_id))
+        app_log("Hosts", "Could not persist active host after reconnect");
 
     char name_b64[128];
     b64url_encode_text(g_app.device_name, name_b64, sizeof(name_b64));
@@ -1348,12 +1371,17 @@ int app_screen_brightness_setting(void)
                                    : HAL_POWER_BRIGHTNESS_DEFAULT;
 }
 
-void app_screen_set_brightness(int percent, bool persist)
+bool app_screen_set_brightness(int percent, bool persist)
 {
     if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
     if (percent > HAL_POWER_BRIGHTNESS_MAX) percent = HAL_POWER_BRIGHTNESS_MAX;
+    int prev = app_screen_brightness_setting();
     hal_power_set_brightness(percent);
-    if (persist) device_set_brightness(percent);
+    if (persist && !device_set_brightness(percent)) {
+        hal_power_set_brightness(prev);
+        return false;
+    }
+    return true;
 }
 
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms)
@@ -1737,11 +1765,13 @@ bool app_setup_device_pin(const char *pin)
     if (!g_app.identity.valid) return false;
     if (!lock_create_vault(pin)) return false;
     if (!identity_save(&g_app.identity)) {
-        if (lock_discard_config())
+        if (lock_discard_config()) {
             app_log("Lock", "Setup failed: identity not saved; vault rolled back");
-        else
-            app_log("Lock", "Setup failed: identity not saved; rollback failed");
-        g_app.locked = true;
+            g_app.locked = true;
+        } else {
+            app_vault_fail_closed(
+                "Setup failed: identity not saved; rollback failed");
+        }
         return false;
     }
     if (fido_load() == FIDO_STORE_LOAD_CORRUPT) {
@@ -1782,7 +1812,8 @@ void app_process_locked_inbox(void)
             memset(&g_app.locked_inbox[i], 0,
                    sizeof(g_app.locked_inbox[i]));
         g_app.locked_inbox_count = keep;
-        locked_inbox_save();
+        if (!locked_inbox_save())
+            app_log("Lock", "Could not persist deferred locked inbox");
         app_log("Lock", "Some locked envelopes deferred (storage full)");
     } else {
         /* All entries need retry later; keep them persisted. */
@@ -1796,7 +1827,14 @@ void app_process_locked_inbox(void)
 lock_result_t app_unlock_device(const char *pin)
 {
     lock_result_t res = lock_unlock(pin);
-    if (res != LOCK_OK) return res;
+    if (res != LOCK_OK) {
+        if (res == LOCK_STORAGE_ERROR) {
+            g_app.storage_error = true;
+            ui_status_bar_refresh_all();
+            app_log("Lock", "Unlock blocked: lock config save failed");
+        }
+        return res;
+    }
     ui_keyboard_hide();
     scr_lock_clear_input();
     app_clear_vault();
@@ -2778,7 +2816,8 @@ void app_init(lv_display_t *disp,
     } else if (test_mode) {
         /* In test mode, auto-generate keypair so tests work */
         crypto_generate_keypair(&g_app.identity);
-        identity_save(&g_app.identity);
+        if (!identity_save(&g_app.identity))
+            g_app.storage_error = true;
         app_navigate_to(SCR_HOME);
         scr_home_refresh();
     } else {
@@ -2812,16 +2851,16 @@ void app_deinit(void)
     transport_stop(&g_app.transport);
     if (!g_app.factory_erased) {
         if (!g_app.locked && secure_storage_vault_ready()) {
-            contacts_save();
-            messages_save();
-            app_outbox_save();
-            app_pending_keys_save();
-            passwords_save();
-            totp_save();
+            save_best_effort(contacts_save());
+            save_best_effort(messages_save());
+            save_best_effort(app_outbox_save());
+            save_best_effort(app_pending_keys_save());
+            save_best_effort(passwords_save());
+            save_best_effort(totp_save());
         }
-        device_save();
-        hosts_save();
-        locked_inbox_save();
+        save_best_effort(device_save());
+        save_best_effort(hosts_save());
+        save_best_effort(locked_inbox_save());
     }
     hal_storage_deinit();
     hal_sd_unmount();
@@ -3129,17 +3168,27 @@ void app_outbox_flush(void)
 {
     if (g_app.outbox_count == 0) return;
 
-    uint32_t sent = 0;
+    /* Assign the active host to legacy/unrouted entries and persist that
+     * routing before transmitting anything. */
     bool changed_host = false;
     for (uint32_t i = 0; i < g_app.outbox_count; i++) {
         outbox_entry_t *e = &g_app.outbox[i];
+        if (e->sent || e->host_id[0]) continue;
+        if (!g_app.active_host_id[0]) continue;
+        snprintf(e->host_id, sizeof(e->host_id), "%s", g_app.active_host_id);
+        changed_host = true;
+    }
+    if (changed_host && !app_outbox_save()) {
+        app_log("Outbox", "Could not persist outbox routing; not sending");
+        (void)app_outbox_load();
+        return;
+    }
+
+    uint32_t sent = 0;
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        outbox_entry_t *e = &g_app.outbox[i];
         if (e->sent) continue;  /* Already sent, waiting for ACK */
-        if (!e->host_id[0]) {
-            if (!g_app.active_host_id[0]) continue;
-            snprintf(e->host_id, sizeof(e->host_id), "%s",
-                     g_app.active_host_id);
-            changed_host = true;
-        }
+        if (!e->host_id[0]) continue;
         int client_idx = client_for_host_id(e->host_id);
         if (client_idx < 0) continue;
         if (transport_send_message(&g_app.transport, client_idx,
@@ -3150,7 +3199,6 @@ void app_outbox_flush(void)
             sent++;
         }
     }
-    if (changed_host) app_outbox_save();
     if (sent > 0) {
         char buf[48];
         snprintf(buf, sizeof(buf), "Sent %u messages (await ACK)", sent);
@@ -3551,29 +3599,43 @@ static bool outbox_delete_for_recipient(const char *recipient_name)
     return true;
 }
 
-void app_delete_contact(uint32_t id)
+bool app_delete_contact(uint32_t id)
 {
     contact_t *c = contacts_find_by_id(id);
-    if (!c) return;
+    if (!c) return false;
     char name[MAX_NAME_LEN];
     snprintf(name, sizeof(name), "%s", c->name);
+    uint32_t idx = (uint32_t)(c - g_app.contacts);
+    contact_t backup = *c;
     /* Persist dependent deletions before deleting the contact itself so a
      * power loss cannot leave orphaned messages/outbox entries whose IDs or
-     * names can be reused by a later contact. */
+     * names can be reused by a later contact. A failed dependent save leaves
+     * the contact intact and safe to retry. */
     messages_delete_for_contact(id);
     if (!messages_save()) {
         app_log("Contacts", "Contact delete aborted: message removal not persisted");
         (void)messages_load();
-        return;
+        return false;
     }
     if (!outbox_delete_for_recipient(name)) {
         app_log("Contacts", "Contact delete aborted: outbox removal not persisted");
-        return;
+        return false;
     }
     contacts_delete(id);
-    if (!contacts_save())
-        app_log("Contacts", "Contact removal not persisted; will return on reboot");
+    if (!contacts_save()) {
+        /* Restore the row at its original position so RAM matches disk and a
+         * later retry (after storage recovers) is safe. */
+        if (g_app.contact_count < MAX_CONTACTS && idx <= g_app.contact_count) {
+            for (uint32_t j = g_app.contact_count; j > idx; j--)
+                g_app.contacts[j] = g_app.contacts[j - 1];
+            g_app.contacts[idx] = backup;
+            g_app.contact_count++;
+        }
+        app_log("Contacts", "Contact removal not persisted; contact restored");
+        return false;
+    }
     refresh_kex_ui();
+    return true;
 }
 
 bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
@@ -4015,7 +4077,7 @@ static void process_stdin_command(char *cmd)
         if (!c) { printf("CMD:ERR:add_failed\n"); fflush(stdout); return; }
         crypto_pubkey_to_b64(g_app.identity.pubkey, c->public_key, MAX_KEY_LEN);
         c->status = CONTACT_PENDING_SENT;
-        contacts_save();
+        save_best_effort(contacts_save());
         app_send_key_exchange(c->name, c->public_key);
         app_outbox_flush();  /* Send immediately so test can capture */
         char ctx[128];
@@ -4040,9 +4102,9 @@ static void process_stdin_command(char *cmd)
         const char *pubkey = g_app.pending_keys[0].pubkey_b64;
         snprintf(c->public_key, sizeof(c->public_key), "%s", pubkey);
         c->status = CONTACT_ESTABLISHED;
-        contacts_save();
+        save_best_effort(contacts_save());
         app_pending_key_remove(0);
-        app_pending_keys_save();
+        save_best_effort(app_pending_keys_save());
         printf("CMD:OK:assign:%s:ESTABLISHED\n", name);
         fflush(stdout);
         char ctx[128];
@@ -4060,9 +4122,9 @@ static void process_stdin_command(char *cmd)
         if (!c) { printf("CMD:ERR:create_failed\n"); fflush(stdout); return; }
         snprintf(c->public_key, sizeof(c->public_key), "%s", pubkey);
         c->status = CONTACT_PENDING_RECEIVED;
-        contacts_save();
+        save_best_effort(contacts_save());
         app_pending_key_remove(0);
-        app_pending_keys_save();
+        save_best_effort(app_pending_keys_save());
         printf("CMD:OK:create:%s:PENDING_RECEIVED:%u\n", name, c->id);
         fflush(stdout);
         char ctx[128];
@@ -4087,7 +4149,7 @@ static void process_stdin_command(char *cmd)
         app_send_key_exchange(c->name, our_b64);
         app_outbox_flush();  /* Send immediately so test can capture */
         c->status = CONTACT_ESTABLISHED;
-        contacts_save();
+        save_best_effort(contacts_save());
         printf("CMD:OK:complete:%s:ESTABLISHED\n", name);
         fflush(stdout);
         char ctx[128];
@@ -4105,20 +4167,23 @@ static void process_stdin_command(char *cmd)
     }
     else if (strncmp(cmd, "CMD:SET_NAME:", 13) == 0) {
         const char *name = cmd + 13;
-        if (app_set_device_name(name)) {
+        if (!device_valid_name(name, sizeof(g_app.device_name) - 1)) {
+            printf("CMD:ERR:invalid_name\n");
+        } else if (app_set_device_name(name)) {
             printf("CMD:OK:set_name\n");
         } else {
-            printf("CMD:ERR:invalid_name\n");
+            printf("CMD:ERR:set_name_save\n");
         }
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:SET_ACTIVE_HOST:", 20) == 0) {
         const char *hid = cmd + 20;
-        if (device_set_active_host(hid)) {
-            app_set_active_host(hid);
+        if (hid[0] && !hosts_find_by_id(hid)) {
+            printf("CMD:ERR:host_not_found\n");
+        } else if (app_set_active_host(hid)) {
             printf("CMD:OK:set_active_host\n");
         } else {
-            printf("CMD:ERR:host_not_found\n");
+            printf("CMD:ERR:set_active_host_save\n");
         }
         fflush(stdout);
     }
@@ -4148,11 +4213,12 @@ static void process_stdin_command(char *cmd)
         fflush(stdout);
     }
     else if (strcmp(cmd, "CMD:PAIR_APPROVE") == 0) {
-        if (app_pairing_has_prompt()) {
-            app_pairing_approve();
+        if (!app_pairing_has_prompt()) {
+            printf("CMD:ERR:no_pair_prompt\n");
+        } else if (app_pairing_approve()) {
             printf("CMD:OK:pair_approve\n");
         } else {
-            printf("CMD:ERR:no_pair_prompt\n");
+            printf("CMD:ERR:pair_failed\n");
         }
         fflush(stdout);
     }
@@ -4165,24 +4231,56 @@ static void process_stdin_command(char *cmd)
         }
         fflush(stdout);
     }
-    else if (strcmp(cmd, "CMD:TEST_FAIL_FIDO_PIN_SAVE") == 0) {
-        fido_pin_test_fail_next_save();
-        printf("CMD:OK:fido_pin_save_fail_armed\n");
-        fflush(stdout);
-    }
     else if (strcmp(cmd, "CMD:TEST_FIDO_REMOVE_COUNTERS") == 0) {
         bool ok = !secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE) ||
                   secure_storage_remove(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
         printf("CMD:%s:fido_remove_counters\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
-    else if (strcmp(cmd, "CMD:TEST_FAIL_LOCK_SAVE") == 0) {
-#ifndef OSM_MCU_BUILD
-        lock_test_fail_next_save();
-        printf("CMD:OK:lock_save_fail_armed\n");
-#else
-        printf("CMD:ERR:unsupported\n");
-#endif
+    else if (strncmp(cmd, "CMD:TEST_FAIL_STORAGE:", 22) == 0) {
+        const char *arg = cmd + 22;
+        bool ok = false;
+        if (strcmp(arg, "CLEAR") == 0) {
+            secure_storage_test_clear_failures();
+            ok = true;
+        } else {
+            /* <file>:<write|remove|any>:<io|nospc>[:<skip>[:<count>]] */
+            char name[64] = "", opbuf[16] = "", errbuf[16] = "";
+            unsigned skip = 0, count = 1;
+            char extra[32] = "";
+            int matched = sscanf(arg, "%63[^:]:%15[^:]:%15[^:]:%31s",
+                                 name, opbuf, errbuf, extra);
+            bool parsed = matched == 3 || matched == 4;
+            if (matched == 4) {
+                char *end = NULL;
+                unsigned long s = strtoul(extra, &end, 10);
+                parsed = end != extra && s <= 1000u;
+                if (parsed && *end == ':') {
+                    unsigned long c = strtoul(end + 1, &end, 10);
+                    parsed = *end == '\0' && c >= 1u && c <= 1000000u;
+                    count = (unsigned)c;
+                } else if (parsed) {
+                    parsed = *end == '\0';
+                    count = 1;
+                }
+                skip = parsed ? (unsigned)s : 0;
+            }
+            sec_test_op_t op = SEC_TEST_OP_WRITE;
+            int err = LFS_ERR_IO;
+            bool ok_op = true;
+            if (strcmp(opbuf, "write") == 0) op = SEC_TEST_OP_WRITE;
+            else if (strcmp(opbuf, "remove") == 0) op = SEC_TEST_OP_REMOVE;
+            else if (strcmp(opbuf, "any") == 0) op = SEC_TEST_OP_ANY;
+            else ok_op = false;
+            if (strcmp(errbuf, "io") == 0) err = LFS_ERR_IO;
+            else if (strcmp(errbuf, "nospc") == 0) err = LFS_ERR_NOSPC;
+            else ok_op = false;
+            if (parsed && ok_op && name[0] && count > 0 &&
+                !strchr(name, '/') && !strstr(name, "..")) {
+                ok = secure_storage_test_fail_add(name, op, err, skip, count);
+            }
+        }
+        printf("CMD:%s:test_fail_storage\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:TEST_CORRUPT:", 17) == 0) {
@@ -4414,6 +4512,8 @@ static void process_stdin_command(char *cmd)
                    (unsigned)lock_cooldown_remaining_s());
         } else if (res == LOCK_WRONG_PIN) {
             printf("CMD:ERR:wrong_pin\n");
+        } else if (res == LOCK_STORAGE_ERROR) {
+            printf("CMD:ERR:storage_fault\n");
         } else {
             printf("CMD:ERR:unlock_failed\n");
         }
@@ -4437,10 +4537,12 @@ static void process_stdin_command(char *cmd)
     }
     else if (strncmp(cmd, "CMD:SET_AUTO_LOCK:", 18) == 0) {
         int mins = atoi(cmd + 18);
-        if (lock_set_auto_lock_minutes(mins))
+        if (mins < 0 || mins > 60 || !lock_has_pin())
+            printf("CMD:ERR:invalid_minutes\n");
+        else if (lock_set_auto_lock_minutes(mins))
             printf("CMD:OK:auto_lock:%d\n", lock_auto_lock_minutes());
         else
-            printf("CMD:ERR:invalid_minutes\n");
+            printf("CMD:ERR:auto_lock_save\n");
         fflush(stdout);
     }
     /* CMD:STATE — dump contacts and pending keys */
@@ -4517,7 +4619,7 @@ static void process_stdin_command(char *cmd)
             printf("CMD:OK:keygen:already_valid\n");
         } else {
             crypto_generate_keypair(&g_app.identity);
-            identity_save(&g_app.identity);
+            save_best_effort(identity_save(&g_app.identity));
             app_navigate_to(SCR_HOME);
             scr_home_refresh();
             printf("CMD:OK:keygen:generated\n");
@@ -4551,7 +4653,7 @@ static void process_stdin_command(char *cmd)
         memset(pub_tmp, 0, sizeof(pub_tmp));
         memset(priv_tmp, 0, sizeof(priv_tmp));
         g_app.identity.valid = true;
-        identity_save(&g_app.identity);
+        save_best_effort(identity_save(&g_app.identity));
         app_navigate_to(SCR_CONTACTS);
         scr_contacts_refresh();
         printf("CMD:OK:set_identity\n");
@@ -4596,7 +4698,7 @@ static void process_stdin_command(char *cmd)
         }
         ct->status = (contact_status_t)status;
         snprintf(ct->public_key, sizeof(ct->public_key), "%s", pk_b64);
-        contacts_save();
+        save_best_effort(contacts_save());
         scr_contacts_refresh();
         printf("CMD:OK:add_contact:%s\n", cname);
         fflush(stdout);
@@ -4638,7 +4740,7 @@ static void process_stdin_command(char *cmd)
         messages_set_ciphertext_hash(msg, ciphertext);
         app_send_encrypted_msg(c->name, ciphertext);
         crypto_wipe(ciphertext, sizeof(ciphertext));
-        messages_save();
+        save_best_effort(messages_save());
         printf("CMD:OK:send:%s:%u\n", name, msg->id);
         fflush(stdout);
         char ctx[128];
@@ -4670,8 +4772,11 @@ static void process_stdin_command(char *cmd)
         contact_t *c = contacts_find_by_name(name);
         if (!c) { printf("CMD:ERR:contact_not_found:%s\n", name); fflush(stdout); return; }
         uint32_t cid = c->id;
-        app_delete_contact(cid);
-        printf("CMD:OK:delete:%s\n", name);
+        if (app_delete_contact(cid)) {
+            printf("CMD:OK:delete:%s\n", name);
+        } else {
+            printf("CMD:ERR:delete_failed:%s\n", name);
+        }
         fflush(stdout);
     }
     /* CMD:DELETE_MSG:<text_substring> — delete first message matching text */
@@ -4681,7 +4786,7 @@ static void process_stdin_command(char *cmd)
         for (uint32_t i = 0; i < g_app.message_count; i++) {
             if (strstr(g_app.messages[i].plaintext, needle)) {
                 messages_delete_by_id(g_app.messages[i].id);
-                messages_save();
+                save_best_effort(messages_save());
                 printf("CMD:OK:delete_msg\n");
                 fflush(stdout);
                 found = true;
@@ -4714,7 +4819,7 @@ static void process_stdin_command(char *cmd)
             } else if (!contacts_rename(c->id, new_name)) {
                 printf("CMD:ERR:rename_failed\n");
             } else {
-                contacts_save();
+                save_best_effort(contacts_save());
                 scr_contacts_refresh();
                 printf("CMD:OK:renamed\n");
             }
@@ -5310,7 +5415,7 @@ static void test_execute_step(void)
         contact_t *alice = contacts_add("Alice");
         if (alice) {
             alice->status = CONTACT_PENDING_SENT;
-            contacts_save();
+            save_best_effort(contacts_save());
             scr_contacts_refresh();
             app_take_screenshot("03_contact_alice_pending");
             test_pass("Created contact Alice (pending_sent)");
@@ -5336,7 +5441,7 @@ static void test_execute_step(void)
         if (alice) {
             test_set_peer_pubkey(alice);
             alice->status = CONTACT_ESTABLISHED;
-            contacts_save();
+            save_best_effort(contacts_save());
             scr_key_exchange_refresh();
             app_take_screenshot("05_key_exchange_complete");
             test_pass("Alice now ESTABLISHED");
@@ -5373,7 +5478,7 @@ static void test_execute_step(void)
         message_t *msg = messages_add(g_app.selected_contact_id, MSG_SENT,
                                        "Hello Alice, this is a secure test message!");
         if (msg) {
-            messages_save();
+            save_best_effort(messages_save());
             scr_conversation_refresh();
             app_take_screenshot("08_message_sent");
             test_pass("Sent message to Alice");
@@ -5409,8 +5514,8 @@ static void test_execute_step(void)
                 "Hi! Got your message. Everything is working great on my end.");
             if (msg) {
                 alice->unread_count++;
-                messages_save();
-                contacts_save();
+                save_best_effort(messages_save());
+                save_best_effort(contacts_save());
             }
             scr_conversation_refresh();
             app_take_screenshot("11_conversation_received");
@@ -5435,7 +5540,7 @@ static void test_execute_step(void)
         if (bob) {
             bob->status = CONTACT_PENDING_RECEIVED;
             test_set_peer_pubkey(bob);
-            contacts_save();
+            save_best_effort(contacts_save());
         }
         app_navigate_to(SCR_CONTACTS);
         scr_contacts_refresh();
@@ -5449,7 +5554,7 @@ static void test_execute_step(void)
         contact_t *bob = contacts_find_by_name("Bob");
         if (bob) {
             bob->status = CONTACT_ESTABLISHED;
-            contacts_save();
+            save_best_effort(contacts_save());
         }
         scr_contacts_refresh();
         app_take_screenshot("14_contacts_bob_established");
@@ -5471,7 +5576,7 @@ static void test_execute_step(void)
         if (bob) {
             messages_add(bob->id, MSG_SENT, "Hey Bob, welcome to the secure channel!");
             messages_add(bob->id, MSG_RECEIVED, "Thanks! Glad to be connected securely.");
-            messages_save();
+            save_best_effort(messages_save());
         }
         app_navigate_to(SCR_INBOX);
         scr_inbox_refresh();
@@ -5482,8 +5587,8 @@ static void test_execute_step(void)
 
     case 16: /* Persistence test — save and reload */
         printf("[Step 16] Persistence test\n");
-        contacts_save();
-        messages_save();
+        save_best_effort(contacts_save());
+        save_best_effort(messages_save());
         /* Clear and reload */
         g_app.contact_count = 0;
         g_app.message_count = 0;
@@ -5599,7 +5704,7 @@ static void test_execute_step(void)
         if (c) {
             test_set_peer_pubkey(c);
             c->status = CONTACT_ESTABLISHED;
-            contacts_save();
+            save_best_effort(contacts_save());
             scr_key_exchange_refresh();
             lv_timer_handler();
             if (c->status == CONTACT_ESTABLISHED) test_pass("Charlie now ESTABLISHED");
@@ -5788,8 +5893,8 @@ static void test_execute_step(void)
         if (!c) { test_fail("Charlie not found"); break; }
         messages_add(c->id, MSG_RECEIVED, "Hey, this is a simulated incoming message!");
         c->unread_count++;
-        messages_save();
-        contacts_save();
+        save_best_effort(messages_save());
+        save_best_effort(contacts_save());
         app_navigate_to(SCR_INBOX);
         scr_inbox_refresh();
         lv_timer_handler();
@@ -5815,8 +5920,8 @@ static void test_execute_step(void)
         printf("[Step 36] Persistence: contacts shows contacts after reload\n");
 
         /* Save current state to disk */
-        contacts_save();
-        messages_save();
+        save_best_effort(contacts_save());
+        save_best_effort(messages_save());
         uint32_t count_before = g_app.contact_count;
 
         /* Simulate restart: clear in-memory data and reload from disk */
@@ -5853,7 +5958,7 @@ static void test_execute_step(void)
         uint32_t before = messages_count_for_contact(c->id);
         if (before == 0) {
             messages_add(c->id, MSG_SENT, "Test msg to delete");
-            messages_save();
+            save_best_effort(messages_save());
             before = 1;
         }
         /* Delete the first message for this contact */
@@ -5865,7 +5970,7 @@ static void test_execute_step(void)
             }
         }
         bool ok = messages_delete_by_id(del_id);
-        messages_save();
+        save_best_effort(messages_save());
         uint32_t after = messages_count_for_contact(c->id);
         if (ok && after == before - 1) test_pass("Single message deleted");
         else test_fail("Single message delete failed");
@@ -5884,12 +5989,12 @@ static void test_execute_step(void)
         /* Add a couple messages so there's something to delete */
         messages_add(c->id, MSG_SENT, "Thread msg 1");
         messages_add(c->id, MSG_RECEIVED, "Thread msg 2");
-        messages_save();
+        save_best_effort(messages_save());
         uint32_t before = messages_count_for_contact(c->id);
         if (before < 2) { test_fail("Not enough messages to test thread delete"); break; }
 
         messages_delete_for_contact(c->id);
-        messages_save();
+        save_best_effort(messages_save());
         uint32_t after = messages_count_for_contact(c->id);
         if (after == 0) test_pass("Thread deleted (all messages removed)");
         else test_fail("Thread delete left messages behind");
@@ -5915,15 +6020,15 @@ static void test_execute_step(void)
         /* Add messages for Diana */
         messages_add(diana_id, MSG_SENT, "Diana msg 1");
         messages_add(diana_id, MSG_RECEIVED, "Diana msg 2");
-        messages_save();
-        contacts_save();
+        save_best_effort(messages_save());
+        save_best_effort(contacts_save());
         uint32_t contacts_before = g_app.contact_count;
 
         /* Delete contact (should also clean up messages) */
         messages_delete_for_contact(diana_id);
         contacts_delete(diana_id);
-        contacts_save();
-        messages_save();
+        save_best_effort(contacts_save());
+        save_best_effort(messages_save());
 
         if (g_app.contact_count == contacts_before - 1) test_pass("Contact deleted");
         else test_fail("Contact count wrong after delete");
@@ -6025,7 +6130,7 @@ static void test_execute_step(void)
         printf("[Step 44] Crypto: identity persistence\n");
         crypto_identity_t id;
         crypto_generate_keypair(&id);
-        identity_save(&id);
+        save_best_effort(identity_save(&id));
 
         crypto_identity_t loaded;
         bool ok = identity_load(&loaded);

@@ -29,6 +29,7 @@ static esp_timer_handle_t s_wd_timer;
 static volatile uint32_t s_last_activity_ms;
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_pm_lock;
+static bool s_pm_lock_held;
 #endif
 
 static void usb_mode_wd_cb(void *arg)
@@ -168,7 +169,7 @@ bool usb_mode_start_after_app(void)
             .dispatch_method = ESP_TIMER_TASK,
             .name = "usb_mode_wd",
         };
-        if (esp_timer_create(&args, &s_wd_timer) != ESP_OK) {
+        if (s_wd_timer || esp_timer_create(&args, &s_wd_timer) != ESP_OK) {
             /* Fail safe: without a timeout watchdog do not take over the PHY. */
             s_active = false;
             usb_mode_restore_usj_phy();
@@ -176,27 +177,67 @@ bool usb_mode_start_after_app(void)
         }
         s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
     }
+#if CONFIG_PM_ENABLE
+    /* On ESP32-S3 the FSLS PHY cannot wake from light sleep on USB resume;
+     * hold a no-light-sleep lock while USB-OTG is active. Obtain it before
+     * taking over the PHY so a lock failure leaves USB-Serial/JTAG intact. */
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_otg",
+                           &s_pm_lock) != ESP_OK) {
+        s_pm_lock = NULL;
+        ESP_LOGE("usb_mode", "Could not create USB-OTG PM lock");
+        if (s_one_shot) esp_restart();
+        if (s_wd_timer) {
+            esp_timer_delete(s_wd_timer);
+            s_wd_timer = NULL;
+        }
+        s_active = false;
+        usb_mode_restore_usj_phy();
+        return false;
+    }
+    if (esp_pm_lock_acquire(s_pm_lock) != ESP_OK) {
+        ESP_LOGE("usb_mode", "Could not acquire USB-OTG PM lock");
+        esp_pm_lock_delete(s_pm_lock);
+        s_pm_lock = NULL;
+        if (s_one_shot) esp_restart();
+        if (s_wd_timer) {
+            esp_timer_delete(s_wd_timer);
+            s_wd_timer = NULL;
+        }
+        s_active = false;
+        usb_mode_restore_usj_phy();
+        return false;
+    }
+    s_pm_lock_held = true;
+#endif
     usb_mode_takeover_phy();
     esp_log_level_set("*", ESP_LOG_NONE);
     if (!usb_composite_init()) {
-        if (s_one_shot) {
-            /* Reboot; the one-shot flag is already cleared -> normal USB mode. */
-            esp_restart();
+        ESP_LOGE("usb_mode", "USB composite init failed");
+#if CONFIG_PM_ENABLE
+        if (s_pm_lock && s_pm_lock_held) {
+            esp_pm_lock_release(s_pm_lock);
+            s_pm_lock_held = false;
+        }
+        if (s_pm_lock) {
+            esp_pm_lock_delete(s_pm_lock);
+            s_pm_lock = NULL;
+        }
+#endif
+        if (s_wd_timer) {
+            esp_timer_delete(s_wd_timer);
+            s_wd_timer = NULL;
         }
         s_active = false;
+        if (s_one_shot) esp_restart();
+        usb_mode_restore_usj_phy();
         return false;
     }
-#if CONFIG_PM_ENABLE
-    /* On ESP32-S3 the FSLS PHY cannot wake from light sleep on USB resume;
-     * hold a no-light-sleep lock while USB-OTG is active so the host link is
-     * not dropped during idle. */
-    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_otg",
-                           &s_pm_lock) == ESP_OK) {
-        (void)esp_pm_lock_acquire(s_pm_lock);
-    }
-#endif
     if (s_one_shot && s_wd_timer) {
         if (esp_timer_start_periodic(s_wd_timer, USB_MODE_WD_PERIOD_US) != ESP_OK) {
+            if (s_wd_timer) {
+                esp_timer_delete(s_wd_timer);
+                s_wd_timer = NULL;
+            }
             esp_restart();
         }
     }

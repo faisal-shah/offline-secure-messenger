@@ -167,7 +167,7 @@ class Runner:
         self.run_checked(
             "tooling",
             ["uv", "run", "--with", "pytest", "--no-project", "pytest",
-             "tests/dev_tool_test.py", "-q"],
+             "tests/dev_tool_test.py", "tests/ble_session_test.py", "-q"],
             cwd=REPO_ROOT,
             env=self.base_env(),
         )

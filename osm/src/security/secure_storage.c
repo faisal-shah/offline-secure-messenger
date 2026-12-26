@@ -39,6 +39,77 @@ static int s_last_error;
 
 int secure_storage_last_error(void) { return s_last_error; }
 
+/* Test-only fault injection state. This is deliberately a tiny fixed table
+ * rather than a general hook framework; production never arms it. */
+#define SEC_TEST_FAIL_RULES 4
+#define SEC_TEST_FAIL_NAME_MAX 64
+typedef struct {
+    bool active;
+    char name[SEC_TEST_FAIL_NAME_MAX];
+    sec_test_op_t op;
+    int lfs_err;
+    unsigned skip;
+    unsigned remaining;
+} sec_test_fail_rule_t;
+static sec_test_fail_rule_t s_test_fail[SEC_TEST_FAIL_RULES];
+
+bool secure_storage_test_fail_add(const char *name, sec_test_op_t op,
+                                  int lfs_err, unsigned skip, unsigned count)
+{
+    if (!name || !name[0] || count == 0 ||
+        strlen(name) >= SEC_TEST_FAIL_NAME_MAX)
+        return false;
+    if (op != SEC_TEST_OP_ANY && op != SEC_TEST_OP_WRITE &&
+        op != SEC_TEST_OP_REMOVE)
+        return false;
+    for (int i = 0; i < SEC_TEST_FAIL_RULES; i++) {
+        sec_test_fail_rule_t *rule = &s_test_fail[i];
+        if (rule->active) continue;
+        memset(rule, 0, sizeof(*rule));
+        snprintf(rule->name, sizeof(rule->name), "%s", name);
+        rule->op = op;
+        rule->lfs_err = lfs_err;
+        rule->skip = skip;
+        rule->remaining = count;
+        rule->active = true;
+        return true;
+    }
+    return false;
+}
+
+void secure_storage_test_fail_next(const char *name, sec_test_op_t op,
+                                   int lfs_err, unsigned count)
+{
+    secure_storage_test_clear_failures();
+    (void)secure_storage_test_fail_add(name, op, lfs_err, 0, count);
+}
+
+void secure_storage_test_clear_failures(void)
+{
+    memset(s_test_fail, 0, sizeof(s_test_fail));
+}
+
+static bool test_consume_failure(const char *name, sec_test_op_t op)
+{
+    if (!name) return false;
+    for (int i = 0; i < SEC_TEST_FAIL_RULES; i++) {
+        sec_test_fail_rule_t *rule = &s_test_fail[i];
+        if (!rule->active) continue;
+        if (rule->op != SEC_TEST_OP_ANY && rule->op != op) continue;
+        if (strcmp(rule->name, name) != 0) continue;
+        if (rule->skip > 0) {
+            rule->skip--;
+            continue;
+        }
+        int err = rule->lfs_err;
+        if (--rule->remaining == 0)
+            memset(rule, 0, sizeof(*rule));
+        s_last_error = err;
+        return true;
+    }
+    return false;
+}
+
 static void derive_from_root(const char *label, const uint8_t root[32],
                              uint8_t out[32])
 {
@@ -275,7 +346,14 @@ bool secure_storage_remove(sec_tier_t tier, const char *name)
     if (!tier_key(tier) || !name) return false;
     struct lfs *fs = lfs();
     if (!fs) return false;
-    return lfs_remove(fs, name) >= 0;
+    if (test_consume_failure(name, SEC_TEST_OP_REMOVE))
+        return false;
+    lfs_ssize_t rc = lfs_remove(fs, name);
+    if (rc < 0) {
+        s_last_error = (int)rc;
+        return false;
+    }
+    return true;
 }
 
 bool secure_storage_exists(sec_tier_t tier, const char *name)
@@ -363,6 +441,10 @@ static bool writer_flush_chunk(secure_storage_writer_t *w)
     make_nonce(w->salt, w->chunk_idx, nonce);
     if (!crypto_sealedbox_seal(w->plain, SEC_CHUNK_SIZE, w->key, nonce,
                                w->cipher)) {
+        w->failed = true;
+        return false;
+    }
+    if (test_consume_failure(w->name, SEC_TEST_OP_WRITE)) {
         w->failed = true;
         return false;
     }

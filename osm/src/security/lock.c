@@ -27,9 +27,9 @@ static uint32_t s_cooldown_until_ms;
 static bool s_cooldown_active;
 static lock_progress_cb_t s_progress_cb;
 static void *s_progress_ctx;
-#ifndef OSM_MCU_BUILD
-static bool s_test_fail_save_once;
-#endif
+/* A security-relevant config write failed; further PIN verification must
+ * retry that write successfully before it can continue. */
+static bool s_save_pending;
 
 static void pbkdf2_progress_trampoline(uint32_t done, uint32_t total,
                                        void *ctx)
@@ -125,13 +125,6 @@ static uint32_t cooldown_delay_ms_for(uint32_t failed)
 static bool save_config(void)
 {
     if (!s_has_pin) return false;
-#ifndef OSM_MCU_BUILD
-    if (s_test_fail_save_once) {
-        s_test_fail_save_once = false;
-        hal_log("Lock", "Injected lock config save failure");
-        return false;
-    }
-#endif
     char salt_hex[33], nonce_hex[49], wrap_hex[97];
     hex_encode(s_salt, sizeof(s_salt), salt_hex);
     hex_encode(s_nonce, sizeof(s_nonce), nonce_hex);
@@ -144,7 +137,10 @@ static bool save_config(void)
         s_auto_lock_min, (unsigned)s_failed);
     bool ok = secure_storage_write(SEC_TIER_DEVICE, LOCK_FILE, buf,
                                    (size_t)len);
-    if (!ok) hal_log("Lock", "Failed to save lock config");
+    if (ok)
+        s_save_pending = false;
+    else
+        hal_log("Lock", "Failed to save lock config");
     return ok;
 }
 
@@ -200,6 +196,7 @@ bool lock_init(void)
     s_auto_lock_min = 5;
     s_iterations = LOCK_KDF_ITERATIONS;
     s_cooldown_active = false;
+    s_save_pending = false;
 
     if (!secure_storage_available()) {
         /* Never mistake an unmounted/corrupt filesystem or missing root key
@@ -302,7 +299,15 @@ uint32_t lock_next_cooldown_seconds(void)
     return cooldown_delay_ms_for(next) / 1000u;
 }
 
-static void register_failure(void)
+static bool retry_pending_save(void)
+{
+    if (!s_save_pending) return true;
+    if (save_config()) return true;
+    hal_log("Lock", "Pending lock config save still failing");
+    return false;
+}
+
+static bool register_failure(void)
 {
     if (s_failed < LOCK_MAX_FAILED) s_failed++;
     uint32_t delay_ms = cooldown_delay_ms_for(s_failed);
@@ -310,8 +315,12 @@ static void register_failure(void)
         s_cooldown_active = true;
         s_cooldown_until_ms = hal_get_ms() + delay_ms;
     }
-    if (!save_config())
+    if (!save_config()) {
+        s_save_pending = true;
         hal_log("Lock", "Could not persist failed unlock count");
+        return false;
+    }
+    return true;
 }
 
 bool lock_create_vault(const char *pin)
@@ -349,11 +358,11 @@ lock_result_t lock_unlock(const char *pin)
 {
     if (!s_has_pin) return LOCK_ERROR;
     if (s_corrupt) return LOCK_ERROR;
+    if (!retry_pending_save()) return LOCK_STORAGE_ERROR;
     uint32_t wait = lock_cooldown_remaining_s();
     if (wait > 0) return LOCK_COOLDOWN;
     if (!lock_pin_valid_format(pin)) {
-        register_failure();
-        return LOCK_WRONG_PIN;
+        return register_failure() ? LOCK_WRONG_PIN : LOCK_STORAGE_ERROR;
     }
     uint8_t wrap[32];
     if (!derive_wrap_key(pin, s_salt, s_iterations, wrap)) {
@@ -365,18 +374,33 @@ lock_result_t lock_unlock(const char *pin)
     crypto_wipe(wrap, sizeof(wrap));
     if (!ok) {
         crypto_wipe(vault_key, sizeof(vault_key));
-        register_failure();
-        return LOCK_WRONG_PIN;
+        return register_failure() ? LOCK_WRONG_PIN : LOCK_STORAGE_ERROR;
     }
     if (!secure_storage_set_vault_key(vault_key)) {
         crypto_wipe(vault_key, sizeof(vault_key));
         return LOCK_ERROR;
     }
     crypto_wipe(vault_key, sizeof(vault_key));
-    s_failed = 0;
-    s_cooldown_active = false;
-    if (!save_config())
-        hal_log("Lock", "Could not persist cleared unlock failures");
+    /* A clean unlock does not need to rewrite the lock config. Only persist
+     * when clearing an existing failure/cooldown streak; if that stricter
+     * state cannot be cleared, keep it and fail closed until retry works. */
+    if (s_failed != 0 || s_cooldown_active) {
+        uint32_t old_failed = s_failed;
+        bool old_cooldown_active = s_cooldown_active;
+        uint32_t old_cooldown_until = s_cooldown_until_ms;
+        s_failed = 0;
+        s_cooldown_active = false;
+        s_cooldown_until_ms = 0;
+        if (!save_config()) {
+            s_failed = old_failed;
+            s_cooldown_active = old_cooldown_active;
+            s_cooldown_until_ms = old_cooldown_until;
+            s_save_pending = true;
+            secure_storage_lock();
+            hal_log("Lock", "Could not persist cleared unlock failures");
+            return LOCK_STORAGE_ERROR;
+        }
+    }
     return LOCK_OK;
 }
 
@@ -385,10 +409,10 @@ lock_result_t lock_change_pin(const char *current_pin, const char *new_pin)
     if (!s_has_pin || s_corrupt || !secure_storage_vault_ready())
         return LOCK_ERROR;
     if (!lock_pin_valid_format(new_pin)) return LOCK_ERROR;
+    if (!retry_pending_save()) return LOCK_STORAGE_ERROR;
     if (lock_cooldown_remaining_s() > 0) return LOCK_COOLDOWN;
     if (!lock_pin_valid_format(current_pin)) {
-        register_failure();
-        return LOCK_WRONG_PIN;
+        return register_failure() ? LOCK_WRONG_PIN : LOCK_STORAGE_ERROR;
     }
 
     /* Verify the current PIN and unwrap the existing random vault key. */
@@ -402,8 +426,7 @@ lock_result_t lock_change_pin(const char *current_pin, const char *new_pin)
     crypto_wipe(wrap, sizeof(wrap));
     if (!ok) {
         crypto_wipe(vault_key, sizeof(vault_key));
-        register_failure();
-        return LOCK_WRONG_PIN;
+        return register_failure() ? LOCK_WRONG_PIN : LOCK_STORAGE_ERROR;
     }
 
     /* Prepare the replacement wrap at the current iteration count (never
@@ -463,13 +486,6 @@ lock_result_t lock_change_pin(const char *current_pin, const char *new_pin)
     return saved ? LOCK_OK : LOCK_ERROR;
 }
 
-#ifndef OSM_MCU_BUILD
-void lock_test_fail_next_save(void)
-{
-    s_test_fail_save_once = true;
-}
-#endif
-
 void lock_lock(void)
 {
     secure_storage_lock();
@@ -501,7 +517,5 @@ void lock_wipe_sensitive(void)
     s_cooldown_until_ms = 0;
     s_progress_cb = NULL;
     s_progress_ctx = NULL;
-#ifndef OSM_MCU_BUILD
-    s_test_fail_save_once = false;
-#endif
+    s_save_pending = false;
 }

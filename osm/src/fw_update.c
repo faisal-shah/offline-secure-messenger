@@ -204,7 +204,7 @@ static void release_ring(void)
 
 static void clear_session(void)
 {
-    transport_set_fast_link(&g_app.transport, false);
+    transport_set_fast_link(&g_app.transport, s_fw.client_idx, false);
     hal_ota_abort();
     release_ring();
     s_fw.state = FW_ST_IDLE;
@@ -242,7 +242,7 @@ static void fail_update(const char *code, const char *fmt, ...)
     va_end(ap);
 
     bool was_sending = session_valid(s_fw.client_idx);
-    transport_set_fast_link(&g_app.transport, false);
+    transport_set_fast_link(&g_app.transport, s_fw.client_idx, false);
     hal_ota_abort();
     release_ring();
     s_fw.state = FW_ST_ERROR;
@@ -717,7 +717,7 @@ static void start_prepared_transfer(uint32_t now)
     s_fw.ring = ring;
     s_fw.window = window;
     s_fw.max_frame = max_frame;
-    transport_set_fast_link(&g_app.transport, true);
+    transport_set_fast_link(&g_app.transport, s_fw.client_idx, true);
     crypto_sha512_init(&s_fw.hash);
     crypto_sha512_update(&s_fw.hash, s_fw.header, FW_UPDATE_PREFIX_SIZE);
     crypto_sha512_init(&s_fw.image_hash);

@@ -224,8 +224,10 @@ static void host_select_cb(lv_event_t *e)
 {
     uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     if (idx >= g_app.host_count) return;
-    app_set_active_host(g_app.hosts[idx].host_id);
+    if (!app_set_active_host(g_app.hosts[idx].host_id))
+        app_log("Hosts", "Could not save active host selection");
     scr_hosts_refresh();
+    ui_status_bar_refresh_all();
 }
 
 /* ---- Pairing prompt (top layer) ---- */
@@ -407,7 +409,8 @@ static void auto_lock_cycle_cb(lv_event_t *e)
     else if (cur == 15) next = 0;
     else if (cur == 0) next = 1;
     else next = 5;
-    lock_set_auto_lock_minutes(next);
+    if (!lock_set_auto_lock_minutes(next))
+        app_log("Hosts", "Could not save auto-lock setting");
     scr_hosts_refresh();
 }
 
@@ -417,7 +420,7 @@ static void brightness_changed_cb(lv_event_t *e)
     int percent = (int)lv_slider_get_value(slider);
     if (brightness_value_lbl)
         lv_label_set_text_fmt(brightness_value_lbl, "%d%%", percent);
-    app_screen_set_brightness(percent, false);
+    (void)app_screen_set_brightness(percent, false);
     app_note_activity();
 }
 
@@ -425,9 +428,16 @@ static void brightness_released_cb(lv_event_t *e)
 {
     lv_obj_t *slider = lv_event_get_target(e);
     int percent = (int)lv_slider_get_value(slider);
-    if (brightness_value_lbl)
+    if (!app_screen_set_brightness(percent, true)) {
+        int restored = app_screen_brightness_setting();
+        if (brightness_value_lbl)
+            lv_label_set_text_fmt(brightness_value_lbl, "%d%%", restored);
+        (void)app_screen_set_brightness(restored, false);
+        if (slider) lv_slider_set_value(slider, restored, LV_ANIM_OFF);
+        app_log("Display", "Could not save brightness setting");
+    } else if (brightness_value_lbl) {
         lv_label_set_text_fmt(brightness_value_lbl, "%d%%", percent);
-    app_screen_set_brightness(percent, true);
+    }
     app_note_activity();
 }
 
@@ -529,6 +539,9 @@ static void change_pin_save_cb(lv_event_t *e)
         lv_label_set_text_fmt(change_pin_error_lbl,
                               "Too many attempts. Wait %us",
                               (unsigned)lock_cooldown_remaining_s());
+    } else if (res == LOCK_STORAGE_ERROR) {
+        lv_label_set_text(change_pin_error_lbl,
+                          "Storage error - try again");
     } else {
         lv_label_set_text(change_pin_error_lbl, "Could not change PIN");
     }

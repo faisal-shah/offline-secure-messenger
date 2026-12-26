@@ -59,6 +59,7 @@ sys.path.insert(0, str(ROOT / "tools" / "auth_test_site"))
 
 from osm_dev.hw_ui import FirmwareUi, RemoteDebugUi  # noqa: E402
 from osm_dev.usb_power import find_tty_for_usb, wait_for_tty  # noqa: E402
+from osm_dev.hw_ui import wait_for_console  # noqa: E402
 from usb_cdc_client import UsbCdcClient  # noqa: E402
 from osm_touch_helpers import CHAR_UUID_RX  # noqa: E402
 from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
@@ -558,3 +559,58 @@ def test_signed_ota_install_reboots_to_inactive_slot(composite):
         assert lk["locked"] == 1 and lk["hosts"] >= 1, lk
     finally:
         boot.close()
+
+
+def test_composite_debug_reset_replies_and_reboots_to_usj():
+    """CMD:RESET on the composite CDC debug mux must reply before rebooting.
+
+    Runs after the signed OTA test (one-shot composite returns to USJ after
+    its reboot). Arms a fresh one-shot composite boot (or uses an already
+    active composite session), verifies the debug reply survives
+    re-enumeration, and checks the board returns to USJ with the one-shot NVS
+    flag cleared and data/lock state preserved.
+    """
+    comp = find_tty_for_usb(USB_VID, COMPOSITE_PID)
+    before = None
+    if comp is None:
+        usj = wait_for_tty(USB_VID, USJ_PID, timeout=40.0)
+        time.sleep(0.6)
+        boot = FirmwareUi(usj)
+        try:
+            assert boot.wait_ready(timeout=10).startswith("CMD:PONG:")
+            before = _diag(boot)
+            resp = boot.cmd("CMD:USB_OTG:300", timeout=5.0)
+            assert resp.startswith("CMD:OK:usb_otg_armed:"), resp
+        finally:
+            boot.close()
+        comp = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=25.0)
+        time.sleep(0.5)
+
+    ca = UsbCdcClient(comp, "USB Composite Reset Test")
+    try:
+        assert ca.open(), ca.last_error
+        dbg = RemoteDebugUi(ca.debug_cmd)
+        assert dbg.wait_ready(timeout=10).startswith("CMD:PONG:")
+        assert dbg.cmd("CMD:USB_STATE", timeout=5.0).startswith("CMD:USB_STATE:")
+        if before is None:
+            before = _diag(dbg)
+        resp = dbg.cmd("CMD:RESET", timeout=5.0)
+        assert resp.startswith("CMD:OK:reset"), resp
+    finally:
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+
+    ui = wait_for_console(timeout=30.0, ready_timeout=6.0)
+    try:
+        usb = ui.cmd("CMD:USB_STATE", timeout=5.0)
+        assert "active=0" in usb and "one_shot=0" in usb and "armed=0" in usb, usb
+        lk = ui.lock_state()
+        assert lk["pin"] == 1 and lk["locked"] == before["locked"], (before, lk)
+        assert lk["corrupt"] == 0, lk
+        diag = _diag(ui)
+        assert diag["reset"] in ("Software", "Power-on", "USB"), diag
+        assert diag["fw"] == before["fw"], (before, diag)
+    finally:
+        ui.close()

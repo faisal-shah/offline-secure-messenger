@@ -61,7 +61,10 @@ and web-app captures with annotated architecture slides and voice-over.
   rejected without migration and require erasing/re-provisioning internal data.
 - **Companion App queue and send:** recipient-tagged received ciphertext,
   copy/paste send, offline queueing, diagnostics, clock sync and battery and
-  microSD status.
+  microSD status. Device→browser envelopes are acknowledged only after the
+  browser accepts and durably saves them in local storage; a failed save or
+  disconnected/stale link withholds the ACK so the device keeps the envelope
+  queued for reconnect/retry.
 - **Offline/PWA Companion shell:** a web app manifest, icons and a service
   worker cache only the versioned static shell assets so the app launches from
   cache after the first successful load; firmware catalog/packages, bridge API
@@ -95,8 +98,13 @@ and web-app captures with annotated architecture slides and voice-over.
   progress boundaries; the host task arms a 2 s NimBLE callout); PBKDF2,
   OSM2/LittleFS, flash erase, microSD format, BLE drain and OTA are
   cooperatively sliced so legitimate work never trips it. GCC stack canaries
-  are enabled in firmware builds. Inbound messages/keys are acknowledged only
-  after durable saves; corrupt vault files fail closed without overwrite (a
+  are enabled in firmware builds. Persistence APIs return errors and roll back
+  on failure: inbound messages/keys are acknowledged only after durable saves;
+  lock-config save failures block unlock with `Storage error - try again`
+  until retried (clean unlocks skip rewriting the lock file); setup, pairing,
+  contact-delete and device-setting failures restore/reload or fail closed;
+  outbox routing persists before sending; desktop/QEMU tests inject uniform
+  storage write/remove faults. Corrupt vault files fail closed without overwrite (a
   corrupt locked inbox refuses overwrite while locked and is discarded after
   PIN unlock; corrupt device/host files or a missing lock config with vault
   data also fail closed to recovery without overwriting existing files); an
@@ -188,12 +196,13 @@ poll.
   eFuse HMAC_UP device root, Secure Boot v2, flash encryption, anti-rollback,
   ROM-download/JTAG lockdown and factory acceptance checks. Production
   eFuses, Secure Boot, flash encryption and anti-rollback have not been burned
-  or tested on this development board; the 0.6.0 release snapshot validated
-  the local production build/sign/package with a local signing key
-  (signed image 1,511,424 B / `0x171000`, package 1,511,680 B), and CI
-  publishes production assets only
-  when repository `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets
-  are configured.
+  or tested on this development board. The locally built Secure Boot-signed
+  production image (local signing key, not flashed, no eFuses burned) is
+  1,380,352 B (`0x151000`; 1,376,256 B `0x150000` unsigned + 4 KiB
+  signature), leaving 716,800 B (`0xaf000`, ~34%) free in each 2 MB ES3C35P
+  OTA slot; a `.osmfw` package adds the 256-byte header (1,380,608 B total).
+  CI publishes production packages only when repository
+  `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets are configured.
 - **Ownership:** owners can build firmware with their own Ed25519 update key
   table (up to 8 keys, supporting bridge-release key rotation) and provision
   their own blank hardware. Factory-provisioned security keys are one-way
@@ -544,9 +553,9 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  ~5.8-5.9 KB/s on BLE 4.0 on the 0.6.0 release snapshot run: 278.1 s / 279.1 s full
-  signed transfers for the 1,639,424 B dev image, 698.28 s / 11:38 for the
-  full two-way browser test), within the 15-minute total transfer budget. The receive path also aborts
+  (~5.9 KB/s on the 0.6.1 release snapshot run: 277.7 s / 279.9 s full signed
+  transfers for the 1,646,016 B dev image, 701.34 s / 11:41 for the full
+  two-way browser test), within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
   [`docs/FIRMWARE_UPDATE.md`](docs/FIRMWARE_UPDATE.md).
 - **Errors:** denial and error messages shown in the Companion App identify
@@ -572,7 +581,8 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
 | Pairing prompt does not appear | Unlock the device, make sure no firmware update is active, and confirm fewer than 8 hosts are paired |
 | Browser cannot pair over Bluetooth | Use Chrome or Edge desktop/Android over HTTPS or `localhost`; Safari/iOS and Firefox lack Web Bluetooth. For simulators start `./companion-app/run_local.py` or `./dev up`. For USB serial use Chrome/Edge desktop with Web Serial on a board booted into the composite mode |
 | Companion App shows a compatibility banner | The browser lacks Web Bluetooth and Web Serial; use Chrome or Edge for real hardware, or the local simulator bridge with Chromium |
-| Outbox count does not clear | The target host is offline or disconnected. Open **Outbox** to see the target and `Queued` / `Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host affects new/unassigned envelopes only |
+| Outbox count does not clear | The target host is offline or disconnected, or the browser could not save the received envelope in local storage (the Companion App withholds the transport ACK until after a successful save and rolls back the unsaved item). Open **Outbox** to see the target and `Queued` / `Sent, waiting for ACK` state; reconnect that host, free browser storage, or drop the envelope. Selecting another active host affects new/unassigned envelopes only |
+| Unlock shows `Storage error - try again` / contact delete shows `Delete failed` | A lock/contact persistence write failed. Lock unlock refuses PIN verification until the pending lock-config save succeeds (the prior failure/cooldown state is preserved; clean unlocks skip the write); contact deletion keeps or restores the contact and reloads dependent data. Retry when storage is writable |
 | Key exchange stays pending | Use **Resend key** on the Key Exchange screen; make sure the Companion App queue delivered your `OSM:KEY`, paste the peer's key in **Send**, then assign it on **Assign Key** |
 | Wrong PIN or cooldown message | The lock screen shows failed-attempt warnings and a live `Too many attempts. Wait Ns` countdown from the moment a persisted cooldown is active (including at boot); typing does not clear it and power-cycling does not reset the counter or cooldown. Five wrong attempts start 30 s, doubling up to 5 min; a successful unlock clears the counter |
 | Capacity warning or add rejected | Check the Device tab **CAPACITY** card or **Diagnostics** Capacity card for used/total counts and cleanup guidance (delete contacts/messages/entries, assign or dismiss pending keys, drop outbox envelopes, unpair unused hosts, unlock to process the locked inbox). Conversation sends preserve the draft while the message list is full |
@@ -657,41 +667,49 @@ the hub udev rule, plus destructive `OSM_HARDWARE_POWER_FAULT_ERASE=1`),
 `tests/auth_site_hardware_test.py` (`OSM_HARDWARE_AUTH_SITE_TEST=1`) and
 `tests/firmware_recovery_test.py` (`OSM_HARDWARE_RECOVERY_TEST=1` and
 destructive `OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for
-their setup and side effects. The simulator `touch` suite contains 61
+their setup and side effects. The simulator `touch` suite contains 62
 tests (including unified 12-hour clock entry, Change PIN, persisted screen
-timeouts, lock warning/countdown and capacity visibility), the `fido2` suite
+timeouts, lock warning/countdown, capacity visibility and storage-failure UI
+rollbacks), `storage` contains 20 tests (lock pending-save/clean-unlock skip,
+contact-delete/pairing/host-rename/setup rollback and outbox routing
+persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 25 tests
+(including pure `ble_session.c` host tests), Node contains 47 tests (including
+browser ACK-after-acceptance/rollback and old-link cleanup), the `fido2` suite
 contains 29 tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning
-and blocked-service-worker tolerance. Recorded 0.6.0 validation results below
-are historical release snapshots for dev build `5ef36c7-dirty` (1,639,424 B)
-and signed production `0x171000` (1,511,424 B), not current-tree measurements.
-The 0.6.0 release snapshot validation passed: standard
-all 12 groups (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots,
-touch 61, storage 12, firmware_update 14, fuzz 5, FIDO2 29, E2E 20, webui 17
-UI flows + 7 TOTP/QR flows + `pwa-webui`, authsite 3), ASan/UBSan (263.7 s;
-builtin 100, touch/Home 39, storage 12, 4 critical E2E, firmware_update 14,
-fuzz 5, FIDO2 29), extended 120-iteration soak (`0x5eed` 16.50 s normal /
-17.59 s ASan/UBSan, `0xC0FFEE` 16.63 s normal), GCC analyzer 65 simulator + 25
-firmware sources with 0 findings, QEMU 123/123 across 3 boots in 73.1 s (app
-928,528 B / `0xe2b10`, 120,048 B / `0x1d4f0` ~11% free in its 1 MB factory
-slot), and gated hardware suites on the 0.6.0 dev build `5ef36c7-dirty`
-(1,639,424 B; no eFuses burned, production never flashed): UI erase/fresh-setup
-2/2 in 53.20 s, features 3/3 in 192.73 s, storage 1/1 in 21.16 s, web-app E2E
-1/1 in 19.03 s, auth-site BLE 3/3 in 50.63 s, BLE HOGP HID 1/1 in 19.29 s,
-USB composite 4/4 in 70.53 s, power-fault 10/10 in 387.98 s, recovery +
-safe-mode erase 2/2 in 101.06 s, and signed BLE OTA 1/1 in 698.28 s (11:38;
-transfers 278.1 s / 279.1 s, ~5.8-5.9 KB/s). Final bench state: locked on
-`LOCK`, PIN `123456`, no test data, battery 96% / 4.16 V, `crash_count=0`,
-`safe_mode=0`, reset reason USB; full matrix in `docs/HARDENING.md`. The local
+and blocked-service-worker tolerance. Recorded 0.6.1 validation results below
+are snapshots of the validated working tree for dev build `c3fb0f5-dirty`
+(1,646,016 B) and signed production `0x151000` (1,380,352 B), not current-tree
+measurements. The 0.6.1 validation passed: standard
+all 12 groups (tooling 25, Node 47, bridge 7, builtin 100 + 33 screenshots,
+touch 62, storage 20, firmware_update 14, fuzz 5, FIDO2 29, E2E 20, webui 18
+UI flows + 7 TOTP/QR flows + `pwa-webui`, authsite 3), ASan/UBSan (282.8 s;
+builtin 100, touch/Home 40, storage 20, 4 critical E2E, firmware_update 14,
+fuzz 5, FIDO2 29), extended 120-iteration soak (`0x5eed` 17.16 s normal /
+18.07 s ASan/UBSan, `0xC0FFEE` 17.33 s normal), GCC analyzer 66 simulator + 25
+firmware sources with 0 findings, QEMU 125/125 across 3 boots in 73.6 s (app
+931,904 B / `0xe3840`, 116,672 B / `0x1c7c0` ~11.1% free in its 1 MB factory
+slot), and gated hardware suites on the 0.6.1 dev build `c3fb0f5-dirty`
+(1,646,016 B; no eFuses burned, production never flashed): UI erase/fresh-setup
+2/2 in 53.29 s, features 3/3 in 192.13 s, storage 1/1 in 18.56 s, web-app E2E
+1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE HOGP HID 1/1 in 29.92 s,
+USB composite 5/5 in 72.29 s, power-fault 10/10 in 360.63 s, recovery +
+safe-mode erase 2/2 in 104.46 s, and signed BLE OTA 1/1 in 701.34 s (11:41;
+transfers 277.7 s / 279.9 s, ~5.9 KB/s). Final bench state: locked on
+`LOCK`, PIN `123456`, hosts/contacts/messages 0, slot `ota_0`, battery
+92% / 4.12 V, `crash_count=0`, `safe_mode=0`, reset reason USB; full matrix
+in `docs/HARDENING.md`. The local
 password/TOTP/WebAuthn test site is described in
 [`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md).
 
 Firmware notes relevant to the update path: updates use a dedicated binary
 data plane (`0xFE06`, `[u32 LE offset][raw bytes]`) with a windowed ring buffer
-and cumulative durable ACKs; BLE link adaptation requests a 7.5 ms interval
-and LE 2M PHY during signed transfers and restores the low-power interval on
-completion/failure; `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` provides
+and cumulative durable ACKs; per-client BLE link adaptation requests a 7.5 ms
+interval and LE 2M PHY only for the transfer-initiating connection (other BLE
+clients keep the 80-120 ms low-power interval), tracks desired/applied state
+across connection-update events, and restores the low-power interval on
+completion/failure/lock/disconnect; `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` provides
 notification buffer headroom; the inactive image region is block-erased up
 front before streaming. Production provisioning is documented
 but not performed on this development board; builds compile and sign without

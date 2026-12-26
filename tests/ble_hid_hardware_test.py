@@ -38,7 +38,7 @@ from bleak import BleakClient, BleakScanner
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 ADDR = os.environ.get("OSM_BLE_ADDRESS", "CC:68:C7:8D:F3:BE")
 PIN = os.environ.get("OSM_HW_PIN", "123456")
@@ -166,7 +166,8 @@ async def _run(ui) -> None:
 
 
 def test_ble_hogp_keyboard_password_manager_field():
-    ui = FirmwareUi(os.environ.get("OSM_PORT"))
+    ui = wait_for_console(os.environ.get("OSM_PORT"), timeout=20.0,
+                          ready_timeout=8.0)
     try:
         assert ui.wait_ready(timeout=8).startswith("CMD:PONG:")
         hid = ui.cmd("CMD:HID_STATE")

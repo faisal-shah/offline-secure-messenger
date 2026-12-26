@@ -57,6 +57,10 @@ unlock; a successful unlock opens the **Home** app launcher.
   60s` (or the next doubled wait); a successful unlock clears the failure
   count and cooldown. If key derivation itself fails, the screen reports an
   error without incrementing the failed-attempt counter or starting a cooldown.
+  If a lock-config write fails, the device shows `Storage error - try again`
+  and refuses further PIN attempts until the pending write succeeds rather
+  than losing the failure/cooldown state; a clean unlock with no failures
+  skips rewriting the lock file.
 - **Change PIN:** unlock the device, open **Device & Hosts → Settings** and
   tap **Change PIN**. Enter the current PIN and a new 6–12 digit PIN twice on
   the dedicated scrambled numeric keypads. A wrong current PIN counts as a
@@ -67,7 +71,8 @@ unlock; a successful unlock opens the **Home** app launcher.
   contacts, messages, hosts and the microSD mirror are preserved. If saving
   fails, the previous PIN configuration is restored atomically and the change
   can be retried. An internal KDF error reports `Could not change PIN`
-  without counting as a wrong current PIN attempt.
+  without counting as a wrong current PIN attempt, and a storage write error
+  reports `Storage error - try again` without changing the PIN.
 - **Lost PIN:** there is no PIN recovery from the device UI or lock screen.
   Unlocking with the PIN, then using **Device & Hosts → Settings → RESET →
   Erase all data** removes the device's internal identity, vault, contacts,
@@ -82,7 +87,10 @@ unlock; a successful unlock opens the **Home** app launcher.
   and shows a red **Erase and recover** button. Confirming its warning wipes
   internal storage and NVS, then restarts to Setup; microSD and one-way eFuse
   keys are untouched. This path is only offered for fail-closed corruption,
-  not as a PIN bypass.
+  not as a PIN bypass. If setup cannot save the new identity after creating
+  the vault, it rolls the lock config back for retry or moves to this recovery
+  screen if that rollback also fails; erase/re-provision the device when a
+  current data format is rejected.
 - **Safe mode:** if startup resets abnormally (panic or watchdog) three times
   in a row before running healthily for 30 s, the device shows a minimal
   **Safe mode** screen before opening storage or Bluetooth. **Retry boot**
@@ -122,7 +130,9 @@ their bottom **Contacts | Inbox** tabs.
 
 - **Contacts**: `+` adds a contact, the gear opens **Device & Hosts** (Device
   tab), tap a contact to open its conversation/key exchange, long-press
-  renames, and swipe right shows an inline delete confirmation.
+  renames, and swipe right shows an inline delete confirmation. If storage
+  cannot persist the deletion, the contact stays (or is restored) and a
+  `Delete failed` dialog explains that nothing was removed.
 - **Inbox**: lists conversations with unread badges and latest message time;
   opening a conversation clears its unread count (and the Home Chats badge).
 - **Status bar** (top, 32 px):
@@ -438,7 +448,9 @@ element/attestation, placeholder AAGUID) and transport notes.
     dim/off state machine and wake behavior; raising dim at or past the
     current off timeout automatically bumps off to the next valid preset. A
     save failure shows `Could not save timeout` and leaves the previous values.
-    Factory erase resets both to 20 s / 60 s defaults.
+    Device name and brightness saves likewise roll back with
+    `Could not save device name` or restored brightness/slider values on a
+    storage write failure. Factory erase resets both to 20 s / 60 s defaults.
 - **RESET** (shown when a PIN and unlocked vault exist):
   - **Erase all data** (red): opens the **Erase all device data?**
     confirmation. The warning states that erasing removes identity, PIN,
@@ -658,9 +670,9 @@ During an update the device requests a faster BLE connection interval
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY.
-On the 0.6.0 release snapshot bench run, full signed transfers of the 1,639,424 B dev
-image took 278.1 s and 279.1 s (~5.8-5.9 KB/s; full two-way OTA test 698.28 s
-/ 11:38), still within the 15-minute limit. Progress and percentages stay
+On the 0.6.1 release snapshot bench run, full signed transfers of the 1,646,016 B dev
+image took 277.7 s and 279.9 s (~5.9 KB/s; full two-way OTA test 701.34 s
+/ 11:41), still within the 15-minute limit. Progress and percentages stay
 visible on both the OSM screen and the
 Companion App; keep the device powered and nearby until **Update installed**
 appears.
@@ -777,7 +789,10 @@ eFuses on a development board.
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
 | Wrong PIN / cooldown message | Wait for the displayed live countdown; the warning shows failures remaining before lockout, the countdown is shown immediately at boot while a persisted cooldown is active, and keeping it visible while typing never changes the counter. Cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min; a successful unlock clears the counter |
 | Near-full or full capacity warning | Check **Device & Hosts → Device → CAPACITY** or **Diagnostics → Capacity** for counts and cleanup guidance. Delete contacts/messages/entries, assign or dismiss pending keys, connect a host or drop outbox envelopes, unpair unused hosts, or unlock to process the locked inbox; at full, the add/send action is rejected with guidance |
-| Change PIN fails | Verify the current PIN (wrong current entries count as failed unlocks and obey cooldown); use a 6–12 digit new PIN and confirm it. `Could not change PIN` means the save failed (the old configuration was restored) or an internal KDF error occurred without counting an attempt; retry |
+| Change PIN fails | Verify the current PIN (wrong current entries count as failed unlocks and obey cooldown); use a 6–12 digit new PIN and confirm it. `Could not change PIN` means the save failed (the old configuration was restored) or an internal KDF error occurred without counting an attempt; `Storage error - try again` means the lock-config write failed and is retried before the next attempt; retry |
+| Unlock shows `Storage error - try again` | The lock-config write recording/clearing failures failed. The device keeps the prior failure/cooldown state and refuses PIN verification until the pending save succeeds; retry when storage is writable. A clean unlock with no failure streak does not rewrite the lock file |
+| Contact delete shows `Delete failed` | Storage could not persist message/outbox/contact deletion. The contact is kept or restored and dependent entries reload; free storage or retry |
+| Outbox entry stays queued after web-app delivery | The Companion App acknowledges device→browser envelopes only after saving them to local storage. A full/unavailable browser storage or a closed tab withholds the ACK; free browser storage, reconnect, and the device re-sends on HELLO |
 | Forgot PIN | No PIN recovery from the UI or lock screen: normal on-device **Erase all data** requires unlock. Flashing an app image alone preserves internal storage; a full chip erase (`./dev firmware erase --yes` on dev hardware) or authorized rework/erase removes it. The microSD card is not an identity backup |
 | Lock screen shows `Storage data damaged - recovery required` | Lock/vault integrity failed. Tap **Erase and recover** and confirm to wipe internal storage/NVS and restart to Setup; microSD and one-way eFuse keys are untouched. This is not a PIN bypass; it erases the vault |
 | Device shows **Safe mode** on startup | Startup reset abnormally 3 times in a row. Tap **Retry boot** (clears the crash streak, preserves data) or confirmed **Erase all data** (wipes to Setup; microSD/eFuse untouched). Repeated hangs can be diagnosed from `CMD:DIAG`/reset reason on dev builds |

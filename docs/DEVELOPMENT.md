@@ -150,11 +150,14 @@ brand-new Setup flow.
    stays locked and shows **Erase and recover** (hiding PIN entry);
    `CMD:RECOVERY_STATE` reports `available=1,storage=1`; cancel leaves data
    intact, while confirming erases `osm_data.img` and restarts to fresh Setup.
-10. Desktop-only Change PIN rollback hook:
-    `CMD:TEST_FAIL_LOCK_SAVE` arms one lock-config save failure
-    (`CMD:OK:lock_save_fail_armed`), so the next Change PIN save returns an
-    error and restores the previous salt/nonce/wrap/iterations/failure state
-    before a retry succeeds (see `tests/ui_touch_test.py`).
+10. Desktop-only persistence rollback hook:
+    `CMD:TEST_FAIL_STORAGE:data_lock.json:write:io` arms one lock-config save
+    failure (`CMD:OK:test_fail_storage`), so the next Change PIN save returns
+    an error and restores the previous salt/nonce/wrap/iterations/failure
+    state before a retry succeeds (see `tests/ui_touch_test.py`). Use
+    `CMD:TEST_FAIL_STORAGE:<file>:<write|remove|any>:<io|nospc>[:skip[:count]]`
+    to compose up to four storage rules and `CMD:TEST_FAIL_STORAGE:CLEAR` to
+    reset them.
 
 The same full UX is exercised automatically by `./dev test ui` (touch UI +
 browser) and `./dev test standard` (plus protocol E2E).
@@ -203,8 +206,11 @@ temp file+rename; load validates offset ±4,102,444,800 s, timezone ±840 min
 and `tz_set` 0/1, ignoring malformed/out-of-range JSON; save failures log
 `Could not persist clock state`/timezone without the in-memory clock changing).
 `CMD:DIAG` JSON includes `screen_dim_ms`/`screen_off_ms`.
-Desktop-only test hooks include `CMD:TEST_FAIL_LOCK_SAVE` (arms one lock-config
-save failure, replies `CMD:OK:lock_save_fail_armed`), `CMD:TEST_CORRUPT:<file>`,
+Desktop-only test hooks include
+`CMD:TEST_FAIL_STORAGE:<file>:<write|remove|any>:<io|nospc>[:skip[:count]]`
+(arms up to four secure-storage write/remove failure rules,
+`CMD:OK:test_fail_storage`; `CMD:TEST_FAIL_STORAGE:CLEAR` clears them),
+`CMD:TEST_CORRUPT:<file>`,
 `CMD:TEST_WRITE:<file>:<b64url>` (writes base64url content to a device-tier OSM2
 fixture file, e.g. a `data_device.json` missing a current-writer field or a
 low-iteration `data_lock.json`) and `CMD:RECOVERY_STATE`.
@@ -226,12 +232,12 @@ low-iteration `data_lock.json`) and `CMD:RECOVERY_STATE`.
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | 23 tests (`tests/dev_tool_test.py`): CLI, simulator CLI, session lifecycle, udev rule, firmware helpers/flash, `.osmfw` tools, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`), static web staging, static-analysis helpers and docs/version snapshot consistency |
-| `node` | 43 tests: 28 protocol/transport + 7 firmware-package/catalog + 8 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
+| `tooling` | 25 tests (`tests/dev_tool_test.py` + `tests/ble_session_test.py`): CLI, simulator CLI, session lifecycle, USB tty scanning/dynamic candidates, udev rule, firmware helpers/flash, `.osmfw` tools, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`), static web staging, static-analysis helpers, docs/version snapshot consistency and pure BLE session/MTU/generation/per-slot interval-policy host tests |
+| `node` | 47 tests: 32 protocol/transport (incl. ACK-after-acceptance/rollback/ordering and old-link cleanup) + 7 firmware-package/catalog + 8 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 7 local bridge HTTP API tests (static allowlist, validation, origin/host checks, session cap, overflow) |
 | `builtin` | 100 built-in simulator checks + 33 screenshots, size/set persistence validation |
-| `touch` | 61 tests: 37 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync dirty-edit guard and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/locked inbox/passwords/authenticator + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
-| `storage` | 14 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips |
+| `touch` | 62 tests: 38 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync dirty-edit guard and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + storage-failure rollback of contact delete/device name/brightness/timeouts + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/locked inbox/passwords/authenticator + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
+| `storage` | 20 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips, lock pending-save/clean-unlock skip, contact delete rollback, pairing/host-rename rollback, setup rollback/fail-closed, and outbox persist-routing-before-send |
 | `firmware_update` | 14 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 20 consolidated TCP protocol / adversarial / lock / SD integration tests |
@@ -245,29 +251,29 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 `standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
-Recorded 0.6.0 validation results below are historical 0.6.0 release
-snapshots for dev build `5ef36c7-dirty` (1,639,424 B / `0x190400`, signed
-production 1,511,424 B / `0x171000`), not current-tree measurements.
-The 0.6.0 release snapshot validation on the dev build (`5ef36c7-dirty`,
-1,639,424 B / `0x190400`): `./dev test standard --no-build` passed all 12 groups (tooling
-21 in 5.1 s, Node 43 in 0.3 s, bridge 7 in 2.8 s, builtin 100 + 33 screenshots
-in 5.0 s, touch 61 in 193.5 s, storage 12 in 11.5 s, firmware_update 14 in
-24.4 s, fuzz 5 in 15.3 s, FIDO2 29 in 32.8 s, E2E 20 in 27.2 s, webui 20.1 s
-[17 UI flows + 7 TOTP/QR flows + `pwa-webui`], authsite 3 in 3.1 s).
-`./dev test asan --no-build` passed in 263.7 s (builtin 100, touch/Home 39 in
-144.65 s, storage 12 in 14.45 s, 4 critical E2E in 16.75 s, firmware_update 14
-in 27.26 s, fuzz 5 in 15.64 s, FIDO2 29 in 38.42 s). Extended 120-iteration
-fuzz soak (`OSM_SOAK_ITERS=120`, 5 passed each): seed `0x5eed` 16.50 s normal
-and 17.59 s under ASan/UBSan; seed `0xC0FFEE` 16.63 s normal. GCC `-fanalyzer`
-static analysis: 65 first-party simulator + 25 firmware sources, 0 findings.
-QEMU: 123/123 checks across 3 boots in 73.1 s (`RESULT:PASS pass=123 fail=0`),
-app 928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0`, ~11% free in its 1 MB factory
-slot). Gated hardware suites also passed on the 0.6.0 dev board: UI
-erase/fresh-setup 2/2 in 53.20 s, features 3/3 in 192.73 s, storage 1/1 in
-21.16 s, web-app E2E 1/1 in 19.03 s, auth-site BLE 3/3 in 50.63 s, BLE HOGP
-HID keyboard 1/1 in 19.29 s, USB composite 4/4 in 70.53 s, power-fault 10/10
-in 387.98 s, recovery + safe-mode erase 2/2 in 101.06 s and signed BLE OTA
-1/1 in 698.28 s; detailed hardware coverage and final bench state are in
+Recorded 0.6.1 validation results below are snapshots of the validated
+working tree for dev build `c3fb0f5-dirty` (1,646,016 B / `0x191dc0`, signed
+production 1,380,352 B / `0x151000`), not current-tree measurements.
+The 0.6.1 validation on the dev build (`c3fb0f5-dirty`,
+1,646,016 B / `0x191dc0`): `./dev test standard --no-build` passed all 12 groups (tooling
+25 in 5.11 s, Node 47 in 0.3 s, bridge 7 in 2.58 s, builtin 100 + 33 screenshots
+in 5.0 s, touch 62 in 195.85 s, storage 20 in 23.37 s, firmware_update 14 in
+23.91 s, fuzz 5 in 14.73 s, FIDO2 29 in 31.92 s, E2E 20 in 26.92 s, webui 20.5 s
+[18 UI flows + 7 TOTP/QR flows + `pwa-webui`], authsite 3 in 2.78 s).
+`./dev test asan --no-build` passed in 282.8 s (builtin 100, touch/Home 40 in
+143.86 s, storage 20 in 29.08 s, 4 critical E2E in 16.72 s, firmware_update 14
+in 25.91 s, fuzz 5 in 15.61 s, FIDO2 29 in 37.48 s). Extended 120-iteration
+fuzz soak (`OSM_SOAK_ITERS=120`, 5 passed each): seed `0x5eed` 17.16 s normal
+and 18.07 s under ASan/UBSan; seed `0xC0FFEE` 17.33 s normal. GCC `-fanalyzer`
+static analysis: 66 first-party simulator + 25 firmware sources, 0 findings.
+QEMU: 125/125 checks across 3 boots in 73.6 s (`RESULT:PASS pass=125 fail=0`),
+app 931,904 B (`0xe3840`, 116,672 B / `0x1c7c0`, ~11.1% free in its 1 MB factory
+slot). Gated hardware suites also passed on the 0.6.1 dev board: UI
+erase/fresh-setup 2/2 in 53.29 s, features 3/3 in 192.13 s, storage 1/1 in
+18.56 s, web-app E2E 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE HOGP
+HID keyboard 1/1 in 29.92 s, USB composite 5/5 in 72.29 s, power-fault 10/10
+in 360.63 s, recovery + safe-mode erase 2/2 in 104.46 s and signed BLE OTA
+1/1 in 701.34 s; detailed hardware coverage and final bench state are in
 [`HARDENING.md`](HARDENING.md) and the hardware sections below.
 
 Companion browser suites can also be run directly:
@@ -461,8 +467,8 @@ pairing prompt, TOTP entry persistence, and with
 `OSM_HARDWARE_POWER_FAULT_ERASE=1` interrupted factory-erase boot recovery and
 interrupted PIN-setup recovery (the test completes normal Setup and unlock
 afterwards, restoring PIN `123456`). Only run it with the battery disconnected
-(or on a board whose 3.3 V rail drops with VBUS). Final 0.6.0 run: **10 passed
-in 387.98 s (6:27)** (9 tests without the destructive ERASE gate), leaving the
+(or on a board whose 3.3 V rail drops with VBUS). Final 0.6.1 run: **10 passed
+in 360.63 s (6:00)** (9 tests without the destructive ERASE gate), leaving the
 board provisioned locked with PIN `123456`; final board state after the last
 UI erase/re-provision is recorded in `HARDENING.md`.
 
@@ -478,7 +484,12 @@ UI erase/re-provision is recorded in `HARDENING.md`.
 ./dev firmware menuconfig         # interactive menuconfig for the dev build
 ```
 
-`--port /dev/ttyACM0` overrides auto-detection. The first flash over a different
+`--port /dev/ttyACM0` overrides auto-detection. Without `OSM_PORT`, `./dev`
+and the hardware harness resolve the USB-Serial/JTAG tty from sysfs VID/PID
+`303a:1001/1002` (not merely the first `/dev/ttyACM*`) and report every
+detected OSM port when none is usable; `tools/osm_dev/hw_ui.py` retries opens
+with the stored VID/PID/serial/interface identity so a renamed `/dev/ttyACM*`
+after reset/re-enumeration is reopened automatically. The first flash over a different
 firmware image should be followed by a physical USB-C unplug/replug: the LCD
 reset is tied to `CHIP_PU`, and a USB reset alone can leave the panel dark.
 Later reflashes work without replugging. Normal flash writes bootloader,
@@ -544,10 +555,11 @@ automatically without the USB-Serial/JTAG console.
 | `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...` (7 pre-erase), `received` durable bytes, `queued` ring bytes, `size`, `window`, `max_frame`, `version`, `build`, `error`) |
+| `CMD:BLE_STATE` | NimBLE session diagnostics (`running=0/1`; per used slot `s<i>:h=<conn_handle>,g=<generation>,mtu=<att_mtu>,sub=,rdy=,fd=<fast_desired>,fa=<fast_applied>,pi=<params_initialized>,pr=<params_requested>,pf=<params_fast>,link=`) |
 | `CMD:USB_STATE` | USB mode state (`active`, `one_shot`, `timeout_s`, `armed`) |
 | `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL` | Arm one-shot USB-OTG composite for N seconds then reset / clear a pending flag |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/`screen_dim_ms`/`screen_off_ms`/configured brightness/`screen_level`/board/OTA support/slot/update key/crash guard; forces a fresh battery read) |
-| `CMD:RESET` | reply `CMD:OK:reset`, wait 200 ms, then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
+| `CMD:RESET` | reply `CMD:OK:reset` (USJ: fsync + 500 ms; composite debug mux: flush `tud_cdc_write_flush()` + 500 ms), then `esp_restart()` (does not erase storage; use Settings → RESET → Erase all data for a full wipe) |
 | `CMD:TEST_HANG[:ms]` | Dev-only deliberate hang: block the subscribed LVGL task (default 10 s, range 6-60 s) without replies so the 5 s Task WDT panics/resets; used by `tests/firmware_recovery_test.py` to exercise crash counter/safe mode |
 | `CMD:BUSY`, `CMD:RESET_BUSY` | last busy-overlay telemetry (`shows`, `max_pct`, label, duration) and stats reset |
 
@@ -604,16 +616,19 @@ OSM_HARDWARE_UI_TEST=1 OSM_HARDWARE_UI_ERASE=1 \
     uv run --with pytest --no-project pytest tests/firmware_ui_test.py -v
 ```
 
-`OSM_PORT=/dev/ttyACM0` overrides port auto-detection. If the console does not
-answer `CMD:PING`, rebuild with `./dev firmware build --fresh-config` so the new
-Kconfig symbol is applied. Final 0.6.0 run on the dev board (build
-`5ef36c7-dirty`, 1,639,424 B, no fuses burned): 2 passed in 53.20 s; PBKDF2
+`OSM_PORT=/dev/ttyACM0` overrides port auto-detection (otherwise the
+VID/PID-matched USJ tty is reopened dynamically after resets). Hardware
+mutating commands use an 8 s response timeout so occasional LittleFS/SD card
+write stalls do not fail the harness. If the console does not answer
+`CMD:PING`, rebuild with `./dev firmware build --fresh-config` so the new
+Kconfig symbol is applied. Final 0.6.1 run on the dev board (build
+`c3fb0f5-dirty`, 1,646,016 B, no fuses burned): 2 passed in 53.29 s; PBKDF2
 known-answer `vectors_ok`/`bench_ok`, 96,000-iteration bench 2,295 ms, hardware
 KDF ~2.3 s, unlock ~3.1 s.
 
 Reset/persistence hardware test (provisioned board, non-destructive to existing
 data; creates and removes `ResetPeer`, resets twice, verifies locked-boot,
-vault restore, and deletion persistence; final 0.6.0 run 1 passed in 21.16 s,
+vault restore, and deletion persistence; final 0.6.1 run 1 passed in 18.56 s,
 leaves unlocked Contacts):
 
 ```bash
@@ -634,8 +649,8 @@ old-PIN rejection; Device/Diagnostics capacity rows and near-full/full
 warnings; plus lock-screen attempt warnings (1-4 failures), 5th-attempt
 cooldown countdown, typing/correct-PIN rejection during cooldown, immediate
 countdown at boot after reset, expiry warning (`5 failed attempts - next wrong
-PIN waits 60s`), unlock recovery and clean re-lock. Final 0.6.0 run: 3 passed
-in 192.73 s (leaves the board locked with original PIN and default 20 s /
+PIN waits 60s`), unlock recovery and clean re-lock. Final 0.6.1 run: 3 passed
+in 192.13 s (leaves the board locked with original PIN and default 20 s /
 60 s timeouts restored, temporary contacts deleted and failure counter
 cleared):
 
@@ -677,7 +692,7 @@ touch-screen deletion, device→web queue metadata + clipboard copy, web→devic
 encrypted message delivery/decrypt/ACK, unpair from the web app removing the
 hardware host, and locked-device pairing denial with unlock guidance. It
 leaves the board locked and cleans up its test contact and TOTP entry. Final
-0.6.0 run: 1 passed in 19.03 s on the 0.6.0 dev build; the bench CSR/BlueZ link
+0.6.1 run: 1 passed in 45.25 s on the 0.6.1 dev build; the bench CSR/BlueZ link
 was OS-bonded, and full-chip/erase removes the board-side bond, so recreate it
 before BLE tests. The board must already be provisioned with PIN + identity
 (`OSM_HW_PIN` defaults to `123456`); `OSM_BLE_NAME` defaults to `OSM-F3BC`. The
@@ -706,10 +721,10 @@ authenticated reconnection with the stored host token. It leaves hosts removed
 and the board unlocked. The firmware requests a 7.5 ms connection interval and
 LE 2M PHY during the transfer, restores 80-120 ms after failures, and raises
 the absolute transfer budget to 15 minutes (30 s receive inactivity still
-aborts stalls). On the BLE 4.0 CSR adapter used for final 0.6.0 bench tests,
-the 1,639,424 B dev image (`5ef36c7-dirty`) started on `ota_0` (fw 0.6.0) and
-completed the two signed transfers in 278.1 s and 279.1 s (~5.8-5.9 KB/s; whole
-two-way test 698.28 s / 11:38); a modern DLE/2M adapter should be substantially
+aborts stalls). On the BLE 4.0 CSR adapter used for final 0.6.1 bench tests,
+the 1,646,016 B dev image (`c3fb0f5-dirty`) started on `ota_0` (fw 0.6.1) and
+completed the two signed transfers in 277.7 s and 279.9 s (~5.9 KB/s; whole
+two-way test 701.34 s / 11:41); a modern DLE/2M adapter should be substantially
 faster. The board must be running the dev firmware with the debug console and
 already provisioned with PIN `123456` (`OSM_HW_PIN` override).
 
@@ -728,17 +743,21 @@ BLE HOGP keyboard notifications are exercised by
 --with pillow --with cryptography --no-project pytest
 tests/ble_hid_hardware_test.py -q` (board in USJ mode, Password Manager field
 sent over the real HID Report notify characteristic and decoded from GATT
-notifications; final 0.6.0 run 1 passed in 19.29 s).
+notifications; final 0.6.1 run 1 passed in 29.92 s).
 
 [`AUTH_TEST_SITE.md`](AUTH_TEST_SITE.md) documents the loopback password +
 TOTP + WebAuthn test harness (`tools/auth_test_site/`, also run by
 `./dev test authsite`) and its hardware tests: BLE FIDO over the real GATT
 service (`OSM_HARDWARE_AUTH_SITE_TEST=1 pytest tests/auth_site_hardware_test.py`;
-final 0.6.0 run 3 passed in 50.63 s) and USB composite FIDO/HID/CDC/OTA
-(`OSM_HARDWARE_USB_TEST=1 pytest tests/usb_composite_hardware_test.py`;
-final 0.6.0 run 4 passed in 70.53 s, image 1,639,424 B, `max_frame=1024`,
-`window=32768`, USB OTA stream 20.41 s, stream+verify/install 21.32 s,
-75.1 KB/s, version 0.6.0 build `usb-hardware`, leaves board in USJ mode).
+0.6.1 release snapshot run 3 passed in 57.96 s) and USB composite
+FIDO/HID/CDC/OTA/reset (`OSM_HARDWARE_USB_TEST=1 pytest
+tests/usb_composite_hardware_test.py`; includes a composite-CDC debug
+`CMD:RESET` test verifying the reply reaches the host before reboot, the
+one-shot flag is cleared and the board returns to USB-Serial/JTAG with
+lock/data state preserved). 0.6.1 release snapshot run: 5 passed in 72.29 s,
+image 1,646,016 B, `max_frame=1024`, `window=32768`, USB OTA stream 20.50 s,
+stream+verify/install 21.41 s, 75.1 KB/s, version 0.6.1 build `usb-hardware`,
+leaves board in USJ mode; final 0.6.1 results are in `HARDENING.md`.
 
 ### Hardware watchdog, crash counter and safe-mode test
 
@@ -759,7 +778,7 @@ OSM_HARDWARE_RECOVERY_TEST=1 OSM_PORT=/dev/ttyACM0 \
 The destructive safe-mode erase path is also covered by the simulator
 safe-mode test and shared `hal_storage_erase_all()` QEMU tests. On the bench
 board it is verified with `OSM_HARDWARE_RECOVERY_ERASE=1` (with the test
-file; final 0.6.0 run 2 passed in 101.06 s including the non-destructive test):
+file; final 0.6.1 run 2 passed in 104.46 s including the non-destructive test):
 the device enters safe mode via three hangs, taps **Erase all data** ->
 confirm, reboots to fresh Setup with no PIN/vault, and generates a fresh
 identity; then re-provision the board with
@@ -836,19 +855,19 @@ partition table at `0x10000`, production Ed25519 update pubkey via
 out, stack protection per `sdkconfig.defaults`) into `firmware/build-prod/`
 with `firmware/sdkconfig.prod`. The command only builds; it never burns fuses.
 The merged production app uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (plus
-USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x171000`
-(1,511,424 B; 1,507,328 B `0x170000` unsigned + 4 KiB signature), leaving
-585,728 B (`0x8f000`, ~28%) free in each 2 MB ES3C35P OTA slot. Production
-build, signing and packaging were validated locally with a local signing key
-(package 1,511,680 B; not flashed, no eFuses burned); CI publishes production
-assets only when `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` repository
-secrets are configured. The 0.6.0 release snapshot dev image was 0.6.0
-(`5ef36c7-dirty`), 1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22%
-free in each 2 MB ES3C35P OTA slot). The 0.6.0 release snapshot QEMU profile
-app is 928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0`, ~11% free in its 1 MB
+USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x151000`
+(1,380,352 B; 1,376,256 B `0x150000` unsigned + 4 KiB signature), leaving
+716,800 B (`0xaf000`, ~34%) free in each 2 MB ES3C35P OTA slot. The
+Secure Boot-signed production image was built locally with a local signing
+key (not flashed, no eFuses burned); a `.osmfw` package adds the 256-byte
+header (1,380,608 B total), and CI publishes production packages only when
+repository update-signing secrets are configured. The validated dev image (`c3fb0f5-dirty`) is 1,646,016 B
+(`0x191dc0`, `0x6e240` B = 451,136 B / ~21.5% free in each 2 MB ES3C35P OTA
+slot). The validated QEMU profile
+app is 931,904 B (`0xe3840`, 116,672 B / `0x1c7c0`, ~11.1% free in its 1 MB
 factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
 `sdkconfig.qemu.defaults`, regenerate stale `sdkconfig.qemu` with
-`--fresh-config`; 123/123 checks in 73.1 s). CMake rejects a `--prod` configure/build unless
+`--fresh-config`; 125/125 checks (47 + 66 + 12) in 73.6 s). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,
@@ -857,10 +876,9 @@ anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 packages are built separately with `tools/ci/pack_firmware.py --profile prod`
 using `OSM_FW_SIGNING_KEY` or `--key-file`; the script checks the signing seed
 against the built-in production table (or `--update-keys-file` for custom
-keys) and enforces the 2 MB ES3C35P OTA slot limit (`0x200000`). Local
-production `.osmfw` packaging was validated
-(1,511,680 B package with a local signing key); CI publishes production
-assets only when repository signing secrets are configured. Never use the
+keys) and enforces the 2 MB ES3C35P OTA slot limit (`0x200000`). CI publishes
+production `.osmfw` packages only when repository update-signing secrets are
+configured. Never use the
 checked-in dev key for production. Provisioning, eFuse key burning, signed updates, threat model
 and first-boot acceptance are in
 [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md). Never commit
@@ -883,7 +901,7 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
   at `0x620000` so QEMU exercises real A/B OTA switching, boot confirmation
   and rollback-enabled boot; the shared dev defaults enable
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s) and cooperative `hal_cooperate()` slices,
-  so the 123-check run validates PBKDF2, saves, erase/format recovery and OTA
+  so the 125-check run validates PBKDF2, saves, erase/format recovery and OTA
   copying without false watchdog resets,
 - `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults` keeps the
   app inside the 1 MB factory partition; delete/regenerate a stale
@@ -924,13 +942,15 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   `storage` and NVS partitions all `0xFF` and blank LittleFS remounts, an
   interrupted erase is completed by `hal_storage_boot_recover()`, injected
   partition/NVS erase failures return `FAILED`/false while preserving the
-  pending marker for retry, a second real OTA copy selects `ota_1`, and
-  `app_factory_erase()` performs a real erase + reboot (64 phase-2 checks).
+  pending marker for retry, lock-config save failures exercise pending-save/
+  storage-error fail-closed persistence, a second real OTA copy selects
+  `ota_1`, and `app_factory_erase()` performs a real erase + reboot (66
+  phase-2 checks).
 - **Phase 3 (after app factory erase):** fresh Setup with no PIN, vault key or
   RAM state, hardware device ID and committed `ota_1` slot preserved, old
   vault/device files and NVS namespace/marker gone, no old plaintext in flash
   storage, and storage writable with a regenerated dev root (12 phase-3
-  checks; 123 total).
+  checks; 125 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

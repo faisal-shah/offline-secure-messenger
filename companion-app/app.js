@@ -268,6 +268,23 @@ function saveState() {
   }
 }
 
+function snapshotState() {
+  let json = null;
+  try { json = JSON.stringify(state); } catch {}
+  return { json, selected: selectedDeviceId };
+}
+
+function restoreStateSnapshot(snap) {
+  if (!snap || !snap.json) return;
+  try {
+    const parsed = JSON.parse(snap.json);
+    for (const key of Object.keys(state)) delete state[key];
+    Object.assign(state, parsed);
+    selectedDeviceId = snap.selected;
+    state.selectedDeviceId = snap.selected;
+  } catch { /* keep current in-memory state */ }
+}
+
 function findDevice(id) {
   return state.devices.find((d) => d.id === id) || null;
 }
@@ -614,7 +631,8 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       reject(new Error(message));
     };
     const finishPair2 = async (msg) => {
-      if (settled) return;
+      if (settled) return false;
+      const snap = snapshotState();
       try {
         if (!pairKey || msg.hostId !== state.host.id ||
             (existing && msg.deviceId !== existing.id)) {
@@ -631,7 +649,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         });
         const m = /^([0-9a-f]{32}):([0-9a-f]{64})$/.exec(payload);
         if (!m) throw new Error("Malformed pairing secrets");
-        if (settled) return;
+        if (settled) return false;
         let dev = findDevice(msg.deviceId);
         if (!dev) {
           dev = createDeviceRecord(msg.deviceId);
@@ -644,13 +662,23 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         dev.fw = msg.version || dev.fw || "";
         dev.build = msg.buildId || dev.build || "";
         applyTransport(dev);
-        finishSuccess(dev);
+        if (!finishSuccess(dev)) {
+          restoreStateSnapshot(snap);
+          if (!settled) fail("Could not save pairing data in this browser.");
+          return false;
+        }
+        return true;
       } catch {
-        fail("Could not verify the encrypted pairing response.");
+        if (!settled) {
+          restoreStateSnapshot(snap);
+          fail("Could not verify the encrypted pairing response.");
+        }
+        return false;
       }
     };
     const finishHello2 = async (msg) => {
-      if (settled) return;
+      if (settled) return false;
+      const snap = snapshotState();
       try {
         if (!existing || msg.deviceId !== existing.id ||
             msg.hostId !== state.host.id) {
@@ -658,7 +686,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         }
         const totpKey = await decryptTotpGrant(
           existing.token, state.host.id, msg.deviceId, msg.grant);
-        if (settled) return;
+        if (settled) return false;
         const dev = existing;
         dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
         dev.fw = msg.version || dev.fw || "";
@@ -666,24 +694,42 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         dev.totpKey = totpKey;
         dev.paired = true;
         applyTransport(dev);
-        finishSuccess(dev);
+        if (!finishSuccess(dev)) {
+          restoreStateSnapshot(snap);
+          if (!settled) fail("Could not save authentication data in this browser.");
+          return false;
+        }
+        return true;
       } catch {
-        fail("Could not verify the OSM device auth response.");
+        if (!settled) {
+          restoreStateSnapshot(snap);
+          fail("Could not verify the OSM device auth response.");
+        }
+        return false;
       }
     };
     const finishSuccess = (dev) => {
-      if (settled) return;
+      if (settled) return false;
+      const prevSelected = selectedDeviceId;
+      if (!selectedDeviceId || !findDevice(selectedDeviceId))
+        selectedDeviceId = dev.id;
+      if (!saveState()) {
+        selectedDeviceId = prevSelected;
+        state.selectedDeviceId = prevSelected;
+        return false;
+      }
       settled = true;
       clearTimers();
       if (currentHandshake?.id === handshakeId) currentHandshake = null;
       deviceId = dev.id;
       const old = runtime.get(dev.id);
       if (old?.conn && old.conn !== conn) {
+        old.sent?.clear();
+        for (const pending of old.ackTimers?.values() || []) clearTimeout(pending);
+        old.ackTimers?.clear();
         try { old.conn.close(); } catch {}
       }
       runtime.set(dev.id, { conn, link, status: "connected", sent: new Set(), ackTimers: new Map() });
-      if (!selectedDeviceId || !findDevice(selectedDeviceId)) selectedDeviceId = dev.id;
-      saveState();
       modal?.close(false);
       renderAll();
       setTimeout(async () => {
@@ -693,64 +739,67 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         try { await requestDiagnostics(dev.id, true); } catch {}
       }, 0);
       resolve(dev);
+      return true;
     };
     const sendAuthResponse = async (msg) => {
-      if (settled) return;
+      if (settled) return false;
       if (!existing || msg.deviceId !== existing.id ||
           msg.hostId !== state.host.id) {
-        return fail("Unexpected response from the OSM device.");
+        fail("Unexpected response from the OSM device.");
+        return false;
       }
       try {
         const mac = await computeAuthMac(
           existing.token, state.host.id, msg.deviceId, msg.nonce);
-        if (settled) return;
+        if (settled) return false;
         await conn.sendEnvelope(
           buildAuthResponseEnvelope(state.host.id, msg.nonce, mac));
+        return !settled;
       } catch {
-        fail("Could not authenticate with the OSM device.");
+        if (!settled) fail("Could not authenticate with the OSM device.");
+        return false;
       }
     };
-    const onEnvelope = (text, msgId) => {
+    const onEnvelope = async (text, msgId) => {
       const msg = parseEnvelope(text);
+      if (msg.type === "invalid") return false;
       if (!settled) {
         switch (msg.type) {
         case "pair_ok2":
-          finishPair2(msg);
-          return;
+          return await finishPair2(msg);
         case "hello_ok2":
-          finishHello2(msg);
-          return;
+          return await finishHello2(msg);
         case "auth_challenge":
-          sendAuthResponse(msg);
-          return;
+          return await sendAuthResponse(msg);
         case "hello_err":
           fail(msg.code === "storage"
             ? "The OSM device could not save the pairing. Try again."
             : "The OSM device could not authenticate this browser.");
-          return;
+          return true;
         case "pair_denied":
           fail(msg.reason === "locked"
             ? "The OSM device is locked. Unlock it on the device and try again."
             : "Pairing was denied on the OSM device.");
-          return;
+          return true;
         case "pair_full":
           fail("The OSM already has the maximum of 8 paired hosts.");
-          return;
+          return true;
         case "unpaired":
           if (msg.hostId && msg.hostId !== state.host.id) {
             fail("Unexpected response from the OSM device.");
-            return;
+            return true;
           }
           if (existing) markUnpaired(existing.id, msg.reason, false);
           fail(msg.reason === "unknown"
             ? "The OSM no longer recognizes this browser. Pair again."
             : "The OSM unpaired this browser.");
-          return;
+          return true;
         default:
-          return;
+          return false;
         }
       }
-      if (deviceId) handleEnvelope(deviceId, conn, msg, msgId);
+      if (deviceId) return await handleEnvelope(deviceId, conn, msg, msgId);
+      return false;
     };
 
     currentHandshake = {
@@ -1017,14 +1066,17 @@ function handleConnectionClosed(deviceId, conn) {
 /* ---- Envelope handling ---- */
 function handleEnvelope(deviceId, conn, msg, msgId) {
   const dev = findDevice(deviceId);
-  if (!dev) return;
+  if (!dev) return false;
   const r = runtime.get(deviceId);
-  if (r && conn && r.conn && r.conn !== conn) return;
+  if (conn && (!r || r.conn !== conn || r.status !== "connected"))
+    return false;
 
   switch (msg.type) {
     case "data": {
+      const prev = Array.isArray(dev.fromDevice) ? dev.fromDevice.slice() : undefined;
       if (!Array.isArray(dev.fromDevice)) dev.fromDevice = [];
-      if (msgId && dev.fromDevice.some((item) => item.msgId === msgId)) return;
+      if (msgId && dev.fromDevice.some((item) => item.msgId === msgId))
+        return true;
       dev.fromDevice.unshift({
         id: randomId(),
         msgId: msgId || "",
@@ -1036,7 +1088,14 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       if (dev.fromDevice.length > MAX_FROM_DEVICE) {
         dev.fromDevice.length = MAX_FROM_DEVICE;
       }
-      saveState();
+      if (!saveState()) {
+        if (prev === undefined) delete dev.fromDevice;
+        else dev.fromDevice = prev;
+        renderSidebarDevices();
+        renderQueue();
+        updateQueueBadge();
+        return false;
+      }
       renderSidebarDevices();
       renderQueue();
       updateQueueBadge();
@@ -1044,27 +1103,41 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
         const what = msg.kind === "key" ? "Key exchange" : "Message";
         showToast(msg.recipient ? `${what} for ${msg.recipient} received.` : `${what} received.`);
       }
-      break;
+      return true;
     }
     case "device_name": {
       const nextName = validDeviceName(msg.name, dev.name);
-      if (nextName === dev.name) break;
+      if (nextName === dev.name) return true;
+      const prevName = dev.name;
       dev.name = nextName;
-      saveState();
+      if (!saveState()) {
+        dev.name = prevName;
+        return false;
+      }
       renderAll();
       showToast(`Device renamed to ${dev.name}.`);
-      break;
+      return true;
     }
-    case "diag":
-      if (!msg.data || typeof msg.data !== "object" || Array.isArray(msg.data)) break;
+    case "diag": {
+      if (!msg.data || typeof msg.data !== "object" || Array.isArray(msg.data))
+        return false;
+      const prevDiag = dev.diag;
+      const prevUpdated = dev.diagUpdated;
       dev.diag = msg.data;
       dev.diagUpdated = Date.now();
-      saveState();
+      if (!saveState()) {
+        if (prevDiag === undefined) delete dev.diag;
+        else dev.diag = prevDiag;
+        if (prevUpdated === undefined) delete dev.diagUpdated;
+        else dev.diagUpdated = prevUpdated;
+        return false;
+      }
       if (selectedDeviceId === deviceId) {
         renderDeviceHeader(dev);
         if (activeTab === "device") renderDeviceTab();
       }
-      break;
+      return true;
+    }
     case "unpaired":
       /* "ok" confirms this browser's own unpair request; unpairDevice()
        * removes the local record and reports success itself. */
@@ -1074,11 +1147,10 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
           pendingUnpairResolve = null;
           resolve(true);
         }
-        break;
+        return true;
       }
-      if (msg.hostId && msg.hostId !== state.host.id) break;
-      markUnpaired(deviceId, msg.reason);
-      break;
+      if (msg.hostId && msg.hostId !== state.host.id) return true;
+      return markUnpaired(deviceId, msg.reason);
     case "fw_ready":
     case "fw_ack":
     case "fw_status":
@@ -1086,23 +1158,23 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
     case "fw_error":
     case "fw_denied":
       handleFirmwareEnvelope(deviceId, msg);
-      break;
+      return true;
     case "totp_ok":
     case "totp_err":
       handleTotpResponse(deviceId, msg);
-      break;
+      return true;
     default:
-      break;
+      return false;
   }
 }
 
 function markUnpaired(deviceId, reason, notify = true) {
   const dev = findDevice(deviceId);
-  if (!dev) return;
+  if (!dev) return false;
   dev.paired = false;
   dev.token = "";
   dev.totpKey = "";
-  saveState();
+  const saved = saveState();
   const r = runtime.get(deviceId);
   if (r?.conn) {
     const conn = r.conn;
@@ -1118,6 +1190,7 @@ function markUnpaired(deviceId, reason, notify = true) {
       ? "Unpaired on the OSM device."
       : "The OSM no longer recognizes this browser.", "error");
   }
+  return saved;
 }
 
 function handleAck(deviceId, msgId) {

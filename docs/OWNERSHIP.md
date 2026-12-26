@@ -213,11 +213,12 @@ when used. Packing checks that the seed's public key is present in the built-in
 production table or in `--update-keys-file` (required for custom owner keys),
 reads/validates the image once and enforces the 2 MB ES3C35P OTA slot limit
 (`0x200000`). The build output is `firmware/build-prod/osm_firmware.bin` with
-either build option above; the 0.6.0 release snapshot validated the local
-production build/sign/package with a local signing key (signed image
-1,511,424 B / `0x171000`, `.osmfw`
-package 1,511,680 B; not flashed, no eFuses burned), and CI publishes
-production assets only when repository signing secrets are configured.
+either build option above; the 0.6.1 validation snapshot of the locally built
+Secure Boot-signed production image (local signing key; not flashed, no eFuses
+burned) is 1,380,352 B / `0x151000` (unsigned 1,376,256 B / `0x150000` + 4 KiB
+signature; a `.osmfw` adds the 256-byte header → 1,380,608 B total), and CI
+publishes production packages only when repository update-signing secrets are
+configured.
 
 Upload the `.osmfw` through the Companion App's **Firmware update** card and
 approve physically on the device. The browser checks the package structure and

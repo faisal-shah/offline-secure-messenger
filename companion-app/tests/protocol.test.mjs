@@ -914,3 +914,115 @@ test("WebSerialLink notifies once and releases the port on malformed/lost link",
   assert.equal(disconnects, 1);
   await assert.rejects(() => link.writeFragment(new Uint8Array([1])));
 });
+
+test("OsmConnection ACKs only after async onEnvelope accepts", async () => {
+  const writes = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) { writes.push(Array.from(frag)); },
+    disconnect() {},
+  };
+  let release;
+  const seen = [];
+  const conn = new OsmConnection(link, {
+    onEnvelope(text, msgId) {
+      seen.push({ text, msgId });
+      return new Promise((resolve) => { release = resolve; });
+    },
+  });
+  const payload = "OSM:MSG:Q0lQSEVS";
+  const frag = fragmentMessage(utf8Encode(payload))[0];
+  const id = bytesToHex(await sha512Short(utf8Encode(payload)));
+  link.onFragment(frag);
+  await waitFor(() => seen.length === 1);
+  assert.equal(seen[0].text, payload);
+  assert.equal(seen[0].msgId, id);
+  assert.equal(writes.length, 0, "no ACK before acceptance resolves");
+  release(true);
+  await waitFor(() => writes.length === 1);
+  assert.equal(writes[0][0], 0x04);
+  assert.deepEqual(writes[0].slice(3), Array.from(utf8Encode(payload).slice(0, 0)).concat(
+    bytesToHex(await sha512Short(utf8Encode(payload))).match(/../g).map((h) => parseInt(h, 16))));
+  conn.close();
+});
+
+test("OsmConnection withholds ACK on rejection/throw and keeps processing", async () => {
+  const writes = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) { writes.push(Array.from(frag)); },
+    disconnect() {},
+  };
+  const seen = [];
+  const conn = new OsmConnection(link, {
+    onEnvelope(text) {
+      seen.push(text);
+      if (seen.length === 1) return false;
+      if (seen.length === 2) throw new Error("storage full");
+      return true;
+    },
+  });
+  for (const payload of ["OSM:MSG:first", "OSM:MSG:second", "OSM:MSG:third"]) {
+    link.onFragment(fragmentMessage(utf8Encode(payload))[0]);
+  }
+  await waitFor(() => writes.length === 1);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(seen, ["OSM:MSG:first", "OSM:MSG:second", "OSM:MSG:third"]);
+  assert.equal(writes.length, 1, "only the accepted third message is ACKed");
+  const expectedId = bytesToHex(await sha512Short(utf8Encode("OSM:MSG:third")));
+  assert.equal(bytesToHex(new Uint8Array(writes[0].slice(3))), expectedId);
+  conn.close();
+});
+
+test("OsmConnection serializes async inbound acceptance in arrival order", async () => {
+  const writes = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) { writes.push(Array.from(frag)); },
+    disconnect() {},
+  };
+  const seen = [];
+  let releaseFirst;
+  const conn = new OsmConnection(link, {
+    onEnvelope(text) {
+      seen.push(text);
+      if (seen.length === 1)
+        return new Promise((resolve) => { releaseFirst = resolve; });
+      return true;
+    },
+  });
+  link.onFragment(fragmentMessage(utf8Encode("OSM:MSG:one"))[0]);
+  link.onFragment(fragmentMessage(utf8Encode("OSM:MSG:two"))[0]);
+  await waitFor(() => seen.length === 1);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(seen, ["OSM:MSG:one"], "second waits for first acceptance/ACK");
+  assert.equal(writes.length, 0);
+  releaseFirst(true);
+  await waitFor(() => writes.length === 2);
+  assert.deepEqual(seen, ["OSM:MSG:one", "OSM:MSG:two"]);
+  conn.close();
+});
+
+test("old WebBluetoothLink disconnect does not clear the active reconnect", async () => {
+  const device = fakeBluetoothDevice("bt-old-link-cleanup");
+  const link1 = new WebBluetoothLink(device);
+  const seen1 = [];
+  link1.onFragment = (b) => seen1.push(Array.from(b));
+  await link1.connect();
+  const link2 = new WebBluetoothLink(device);
+  const seen2 = [];
+  link2.onFragment = (b) => seen2.push(Array.from(b));
+  await link2.connect();
+  link1.disconnect();
+  const txUuid = "0000fe02-0000-1000-8000-00805f9b34fb";
+  const firstTx = device.state.chars.find((c) => c.uuid === txUuid);
+  firstTx.emit([7, 8, 9]);
+  assert.deepEqual(seen2, [[7, 8, 9]], "notifications still route to the new link");
+  assert.deepEqual(seen1, []);
+  link2.disconnect();
+  firstTx.emit([1, 2]);
+  assert.deepEqual(seen2, [[7, 8, 9]], "closed active link receives nothing");
+});

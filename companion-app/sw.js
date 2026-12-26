@@ -10,7 +10,7 @@
  * Bump SHELL_VERSION when the shell asset list changes so old caches are
  * purged when the new worker activates.
  */
-const SHELL_VERSION = "v1";
+const SHELL_VERSION = "v2";
 const CACHE_PREFIX = "osm-companion-shell-";
 const CACHE_NAME = `${CACHE_PREFIX}${SHELL_VERSION}`;
 const SHELL_ASSETS = [

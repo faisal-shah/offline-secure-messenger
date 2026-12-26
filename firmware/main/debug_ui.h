@@ -19,7 +19,7 @@ void debug_ui_start(void);
  * dev-only USB-OTG composite debug CDC interface). The returned response
  * pointer stays valid until the next call. */
 bool debug_ui_handle_cdc_line(const char *line, const char **response,
-                              size_t *response_len);
+                              size_t *response_len, bool *reboot_out);
 
 /* Busy-overlay hooks used by ui_common.c when OSM_DEBUG_UI is defined. */
 void debug_ui_busy_show(const char *label, bool has_progress);

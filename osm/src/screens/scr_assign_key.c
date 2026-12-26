@@ -67,7 +67,11 @@ static void assign_to_contact_cb(lv_event_t *e)
     app_log(ctx, pubkey);
 
     app_pending_key_remove(current_pending_idx);
-    app_pending_keys_save();
+    if (!app_pending_keys_save()) {
+        app_log("KeyExchange", "Could not persist pending-key removal");
+        (void)app_pending_keys_load();
+        info_lbl_set_storage_error();
+    }
     ui_busy_hide();
 
     if (g_app.pending_key_count > 0) {
@@ -158,7 +162,11 @@ static void confirm_new_cb(lv_event_t *e)
     app_log(ctx, pubkey);
 
     app_pending_key_remove(current_pending_idx);
-    app_pending_keys_save();
+    if (!app_pending_keys_save()) {
+        app_log("KeyExchange", "Could not persist pending-key removal");
+        (void)app_pending_keys_load();
+        g_app.storage_error = true;
+    }
     ui_busy_hide();
 
     ui_keyboard_hide();

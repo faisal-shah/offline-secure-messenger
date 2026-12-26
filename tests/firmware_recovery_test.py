@@ -29,7 +29,7 @@ import pytest
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 
 def _diag(ui: FirmwareUi) -> dict:
@@ -38,37 +38,27 @@ def _diag(ui: FirmwareUi) -> dict:
     return json.loads(resp[len("CMD:DIAG:"):])
 
 
-def _connect_rebooted(port: str, timeout: float = 25.0) -> FirmwareUi:
-    deadline = time.time() + timeout
-    last: Exception | None = None
-    while time.time() < deadline:
-        ui = None
-        try:
-            ui = FirmwareUi(port)
-            ui.wait_ready(3.0)
-            return ui
-        except Exception as exc:
-            last = exc
-            if ui:
-                ui.close()
-            time.sleep(0.25)
-    raise AssertionError(f"debug console did not return after reset: {last}")
+def _connect_rebooted(port: str | None, timeout: float = 25.0,
+                      identity: dict | None = None) -> FirmwareUi:
+    return wait_for_console(port, identity=identity, timeout=timeout,
+                            ready_timeout=3.0)
 
 
-def _send_hang_and_wait_reboot(ui: FirmwareUi, port: str) -> FirmwareUi:
+def _send_hang_and_wait_reboot(ui: FirmwareUi, port: str | None) -> FirmwareUi:
+    identity = dict(ui.usb) if ui.usb else None
     ui._send("CMD:TEST_HANG:10000")
     time.sleep(0.3)
     try:
         ui.close()
     except Exception:
         pass
-    return _connect_rebooted(port)
+    return _connect_rebooted(port, identity=identity)
 
 
 @pytest.mark.skipif(os.environ.get("OSM_HARDWARE_RECOVERY_TEST") != "1",
                     reason="set OSM_HARDWARE_RECOVERY_TEST=1 for the physical board")
 def test_hardware_watchdog_reset_crash_counter_and_safe_mode():
-    port = os.environ.get("OSM_PORT") or "/dev/ttyACM0"
+    port = os.environ.get("OSM_PORT")
     ui = _connect_rebooted(port)
     try:
         # Clear any stale counter by letting a healthy boot run, then verify
@@ -148,7 +138,7 @@ def test_hardware_safe_mode_confirmed_erase_resets_to_setup():
     the safe screen, and verifies internal storage/NVS are wiped and the
     device boots fresh Setup. Re-provision/erase with firmware_ui_test.py
     after running this test."""
-    port = os.environ.get("OSM_PORT") or "/dev/ttyACM0"
+    port = os.environ.get("OSM_PORT")
     ui = _connect_rebooted(port)
     try:
         diag = _diag(ui)

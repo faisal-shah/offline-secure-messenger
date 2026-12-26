@@ -41,8 +41,10 @@ serial `OSM-<12 hex device UID>`, interfaces `OSM CDC Serial`,
   USB PHY mux routes the internal FSLS PHY to USB-OTG (`sw_hw_usb_phy_sel=1`,
   `sw_usb_phy_sel=1`), USJ interrupts are masked, TinyUSB is installed and a
   `ESP_PM_NO_LIGHT_SLEEP` lock is held while USB-OTG is active (ESP32-S3 cannot
-  reliably wake from light sleep on USB resume). On init failure a one-shot
-  boot restarts into USB-Serial/JTAG; a production boot keeps BLE running.
+  reliably wake from light sleep on USB resume). The PM lock is created and
+  acquired before taking over the PHY, so lock/create/init failure cleans up
+  the timer/PM lock, restores the USJ PHY and returns false (one-shot boots
+  restart into USB-Serial/JTAG; a production boot keeps BLE running).
 - `firmware/main/debug_ui.c`: dev-only console commands `CMD:USB_STATE`,
   `CMD:USB_OTG:<30..3600>` (arms one-shot and resets), `CMD:USB_OTG:CANCEL`.
 - Dev console activation helper:
@@ -77,7 +79,11 @@ stream. `tests/usb_cdc_client.py` (`CdcMuxSocket`) separates plain debug lines
 from binary frames for `TcpClient`, and `tools/osm_dev/hw_ui.py`
 (`RemoteDebugUi`) wraps it with the simulator/hardware touch-console API.
 This is how the automated composite tests unlock the board and approve
-pairing, FIDO and update prompts over only the CDC cable.
+pairing, FIDO and update prompts over only the CDC cable. `CMD:RESET` and
+`CMD:USB_OTG` replies are flushed on both debug paths before restarting: the
+USJ console writes/fsyncs then waits 500 ms, and the composite CDC debug mux
+polls `tud_cdc_write_flush()` and waits 500 ms before `esp_restart()` so
+`CMD:OK:reset` / `CMD:OK:usb_otg_armed` survives USB re-enumeration.
 
 ## Companion App (Web Serial)
 
@@ -112,16 +118,19 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved. 0.6.0 release snapshot run on the bench dev board (build `5ef36c7-dirty`,
-  1,639,424 B, no eFuses burned, production never flashed) passed 4/4 in
-  70.53 s; the 1,639,424 B image streamed over `0xFE06` (`max_frame=1024`,
-  `window=32768`) in 20.41 s (21.32 s stream+verify/install, 75.1 KB/s),
-  version 0.6.0 build `usb-hardware`; leaves the board in USJ mode. Final
-  power-fault run passed 10/10 in 387.98 s (6:27; 9 tests without the
-  destructive ERASE gate), and final BLE auth-site / BLE HOGP HID hardware
-  suites passed 3/3 in 50.63 s / 1/1 in 19.29 s respectively (bench links
-  OS-bonded; full-chip erase removes the board-side bond, recreate it before
-  BLE tests).
+  preserved, plus a composite-debug `CMD:RESET` test that verifies the reply
+  arrives before reboot, the one-shot flag is cleared and the board returns to
+  USB-Serial/JTAG with lock/data state preserved. Final 0.6.1 results are
+  recorded in `HARDENING.md`; the 0.6.1 release snapshot run on the bench dev
+  board (build `c3fb0f5-dirty`, 1,646,016 B, no eFuses burned, production
+  never flashed) passed 5/5 in 72.29 s; the 1,646,016 B image streamed over
+  `0xFE06` (`max_frame=1024`, `window=32768`) in 20.50 s (21.41 s
+  stream+verify/install, 75.1 KB/s), version 0.6.1 build `usb-hardware`;
+  leaves the board in USJ mode. Final 0.6.1 power-fault run passed 10/10 in
+  360.63 s (6:00; 9 tests without the destructive ERASE gate), and final
+  BLE auth-site / BLE HOGP HID hardware suites passed 3/3 in 57.96 s / 1/1
+  in 29.92 s respectively (bench links OS-bonded; full-chip erase removes the
+  board-side bond, recreate it before BLE tests).
 - Linux hidraw/evdev helpers live in `tests/usb_hid_helpers.py`; the
   automated composite suite uses them for FIDO HID and keyboard capture.
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a

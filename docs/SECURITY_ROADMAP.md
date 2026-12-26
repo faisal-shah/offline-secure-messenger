@@ -29,7 +29,7 @@ Status vocabulary:
   decision and the stated gate.
 - **Gap / accepted risk:** known limitation of the current platform.
 
-Repository basis: `VERSION` 0.6.0, `SECURITY_VERSION` 1. Related documents:
+Repository basis: `VERSION` 0.6.1, `SECURITY_VERSION` 1. Related documents:
 [`DECISIONS.md`](DECISIONS.md), [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md),
 [`OWNERSHIP.md`](OWNERSHIP.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
 [`USER_GUIDE.md`](USER_GUIDE.md), [`../firmware/README.md`](../firmware/README.md),
@@ -238,17 +238,17 @@ must never hold real data.
     is buffered (max 32) in the encrypted device-tier locked inbox and
     processed after unlock; firmware updates are denied; logs redact
     plaintext; microSD only holds an encrypted history mirror.
-  - Validation (0.6.0 release snapshot dev build `5ef36c7-dirty`, 1,639,424 B, no eFuses
-    burned): final standard all 12 groups, ASan/UBSan 263.7 s, extended
-    120-iteration soak, GCC analyzer 65 simulator + 25 firmware sources with
-    0 findings, QEMU 123/123 checks across three boots in 73.1 s (app
-    928,528 B / `0xe2b10`, 120,048 B / `0x1d4f0` ~11% free in its 1 MB factory
+  - Validation (0.6.1 snapshot dev build `c3fb0f5-dirty`, 1,646,016 B, no eFuses
+    burned): final standard all 12 groups (tooling 25, Node 47, touch 62, storage 20), ASan/UBSan 282.8 s, extended
+    120-iteration soak, GCC analyzer 66 simulator + 25 firmware sources with
+    0 findings, QEMU 125/125 checks across three boots in 73.6 s (app
+    931,904 B / `0xe3840`, 116,672 B / `0x1c7c0` ~11.1% free in its 1 MB factory
     slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults`);
-    physical dev-board UI erase/fresh-setup 2/2 in 53.20 s, features 3/3 in
-    192.73 s, storage 1/1 in 21.16 s, web-app E2E 1/1 in 19.03 s, auth-site
-    3/3 in 50.63 s, BLE HID 1/1 in 19.29 s, USB composite 4/4 in 70.53 s,
-    power-fault 10/10 in 387.98 s, recovery/safe-mode erase 2/2 in 101.06 s
-    and full two-way dev-signed BLE OTA 1/1 in 698.28 s passed; hub power cuts
+    physical dev-board UI erase/fresh-setup 2/2 in 53.29 s, features 3/3 in
+    192.13 s, storage 1/1 in 18.56 s, web-app E2E 1/1 in 45.25 s, auth-site
+    3/3 in 57.96 s, BLE HID 1/1 in 29.92 s, USB composite 5/5 in 72.29 s,
+    power-fault 10/10 in 360.63 s, recovery/safe-mode erase 2/2 in 104.46 s
+    and full two-way dev-signed BLE OTA 1/1 in 701.34 s passed; hub power cuts
     cover mid-transfer, verify/commit, post-commit cold boot, factory erase,
     PIN setup, pairing prompt, cooldown and TOTP saves. Production fuse/Secure
     Boot/flash-encryption/rollback physical acceptance, production-key/DLE-2M

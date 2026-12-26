@@ -127,7 +127,8 @@ static void send_reply_cb(lv_event_t *e)
         /* Outbox save failed; undo the history entry so the bubble does not
          * claim an unsent message was sent. */
         messages_delete_by_id(msg_id);
-        (void)messages_save();
+        if (!messages_save())
+            app_log("Messages", "Rollback save failed after outbox error");
         crypto_wipe(ciphertext, sizeof(ciphertext));
         ui_busy_hide();
         show_feedback("Storage error — message not queued");

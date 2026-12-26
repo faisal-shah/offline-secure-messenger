@@ -97,6 +97,11 @@ static bool qemu_check(bool cond, const char *msg)
     return cond;
 }
 
+static void qemu_persist(bool ok, const char *msg)
+{
+    if (!ok) qemu_fail(msg);
+}
+
 static bool b64url_text(const char *text, char *out, size_t out_len)
 {
     if (!text || !out || out_len < 2) return false;
@@ -363,7 +368,7 @@ static bool phase1(void)
     }
     crypto_pubkey_to_b64(peer.pubkey, c->public_key, MAX_KEY_LEN);
     c->status = CONTACT_ESTABLISHED;
-    contacts_save();
+    qemu_persist(contacts_save(), "phase1 contact save");
     qemu_check(g_app.contact_count == 1 && c->public_key[0],
                "contact with peer key saved");
 
@@ -377,13 +382,13 @@ static bool phase1(void)
     if (m1 && enc1) messages_set_ciphertext_hash(m1, s_ct);
     crypto_wipe(s_ct, sizeof(s_ct));
     uint32_t rev_before = g_app.message_revision;
-    messages_save();
+    qemu_persist(messages_save(), "phase1 message save");
     qemu_check(g_app.message_revision == rev_before + 1,
                "message save increments authenticated revision");
 
     crypto_pubkey_to_b64(peer.pubkey, s_peer_b64, sizeof(s_peer_b64));
     qemu_check(app_pending_key_add(s_peer_b64), "pending peer key queued");
-    app_pending_keys_save();
+    qemu_persist(app_pending_keys_save(), "phase1 pending-key save");
 
     b64url_text("QEMU Browser", s_name_b64, sizeof(s_name_b64));
     static uint8_t host_pub[PROTO_P256_PUB_LEN];
@@ -462,7 +467,7 @@ static bool phase1(void)
     if (m2 && enc2) {
         messages_set_ciphertext_hash(m2, s_ct);
         app_send_encrypted_msg(c->name, s_ct);
-        messages_save();
+        qemu_persist(messages_save(), "phase1 outbox message save");
     }
     crypto_wipe(s_ct, sizeof(s_ct));
     qemu_check(g_app.outbox_count == 1,
@@ -495,12 +500,12 @@ static bool phase1(void)
         qemu_fail("could not open NVS staging namespace");
     }
 
-    contacts_save();
-    messages_save();
-    app_pending_keys_save();
-    app_outbox_save();
-    device_save();
-    hosts_save();
+    qemu_persist(contacts_save(), "phase1 contacts checkpoint save");
+    qemu_persist(messages_save(), "phase1 messages checkpoint save");
+    qemu_persist(app_pending_keys_save(), "phase1 pending keys checkpoint save");
+    qemu_persist(app_outbox_save(), "phase1 outbox checkpoint save");
+    qemu_persist(device_save(), "phase1 device checkpoint save");
+    qemu_persist(hosts_save(), "phase1 hosts checkpoint save");
     qemu_check(!g_app.storage_error, "no storage errors during phase 1");
 
     /* Real ESP-IDF A/B OTA: copy the running factory image to ota_0 and
@@ -612,8 +617,28 @@ static bool phase2(void)
     lock_result_t bad = app_unlock_device("000000");
     qemu_check(bad == LOCK_WRONG_PIN && g_app.locked,
                "wrong PIN rejected without unlocking");
+
+    /* Storage fault while clearing the failure streak must fail closed: the
+     * verified vault key is discarded, the old failure state is kept, and
+     * further PIN attempts block on the pending save until it succeeds. */
+    secure_storage_test_fail_next("data_lock.json", SEC_TEST_OP_WRITE,
+                                  LFS_ERR_IO, 1);
+    lock_result_t fault = app_unlock_device("123456");
+    qemu_check(fault == LOCK_STORAGE_ERROR && g_app.locked &&
+               !secure_storage_vault_ready() &&
+               lock_failed_attempts() == 1,
+               "lock config clear failure fails closed to locked state");
+    g_app.storage_error = false;
+    secure_storage_test_fail_next("data_lock.json", SEC_TEST_OP_WRITE,
+                                  LFS_ERR_IO, 1);
+    fault = app_unlock_device("123456");
+    qemu_check(fault == LOCK_STORAGE_ERROR && g_app.locked &&
+               lock_failed_attempts() == 1,
+               "pending lock config save blocks unlock until retried");
+    g_app.storage_error = false;
     lock_result_t res = app_unlock_device("123456");
-    qemu_check(res == LOCK_OK && !g_app.locked,
+    qemu_check(res == LOCK_OK && !g_app.locked &&
+               lock_failed_attempts() == 0,
                "correct PIN unlocks device after reboot");
 
     qemu_check(g_app.identity.valid, "identity restored from encrypted vault");

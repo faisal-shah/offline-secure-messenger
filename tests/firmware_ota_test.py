@@ -64,7 +64,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
 from osm_dev import fw_pack  # noqa: E402
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSM_HARDWARE_OTA_TEST") != "1",
@@ -175,29 +175,21 @@ def _wait_log_count(path: Path, needle: str, want: int,
         f"log {path} did not reach >{want} occurrences of {needle!r}:\n{_tail(path)}")
 
 
-def _open_board(port: str | None, timeout: float = 45.0) -> FirmwareUi:
-    deadline = time.time() + timeout
-    last: Exception | None = None
-    while time.time() < deadline:
-        client = FirmwareUi(port)
-        try:
-            client.wait_ready(timeout=2.5)
-            return client
-        except Exception as exc:
-            last = exc
-            client.close()
-            time.sleep(0.25)
-    raise AssertionError(f"board did not become ready: {last!r}")
+def _open_board(port: str | None, timeout: float = 45.0,
+                identity: dict | None = None) -> FirmwareUi:
+    return wait_for_console(port, identity=identity, timeout=timeout,
+                            ready_timeout=2.5)
 
 
 def _reopen_board(ui: FirmwareUi | None, port: str | None,
                   timeout: float = 45.0) -> FirmwareUi:
+    identity = dict(ui.usb) if ui is not None and ui.usb else None
     if ui is not None:
         try:
             ui.close()
         except Exception:
             pass
-    return _open_board(port, timeout=timeout)
+    return _open_board(port, identity=identity, timeout=timeout)
 
 
 def _cmd(ui: FirmwareUi, line: str, timeout: float = 10.0) -> str:
