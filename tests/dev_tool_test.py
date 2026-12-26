@@ -933,8 +933,8 @@ def test_docs_version_and_validation_snapshot_consistency():
     assert f"`SECURITY_VERSION` (`{security}`)" in root_line, root_line
 
     snapshot_tokens = (
-        "5ef36c7-dirty", "1,639,424", "0x190400", "1,511,424",
-        "0x171000", "1,511,680", "928,528", "0xe2b10",
+        "c3fb0f5-dirty", "1,646,016", "0x191dc0", "1,380,352",
+        "0x151000", "1,380,608", "931,904", "0xe3840",
     )
     docs = [
         REPO / "README.md", REPO / "AGENTS.md",
@@ -1218,3 +1218,67 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
     assert [item["tag_name"] for item in selected] == [
         f"v1.0.{i}" for i in range(24, 4, -1)
     ]
+
+
+def test_hw_ui_usb_tty_scanning_and_dynamic_candidates(tmp_path):
+    from osm_dev import hw_ui
+
+    sysfs = tmp_path / "sysfs"
+    devdir = tmp_path / "dev"
+    devdir.mkdir()
+
+    def add_usb(devpath: str, vid: str, pid: str, serial: str,
+                acm: str, iface: str | None = None):
+        usb = sysfs / "devices" / "usb1" / devpath
+        usb.mkdir(parents=True)
+        (usb / "idVendor").write_text(vid + "\n")
+        (usb / "idProduct").write_text(pid + "\n")
+        (usb / "serial").write_text(serial + "\n")
+        parent = usb
+        if iface is not None:
+            intf = usb / f"{devpath}:1.{iface}"
+            intf.mkdir()
+            (intf / "bInterfaceNumber").write_text(f"{int(iface):02x}\n")
+            parent = intf
+        ttydir = parent / "tty" / acm
+        ttydir.mkdir(parents=True)
+        cls = sysfs / "class" / "tty" / acm
+        cls.mkdir(parents=True)
+        os.symlink(ttydir, cls / "device")
+        (devdir / acm).write_text("")
+
+    add_usb("1-1.3", "303a", "1001", "SER-USJ", "ttyACM0")
+    add_usb("1-1.4", "303a", "8053", "SER-COMP", "ttyACM1", iface="4")
+    tty_glob = str(devdir / "ttyACM*")
+
+    infos = hw_ui.scan_osm_ttys(str(sysfs / "class" / "tty"), tty_glob)
+    assert [(i["tty"].rsplit("/", 1)[-1], i["pid"], i["interface"])
+            for i in infos] == [("ttyACM0", 0x1001, None),
+                                ("ttyACM1", 0x8053, 4)], infos
+    desc = hw_ui.describe_ports(str(sysfs / "class" / "tty"), tty_glob)
+    assert "303a:1001" in desc and "303a:8053" in desc and "iface=4" in desc
+    assert "SER-COMP" in desc
+
+    ident = hw_ui.usb_info_for_tty("/dev/ttyACM1",
+                                   str(sysfs / "class" / "tty"))
+    assert ident and ident["vid"] == 0x303a and ident["pid"] == 0x8053
+    assert ident["serial"] == "SER-COMP" and ident["interface"] == 4
+    cands = hw_ui.candidate_ttys(identity=ident,
+                                 sysfs_root=str(sysfs / "class" / "tty"),
+                                 tty_glob=tty_glob)
+    # Composite identity is matched first, then USJ fallback is included.
+    assert [Path(c).name for c in cands] == ["ttyACM1", "ttyACM0"], cands
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(hw_ui, "scan_osm_ttys", lambda *a, **k: [infos[1]])
+        monkeypatch.delenv("OSM_PORT", raising=False)
+        try:
+            hw_ui.default_port()
+        except RuntimeError as exc:
+            msg = str(exc)
+            assert "303a:8053" in msg and "Detected OSM USB serial" in msg, msg
+        else:
+            raise AssertionError("composite-only host must not be used as USJ console")
+    finally:
+        monkeypatch.undo()

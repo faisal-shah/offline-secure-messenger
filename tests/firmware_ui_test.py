@@ -30,7 +30,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 
 def _pin_key_layout(ui: FirmwareUi):
@@ -61,9 +61,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def ui():
-    client = FirmwareUi(os.environ.get("OSM_PORT"))
+    client = wait_for_console(os.environ.get("OSM_PORT"), timeout=25.0,
+                              ready_timeout=15.0)
     try:
-        client.wait_ready(timeout=15.0)
         yield client
     finally:
         client.close()

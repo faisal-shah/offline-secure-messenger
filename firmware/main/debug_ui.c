@@ -32,6 +32,7 @@
 #include "fido/fido_ble.h"
 #include "ble_services.h"
 #include "usb_mode.h"
+#include "transport/transport.h"
 
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
@@ -68,7 +69,7 @@ static size_t s_resp_len;
 static lv_indev_t *s_synth_indev;
 static lv_point_t s_synth_point;
 static bool s_synth_pressed;
-static bool s_reboot_pending;
+static bool s_resp_reboot;
 
 /* Busy-overlay telemetry exposed via CMD:BUSY (updated on the LVGL task). */
 static bool s_busy_visible;
@@ -403,13 +404,14 @@ static bool debug_pbkdf2_kat(void)
 
 /* ---- Command processing (runs on the LVGL task) ---- */
 
-static void handle_command(char *cmd)
+static bool handle_command(char *cmd)
 {
+    bool reboot = false;
     if (strncmp(cmd, "CMD:", 4) == 0) cmd += 4;
     size_t len = strlen(cmd);
     while (len > 0 && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r'))
         cmd[--len] = '\0';
-    if (len == 0) return;
+    if (len == 0) return false;
 
     uint32_t started = hal_get_ms();
 
@@ -421,7 +423,7 @@ static void handle_command(char *cmd)
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
               "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,TIME,DIAG,BATTERY,SD,"
               "POWER,PM,PM:STATS,LP:STATS,LP:RESET,LP:TEST,LP:RESULT,"
-              "LP:CLEAR,FW_STATE,HID_STATE,HID_TYPE,FIDO_STATE,FIDO_UP,"
+              "LP:CLEAR,FW_STATE,BLE_STATE,HID_STATE,HID_TYPE,FIDO_STATE,FIDO_UP,"
               "FIDO_HID,FIDO_BLE,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
@@ -657,8 +659,12 @@ static void handle_command(char *cmd)
                 contact_t *ct = contacts_find_by_name(name);
                 ct->status = (contact_status_t)status;
                 snprintf(ct->public_key, sizeof(ct->public_key), "%s", pk);
-                contacts_save();
-                reply("CMD:OK:add_contact:%s", name);
+                if (!contacts_save()) {
+                    (void)contacts_load();
+                    reply("CMD:ERR:save_failed");
+                } else {
+                    reply("CMD:OK:add_contact:%s", name);
+                }
             }
         }
     } else if (strncmp(cmd, "SEND:", 5) == 0) {
@@ -689,10 +695,20 @@ static void handle_command(char *cmd)
                     if (!m) {
                         reply("CMD:ERR:send_msg_add_failed");
                     } else {
+                        uint32_t msg_id = m->id;
                         messages_set_ciphertext_hash(m, ciphertext);
-                        app_send_encrypted_msg(c->name, ciphertext);
-                        messages_save();
-                        reply("CMD:OK:send:%s:%u", name, (unsigned)m->id);
+                        if (!messages_save()) {
+                            (void)messages_load();
+                            reply("CMD:ERR:send_save_failed");
+                        } else if (!app_send_encrypted_msg(c->name, ciphertext)) {
+                            messages_delete_by_id(msg_id);
+                            if (!messages_save())
+                                app_log("Debug", "Send rollback save failed");
+                            reply("CMD:ERR:send_queue_failed");
+                        } else {
+                            reply("CMD:OK:send:%s:%u", name,
+                                  (unsigned)msg_id);
+                        }
                     }
                     crypto_wipe(ciphertext, sizeof(ciphertext));
                 }
@@ -719,7 +735,10 @@ static void handle_command(char *cmd)
             reply("CMD:ERR:contact_not_found:%s", name);
         } else {
             uint32_t cid = c->id;
-            app_delete_contact(cid);
+            if (!app_delete_contact(cid)) {
+                reply("CMD:ERR:delete_failed:%s", name);
+                return false;
+            }
             reply("CMD:OK:delete:%s", name);
         }
     } else if (strcmp(cmd, "LOCK") == 0) {
@@ -816,9 +835,10 @@ static void handle_command(char *cmd)
             pct < HAL_POWER_BRIGHTNESS_MIN ||
             pct > HAL_POWER_BRIGHTNESS_MAX) {
             reply("CMD:ERR:brightness_range");
-        } else {
-            app_screen_set_brightness(pct, true);
+        } else if (app_screen_set_brightness(pct, true)) {
             reply("CMD:OK:brightness:%d", pct);
+        } else {
+            reply("CMD:ERR:brightness_save");
         }
     } else if (strcmp(cmd, "POWER:ON") == 0 ||
                strcmp(cmd, "POWER:DIM") == 0 ||
@@ -952,6 +972,12 @@ fido_up_done: ;
             reply("CMD:FW_STATE:%s", buf);
         else
             reply("CMD:ERR:fw_state");
+    } else if (strcmp(cmd, "BLE_STATE") == 0) {
+        char buf[512];
+        if (transport_ble_debug_state(buf, sizeof(buf)))
+            reply("CMD:BLE_STATE:%s", buf);
+        else
+            reply("CMD:ERR:ble_state");
     } else if (strncmp(cmd, "TEST_HANG", 9) == 0) {
         /* Dev-only deliberate hang for Task WDT reset/crash-counter tests.
          * Do not reply: the subscribed LVGL task stops feeding the 5 s TWDT
@@ -984,17 +1010,18 @@ fido_up_done: ;
                  * and a watchdog returns the board to USB-Serial/JTAG if the
                  * USB host does not keep the session alive. */
                 reply("CMD:OK:usb_otg_armed:%u", (unsigned)sec);
-                s_reboot_pending = true;
+                reboot = true;
             } else {
                 reply("CMD:ERR:usb_otg_arm_failed");
             }
         }
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
-        s_reboot_pending = true;
+        reboot = true;
     } else {
         reply("CMD:ERR:unknown_command");
     }
+    return reboot;
 }
 
 static void debug_timer_cb(lv_timer_t *timer)
@@ -1010,7 +1037,7 @@ static void debug_timer_cb(lv_timer_t *timer)
     low_power_note_activity();
     s_resp_len = 0;
     s_resp_buf[0] = '\0';
-    handle_command(msg.line);
+    s_resp_reboot = handle_command(msg.line);
     if (s_resp_len == 0) reply("CMD:ERR:empty");
     if (s_resp_buf[s_resp_len - 1] != '\n') {
         if (s_resp_len + 1 < sizeof(s_resp_buf)) {
@@ -1022,7 +1049,7 @@ static void debug_timer_cb(lv_timer_t *timer)
 }
 
 bool debug_ui_handle_cdc_line(const char *line, const char **response,
-                              size_t *response_len)
+                              size_t *response_len, bool *reboot_out)
 {
     if (!line || !response || !response_len) return false;
     char buf[sizeof(((debug_cmd_t *)0)->line)];
@@ -1033,7 +1060,8 @@ bool debug_ui_handle_cdc_line(const char *line, const char **response,
     low_power_note_activity();
     s_resp_len = 0;
     s_resp_buf[0] = '\0';
-    handle_command(buf);
+    bool reboot = handle_command(buf);
+    if (reboot_out) *reboot_out = reboot;
     if (s_resp_len == 0) reply("CMD:ERR:empty");
     if (s_resp_buf[s_resp_len - 1] != '\n') {
         if (s_resp_len + 1 < sizeof(s_resp_buf)) {
@@ -1083,8 +1111,8 @@ static void debug_serial_task(void *arg)
                                        portMAX_DELAY) == pdTRUE &&
                             xSemaphoreTake(s_resp_sem, portMAX_DELAY) == pdTRUE) {
                             (void)write(STDOUT_FILENO, s_resp_buf, s_resp_len);
-                            if (s_reboot_pending) {
-                                s_reboot_pending = false;
+                            if (s_resp_reboot) {
+                                s_resp_reboot = false;
                                 /* Wait for the response line to leave the USB
                                  * FIFO before resetting into the next mode. */
                                 (void)fsync(STDOUT_FILENO);
@@ -1140,11 +1168,12 @@ void debug_ui_start(void)
 typedef int debug_ui_disabled_t;
 
 bool debug_ui_handle_cdc_line(const char *line, const char **response,
-                              size_t *response_len)
+                              size_t *response_len, bool *reboot_out)
 {
     (void)line;
     (void)response;
     (void)response_len;
+    if (reboot_out) *reboot_out = false;
     return false;
 }
 

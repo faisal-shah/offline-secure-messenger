@@ -9,6 +9,7 @@ typedef enum {
     LOCK_WRONG_PIN,
     LOCK_COOLDOWN,
     LOCK_ERROR,
+    LOCK_STORAGE_ERROR,
 } lock_result_t;
 
 #define LOCK_PIN_MIN_LEN 6
@@ -55,10 +56,5 @@ int  lock_auto_lock_minutes(void);
 bool lock_set_auto_lock_minutes(int minutes);
 uint32_t lock_cooldown_remaining_s(void);
 bool lock_pin_valid_format(const char *pin);
-
-#ifndef OSM_MCU_BUILD
-/* Desktop test hook: make the next lock-config save fail once. */
-void lock_test_fail_next_save(void);
-#endif
 
 #endif /* OSM_LOCK_H */

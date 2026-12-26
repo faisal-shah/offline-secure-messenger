@@ -78,8 +78,10 @@ static void mount_card_cb(lv_event_t *e)
     if (ok) {
         /* Migration / sync: write the current encrypted history to the card.
          * messages_save() also keeps the internal copy current. */
-        messages_save();
-        set_message("Card mounted; history synced to card.", UI_COL_GREEN_TXT);
+        if (messages_save())
+            set_message("Card mounted; history synced to card.", UI_COL_GREEN_TXT);
+        else
+            set_message("Card mounted; could not save history.", UI_COL_RED);
     } else {
         set_message("No usable card found. Insert a card or format it here.",
                     UI_COL_AMBER);
@@ -95,10 +97,13 @@ static void eject_card_cb(lv_event_t *e)
     if (was_mounted) {
         /* Internal copy is always authoritative/current; ensure it is saved,
          * then release the card safely so it can be removed. */
-        messages_save();
+        bool synced = messages_save();
         hal_sd_unmount();
-        set_message("Card ejected. History remains on the device.",
-                    UI_COL_GREEN_TXT);
+        if (synced)
+            set_message("Card ejected. History remains on the device.",
+                        UI_COL_GREEN_TXT);
+        else
+            set_message("Card ejected; could not save history.", UI_COL_RED);
     } else {
         set_message("No card is mounted.", UI_COL_MUTED);
     }
@@ -127,9 +132,11 @@ static void format_confirm_cb(lv_event_t *e)
     if (ok) {
         ui_busy_set_message("Syncing history to card...");
         ui_busy_progress(99, 100, NULL);
-        messages_save();
-        set_message("Card formatted (FAT32); history synced.",
-                    UI_COL_GREEN_TXT);
+        if (messages_save())
+            set_message("Card formatted (FAT32); history synced.",
+                        UI_COL_GREEN_TXT);
+        else
+            set_message("Card formatted; could not save history.", UI_COL_RED);
     } else {
         set_message("Format failed. Check that a card is inserted.",
                     UI_COL_RED);

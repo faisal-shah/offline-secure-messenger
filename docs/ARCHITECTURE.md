@@ -91,7 +91,19 @@ flowchart TB
 The shared `osm/src` application and LVGL run in one task on firmware, so app
 state, transport events and UI access are single-threaded. NimBLE callbacks
 and the TinyUSB CDC/FIDO callbacks queue events for `transport_poll()`; transport
-slots 0-3 are BLE clients and slot 4 is the USB CDC client. The desktop
+slots 0-3 are BLE clients and slot 4 is the USB CDC client. `ble_session.c/.h`
+holds the pure per-slot BLE session state: each connection allocation gets a
+monotonic generation, state/RX events carry slot, handle, generation and MTU
+snapshot, a client is accepted only after TX subscribe + MTU >= 203, and
+unsubscribe/disconnect invalidates the epoch. `transport_send_raw()` and
+`apply_state_evt()` revalidate live slot/generation/MTU against the accepted
+app link; NimBLE callbacks allocate slots on first sight of a handle so cached
+GATT handles can precede `BLE_GAP_EVENT_CONNECT`. Firmware-update fast-link
+policy is per client: only the transfer initiator's slot requests 7.5 ms/LE 2M
+through `transport_set_fast_link(t, client_idx, enable)`, with desired and
+applied interval modes tracked across `BLE_GAP_EVENT_CONN_UPDATE`; other BLE
+clients stay at the 80-120 ms low-power interval. The BlueZ/TCP/QEMU backends
+accept the client index as a no-op. The desktop
 simulator uses the same app/UI code over TCP or BlueZ with SDL2 display/touch
 emulation. The native USB PHY is shared between USB-Serial/JTAG (dev default)
 and the TinyUSB composite device (dev one-shot NVS flag or production default);
@@ -187,10 +199,15 @@ the previous salt, nonce, wrapped key, iteration count, failure count and
 cooldown state are restored before returning an error; vault files, identity,
 contacts, messages, hosts and the microSD mirror are never rewritten. Success
 resets the failure counter/cooldown and emits `PIN updated` in Settings.
-Lock-config loading requires the expected fields and well-formed salt/nonce/
-wrapped-key hex with `iter` in `current LOCK_KDF_ITERATIONS .. 1,000,000`;
-missing, corrupt or below-floor configs fail closed (and are never rewritten)
-instead of accepting or migrating older iteration counts.
+`lock_unlock()` skips rewriting `data_lock.json` on a clean unlock (no failure
+or cooldown streak); if recording a failure or clearing a streak fails to
+persist, the stricter state is retained, `s_save_pending` blocks further PIN
+verification with `LOCK_STORAGE_ERROR` until a retry save succeeds, and a
+failed clear discards the verified vault key before returning the storage
+error. Lock-config loading requires the expected fields and well-formed
+salt/nonce/wrapped-key hex with `iter` in `current LOCK_KDF_ITERATIONS ..
+1,000,000`; missing, corrupt or below-floor configs fail closed (and are
+never rewritten) instead of accepting or migrating older iteration counts.
 
 **Device-tier settings, clock and capacity:** `data_device.json` carries
 `screen_dim_ms` and `screen_off_ms` alongside `id`, `name`, `active_host` and
@@ -199,7 +216,11 @@ and validates the device ID/name, brightness 5..100, and both timeouts against
 100..86,400,000 ms with `off_ms >= dim_ms`; a missing or invalid field marks
 storage corrupt and fails closed to recovery without backfilling or rewriting
 the file. `device_set_screen_timeouts()` saves atomically and rolls back
-in-memory values on failure; `app_screen_set_timeout_settings()`
+in-memory values on failure; `device_set_name()`, `device_set_brightness()`
+and `device_set_active_host()` likewise return false and restore the previous
+in-memory field when `device_save()` fails (`app_set_active_host()` refreshes
+status/hosts, brightness release restores slider/label/output, name modal
+shows `Could not save device name`). `app_screen_set_timeout_settings()`
 applies the validated values to the shared display state machine. Desktop
 `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` test overrides are applied after the
 persisted load and remain in-memory only. The clock uses the existing device
@@ -306,7 +327,16 @@ valid PIN unlock so the vault remains accessible. Inbound messages, keys,
 locked envelopes, pending keys, pairing records and outbox ACK removals are
 persisted before ACK/state success; on save failure they return no ACK (or
 roll back/reload outbox) so the host retries rather than silently losing
-ciphertext. eFuse HMAC_UP, Secure Boot and flash-encryption keys are one-way
+ciphertext. Setup rolls back a newly written lock config when identity save
+fails and fails closed to recovery if that removal fails; pairing reverts/
+reloads host records when persistence or `PAIR_OK2` delivery fails;
+`app_delete_contact()` returns bool, persists dependent message/outbox
+removals before the contact, restores the row/reloads stores on failure and
+shows a delete-failed modal in Contacts; `app_outbox_flush()` persists active
+host routing for untargeted entries before sending anything. Persistence APIs
+are `OSM_WARN_UNUSED_RESULT`; tests inject file/operation-scoped storage
+failures through `secure_storage_test_fail_next/add()` (desktop
+`CMD:TEST_FAIL_STORAGE`). eFuse HMAC_UP, Secure Boot and flash-encryption keys are one-way
 and untouched; the microSD card and desktop `device_root.bin` are untouched
 (desktop root mirrors the one-way eFuse root). Fresh storage comes up at Setup
 with empty contacts/hosts/outbox; the hardware-derived device ID stays the
@@ -423,10 +453,11 @@ Companion App streams image bytes only over `0xFE06`; unrecognized firmware
 text commands return `FW_ERROR:unknown`.
 
 During an active transfer the device requests a 7.5 ms BLE connection
-interval and LE 2M PHY (best-effort: BLE 4.0 centrals stay on 1M/use the faster
-interval), advertises the transport's binary max frame/window (BLE MTU-derived
-up to 244 B/8 KiB, USB/TCP 1 KiB/32 KiB) and restores the 80-120 ms
-low-power interval on failure/cancel. The absolute transfer budget is 15
+interval and LE 2M PHY only on the initiator's BLE slot (best-effort: BLE 4.0
+centrals stay on 1M/use the faster interval; other connected BLE clients keep
+the low-power interval), advertises the transport's binary max frame/window
+(BLE MTU-derived up to 244 B/8 KiB, USB/TCP 1 KiB/32 KiB) and restores the
+80-120 ms low-power interval on failure/cancel/lock/disconnect. The absolute transfer budget is 15
 minutes with a 30 s inactivity timeout; the binary stream removes base64 and
 per-chunk waits, so the same BLE 4.0 adapter completes faster while modern
 Data Length Extension/2M PHY hardware completes much faster.
@@ -489,8 +520,11 @@ flowchart TB
 Outbox envelopes are targeted to a specific paired host. If the active host is
 offline, entries stay queued for that host instead of silently routing to
 another host; selecting a different active host affects new envelopes (and
-entries with no target host) and triggers a flush. Deleting a contact purges
-matching `OSM:MSG` and `OSM:KEY` entries. Dropping a key-exchange envelope
+entries with no target host) and triggers a flush. Assigning a host to an
+unrouted entry is persisted before that flush transmits anything; a save
+failure reloads the queue and withholds all sends. Deleting a contact purges
+matching `OSM:MSG` and `OSM:KEY` entries and returns failure with the row
+restored/reloaded on save failure. Dropping a key-exchange envelope
 leaves the pending contact, which re-queues its key on unlock/pairing until
 assigned. While locked, enqueue is disabled, RAM outbox is wiped, and
 `app_outbox_remove()` refuses; unlocking reloads persisted entries.
@@ -607,8 +641,14 @@ The same static files (including `transports.js`, `manifest.webmanifest`,
 `sw.js` and `icons/`) are served from GitHub Pages for real hardware and from
 `run_local.py` for simulator sessions; `tools/ci/stage_web.py` and
 `run_local.py` allowlist the same fourteen files. All web asset, manifest and
-service-worker URLs are relative so GitHub Pages project subpaths work. The
-manifest declares three icon entries (192x192 `any`, 512x512 `any`, 512x512
+service-worker URLs are relative so GitHub Pages project subpaths work.
+`OsmConnection` processes complete inbound messages strictly in arrival order,
+awaiting each `onEnvelope` acceptance/localStorage save before sending its
+transport ACK; false/throw/disconnect/save failure withholds the ACK and rolls
+back the unsaved update so the device retains/retries the envelope. Web
+Bluetooth notification routing keeps the first TX listener per device, routes
+to the active link, and closing an old link never clears a newer active link.
+The manifest declares three icon entries (192x192 `any`, 512x512 `any`, 512x512
 `maskable`, rather than a combined `any maskable` purpose). The
 service worker caches only named static shell assets in a versioned
 `osm-companion-shell-<SHELL_VERSION>` bucket, requests them network-first with
@@ -648,7 +688,7 @@ flowchart LR
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 
-Local `./dev test` wraps the simulator, touch UI (61 tests), PWA/offline-shell
+Local `./dev test` wraps the simulator, touch UI (62 tests), PWA/offline-shell
 browser test and other web UI flows, firmware-update, fuzz/soak, ASan/UBSan
 and ESP32-S3 QEMU suites; CI runs the deterministic web/simulator checks and
 builds/signs both dev and (when keys are configured) production firmware. No

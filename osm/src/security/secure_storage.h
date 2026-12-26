@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../attributes.h"
+
 /* Tiers:
  *  - DEVICE: readable while locked (hosts/tokens, device name, lock config,
  *    locked inbox). Key derived from the device root secret.
@@ -32,9 +34,9 @@ bool secure_storage_derive_device_key(const char *label, uint8_t out[32]);
 
 /* Internal LittleFS encrypted files. */
 bool secure_storage_write(sec_tier_t tier, const char *name,
-                          const void *data, size_t len);
+                          const void *data, size_t len) OSM_WARN_UNUSED_RESULT;
 char *secure_storage_read(sec_tier_t tier, const char *name, size_t *out_len);
-bool secure_storage_remove(sec_tier_t tier, const char *name);
+bool secure_storage_remove(sec_tier_t tier, const char *name) OSM_WARN_UNUSED_RESULT;
 bool secure_storage_exists(sec_tier_t tier, const char *name);
 /* Presence check that does not require an unlocked tier key (fail-closed
  * boot checks for leftover vault data when a device-tier file is missing). */
@@ -50,6 +52,23 @@ uint32_t secure_storage_chunk_count(size_t len);
 
 /* Last write error (LFS error code where available). */
 int secure_storage_last_error(void);
+
+/* Test-only, file- and operation-scoped failure injection at the storage
+ * write/remove boundary. Armed rules fail matching operations with lfs_err
+ * (for example LFS_ERR_IO or LFS_ERR_NOSPC). `skip` lets a test target a
+ * later operation (for example a rollback write) and `count` limits failures.
+ * Up to four rules may be active; rules are matched in arm order. */
+typedef enum {
+    SEC_TEST_OP_ANY = 0,
+    SEC_TEST_OP_WRITE = 1,
+    SEC_TEST_OP_REMOVE = 2,
+} sec_test_op_t;
+
+void secure_storage_test_fail_next(const char *name, sec_test_op_t op,
+                                   int lfs_err, unsigned count);
+bool secure_storage_test_fail_add(const char *name, sec_test_op_t op,
+                                  int lfs_err, unsigned skip, unsigned count);
+void secure_storage_test_clear_failures(void);
 
 /* Zero a heap buffer before freeing it. */
 void secure_storage_free(void *p, size_t len);
@@ -68,10 +87,10 @@ secure_storage_writer_t *secure_storage_writer_open(sec_tier_t tier,
 secure_storage_writer_t *secure_storage_writer_open_sd(const char *name,
                                                        size_t total_len);
 bool secure_storage_writer_write(secure_storage_writer_t *w,
-                                 const void *data, size_t len);
+                                 const void *data, size_t len) OSM_WARN_UNUSED_RESULT;
 /* Finalizes and frees the writer. Returns false (and removes the temp file)
  * if any chunk/write failed. */
-bool secure_storage_writer_finish(secure_storage_writer_t *w);
+bool secure_storage_writer_finish(secure_storage_writer_t *w) OSM_WARN_UNUSED_RESULT;
 void secure_storage_writer_abort(secure_storage_writer_t *w);
 
 secure_storage_reader_t *secure_storage_reader_open(sec_tier_t tier,

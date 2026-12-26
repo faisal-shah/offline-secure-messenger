@@ -341,8 +341,9 @@ bool transport_send_raw(transport_t *t, int client_idx,
  * transport_common.c shared by all backends. */
 
 /* TCP is not bandwidth constrained by a BLE connection interval. */
-void transport_set_fast_link(transport_t *t, bool enable)
+void transport_set_fast_link(transport_t *t, int client_idx, bool enable)
 {
     (void)t;
+    (void)client_idx;
     (void)enable;
 }

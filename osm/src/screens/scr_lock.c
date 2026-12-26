@@ -149,6 +149,9 @@ static void unlock_attempt_cb(lv_event_t *e)
         }
     } else if (res == LOCK_COOLDOWN) {
         set_cooldown_error(lock_cooldown_remaining_s());
+    } else if (res == LOCK_STORAGE_ERROR) {
+        s_cooldown_msg = false;
+        set_error("Storage error - try again");
     } else if (lock_is_corrupt()) {
         s_cooldown_msg = false;
         set_error("Lock data invalid");

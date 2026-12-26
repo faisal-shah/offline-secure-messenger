@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../attributes.h"
+
 /* CTAP2 clientPIN (PIN/UV auth protocol one and two) with an independent
  * FIDO PIN, stored in a vault-tier file separate from the OSM vault PIN. */
 
@@ -46,7 +48,7 @@ void fido_pin_init(void);
  * (a power cycle, not a lock, clears PIN_AUTH_BLOCKED). */
 void fido_pin_wipe_vault_state(void);
 fido_pin_load_result_t fido_pin_load(void);
-bool fido_pin_save(void);
+bool fido_pin_save(void) OSM_WARN_UNUSED_RESULT;
 bool fido_pin_is_set(void);
 uint8_t fido_pin_retries_remaining(void);
 bool fido_pin_blocked(void);
@@ -89,11 +91,6 @@ fido_pin_result_t fido_pin_local_change(const char *current,
                                         const char *new_pin);
 /* Authenticator reset: clear PIN state, retries, session block and tokens and
  * persist an unset PIN file. */
-bool fido_pin_reset_and_save(void);
-
-#ifndef OSM_MCU_BUILD
-/* Desktop test hook: fail the next PIN-state save once. */
-void fido_pin_test_fail_next_save(void);
-#endif
+bool fido_pin_reset_and_save(void) OSM_WARN_UNUSED_RESULT;
 
 #endif /* FIDO_PIN_H */

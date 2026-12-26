@@ -28,7 +28,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
-from osm_dev.hw_ui import FirmwareUi  # noqa: E402
+from osm_dev.hw_ui import FirmwareUi, wait_for_console  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSM_HARDWARE_FEATURES_TEST") != "1",
@@ -36,21 +36,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _open_board(port: str | None, timeout: float = 20.0) -> FirmwareUi:
-    deadline = time.time() + timeout
-    last: Exception | None = None
-    while time.time() < deadline:
-        ui = None
-        try:
-            ui = FirmwareUi(port)
-            ui.wait_ready(timeout=4.0)
-            return ui
-        except Exception as exc:
-            last = exc
-            if ui is not None:
-                ui.close()
-            time.sleep(0.25)
-    raise AssertionError(f"board did not become ready: {last!r}")
+def _open_board(port: str | None, timeout: float = 20.0,
+                identity: dict | None = None) -> FirmwareUi:
+    return wait_for_console(port, identity=identity, timeout=timeout,
+                            ready_timeout=4.0)
 
 
 def _unlock_to_home(ui: FirmwareUi, pin: str) -> None:
@@ -297,10 +286,11 @@ def _clock_12h_from_local(local: str) -> str:
 
 
 def _reset_and_reopen(ui: FirmwareUi, port: str | None) -> FirmwareUi:
+    identity = dict(ui.usb) if ui.usb else None
     ui.reset()
     ui.close()
     time.sleep(0.8)
-    return _open_board(port)
+    return _open_board(port, identity=identity)
 
 
 def _change_pin_hw(ui: FirmwareUi, current: str, new: str) -> None:

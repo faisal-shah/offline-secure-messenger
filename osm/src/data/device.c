@@ -248,15 +248,23 @@ void device_load(const char *override_name)
             changed = true;
         }
     }
-    if (changed && !s_device_file_corrupt) device_save();
+    if (changed && !s_device_file_corrupt) {
+        if (!device_save())
+            g_app.storage_error = true;
+    }
 }
 
 bool device_set_name(const char *name)
 {
     if (!device_valid_name(name, sizeof(g_app.device_name) - 1)) return false;
     if (strcmp(g_app.device_name, name) == 0) return true;
+    char prev[sizeof(g_app.device_name)];
+    snprintf(prev, sizeof(prev), "%s", g_app.device_name);
     snprintf(g_app.device_name, sizeof(g_app.device_name), "%s", name);
-    device_save();
+    if (!device_save()) {
+        snprintf(g_app.device_name, sizeof(g_app.device_name), "%s", prev);
+        return false;
+    }
     return true;
 }
 
@@ -265,8 +273,12 @@ bool device_set_brightness(int percent)
     if (percent < HAL_POWER_BRIGHTNESS_MIN) percent = HAL_POWER_BRIGHTNESS_MIN;
     if (percent > HAL_POWER_BRIGHTNESS_MAX) percent = HAL_POWER_BRIGHTNESS_MAX;
     if (g_app.screen_brightness == (uint8_t)percent) return true;
+    uint8_t prev = g_app.screen_brightness;
     g_app.screen_brightness = (uint8_t)percent;
-    device_save();
+    if (!device_save()) {
+        g_app.screen_brightness = prev;
+        return false;
+    }
     return true;
 }
 
@@ -298,8 +310,13 @@ bool device_set_active_host(const char *host_id)
         if (strlen(host_id) >= sizeof(g_app.active_host_id)) return false;
     }
     if (strcmp(g_app.active_host_id, host_id) == 0) return true;
+    char prev[sizeof(g_app.active_host_id)];
+    snprintf(prev, sizeof(prev), "%s", g_app.active_host_id);
     snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s", host_id);
-    device_save();
+    if (!device_save()) {
+        snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s", prev);
+        return false;
+    }
     return true;
 }
 

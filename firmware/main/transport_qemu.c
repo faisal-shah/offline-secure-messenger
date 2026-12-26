@@ -174,8 +174,16 @@ bool qemu_transport_test_pop_tx(transport_t *t, int slot, char *out, size_t out_
 }
 
 /* QEMU uses an in-memory loopback transport with no BLE link timing. */
-void transport_set_fast_link(transport_t *t, bool enable)
+void transport_set_fast_link(transport_t *t, int client_idx, bool enable)
 {
     (void)t;
+    (void)client_idx;
     (void)enable;
+}
+
+bool transport_ble_debug_state(char *out, size_t out_len)
+{
+    (void)out;
+    (void)out_len;
+    return false;
 }

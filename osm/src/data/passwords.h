@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../attributes.h"
+
 /* Encrypted password-manager vault entries (stored under SEC_TIER_VAULT in
  * data_passwords.json with OSM2 chunked authenticated encryption). */
 #define MAX_PM_ENTRIES   16
@@ -40,7 +42,7 @@ const char *pm_field_type_name(pm_field_type_t type);
 bool pm_valid_title(const char *title);
 void passwords_clear(void);
 bool passwords_load(void);
-bool passwords_save(void);
+bool passwords_save(void) OSM_WARN_UNUSED_RESULT;
 pm_entry_t *passwords_add(const char *title);
 bool passwords_rename(uint32_t id, const char *title);
 bool passwords_delete(uint32_t id);

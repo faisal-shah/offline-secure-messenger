@@ -28,7 +28,10 @@ static void generate_cb(lv_event_t *e)
 {
     (void)e;
     crypto_generate_keypair(&g_app.identity);
-    if (secure_storage_vault_ready()) identity_save(&g_app.identity);
+    if (secure_storage_vault_ready() && !identity_save(&g_app.identity)) {
+        g_app.storage_error = true;
+        app_log("Identity", "Could not persist generated identity");
+    }
     scr_setup_refresh();
 }
 

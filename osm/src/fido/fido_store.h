@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../attributes.h"
+
 #define FIDO_MAX_CREDENTIALS    16
 #define FIDO_RP_ID_MAX          128
 #define FIDO_RP_NAME_MAX        64
@@ -50,9 +52,9 @@ typedef enum {
 fido_store_load_result_t fido_store_load(void);
 /* Structural save: writes the counter file first, then the credential file
  * (the counter file is mandatory once credentials exist). */
-bool fido_store_save(void);
+bool fido_store_save(void) OSM_WARN_UNUSED_RESULT;
 /* Counter-only save used after an assertion increments a signature counter. */
-bool fido_store_save_counters(void);
+bool fido_store_save_counters(void) OSM_WARN_UNUSED_RESULT;
 void fido_store_clear_ram(void);
 void fido_store_get_write_stats(uint32_t *cred_writes, uint32_t *counter_writes);
 

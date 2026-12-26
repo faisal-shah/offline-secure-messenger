@@ -20,30 +20,221 @@ import time
 from typing import Callable, Any
 
 
+OSM_USB_VID = 0x303A
+OSM_USJ_PIDS = (0x1001, 0x1002)
+OSM_COMPOSITE_PID = 0x8053
+DEFAULT_SYSFS_TTY_ROOT = "/sys/class/tty"
+DEFAULT_TTY_GLOB = "/dev/ttyACM*"
+
+
+def _read_text(path: str) -> str:
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def usb_info_for_tty(tty: str, sysfs_root: str = DEFAULT_SYSFS_TTY_ROOT) -> dict | None:
+    """Return VID/PID/serial/devpath/interface for a /dev/ttyACM* node."""
+    name = os.path.basename(tty)
+    dev_link = os.path.join(sysfs_root, name, "device")
+    if not os.path.lexists(dev_link):
+        return None
+    cur = os.path.realpath(dev_link)
+    if not cur or not os.path.exists(cur):
+        return None
+    interface = None
+    usb_dir = None
+    for _ in range(10):
+        if interface is None:
+            bnum = _read_text(os.path.join(cur, "bInterfaceNumber"))
+            if bnum:
+                try:
+                    interface = int(bnum, 16)
+                except ValueError:
+                    pass
+        if usb_dir is None:
+            vid_s = _read_text(os.path.join(cur, "idVendor"))
+            pid_s = _read_text(os.path.join(cur, "idProduct"))
+            if vid_s and pid_s:
+                try:
+                    usb_dir = cur
+                    info = {
+                        "tty": tty,
+                        "name": name,
+                        "vid": int(vid_s, 16),
+                        "pid": int(pid_s, 16),
+                        "serial": _read_text(os.path.join(cur, "serial")),
+                        "devpath": os.path.basename(cur),
+                        "interface": interface,
+                    }
+                    return info
+                except ValueError:
+                    return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def scan_osm_ttys(sysfs_root: str = DEFAULT_SYSFS_TTY_ROOT,
+                  tty_glob: str = DEFAULT_TTY_GLOB) -> list[dict]:
+    """Enumerate OSM USB CDC ttys (303a:1001/1002/8053) with diagnostics."""
+    out = []
+    for tty in sorted(glob.glob(tty_glob)):
+        info = usb_info_for_tty(tty, sysfs_root)
+        if not info:
+            continue
+        if info["vid"] == OSM_USB_VID and info["pid"] in (*OSM_USJ_PIDS,
+                                                           OSM_COMPOSITE_PID):
+            out.append(info)
+    out.sort(key=lambda d: (d["pid"], -1 if d["interface"] is None else d["interface"],
+                            d["tty"]))
+    return out
+
+
+def describe_ports(sysfs_root: str = DEFAULT_SYSFS_TTY_ROOT,
+                   tty_glob: str = DEFAULT_TTY_GLOB) -> str:
+    infos = scan_osm_ttys(sysfs_root, tty_glob)
+    if infos:
+        lines = ["Detected OSM USB serial ports:"]
+        for i in infos:
+            iface = "" if i["interface"] is None else f" iface={i['interface']}"
+            serial = f" serial={i['serial']}" if i["serial"] else ""
+            lines.append(
+                f"  {i['tty']} {i['vid']:04x}:{i['pid']:04x} "
+                f"usb={i['devpath']}{iface}{serial}")
+        return "\n".join(lines)
+    other = []
+    for tty in sorted(glob.glob(tty_glob)):
+        info = usb_info_for_tty(tty, sysfs_root)
+        if info:
+            other.append(f"  {tty} {info['vid']:04x}:{info['pid']:04x}")
+    if other:
+        return "No OSM USB serial port found. Other ACM ports:\n" + "\n".join(other)
+    return "No /dev/ttyACM* ports found (is the board connected?)"
+
+
 def default_port() -> str:
     env = os.environ.get("OSM_PORT")
     if env:
         return env
-    ports = sorted(glob.glob("/dev/ttyACM*"))
-    if not ports:
-        raise RuntimeError("No /dev/ttyACM* port found (is the board connected?)")
-    return ports[0]
+    for info in scan_osm_ttys():
+        if info["pid"] in OSM_USJ_PIDS:
+            return info["tty"]
+    raise RuntimeError(
+        "No ESP32-S3 USB-Serial/JTAG debug console (303a:1001) found.\n"
+        + describe_ports()
+        + "\nUse the composite debug client for 303a:8053 mode, or set OSM_PORT.")
+
+
+def candidate_ttys(port_hint: str | None = None,
+                   identity: dict | None = None,
+                   sysfs_root: str = DEFAULT_SYSFS_TTY_ROOT,
+                   tty_glob: str = DEFAULT_TTY_GLOB) -> list[str]:
+    """Ordered tty candidates for opening/reopening a debug console.
+
+    Explicit ports are tried first; after re-enumeration the board's stored
+    VID/PID + serial/devpath/interface identity is matched dynamically, then
+    any OSM USJ port is tried as a fallback.
+    """
+    out: list[str] = []
+
+    def add(path: str | None) -> None:
+        if path and path not in out and os.path.exists(path):
+            out.append(path)
+
+    if port_hint:
+        add(port_hint)
+        if not identity:
+            identity = usb_info_for_tty(port_hint, sysfs_root)
+    infos = scan_osm_ttys(sysfs_root, tty_glob)
+    if identity:
+        matches = []
+        for info in infos:
+            if info["vid"] != identity.get("vid") or info["pid"] != identity.get("pid"):
+                continue
+            if identity.get("serial") and info.get("serial") != identity["serial"]:
+                continue
+            if identity.get("interface") is not None and info.get("interface") != identity["interface"]:
+                continue
+            matches.append(info)
+        matches.sort(key=lambda i: (
+            0 if identity.get("serial") else 1,
+            0 if i.get("devpath") == identity.get("devpath") else 1,
+            i["tty"]))
+        for info in matches:
+            add(info["tty"])
+    for info in infos:
+        if info["pid"] in OSM_USJ_PIDS:
+            add(info["tty"])
+    if not out and port_hint and not os.path.exists(port_hint):
+        # Let the caller produce a clear open error/diagnostic.
+        out.append(port_hint)
+    return out
+
+
+def wait_for_console(port_hint: str | None = None,
+                     identity: dict | None = None,
+                     timeout: float = 25.0,
+                     ready_timeout: float = 3.0,
+                     require_ready: bool = True) -> "FirmwareUi":
+    """Open a debug console, retrying across USB reset/re-enumeration."""
+    deadline = time.time() + timeout
+    last: Exception | None = None
+    while time.time() < deadline:
+        candidates = candidate_ttys(port_hint, identity)
+        if not candidates and port_hint is None:
+            try:
+                candidates = [default_port()]
+            except RuntimeError as exc:
+                last = exc
+        for tty in candidates:
+            ui = None
+            try:
+                ui = FirmwareUi(tty)
+                if require_ready:
+                    ui.wait_ready(ready_timeout)
+                return ui
+            except Exception as exc:  # noqa: BLE001 - retry until deadline
+                last = exc
+                if ui:
+                    ui.close()
+        time.sleep(0.25)
+    raise RuntimeError(
+        f"debug console did not become ready within {timeout:.0f}s: {last!r}\n"
+        + describe_ports())
 
 
 class FirmwareUi:
     """Serial client for the firmware debug touch console."""
 
     def __init__(self, port: str | None = None):
+        self.requested_port = port
+        self.fd = -1
         self.port = port or default_port()
-        self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        attrs = termios.tcgetattr(self.fd)
-        attrs[0] = 0  # iflag
-        attrs[1] = 0  # oflag
-        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-        attrs[3] = 0  # lflag
-        attrs[6][termios.VMIN] = 0
-        attrs[6][termios.VTIME] = 0
-        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        self.usb = usb_info_for_tty(self.port)
+        try:
+            fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except OSError as exc:
+            raise RuntimeError(
+                f"could not open debug console {self.port}: {exc}\n"
+                + describe_ports()) from exc
+        self.fd = fd
+        try:
+            attrs = termios.tcgetattr(fd)
+            attrs[0] = 0  # iflag
+            attrs[1] = 0  # oflag
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+            attrs[3] = 0  # lflag
+            attrs[6][termios.VMIN] = 0
+            attrs[6][termios.VTIME] = 0
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except Exception:
+            self.close()
+            raise
         self.buf = b""
         self.log: list[bytes] = []
         self.raw_log = bytearray()
@@ -53,10 +244,32 @@ class FirmwareUi:
         self.buf = b""
 
     def close(self) -> None:
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = -1
+
+    def reopen(self, timeout: float = 25.0,
+               ready_timeout: float = 3.0) -> "FirmwareUi":
+        """Close the stale fd and reconnect to the same physical board.
+
+        Matches the stored USB identity (VID/PID/serial/interface) so a
+        renamed /dev/ttyACM* after reset or re-enumeration is still found.
+        """
+        identity = dict(self.usb) if self.usb else None
+        hint = self.requested_port or self.port
+        self.close()
+        fresh = wait_for_console(hint, identity, timeout=timeout,
+                                 ready_timeout=ready_timeout)
+        self.port = fresh.port
+        self.fd = fresh.fd
+        self.usb = fresh.usb
+        self.buf = b""
+        self.kb_mode = "lower"
+        fresh.fd = -1  # ownership transferred to self
+        return self
 
     def __enter__(self) -> "FirmwareUi":
         return self
@@ -111,7 +324,7 @@ class FirmwareUi:
             f"timeout waiting for debug console response; partial={self.buf!r}"
         )
 
-    def cmd(self, line: str, timeout: float = 3.0) -> str:
+    def cmd(self, line: str, timeout: float = 8.0) -> str:
         self.buf = b""
         self._send(line)
         return self._read_response(timeout)
@@ -138,7 +351,7 @@ class FirmwareUi:
     def ping(self) -> str:
         return self.cmd("CMD:PING", 2.0)
 
-    def expect_ok(self, line: str, timeout: float = 3.0) -> str:
+    def expect_ok(self, line: str, timeout: float = 8.0) -> str:
         resp = self.cmd(line, timeout)
         if not resp.startswith("CMD:OK:"):
             raise RuntimeError(f"{line} -> {resp}")
@@ -234,15 +447,15 @@ class FirmwareUi:
     def key_pos(self, key: str) -> dict[str, int] | None:
         return self._parse_rect(self.cmd("CMD:KEYPOS:" + key))
 
-    def tap(self, x: int, y: int, timeout: float = 3.0) -> str:
+    def tap(self, x: int, y: int, timeout: float = 8.0) -> str:
         return self.expect_ok(f"CMD:TAP:{x}:{y}", timeout)
 
-    def tap_obj(self, name: str, timeout: float = 3.0) -> str:
+    def tap_obj(self, name: str, timeout: float = 8.0) -> str:
         return self.expect_ok(f"CMD:TAP_OBJ:{name}", timeout)
 
     def tap_obj_scroll(self, name: str, top: int = 84, bottom: int = 472,
                        max_swipes: int = 8,
-                       timeout: float = 3.0) -> str:
+                       timeout: float = 8.0) -> str:
         """Scroll a flex panel until the named widget fits the viewport."""
         r = None
         for _ in range(max_swipes):
@@ -260,7 +473,7 @@ class FirmwareUi:
         assert r and r["y1"] >= top and r["y2"] <= bottom, (name, r)
         return self.tap_obj(name, timeout)
 
-    def tap_key(self, key: str, timeout: float = 3.0) -> str:
+    def tap_key(self, key: str, timeout: float = 8.0) -> str:
         return self.expect_ok(f"CMD:TAP_KEY:{key}", timeout)
 
     def touch_down(self, x: int, y: int) -> str:
@@ -425,6 +638,8 @@ class RemoteDebugUi(FirmwareUi):
 
     def __init__(self, cmd_fn: Callable[[str, float], str]):
         self.port = "<cdc-debug>"
+        self.requested_port = None
+        self.usb = None
         self.fd = -1
         self.buf = b""
         self.log = []
@@ -432,7 +647,7 @@ class RemoteDebugUi(FirmwareUi):
         self.kb_mode = "lower"
         self._cmd_fn = cmd_fn
 
-    def cmd(self, line: str, timeout: float = 6.0) -> str:
+    def cmd(self, line: str, timeout: float = 10.0) -> str:
         return self._cmd_fn(line, timeout)
 
     def close(self) -> None:

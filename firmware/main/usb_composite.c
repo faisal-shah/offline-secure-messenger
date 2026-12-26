@@ -27,6 +27,7 @@
 
 #include "hal/hal_coop.h"
 #include "hal/hal_id.h"
+#include "esp_system.h"
 #include "debug_ui.h"
 #include "fido/fido_hid.h"
 #include "transport/transport.h"
@@ -312,15 +313,28 @@ static void usb_dbg_finish_line(void)
 {
     const char *resp = NULL;
     size_t rlen = 0;
+    bool reboot = false;
     if (s_dbg_overflow) {
         resp = "CMD:ERR:command_too_long\n";
         rlen = strlen(resp);
     } else if (s_dbg_len > 0) {
         s_dbg_line[s_dbg_len] = '\0';
-        if (debug_ui_handle_cdc_line(s_dbg_line, &resp, &rlen))
-            usb_dbg_write(resp, rlen);
+        if (!debug_ui_handle_cdc_line(s_dbg_line, &resp, &rlen, &reboot))
+            resp = NULL;
     }
     usb_dbg_reset();
+    if (!resp) return;
+    usb_dbg_write(resp, rlen);
+    if (reboot) {
+        /* Flush the composite CDC response, then restart into the newly
+         * armed mode. Matches the USB-Serial/JTAG debug console contract. */
+        for (int i = 0; i < 200 && tud_mounted() && tud_cdc_connected(); i++) {
+            if (tud_cdc_write_flush()) break;
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+    }
 }
 #else
 static inline void usb_dbg_reset(void) {}

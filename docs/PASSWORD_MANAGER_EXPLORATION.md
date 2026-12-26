@@ -3,9 +3,9 @@
 Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
 HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
 links) and/or the USB-OTG composite HID keyboard interface; see
-[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). The 0.6.0 release snapshot dev
-firmware image (build `5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B =
-457,728 B / ~22% free in each 2 MB ES3C35P OTA slot); recorded 0.6.0 validation
+[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). The 0.6.1 release snapshot dev
+firmware image (build `c3fb0f5-dirty`) is 1,646,016 B (`0x191dc0`, `0x6e240` B =
+451,136 B / ~21.5% free in each 2 MB ES3C35P OTA slot); recorded 0.6.1 validation
 results are historical release snapshots and appear below.
 
 ## 1. Data model and encrypted storage
@@ -203,13 +203,13 @@ Feasible in hardware but conflicts with the current developer workflow:
 
 ## 6. Validation performed
 
-- `./dev test standard --no-build` (final 0.6.0): passed all 12 groups —
-  tooling 21 (5.1 s), Node 43 (0.3 s), bridge 7 (2.8 s), builtin 100 + 33
-  screenshots (5.0 s), touch 61 (193.5 s), storage 12 (11.5 s),
-  firmware_update 14 (24.4 s), fuzz 5 (15.3 s), FIDO2 29 (32.8 s), E2E 20
-  (27.2 s), webui 20.1 s (17 UI flows + 7 TOTP/QR flows + `pwa-webui`),
-  authsite 3 (3.1 s).
-- Touch suites (61 tests in 193.5 s) include password-manager UI/data coverage
+- `./dev test standard --no-build` (final 0.6.1): passed all 12 groups —
+  tooling 25 (5.11 s), Node 47 (0.3 s), bridge 7 (2.58 s), builtin 100 + 33
+  screenshots (5.0 s), touch 62 (195.85 s), storage 20 (23.37 s),
+  firmware_update 14 (23.91 s), fuzz 5 (14.73 s), FIDO2 29 (31.92 s), E2E 20
+  (26.92 s), webui 20.5 s (18 UI flows + 7 TOTP/QR flows + `pwa-webui`),
+  authsite 3 (2.78 s).
+- Touch suites (62 tests in 195.85 s) include password-manager UI/data coverage
   (6 tests: `ui_password_manager_test.py` 4, `password_manager_data_test.py`
   2): entry
   create/rename/delete, all six field types, add/edit/delete fields, modal
@@ -220,41 +220,40 @@ Feasible in hardware but conflicts with the current developer workflow:
   and swipe-Home inactive-label cleanup, ciphertext-at-rest scan of
   `osm_data.img` and logs, corrupted `data_passwords.json` fail-closed +
   recovery erase, and factory erase removing the store.
-- `./dev test asan --no-build` (final 0.6.0) passed in 263.7 s: built-in 100,
-  touch/Home 39 tests in 144.65 s, storage 12 in 14.45 s, 4 critical E2E in
-  16.75 s, firmware_update 14 in 27.26 s, fuzz 5 in 15.64 s, FIDO2 29 in
-  38.42 s. GCC analyzer reports 0 findings over final 65 first-party simulator
+- `./dev test asan --no-build` (final 0.6.1) passed in 282.8 s: built-in 100,
+  touch/Home 40 tests in 143.86 s, storage 20 in 29.08 s, 4 critical E2E in
+  16.72 s, firmware_update 14 in 25.91 s, fuzz 5 in 15.61 s, FIDO2 29 in
+  37.48 s. GCC analyzer reports 0 findings over final 66 first-party simulator
   and 25 firmware sources. Extended 120-iteration soak (5 passed each) ran
-  seed `0x5eed` in 16.50 s normal / 17.59 s ASan/UBSan and `0xC0FFEE` in
-  16.63 s normal.
-- Firmware builds: final 0.6.0 dev `5ef36c7-dirty` **1,639,424 B
-  (`0x190400`)**, `0x6fc00` B = 457,728 B / ~22% free in each 2 MB ES3C35P OTA
-  slot; final QEMU **928,528 B (`0xe2b10`)** — 120,048 B (`0x1d4f0`, ~11%)
+  seed `0x5eed` in 17.16 s normal / 18.07 s ASan/UBSan and `0xC0FFEE` in
+  17.33 s normal.
+- Firmware builds: final 0.6.1 dev `c3fb0f5-dirty` **1,646,016 B
+  (`0x191dc0`)**, `0x6e240` B = 451,136 B / ~21.5% free in each 2 MB ES3C35P OTA
+  slot; final QEMU **931,904 B (`0xe3840`)** — 116,672 B (`0x1c7c0`, ~11.1%)
   free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
   `sdkconfig.qemu.defaults`; regenerate stale `sdkconfig.qemu` with
-  `--fresh-config`), suite 123/123 across 3 boots in 73.1 s (`RESULT:PASS
-  pass=123 fail=0`); locally built signed production 1,511,424 B (`0x171000`;
-  1,507,328 B / `0x170000` unsigned + 4 KiB signature, `-Os`; 585,728 B /
-  `0x8f000` / ~28% free in each 2 MB ES3C35P OTA slot); `.osmfw` package
-  1,511,680 B validated locally with a
-  local signing key, CI publishes production assets only when repository
-  signing secrets are configured.
-- Physical dev board (final 0.6.0 dev build `5ef36c7-dirty`, 1,639,424 B, no
+  `--fresh-config`), suite 125/125 across 3 boots in 73.6 s (`RESULT:PASS
+  pass=125 fail=0`); locally built signed production 1,380,352 B (`0x151000`;
+  1,376,256 B / `0x150000` unsigned + 4 KiB signature, `-Os`; 716,800 B /
+  `0xaf000` / ~34% free in each 2 MB ES3C35P OTA slot); a `.osmfw` adds the
+  256-byte header (1,380,608 B total), and CI publishes production packages
+  only when repository update-signing secrets are configured.
+- Physical dev board (final 0.6.1 dev build `c3fb0f5-dirty`, 1,646,016 B, no
   fuses burned, production never flashed): UI erase/fresh-setup 2/2 in
-  53.20 s; feature UI 3/3 in 192.73 s (Password Manager create/edit/delete with
+  53.29 s; feature UI 3/3 in 192.13 s (Password Manager create/edit/delete with
   username/password fields, encrypted persistence across lock/unlock, and
   `No keyboard connected` HID feedback, plus Home/TOTP/Security Key and
-  work-queue coverage); storage/persistence 1/1 in 21.16 s; Companion web-app
-  E2E over BLE 1/1 in 19.03 s; USB composite 4/4 in 70.53 s (HID keyboard
+  work-queue coverage); storage/persistence 1/1 in 18.56 s; Companion web-app
+  E2E over BLE 1/1 in 45.25 s; USB composite 5/5 in 72.29 s (HID keyboard
   evdev capture `OSMtest123`, FIDO HID, CDC protocol v2, signed USB OTA image
-  1,639,424 B, max_frame=1024/window=32768, 20.41 s stream / 21.32 s full,
-  75.1 KB/s); BLE HOGP HID keyboard capture 1/1 in 19.29 s; hub power-fault
-  10/10 in 387.98 s (6:27, 9 tests without ERASE gate); recovery+safe-mode
-  erase 2/2 in 101.06 s; signed BLE OTA 1/1 in 698.28 s (11:38); BLE
-  auth-site 3/3 in 50.63 s. Final bench state after UI erase/re-provision:
+  1,646,016 B, max_frame=1024/window=32768, 20.50 s stream / 21.41 s full,
+  75.1 KB/s); BLE HOGP HID keyboard capture 1/1 in 29.92 s; hub power-fault
+  10/10 in 360.63 s (6:00, 9 tests without ERASE gate); recovery+safe-mode
+  erase 2/2 in 104.46 s; signed BLE OTA 1/1 in 701.34 s (11:41); BLE
+  auth-site 3/3 in 57.96 s. Final bench state after UI erase/re-provision:
   locked on `LOCK`, PIN `123456`, hosts 0, contacts 0, messages 0, identity 0
-  (locked), corrupt 0, failed 0, cooldown 0, SD mounted, battery 96% /
-  4.16 V, `crash_count=0`, `safe_mode=0`, default 20 s/60 s timeouts, reset
+  (locked), corrupt 0, failed 0, cooldown 0, SD mounted, battery 92% /
+  4.12 V, `crash_count=0`, `safe_mode=0`, default 20 s/60 s timeouts, reset
   reason USB; final board-side BLE bond removed by erase, recreate OS bond
   before next BLE test. Full matrix in `HARDENING.md`.
 - Screenshots inspected for list, empty view/edit, field editor with keyboard,

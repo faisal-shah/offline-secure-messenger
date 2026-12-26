@@ -2,6 +2,7 @@
 #define APP_H
 
 #include "lvgl.h"
+#include "attributes.h"
 #include "crypto.h"
 #include "data/passwords.h"
 #include "data/totp_store.h"
@@ -295,20 +296,20 @@ void app_test_tick(void);
 bool app_outbox_enqueue(uint16_t char_uuid, const char *data);
 bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN]);
 void app_outbox_flush(void);
-bool app_outbox_save(void);
+bool app_outbox_save(void) OSM_WARN_UNUSED_RESULT;
 bool app_outbox_load(void);
 void app_transport_poll(void);
 
 /* Device identity / paired hosts persistence */
 void device_load(const char *override_name);
-bool device_save(void);
+bool device_save(void) OSM_WARN_UNUSED_RESULT;
 bool device_valid_name(const char *name, size_t max_len);
-bool device_set_name(const char *name);
-bool device_set_active_host(const char *host_id);
-bool device_set_brightness(int percent);
-bool device_set_screen_timeouts(uint32_t dim_ms, uint32_t off_ms);
+bool device_set_name(const char *name) OSM_WARN_UNUSED_RESULT;
+bool device_set_active_host(const char *host_id) OSM_WARN_UNUSED_RESULT;
+bool device_set_brightness(int percent) OSM_WARN_UNUSED_RESULT;
+bool device_set_screen_timeouts(uint32_t dim_ms, uint32_t off_ms) OSM_WARN_UNUSED_RESULT;
 void hosts_load(void);
-bool hosts_save(void);
+bool hosts_save(void) OSM_WARN_UNUSED_RESULT;
 paired_host_t *hosts_find_by_id(const char *host_id);
 paired_host_t *hosts_add(const char *host_id, const char *host_name,
                          char out_token[HOST_TOKEN_LEN]);
@@ -320,8 +321,8 @@ void hosts_generate_totp_key(char out[HOST_TOTP_KEY_LEN]);
 bool app_host_is_connected(const char *host_id);
 int  app_connected_host_count(void);
 const char *app_active_host_id(void);
-void app_set_active_host(const char *host_id);
-bool app_set_device_name(const char *name);
+bool app_set_active_host(const char *host_id) OSM_WARN_UNUSED_RESULT;
+bool app_set_device_name(const char *name) OSM_WARN_UNUSED_RESULT;
 void app_unpair_host(const char *host_id);
 
 /* Lock / vault lifecycle (security/lock.h, security/secure_storage.h) */
@@ -350,7 +351,7 @@ int app_screen_brightness_percent(void);
 /* Persisted active-brightness setting (valid after app_init). */
 int app_screen_brightness_setting(void);
 /* Preview (persist=false) or persist an active-brightness change. */
-void app_screen_set_brightness(int percent, bool persist);
+bool app_screen_set_brightness(int percent, bool persist);
 void app_screen_wake(void);
 void app_screen_force_state(hal_screen_state_t state);
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms);
@@ -397,7 +398,7 @@ app_kex_state_t app_contact_kex_state(const contact_t *c);
 #define MSG_PREFIX_DIAG       "OSM:DIAG:"
 #define MSG_PREFIX_FW_BEGIN   "OSM:FW_BEGIN:"
 #define MSG_PREFIX_FW_ABORT   "OSM:FW_ABORT"
-void app_delete_contact(uint32_t id);
+bool app_delete_contact(uint32_t id) OSM_WARN_UNUSED_RESULT;
 bool app_send_key_exchange(const char *recipient_name, const char *pubkey_b64);
 bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64);
 bool app_send_diag_to_client(int client_idx);
@@ -409,7 +410,7 @@ bool app_send_to_client(int client_idx, const char *envelope);
 /* Pending key queue management */
 bool app_pending_key_add(const char *pubkey_b64);
 void app_pending_key_remove(uint32_t index);
-bool app_pending_keys_save(void);
+bool app_pending_keys_save(void) OSM_WARN_UNUSED_RESULT;
 bool app_pending_keys_load(void);
 
 /* Screenshot helper */

@@ -143,9 +143,14 @@ void transport_set_callbacks(transport_t *t, transport_callbacks_t cbs);
 /* Set the device name exposed via BLE INFO / advertising */
 void transport_set_device_name(transport_t *t, const char *name);
 
-/* Request a low-latency/high-throughput BLE connection interval while a
- * firmware transfer is active; no-op on TCP, QEMU and BlueZ backends. */
-void transport_set_fast_link(transport_t *t, bool enable);
+/* Firmware NimBLE session diagnostics for dev console (returns false on
+ * non-NimBLE backends). */
+bool transport_ble_debug_state(char *out, size_t out_len);
+
+/* Request a low-latency/high-throughput BLE connection interval for one
+ * client (the firmware-update initiator) while its transfer is active.
+ * Per-client on firmware NimBLE; no-op on TCP, QEMU and BlueZ backends. */
+void transport_set_fast_link(transport_t *t, int client_idx, bool enable);
 
 /* Compute message ID (first 8 bytes of SHA-512 of payload) */
 void transport_compute_msg_id(const uint8_t *data, size_t len,

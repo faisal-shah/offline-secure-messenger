@@ -5,6 +5,7 @@
 #include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_coop.h"
+#include "../hal/hal_log.h"
 #include "../text_util.h"
 
 #include <stdio.h>
@@ -599,6 +600,11 @@ bool fido_store_save(void)
      * max(snapshot, counter) stays monotonic even if the counter sync below
      * fails or power is lost between the two atomic renames. */
     if (!store_save_credentials_file()) return false;
-    (void)fido_store_save_counters();
+    if (!fido_store_save_counters()) {
+        /* The credential snapshot carries current signatures; a failed
+         * counter sync remains monotonic because load takes max(snapshot,
+         * counter). The credential save already succeeded. */
+        hal_log("FIDO", "Counter-file sync failed after credential save");
+    }
     return true;
 }

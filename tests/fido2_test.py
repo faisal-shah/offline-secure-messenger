@@ -2257,8 +2257,9 @@ def test_pin_save_failure_is_storage_fault_not_blocked():
         host = HidHost(sim)
         pin = ClientPinSession(host, sim, PinProtocolV2())
         assert pin.set_pin("1234") == 0
-        lines = sim.command("CMD:TEST_FAIL_FIDO_PIN_SAVE",
-                            ("CMD:OK:", "CMD:ERR:"))
+        lines = sim.command(
+            "CMD:TEST_FAIL_STORAGE:data_fido_pin.dat:write:io",
+            ("CMD:OK:", "CMD:ERR:"))
         assert any(l.startswith("CMD:OK:") for l in lines), lines
         # Failed persistence restores the previous counter and reports
         # PROCESSING rather than pretending retries hit zero.

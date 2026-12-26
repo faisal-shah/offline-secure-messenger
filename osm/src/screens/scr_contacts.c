@@ -36,6 +36,7 @@ static lv_obj_t *rename_modal;
 static lv_obj_t *rename_ta;
 static lv_obj_t *rename_error_lbl;
 static uint32_t  rename_contact_id;
+static lv_obj_t *delete_error_modal;
 
 /* Row gesture state */
 static int32_t  press_start_x;
@@ -198,13 +199,24 @@ static void row_show_confirm(lv_obj_t *row, bool show)
     }
 }
 
+static void delete_error_ok_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_modal_close(delete_error_modal);
+}
+
 static void do_delete_contact_async(void *user_data)
 {
     uint32_t id = (uint32_t)(uintptr_t)user_data;
     ui_busy_show("Deleting contact...");
-    app_delete_contact(id);
+    bool deleted = app_delete_contact(id);
     ui_busy_hide();
     scr_contacts_refresh();
+    ui_status_bar_refresh_all();
+    if (!deleted) {
+        app_log("Contacts", "Contact deletion did not persist");
+        if (delete_error_modal) ui_modal_open(delete_error_modal);
+    }
 }
 
 static void inline_delete_cb(lv_event_t *e)
@@ -412,6 +424,26 @@ void scr_contacts_create(void)
                                     &rename_ta, &ren_ok, &rename_error_lbl,
                                     rename_confirm_cb, rename_cancel_cb);
     if (rename_error_lbl) ui_set_name(rename_error_lbl, "contact_rename_error");
+
+    delete_error_modal = ui_modal_create(scr);
+    lv_obj_t *derror = ui_modal_card(delete_error_modal, 292, 132, 150);
+    lv_obj_t *dt = lv_label_create(derror);
+    lv_label_set_text(dt, "Delete failed");
+    lv_obj_set_style_text_color(dt, lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(dt, &lv_font_montserrat_16, 0);
+    lv_obj_set_pos(dt, 14, 10);
+    lv_obj_t *dm = lv_label_create(derror);
+    lv_label_set_text(dm, "Could not save the change. Check storage and try again.");
+    lv_obj_set_style_text_color(dm, lv_color_hex(UI_COL_MUTED), 0);
+    lv_obj_set_style_text_font(dm, &lv_font_montserrat_12, 0);
+    lv_obj_set_size(dm, 264, 32);
+    lv_label_set_long_mode(dm, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(dm, 14, 34);
+    ui_set_name(dm, "contact_delete_error_msg");
+    lv_obj_t *dok = ui_icon_button_create(derror, LV_SYMBOL_OK, 64, 44,
+                                          UI_COL_GREEN, delete_error_ok_cb,
+                                          NULL, "contact_delete_error_ok_btn");
+    lv_obj_set_pos(dok, 214, 78);
 }
 
 void scr_contacts_refresh(void)
@@ -614,6 +646,7 @@ void scr_contacts_destroy(void)
     rename_ta = NULL;
     rename_error_lbl = NULL;
     rename_contact_id = 0;
+    delete_error_modal = NULL;
     press_start_x = 0;
     press_start_y = 0;
     press_idx = 0;

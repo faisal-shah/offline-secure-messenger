@@ -348,6 +348,35 @@ def main():
             assert_eq(clip, cipher_text)
             print("PASS: queue recipient metadata + clipboard copy")
 
+            # Browser acceptance/save failure must withhold the transport ACK:
+            # the device keeps the envelope queued and the browser rolls back
+            # the unsaved queue item.
+            page.evaluate("""() => {
+              window.__origSetItem = Storage.prototype.setItem;
+              Storage.prototype.setItem = function(k, v) {
+                if (String(k) === 'osm.companion.v1') {
+                  const e = new Error('QuotaExceededError');
+                  e.name = 'QuotaExceededError';
+                  throw e;
+                }
+                return window.__origSetItem.call(this, k, v);
+              };
+            }""")
+            sim_a.cmd("CMD:SEND:Bob:drop if unsaved")
+            sim_a.wait_for(lambda: sim_a.state()["outbox"] == 1,
+                           desc="device keeps unACKed envelope queued")
+            time.sleep(0.3)
+            assert_eq(page.locator(".queue-card").count(), 1)
+            assert "Could not save local data" in page.locator("#toast").inner_text()
+            page.evaluate("""() => {
+              Storage.prototype.setItem = window.__origSetItem;
+              delete window.__origSetItem;
+            }""")
+            # The simulator outbox stays pending until the token reconnect
+            # resets and resends it; once the browser save succeeds it ACKs.
+            assert_eq(sim_a.state()["outbox"], 1)
+            print("PASS: browser ACK withheld on failed local save and resent")
+
             # Reload persists devices/queue; Connect uses HELLO token (no new host)
             saved = page.evaluate(
                 "JSON.parse(localStorage.getItem('osm.companion.v1'))")
@@ -379,6 +408,11 @@ def main():
             st = sim_a.state()
             assert_eq(len(st["hosts"]), 1)
             assert st["hosts"][0]["connected"]
+            sim_a.wait_for(lambda: sim_a.state()["outbox"] == 0,
+                           desc="retried device envelope ACKed after reconnect")
+            page.wait_for_function(
+                "document.querySelectorAll('.queue-card').length === 2",
+                timeout=4000)
             print("PASS: localStorage persistence + token reconnect")
 
             # Send tab: bare ciphertext gets wrapped as OSM:MSG and decrypted
