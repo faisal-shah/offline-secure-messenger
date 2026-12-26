@@ -273,6 +273,14 @@ def _clear_and_type(ui: FirmwareUi, field: str, value: str) -> None:
         ui.type_text(value)
 
 
+def _outbox_count(ui: FirmwareUi) -> int:
+    resp = ui.cmd("CMD:STATE")
+    assert resp.startswith("CMD:STATE:"), resp
+    m = re.search(r"outbox=(\d+)", resp)
+    assert m, resp
+    return int(m.group(1))
+
+
 def _fill_change_pin_hw(ui: FirmwareUi, current, new, confirm) -> None:
     for field, value in (
             ("change_pin_current", current),
@@ -330,9 +338,11 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         _unlock_to_home(ui, current_pin)
         assert _open_board is not None
         base_lk = ui.lock_state()
+        base_outbox = _outbox_count(ui)
         peer_pk = base64.b64encode(os.urandom(32)).decode()
         ui.add_contact("WQPinPeer", 2, peer_pk)
         ui.send_message("WQPinPeer", "pin-change-preserve")
+        assert _outbox_count(ui) == base_outbox + 1
         seeded = ui.lock_state()
         assert seeded["contacts"] == base_lk["contacts"] + 1, seeded
         assert seeded["messages"] >= base_lk["messages"] + 1, seeded
@@ -450,6 +460,7 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         assert restored["messages"] == seeded["messages"], restored
         ui.delete_contact("WQPinPeer")
         assert ui.lock_state()["contacts"] == base_lk["contacts"]
+        assert _outbox_count(ui) == base_outbox
 
         # Capacity visibility: device rows, near/full warnings and Diagnostics.
         ui.tap_obj("home_app_settings")
@@ -518,7 +529,7 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
                     pass
             # Only attempt cleanup while already unlocked.
             if ui.ui_state().get("screen") != "LOCK":
-                for name in list(created_contacts):
+                for name in [*created_contacts, "WQPinPeer"]:
                     try:
                         ui.delete_contact(name)
                     except Exception:

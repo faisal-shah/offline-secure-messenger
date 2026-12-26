@@ -363,6 +363,19 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   1,511,680 B); CI publishes production assets only
   when `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets are
   configured.
+- **Post-0.6.0 cleanup bench state (dev build `1,639,952 B` / `0x190610` from
+  `64f8e7e` plus dev-console fixes):** fixed firmware `CMD:DELETE` to route
+  through `app_delete_contact()` (removes queued outbound envelopes) and
+  duplicate `CMD:ADD_CONTACT` to return `contact_exists`; pending reboot
+  responses now flush USB stdout and wait 500 ms before reset. All gated
+  hardware suites reran on the final flashed build: UI erase/fresh-setup 2/2,
+  storage 1/1, features 3/3 (including outbox count on delete), BLE HID 1/1,
+  auth-site BLE 3/3, web-app E2E 1/1, USB composite 4/4, signed BLE OTA 1/1
+  (720.05 s, A/B round trip), power-fault 10/10 incl. ERASE, recovery 2/2 incl.
+  safe-mode erase. Board left in USJ mode, locked on `LOCK` with PIN `123456`,
+  hosts/contacts/messages 0, `app_used=1,639,952 B`, fw 0.6.0, no fuses burned;
+  OS BLE bond present (untrusted), no active connection. Details:
+  `docs/HARDENING.md` section 5.
 
 ## Environment Variables
 

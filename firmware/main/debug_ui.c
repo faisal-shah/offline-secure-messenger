@@ -649,6 +649,8 @@ static void handle_command(char *cmd)
                 reply("CMD:ERR:invalid_contact_status");
             } else if (pk[0] && !crypto_b64_to_pubkey(pk, pk_check)) {
                 reply("CMD:ERR:invalid_contact_pubkey");
+            } else if (contacts_find_by_name(name)) {
+                reply("CMD:ERR:contact_exists");
             } else if (!contacts_add(name)) {
                 reply("CMD:ERR:contacts_full");
             } else {
@@ -717,10 +719,7 @@ static void handle_command(char *cmd)
             reply("CMD:ERR:contact_not_found:%s", name);
         } else {
             uint32_t cid = c->id;
-            messages_delete_for_contact(cid);
-            contacts_delete(cid);
-            contacts_save();
-            messages_save();
+            app_delete_contact(cid);
             reply("CMD:OK:delete:%s", name);
         }
     } else if (strcmp(cmd, "LOCK") == 0) {
@@ -1086,7 +1085,10 @@ static void debug_serial_task(void *arg)
                             (void)write(STDOUT_FILENO, s_resp_buf, s_resp_len);
                             if (s_reboot_pending) {
                                 s_reboot_pending = false;
-                                vTaskDelay(pdMS_TO_TICKS(200));
+                                /* Wait for the response line to leave the USB
+                                 * FIFO before resetting into the next mode. */
+                                (void)fsync(STDOUT_FILENO);
+                                vTaskDelay(pdMS_TO_TICKS(500));
                                 esp_restart();
                             }
                         }
