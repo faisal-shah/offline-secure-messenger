@@ -17,6 +17,7 @@ GitHub Pages-style project subpath on localhost (no simulator required).
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -128,9 +129,10 @@ def build_firmware_fixture():
     image[48:53] = b"0.2.2"
     image[80:92] = b"osm_firmware"
     seed = fw_pack._read_key_text(fw_pack.DEV_KEY_FILE.read_text())
+    secure_version = fw_pack._read_security_version()
     blob = fw_pack.build_package(
         bytes(image), version="0.2.2", build="pwa-e2e", board="es3c35p",
-        seed=seed)
+        seed=seed, secure_version=secure_version)
     rel_file = "releases/v0.2.2/osm_firmware-dev.osmfw"
     manifest = {
         "schema": 2,
@@ -140,7 +142,7 @@ def build_firmware_fixture():
             "profile": "dev", "key": "dev", "channel": "stable",
             "release": "v0.2.2", "released_at": "2026-12-25T00:00:00Z",
             "board": "es3c35p", "version": "0.2.2", "build": "pwa-e2e",
-            "secure_version": 1, "image_size": 4096,
+            "secure_version": secure_version, "image_size": 4096,
             "file": rel_file, "size": len(blob),
             "sha256": hashlib.sha256(blob).hexdigest(),
         }],
@@ -176,6 +178,12 @@ def main():
             check=True, capture_output=True, text=True)
         for rel in SHELL_PATHS:
             assert (site / rel).is_file(), f"stage_web missing {rel}"
+        sw_text = (site / "sw.js").read_text(encoding="utf-8")
+        ver_match = re.search(
+            r'const SHELL_VERSION = "(v([0-9]+))";', sw_text)
+        assert ver_match, "sw.js SHELL_VERSION missing"
+        shell_version = ver_match.group(1)
+        shell_version_num = int(ver_match.group(2))
 
         manifest, firmware_files = build_firmware_fixture()
         server = ThreadingHTTPServer(("127.0.0.1", 0), SiteHandler)
@@ -274,9 +282,8 @@ def main():
             assert reg["script"] == f"{url}sw.js", reg
             assert reg["state"] == "activated" and reg["controlled"], reg
             keys = cache_keys(page)
-            assert len(keys) == 1, keys
+            assert keys == [f"osm-companion-shell-{shell_version}"], keys
             cache_name = keys[0]
-            assert cache_name.startswith("osm-companion-shell-v"), cache_name
             expected_cache = {f"{PREFIX}/{p}" for p in SHELL_PATHS}
             paths = set(cache_paths(page, cache_name))
             assert paths == expected_cache, (sorted(paths), sorted(expected_cache))
@@ -320,12 +327,16 @@ def main():
             # 4) Firmware catalog/package stay network requests with SHA-256
             #    verification; nothing firmware-related enters Cache Storage.
             catalog_before = request_count(server, "/firmware/manifest.json")
+            refreshed = json.loads(json.dumps(manifest))
+            refreshed["packages"][0]["build"] = "pwa-e2e-refreshed"
+            server.firmware_manifest = json.dumps(refreshed).encode()
             page.locator("#fw-check-btn").click()
             page.wait_for_function(
-                "() => !document.getElementById('fw-latest').classList.contains('hidden')",
+                "() => document.getElementById('fw-latest-text').textContent.includes('pwa-e2e-refreshed')",
                 timeout=4000)
-            assert request_count(server, "/firmware/manifest.json") > catalog_before
+            assert request_count(server, "/firmware/manifest.json") == catalog_before + 1
             assert "Latest stable release v0.2.2" in page.locator("#fw-latest-text").inner_text()
+            server.firmware_manifest = json.dumps(manifest).encode()
             fw_path = "/firmware/releases/v0.2.2/osm_firmware-dev.osmfw"
             fw_before = request_count(server, fw_path)
             page.locator("#fw-latest-btn").click()
@@ -396,10 +407,12 @@ def main():
             ctx.set_offline(False)
             sw_file = site / "sw.js"
             sw_old = sw_file.read_text(encoding="utf-8")
-            assert 'const SHELL_VERSION = "v1";' in sw_old
+            old_decl = f'const SHELL_VERSION = "{shell_version}";'
+            new_version = f"v{shell_version_num + 1}"
+            assert old_decl in sw_old
             sw_file.write_text(
-                sw_old.replace('const SHELL_VERSION = "v1";',
-                               'const SHELL_VERSION = "v2";'),
+                sw_old.replace(old_decl,
+                               f'const SHELL_VERSION = "{new_version}";'),
                 encoding="utf-8")
             index_file = site / "index.html"
             index_old = index_file.read_text(encoding="utf-8")
@@ -414,11 +427,11 @@ def main():
               const reg = await navigator.serviceWorker.getRegistration();
               if (reg) await reg.update();
             }""")
-            updated = page.evaluate("""async () => {
+            updated = page.evaluate("""async (newVersion) => {
               const deadline = Date.now() + 10000;
               while (Date.now() < deadline) {
                 const keys = (await caches.keys()).sort();
-                if (keys.length === 1 && keys[0].endsWith('-v2')) {
+                if (keys.length === 1 && keys[0].endsWith(`-${newVersion}`)) {
                   const cache = await caches.open(keys[0]);
                   const idx = await cache.match(
                     new URL('./index.html', location.href).href);
@@ -433,9 +446,9 @@ def main():
                 await new Promise((resolve) => setTimeout(resolve, 150));
               }
               return { timeout: true, keys: await caches.keys() };
-            }""")
+            }""", new_version)
             assert not updated.get("timeout"), updated
-            assert updated["keys"][0].endswith("-v2"), updated
+            assert updated["keys"] == [f"osm-companion-shell-{new_version}"], updated
             assert updated["controller"] is True, updated
             ctx.set_offline(True)
             page.reload(wait_until="load", timeout=10000)

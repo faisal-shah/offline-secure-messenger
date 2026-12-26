@@ -76,6 +76,7 @@ BRIDGE = REPO / "companion-app" / "run_local.py"
 SHOT_DIR = os.environ.get("OSM_SCREENSHOT_DIR")
 DEV_SEED = fw_pack._read_key_text(fw_pack.DEV_KEY_FILE.read_text())
 APP_VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+APP_SECURE_VERSION = fw_pack._read_security_version()
 
 
 def _pick_virtual_port() -> int:
@@ -523,26 +524,33 @@ def test_hardware_webapp_signed_ota():
         # two A/B directions) plus tiny rejected packages.
         pkg_a = fw_pack.build_package(
             fw_image, version=APP_VERSION, build="hw-ota-a",
-            board="es3c35p", seed=DEV_SEED)
+            board="es3c35p", seed=DEV_SEED,
+            secure_version=APP_SECURE_VERSION)
         pkg_b = fw_pack.build_package(
             fw_image, version=APP_VERSION, build="hw-ota-b",
-            board="es3c35p", seed=DEV_SEED)
+            board="es3c35p", seed=DEV_SEED,
+            secure_version=APP_SECURE_VERSION)
         fake_ok_meta = _make_fake_image(APP_VERSION)
         pkg_bad_sig = fw_pack.build_package(
             fake_ok_meta, version=APP_VERSION, build="hw-badsig",
-            board="es3c35p", seed=bytes(range(32)))
+            board="es3c35p", seed=bytes(range(32)),
+            secure_version=APP_SECURE_VERSION)
         pkg_bad_desc = fw_pack.build_package(
             fake_ok_meta, version="9.9.9", build="hw-baddesc",
-            board="es3c35p", seed=DEV_SEED)
+            board="es3c35p", seed=DEV_SEED,
+            secure_version=APP_SECURE_VERSION)
         pkg_bad_image = fw_pack.build_package(
             fake_ok_meta, version=APP_VERSION, build="hw-badimg",
-            board="es3c35p", seed=DEV_SEED)
+            board="es3c35p", seed=DEV_SEED,
+            secure_version=APP_SECURE_VERSION)
         pkg_bad_board = fw_pack.build_package(
             fake_ok_meta, version=APP_VERSION, build="hw-badbrd",
-            board="es3c99", seed=DEV_SEED)
+            board="es3c99", seed=DEV_SEED,
+            secure_version=APP_SECURE_VERSION)
         pkg_bad_hash = bytearray(fw_pack.build_package(
             fake_ok_meta, version=APP_VERSION, build="hw-badhash",
-            board="es3c35p", seed=DEV_SEED))
+            board="es3c35p", seed=DEV_SEED,
+            secure_version=APP_SECURE_VERSION))
         pkg_bad_hash[-1] ^= 0x01
 
         vport = _pick_virtual_port()

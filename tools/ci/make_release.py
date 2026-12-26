@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ from firmware_assets import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 
 
 def reset_dir(path: Path) -> None:
@@ -45,6 +47,26 @@ def git(*args: str) -> str | None:
     except (OSError, subprocess.CalledProcessError):
         return None
     return result.stdout.strip()
+
+
+def read_version() -> str:
+    path = REPO_ROOT / "VERSION"
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError("VERSION file is missing or unreadable") from exc
+    if not value:
+        raise ValueError("VERSION file is empty")
+    return value
+
+
+def validate_release_tag(tag: str, version: str) -> None:
+    if not RELEASE_TAG_RE.fullmatch(tag):
+        raise ValueError(
+            f"release tag {tag!r} must match vMAJOR.MINOR.PATCH")
+    if tag[1:] != version:
+        raise ValueError(
+            f"release tag {tag!r} does not match VERSION {version!r}")
 
 
 def collect_staged(staged: Path) -> dict[str, Path]:
@@ -169,6 +191,17 @@ def build_notes(
             "",
         ])
     lines.extend([
+        "## Upgrade notes",
+        "",
+        "- **FIDO2/U2F prototype store format:** current firmware accepts only\n"
+        "  the `OSMFIDO 2` credential store and its mandatory counter file;\n"
+        "  `OSMFIDO 1` prototype stores are rejected without migration. A device\n"
+        "  that stored FIDO2/U2F credentials in the old format must erase its\n"
+        "  internal data and be re-provisioned after updating (or be re-provisioned\n"
+        "  from scratch). Recovery erases internal OSM pairing, identity, messages,\n"
+        "  Password Manager and Authenticator data as well; those data formats\n"
+        "  otherwise remain unchanged.",
+        "",
         "## Verification",
         "",
         "All attached firmware assets are listed in `SHA256SUMS`:",
@@ -194,6 +227,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.tag.strip():
         parser.error("tag must not be empty")
+    try:
+        validate_release_tag(args.tag, read_version())
+    except ValueError as exc:
+        parser.error(str(exc))
     staged = Path(args.staged).resolve()
     out = Path(args.out).resolve()
     if not staged.is_dir():

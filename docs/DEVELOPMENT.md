@@ -204,8 +204,10 @@ and `tz_set` 0/1, ignoring malformed/out-of-range JSON; save failures log
 `Could not persist clock state`/timezone without the in-memory clock changing).
 `CMD:DIAG` JSON includes `screen_dim_ms`/`screen_off_ms`.
 Desktop-only test hooks include `CMD:TEST_FAIL_LOCK_SAVE` (arms one lock-config
-save failure, replies `CMD:OK:lock_save_fail_armed`), `CMD:TEST_CORRUPT:<file>`
-and `CMD:RECOVERY_STATE`.
+save failure, replies `CMD:OK:lock_save_fail_armed`), `CMD:TEST_CORRUPT:<file>`,
+`CMD:TEST_WRITE:<file>:<b64url>` (writes base64url content to a device-tier OSM2
+fixture file, e.g. a `data_device.json` missing a current-writer field or a
+low-iteration `data_lock.json`) and `CMD:RECOVERY_STATE`.
 
 ## Testing
 
@@ -224,17 +226,17 @@ and `CMD:RECOVERY_STATE`.
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | 21 tests (`tests/dev_tool_test.py`): CLI, simulator CLI, session lifecycle, udev rule, firmware helpers/flash, `.osmfw` tools, release catalog builder, static web staging and static-analysis helpers |
+| `tooling` | 23 tests (`tests/dev_tool_test.py`): CLI, simulator CLI, session lifecycle, udev rule, firmware helpers/flash, `.osmfw` tools, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`), static web staging, static-analysis helpers and docs/version snapshot consistency |
 | `node` | 43 tests: 28 protocol/transport + 7 firmware-package/catalog + 8 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 7 local bridge HTTP API tests (static allowlist, validation, origin/host checks, session cap, overflow) |
 | `builtin` | 100 built-in simulator checks + 33 screenshots, size/set persistence validation |
 | `touch` | 61 tests: 37 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync dirty-edit guard and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/locked inbox/passwords/authenticator + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
-| `storage` | 12 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/locked-inbox fail-closed behavior, JSON escaping/Unicode/control roundtrips |
+| `storage` | 14 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips |
 | `firmware_update` | 14 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 20 consolidated TCP protocol / adversarial / lock / SD integration tests |
 | `fido2` | 29 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, corrupt PIN/counter fail-closed behavior, Security Key UI (delete by credential ID), and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
-| `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) plus `pwa-webui`: `companion-app/tests/pwa_test.py` (prints `PWA TEST PASSED` on success) covering manifest link/three icon entries and `any`/`maskable` purposes, service-worker registration/shell cache boundary, stalled shell-request timeout fallback to cache, offline reload with localStorage queue, catalog/package network passthrough, version update/cache invalidation and blocked/unavailable service workers |
+| `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) plus `pwa-webui`: `companion-app/tests/pwa_test.py` (prints `PWA TEST PASSED` on success) covering manifest link/three icon entries and `any`/`maskable` purposes, service-worker registration/shell cache boundary (version read dynamically from `sw.js`), stalled shell-request timeout fallback to cache, offline reload with localStorage queue, catalog-refresh network update and package passthrough, version bump/cache invalidation and blocked/unavailable service workers |
 | `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
 | `asan` | ASan/UBSan build: built-in + touch/Home + storage + critical SD/lock/validation E2E subset + firmware update + fuzz + FIDO2 |
 | `qemu` | Real ESP-IDF firmware boot/storage/lock/protocol tests on ESP32-S3 QEMU |
@@ -243,8 +245,11 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 `standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
-Final 0.6.0 validation on the dev build (`5ef36c7-dirty`, 1,639,424 B /
-`0x190400`): `./dev test standard --no-build` passed all 12 groups (tooling
+Recorded 0.6.0 validation results below are historical 0.6.0 release
+snapshots for dev build `5ef36c7-dirty` (1,639,424 B / `0x190400`, signed
+production 1,511,424 B / `0x171000`), not current-tree measurements.
+The 0.6.0 release snapshot validation on the dev build (`5ef36c7-dirty`,
+1,639,424 B / `0x190400`): `./dev test standard --no-build` passed all 12 groups (tooling
 21 in 5.1 s, Node 43 in 0.3 s, bridge 7 in 2.8 s, builtin 100 + 33 screenshots
 in 5.0 s, touch 61 in 193.5 s, storage 12 in 11.5 s, firmware_update 14 in
 24.4 s, fuzz 5 in 15.3 s, FIDO2 29 in 32.8 s, E2E 20 in 27.2 s, webui 20.1 s
@@ -303,14 +308,17 @@ pull requests and `workflow_dispatch`:
   stages production firmware, and when `OSM_FW_SIGNING_KEY` (Ed25519 seed hex)
   is set it packs `osm_firmware-prod.osmfw` after checking the app descriptor
   version/secure version.
-- `release` (`v*` tags): publishes firmware binaries/packages, `SHA256SUMS` and
-  notes as a GitHub Release, then dispatches `catalog.yml` on the default
-  branch.
+- `release` (`v*` tags): `tools/ci/make_release.py` requires the tag to match
+  `vMAJOR.MINOR.PATCH` and equal the repo `VERSION` before writing assets,
+  notes and `SHA256SUMS`, adds the FIDO `OSMFIDO 1` erase/re-provision upgrade
+  note, publishes the GitHub Release, then dispatches `catalog.yml` on the
+  default branch.
 - `.github/workflows/catalog.yml` (master/main push + dispatch): stages the
   static app, runs `tools/ci/build_release_catalog.py` to list stable GitHub
   Releases (`vX.Y.Z`, non-draft/non-prerelease), download each
-  `osm_firmware-<profile>.osmfw`, verify it against the release
-  `SHA256SUMS`, copy it under `firmware/releases/<tag>/` and write
+  `osm_firmware-<profile>.osmfw`, require the release `SHA256SUMS` asset and a
+  matching checksum entry for every package, verify it, copy it under
+  `firmware/releases/<tag>/` and write
   `firmware/manifest.json` (schema 2, newest release first), then deploys
   GitHub Pages. The Companion App's **Check latest** flow lists all stable
   releases for the device's board/update key and defaults to the newest; local
@@ -834,9 +842,9 @@ USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x171000`
 build, signing and packaging were validated locally with a local signing key
 (package 1,511,680 B; not flashed, no eFuses burned); CI publishes production
 assets only when `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` repository
-secrets are configured. The current dev image is 0.6.0 (`5ef36c7-dirty`),
-1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in each 2 MB
-ES3C35P OTA slot). Final QEMU profile
+secrets are configured. The 0.6.0 release snapshot dev image was 0.6.0
+(`5ef36c7-dirty`), 1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22%
+free in each 2 MB ES3C35P OTA slot). The 0.6.0 release snapshot QEMU profile
 app is 928,528 B (`0xe2b10`, 120,048 B / `0x1d4f0`, ~11% free in its 1 MB
 factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
 `sdkconfig.qemu.defaults`, regenerate stale `sdkconfig.qemu` with

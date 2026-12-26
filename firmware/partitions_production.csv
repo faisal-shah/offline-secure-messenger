@@ -1,8 +1,7 @@
 # Production layout for ES3C35P (16 MB flash) with Secure Boot v2 + flash
 # encryption: bootloader may grow to 0x10000, so the partition table moves to
 # 0x10000 (CONFIG_PARTITION_TABLE_OFFSET=0x10000 in sdkconfig.production.defaults).
-# Two 2 MB OTA slots share the old 4 MB app region; LittleFS storage remains at
-# 0x420000 so existing device data survives migration to the OTA layout.
+# Two 2 MB OTA slots plus 2 MB LittleFS storage at 0x420000.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x11000, 0x6000
 otadata,  data, ota,      0x17000, 0x2000

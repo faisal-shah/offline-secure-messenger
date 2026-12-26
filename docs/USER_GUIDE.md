@@ -382,6 +382,14 @@ total block the PIN until **Reset key** (or CTAP2 Reset) with confirmation.
 data, contacts, Passwords, Authenticator and the device vault PIN are
 untouched.
 
+**Store-format upgrade note:** firmware accepts only the current `OSMFIDO 2`
+credential store with its mandatory counter file. Devices carrying credentials
+from the old `OSMFIDO 1` prototype store are rejected without migration and
+must have internal data erased and be re-provisioned after updating (for
+example via the lock-screen **Erase and recover** path or a full erase). That
+erases all internal OSM data, not only the FIDO credentials; microSD and eFuse
+keys are untouched.
+
 Each credential row shows the relying-party ID and name, user name/display
 name (or a short user-ID fallback), and a **Resident** (discoverable) or
 **Non-resident** badge. The trash button opens a confirmed per-credential
@@ -650,7 +658,7 @@ During an update the device requests a faster BLE connection interval
 returns to the 80-120 ms low-power interval after a failure, cancellation or
 lock. Modern BLE 4.2+/5 hardware with Data Length Extension or 2M PHY
 transfers a full image quickly; older BLE 4.0 adapters fall back to 1M PHY.
-On the final 0.6.0 bench run, full signed transfers of the 1,639,424 B dev
+On the 0.6.0 release snapshot bench run, full signed transfers of the 1,639,424 B dev
 image took 278.1 s and 279.1 s (~5.8-5.9 KB/s; full two-way OTA test 698.28 s
 / 11:38), still within the 15-minute limit. Progress and percentages stay
 visible on both the OSM screen and the

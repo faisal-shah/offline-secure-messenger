@@ -3,10 +3,10 @@
 Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
 HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
 links) and/or the USB-OTG composite HID keyboard interface; see
-[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). Current 0.6.0 dev firmware
-image (build `5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B =
-457,728 B / ~22% free in each 2 MB ES3C35P OTA slot); final validation results
-are below.
+[`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). The 0.6.0 release snapshot dev
+firmware image (build `5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B =
+457,728 B / ~22% free in each 2 MB ES3C35P OTA slot); recorded 0.6.0 validation
+results are historical release snapshots and appear below.
 
 ## 1. Data model and encrypted storage
 

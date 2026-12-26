@@ -270,7 +270,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
 
 ## 5. Validation performed
 
-- `./dev test standard --no-build` (final 0.6.0): passed all 12 groups —
+- `./dev test standard --no-build` (0.6.0 release snapshot): passed all 12 groups —
   tooling 21 (5.1 s), Node 43 (0.3 s), bridge 7 (2.8 s), builtin 100 + 33
   screenshots (5.0 s), touch 61 (193.5 s), storage 12 (11.5 s),
   firmware_update 14 (24.4 s), fuzz 5 (15.3 s), FIDO2 29 (32.8 s), E2E 20

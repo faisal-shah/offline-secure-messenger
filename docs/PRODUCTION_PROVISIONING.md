@@ -264,7 +264,7 @@ the key value is not readable.
 - `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=y` and
   `CONFIG_BOOTLOADER_APP_SECURE_VERSION=1` (must match repo
   `SECURITY_VERSION`; CMake configure aborts if `VERSION` or
-  `SECURITY_VERSION` is missing/empty, and a `--prod` configure/build fails if
+  `SECURITY_VERSION` is missing/empty or not a positive integer, and a `--prod` configure/build fails if
   eFuse root, Secure Boot v2, release flash encryption, anti-rollback,
   reproducible build or matching secure version are missing, and
   `hal_ota_esp.c` also has a compile-time `#error` guard if the version
@@ -322,11 +322,13 @@ plus 4 KiB signature), fitting each 2 MB ES3C35P OTA slot with 585,728 B
 build/sign/package were validated locally with a local signing key (`.osmfw`
 1,511,680 B; not flashed, no eFuses burned); CI publishes production assets
 only when repository `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets
-are configured. Final 0.6.0 dev-board validation passed all simulator, QEMU and
-gated hardware suites on build `5ef36c7-dirty` (1,639,424 B; no eFuses burned;
-see `HARDENING.md`), while production-unit hardware validation remains pending.
-The current 0.6.0 dev image (`5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B
-= 457,728 B / ~22% free in each 2 MB ES3C35P OTA slot); re-check size before new features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
+are configured. The 0.6.0 release snapshot dev-board validation passed all
+simulator, QEMU and gated hardware suites on build `5ef36c7-dirty` (1,639,424 B;
+no eFuses burned; see `HARDENING.md`), while production-unit hardware validation
+remains pending. Recorded sizes/timings for 0.6.0 are historical release
+snapshots, not current-tree measurements: the 0.6.0 release snapshot dev image
+(`5ef36c7-dirty`) is 1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22%
+free in each 2 MB ES3C35P OTA slot); re-check size before new features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
 updates use Web Serial CDC unless ROM download mode is entered before fuses
 lock it down. Keep separate build directories for dev (`build/`) and production
@@ -423,8 +425,9 @@ lock it down. Keep separate build directories for dev (`build/`) and production
   `OSM_FW_SIGNING_KEY` repository secrets are configured. CI attaches signed
   `.osmfw` files, firmware images and `SHA256SUMS` to the GitHub Release for
   each `vX.Y.Z` tag; the `catalog.yml` workflow rebuilds the GitHub Pages
-  catalog from all stable GitHub Releases (verifying each package against its
-  release `SHA256SUMS`, keeping same-origin copies under
+  catalog from all stable GitHub Releases (requiring a release `SHA256SUMS`
+  asset and a matching checksum entry for every package, keeping same-origin
+  copies under
   `firmware/releases/<tag>/` and listing versions newest-first in
   `manifest.json`), and the tag release job dispatches it after publishing.
   The Companion App's **Check latest** flow shows all stable releases for the
@@ -510,7 +513,7 @@ Run these checks on a sample from each production batch (and record results):
 - Production bootloader is 49,152 B (`0xc000`), leaving 16,384 B (`0x4000`)
   below the `0x10000` partition-table offset; the signed production image is
   1,511,424 B (`0x171000`), leaving 585,728 B (`0x8f000`, ~28%) free in each
-  2 MB ES3C35P OTA slot. Final 0.6.0 hardware diagnostics on the ES3C35P dev
+  2 MB ES3C35P OTA slot. 0.6.0 release snapshot hardware diagnostics on the ES3C35P dev
   build (`5ef36c7-dirty`, 1,639,424 B / `0x190400`): `heap_free=83,179 B`,
   `heap_min=50,756 B`, `heap_total=337,507 B`, `psram_free=7,836,332 B` of
   `7,891,292 B`, `storage_used=57,344 B` of `2,097,152 B`,
@@ -626,9 +629,11 @@ physical unit.
   entropy; for high-value deployments prefer 8–12 digit PINs and treat device
   physical security + eFuse/Secure Boot/flash encryption as mandatory. The KDF
   iteration count is deliberately bounded by usable unlock latency on the
-  ESP32-S3 (software SHA-512, no SHA-512 accelerator); do not lower it, and
-  raise it with a stored per-file `iter` migration only after measuring UX on
-  target hardware.
+  ESP32-S3 (software SHA-512, no SHA-512 accelerator); do not lower it.
+  `lock_init()` rejects stored `iter` values below the current
+  `LOCK_KDF_ITERATIONS` (96,000) as corrupt, so raising the floor requires a
+  planned migration or erase/re-provisioning path after measuring UX on target
+  hardware.
 - **Device-tier metadata while stolen:** `K_device`-protected records (host
   IDs/names/tokens, device name, active host, encrypted inbox) are designed to
   remain usable while locked. With flash encryption + Secure Boot + eFuse root

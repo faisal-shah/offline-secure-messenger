@@ -111,6 +111,12 @@ string(STRIP "${OSM_APP_SECURE_VERSION}" OSM_APP_SECURE_VERSION)
 if(NOT OSM_APP_SECURE_VERSION)
     message(FATAL_ERROR "SECURITY_VERSION file is missing or empty")
 endif()
+if(NOT OSM_APP_SECURE_VERSION MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "SECURITY_VERSION must contain a positive integer")
+endif()
+if(OSM_APP_SECURE_VERSION LESS 1)
+    message(FATAL_ERROR "SECURITY_VERSION must be >= 1")
+endif()
 
 execute_process(
     COMMAND git rev-parse --short HEAD

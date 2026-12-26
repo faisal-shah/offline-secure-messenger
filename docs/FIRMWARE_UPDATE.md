@@ -118,9 +118,11 @@ and the flash driver yields between erase blocks.
   data plane. There is no legacy chunk uploader or two-field `FW_READY`
   fallback; the Companion App and firmware must be deployed together.
 
-## 5. Hardware validation (dev board, final 0.6.0 build)
+## 5. Hardware validation (dev board, 0.6.0 release snapshot)
 
-Final validation used the 0.6.0 dev build (`5ef36c7-dirty`, 1,639,424 B /
+Recorded 0.6.0 sizes and timings below are historical 0.6.0 release snapshots,
+not current-tree measurements. The 0.6.0 release snapshot validation used the
+dev build (`5ef36c7-dirty`, 1,639,424 B /
 `0x190400`, `app_used=1,639,424 B` on hardware); no eFuses were burned and no
 production provisioning or flashing was performed. The 0.6.0 locally built
 signed production image is 1,511,424 B (`0x171000`; 1,507,328 B `0x170000`

@@ -35,8 +35,8 @@ static bool json_get_string(const char *json, const char *key,
     p++;
     size_t i = 0;
     while (*p && *p != '"') {
-        if (i + 1 < out_len) out[i++] = *p;
-        p++;
+        if (i + 1 >= out_len) return false;
+        out[i++] = *p++;
     }
     if (*p != '"') return false;
     out[i] = '\0';
@@ -56,13 +56,13 @@ static bool json_get_u32(const char *json, const char *key, uint32_t *out)
     p++;
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
     if (*p < '0' || *p > '9') return false;
-    uint32_t v = 0;
+    uint64_t v = 0;
     while (*p >= '0' && *p <= '9') {
-        if (v > 1000000u) return false;
-        v = v * 10u + (uint32_t)(*p - '0');
+        v = v * 10u + (uint64_t)(*p - '0');
+        if (v > UINT32_MAX) return false;
         p++;
     }
-    *out = v;
+    *out = (uint32_t)v;
     return true;
 }
 
@@ -162,56 +162,49 @@ void device_load(const char *override_name)
     g_app.device_id[0] = '\0';
     g_app.device_name[0] = '\0';
     g_app.active_host_id[0] = '\0';
+    g_app.screen_brightness = HAL_POWER_BRIGHTNESS_DEFAULT;
+    g_app.screen_dim_ms = APP_SCREEN_DIM_DEFAULT_MS;
+    g_app.screen_off_ms = APP_SCREEN_OFF_DEFAULT_MS;
 
     char saved_id[DEVICE_ID_LEN] = "";
     char saved_name[32] = "";
     char saved_active[HOST_ID_LEN] = "";
-    uint32_t saved_brightness = 0;
-    bool has_brightness = false;
-    uint32_t saved_dim_ms = 0, saved_off_ms = 0;
-    bool has_dim = false, has_off = false;
+    uint32_t saved_brightness = 0, saved_dim_ms = 0, saved_off_ms = 0;
+    bool have_file = false;
+    bool fields_ok = false;
 
     size_t len = 0;
     bool exists = secure_storage_exists(SEC_TIER_DEVICE, DEVICE_FILE);
     char *buf = secure_storage_read(SEC_TIER_DEVICE, DEVICE_FILE, &len);
-    if (exists && !buf) {
+    if (buf) {
+        have_file = true;
+        bool id_ok = json_get_string(buf, "id", saved_id, sizeof(saved_id));
+        bool name_ok = json_get_string(buf, "name", saved_name, sizeof(saved_name));
+        bool active_ok = json_get_string(buf, "active_host", saved_active,
+                                         sizeof(saved_active));
+        bool bright_ok = json_get_u32(buf, "brightness", &saved_brightness);
+        bool dim_ok = json_get_u32(buf, "screen_dim_ms", &saved_dim_ms);
+        bool off_ok = json_get_u32(buf, "screen_off_ms", &saved_off_ms);
+        fields_ok = id_ok && valid_device_id(saved_id) &&
+                    name_ok && device_valid_name(saved_name,
+                                                 sizeof(g_app.device_name) - 1) &&
+                    active_ok &&
+                    (saved_active[0] == '\0' || valid_host_id(saved_active)) &&
+                    bright_ok &&
+                    saved_brightness >= HAL_POWER_BRIGHTNESS_MIN &&
+                    saved_brightness <= HAL_POWER_BRIGHTNESS_MAX &&
+                    dim_ok && off_ok &&
+                    saved_dim_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+                    saved_dim_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+                    saved_off_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+                    saved_off_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+                    saved_off_ms >= saved_dim_ms;
+        secure_storage_free(buf, len);
+    }
+    if ((exists && !buf) || (have_file && !fields_ok)) {
         s_device_file_corrupt = true;
         g_app.storage_corrupt = true;
         g_app.storage_error = true;
-    } else if (buf) {
-        bool id_ok = json_get_string(buf, "id", saved_id, sizeof(saved_id));
-        bool name_ok = json_get_string(buf, "name", saved_name, sizeof(saved_name));
-        (void)json_get_string(buf, "active_host", saved_active, sizeof(saved_active));
-        has_brightness = json_get_u32(buf, "brightness", &saved_brightness);
-        has_dim = json_get_u32(buf, "screen_dim_ms", &saved_dim_ms);
-        has_off = json_get_u32(buf, "screen_off_ms", &saved_off_ms);
-        if (!id_ok || !name_ok) {
-            s_device_file_corrupt = true;
-            g_app.storage_corrupt = true;
-            g_app.storage_error = true;
-        }
-        secure_storage_free(buf, len);
-    }
-    if (has_brightness && saved_brightness >= HAL_POWER_BRIGHTNESS_MIN &&
-        saved_brightness <= HAL_POWER_BRIGHTNESS_MAX) {
-        g_app.screen_brightness = (uint8_t)saved_brightness;
-    } else {
-        g_app.screen_brightness = HAL_POWER_BRIGHTNESS_DEFAULT;
-        has_brightness = false;
-    }
-    if (has_dim && has_off &&
-        saved_dim_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
-        saved_dim_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
-        saved_off_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
-        saved_off_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
-        saved_off_ms >= saved_dim_ms) {
-        g_app.screen_dim_ms = saved_dim_ms;
-        g_app.screen_off_ms = saved_off_ms;
-    } else {
-        g_app.screen_dim_ms = APP_SCREEN_DIM_DEFAULT_MS;
-        g_app.screen_off_ms = APP_SCREEN_OFF_DEFAULT_MS;
-        has_dim = false;
-        has_off = false;
     }
 
     if (valid_device_id(saved_id)) {
@@ -219,12 +212,25 @@ void device_load(const char *override_name)
     } else {
         generate_device_id(g_app.device_id, sizeof(g_app.device_id));
     }
-
-    if (valid_host_id(saved_active)) {
-        snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s", saved_active);
+    if ((saved_active[0] == '\0' || valid_host_id(saved_active)) &&
+        saved_active[0] != '\0') {
+        snprintf(g_app.active_host_id, sizeof(g_app.active_host_id), "%s",
+                 saved_active);
+    }
+    if (saved_brightness >= HAL_POWER_BRIGHTNESS_MIN &&
+        saved_brightness <= HAL_POWER_BRIGHTNESS_MAX) {
+        g_app.screen_brightness = (uint8_t)saved_brightness;
+    }
+    if (saved_dim_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+        saved_dim_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+        saved_off_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+        saved_off_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+        saved_off_ms >= saved_dim_ms) {
+        g_app.screen_dim_ms = saved_dim_ms;
+        g_app.screen_off_ms = saved_off_ms;
     }
 
-    bool changed = false;
+    bool changed = !exists;
     if (override_name && override_name[0]) {
         char trimmed[32];
         snprintf(trimmed, sizeof(trimmed), "%.31s", override_name);
@@ -242,9 +248,6 @@ void device_load(const char *override_name)
             changed = true;
         }
     }
-    if (!s_device_file_corrupt &&
-        (!valid_device_id(saved_id) || !has_brightness || !has_dim || !has_off))
-        changed = true;
     if (changed && !s_device_file_corrupt) device_save();
 }
 

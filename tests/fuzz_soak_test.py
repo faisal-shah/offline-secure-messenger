@@ -46,6 +46,7 @@ from fw_update_test import (  # noqa: E402
 import osm_dev.fw_pack as fw  # noqa: E402
 
 DEV_SEED = fw._read_key_text(fw.DEV_KEY_FILE.read_text())
+SEC_VERSION = fw._read_security_version()
 FUZZ_SEED = int(os.environ.get("OSM_FUZZ_SEED", "0xf0f"), 0)
 SOAK_ITERS = max(1, int(os.environ.get("OSM_SOAK_ITERS", "20")))
 
@@ -62,7 +63,7 @@ def make_image(version: str = "0.2.1", size: int = 4096) -> bytes:
 
 
 def make_package(*, version="0.2.1", build="fuzzbuild", board="es3c35p",
-                 seed=DEV_SEED, secure_version=1, image=None):
+                 seed=DEV_SEED, secure_version=SEC_VERSION, image=None):
     if image is None:
         image = make_image(version=version)
     blob = fw.build_package(image, version=version, build=build, board=board,
@@ -111,7 +112,7 @@ def test_fw_package_parser_fuzz():
     blob, image = make_package()
     hdr = fw.verify_package(blob, fw.public_key_bytes(DEV_SEED))
     assert hdr["version"] == "0.2.1" and hdr["image_size"] == len(image)
-    assert hdr["secure_version"] == 1
+    assert hdr["secure_version"] == SEC_VERSION
 
     def rejects(data):
         try:
@@ -155,14 +156,14 @@ def test_fw_package_parser_fuzz():
     # Signing/unpacking parameter validation.
     with pytest.raises(ValueError):
         fw.build_package(b"", version="0.2.1", build="x", board="es3c35p",
-                         seed=DEV_SEED)
+                         seed=DEV_SEED, secure_version=SEC_VERSION)
     for kwargs in (
         {"version": ""}, {"version": "x" * 32}, {"version": "caf\u00e9"},
         {"build": ""}, {"board": ""}, {"board": "bad\x1fboard"},
         {"secure_version": -1},
     ):
         args = {"version": "0.2.1", "build": "b", "board": "es3c35p",
-                "seed": DEV_SEED}
+                "seed": DEV_SEED, "secure_version": SEC_VERSION}
         args.update(kwargs)
         with pytest.raises(ValueError):
             fw.build_package(image, **args)
@@ -238,7 +239,8 @@ def test_device_firmware_protocol_fuzz():
             b[field_off] = 0x01
             variants.append(b64(bytes(b)))
         other = fw.build_package(image, version="0.2.1", build="x",
-                                 board="otherboard", seed=DEV_SEED)
+                                 board="otherboard", seed=DEV_SEED,
+                                 secure_version=SEC_VERSION)
         variants.append(b64(other[:fw.HEADER_SIZE]))
         low = fw.build_package(image, version="0.2.1", build="x",
                                board="es3c35p", seed=DEV_SEED,

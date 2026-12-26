@@ -167,9 +167,10 @@ RP-restricted `cm` tokens; command `0x0A` only, with `0x41` returning
 shared FIDO core
 before transport responses are returned. `data_fido.dat` uses the current
 `OSMFIDO 2` header with a mandatory separate counter file once credentials
-exist (missing or corrupt files fail closed; any other header is rejected as
-corrupt); a Reset clears the PIN first and then saves the credential store.
-See `FIDO2_TOKEN_EXPLORATION.md`.
+exist (missing or corrupt files fail closed; any other header, including the
+old `OSMFIDO 1` prototype store, is rejected without migration and requires
+erasing/re-provisioning internal data); a Reset clears the PIN first and then
+saves the credential store. See `FIDO2_TOKEN_EXPLORATION.md`.
 
 **Change PIN:** `app_change_device_pin()` (unlocked, vault ready, PIN configured)
 calls `lock_change_pin()`, which validates the new 6-12 digit PIN, rejects
@@ -186,13 +187,19 @@ the previous salt, nonce, wrapped key, iteration count, failure count and
 cooldown state are restored before returning an error; vault files, identity,
 contacts, messages, hosts and the microSD mirror are never rewritten. Success
 resets the failure counter/cooldown and emits `PIN updated` in Settings.
+Lock-config loading requires the expected fields and well-formed salt/nonce/
+wrapped-key hex with `iter` in `current LOCK_KDF_ITERATIONS .. 1,000,000`;
+missing, corrupt or below-floor configs fail closed (and are never rewritten)
+instead of accepting or migrating older iteration counts.
 
 **Device-tier settings, clock and capacity:** `data_device.json` carries
 `screen_dim_ms` and `screen_off_ms` alongside `id`, `name`, `active_host` and
-`brightness`. `device_load()` validates both against 100..86,400,000 ms with
-`off_ms >= dim_ms`; invalid or missing pairs fall back to 20000/60000 ms
-without corrupting the rest of the file. `device_set_screen_timeouts()` saves
-atomically and rolls back in-memory values on failure; `app_screen_set_timeout_settings()`
+`brightness`. `device_load()` requires every field emitted by `device_save()`
+and validates the device ID/name, brightness 5..100, and both timeouts against
+100..86,400,000 ms with `off_ms >= dim_ms`; a missing or invalid field marks
+storage corrupt and fails closed to recovery without backfilling or rewriting
+the file. `device_set_screen_timeouts()` saves atomically and rolls back
+in-memory values on failure; `app_screen_set_timeout_settings()`
 applies the validated values to the shared display state machine. Desktop
 `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` test overrides are applied after the
 persisted load and remain in-memory only. The clock uses the existing device
@@ -461,7 +468,7 @@ flowchart TB
         SEND["Send message or add pending contact"] --> ENQ["app_outbox_enqueue()<br/>target host_id = active host if set"]
         ENQ --> SAVE["Persist encrypted data_outbox.json"]
         ENQ --> FLUSH["app_outbox_flush()"]
-        HOSTS["Hosts tab<br/>active host select / unpair"] -->|"routes new and empty-host entries,<br/>triggers flush"| FLUSH
+        HOSTS["Hosts tab<br/>active host select / unpair"] -->|"routes new and untargeted entries,<br/>triggers flush"| FLUSH
         HOSTS -->|"unpair clears host_id"| QUEUE
         FLUSH -->|"target connected:<br/>transport_send_message()"| TX["Transport send"]
         TX -->|"handed to transport, sent=true"| WAIT["Sent, waiting for ACK"]

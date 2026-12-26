@@ -112,7 +112,7 @@ provisioning and signed firmware update.
   HID keyboard output captured from Linux evdev (`OSMtest123` including
   Shift), and signed OTA with the real `firmware/build/osm_firmware.bin`
   installing to the inactive slot and rebooting into it with host records
-  preserved. Final 0.6.0 run on the bench dev board (build `5ef36c7-dirty`,
+  preserved. 0.6.0 release snapshot run on the bench dev board (build `5ef36c7-dirty`,
   1,639,424 B, no eFuses burned, production never flashed) passed 4/4 in
   70.53 s; the 1,639,424 B image streamed over `0xFE06` (`max_frame=1024`,
   `window=32768`) in 20.41 s (21.32 s stream+verify/install, 75.1 KB/s),

@@ -33,6 +33,7 @@ from osm_touch_helpers import CHAR_UUID_RX, TcpClient, start_ready  # noqa: E402
 import osm_dev.fw_pack as fw  # noqa: E402
 
 DEV_SEED = fw._read_key_text(fw.DEV_KEY_FILE.read_text())
+SEC_VERSION = fw._read_security_version()
 
 
 def make_image(version: str = "0.2.1", size: int = 4096,
@@ -49,7 +50,8 @@ def make_image(version: str = "0.2.1", size: int = 4096,
 
 
 def make_package(*, version="0.2.1", build="testbuild", board="es3c35p",
-                 seed=DEV_SEED, secure_version=1, image=None) -> tuple[bytes, bytes, str]:
+                 seed=DEV_SEED, secure_version=SEC_VERSION,
+                 image=None) -> tuple[bytes, bytes, str]:
     if image is None:
         image = make_image(version=version)
     blob = fw.build_package(image, version=version, build=build, board=board,
@@ -487,7 +489,8 @@ def test_fw_update_header_and_policy_rejections():
         ]
         big_blob = fw.build_package(
             make_image(size=2 * 1024 * 1024 + 1024),
-            version="0.2.1", build="big", board="es3c35p", seed=DEV_SEED)
+            version="0.2.1", build="big", board="es3c35p", seed=DEV_SEED,
+            secure_version=SEC_VERSION)
         cases.append((big_blob, b"OSM:FW_DENIED:size"))
         bad_header = bytearray(make_package()[0])
         bad_header[0] ^= 0xFF
