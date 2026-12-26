@@ -4205,6 +4205,31 @@ static void process_stdin_command(char *cmd)
         printf("CMD:%s:corrupt\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
+    else if (strncmp(cmd, "CMD:TEST_WRITE:", 15) == 0) {
+        /* Desktop test harness only: atomically replace a device-tier file
+         * with base64url-decoded test content (malformed field fixtures). */
+        const char *rest = cmd + 15;
+        const char *sep = strchr(rest, ':');
+        bool ok = false;
+        if (sep && sep > rest && (size_t)(sep - rest) < 64) {
+            char name[64];
+            memcpy(name, rest, (size_t)(sep - rest));
+            name[sep - rest] = '\0';
+            if (!strchr(name, '/') && !strstr(name, "..")) {
+                uint8_t raw[2048];
+                size_t raw_len = 0;
+                if (crypto_b64url_decode(sep + 1, raw, sizeof(raw),
+                                         &raw_len) &&
+                    secure_storage_write(SEC_TIER_DEVICE, name, raw,
+                                         raw_len)) {
+                    ok = true;
+                }
+                crypto_wipe(raw, sizeof(raw));
+            }
+        }
+        printf("CMD:%s:test_write\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
     else if (strcmp(cmd, "CMD:HID_STATE") == 0) {
         /* Desktop simulator fake HID sink state: exact typed text is
          * base64url-encoded so spaces/symbols survive the line protocol. */

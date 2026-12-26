@@ -116,8 +116,9 @@ callout near edges).
   panel `DISPOFF` after `screen_off_ms` (default 60 s, persisted; Settings
   `off_timeout_btn` presets 10/20/30 s, 1/2/5/10 min; raising dim at/past off
   bumps off to the next valid preset; both validated 100..86400000 ms with
-  off >= dim; invalid/missing saved pairs fall back to 20000/60000; save
-  failure shows `Could not save timeout` and keeps previous values), and
+  off >= dim; an existing `data_device.json` missing any current field or with
+  invalid values fails closed to recovery without rewriting; save failure
+  shows `Could not save timeout` and keeps previous values), and
   wakes on touch. The first touch while off is consumed by the transparent
   `wake_overlay`; a touch while dimmed wakes and activates the widget.
   Incoming pairing prompts wake the screen. Busy progress overlays and an
@@ -398,9 +399,9 @@ physical confirmation on its touchscreen.
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and `TINYUSB_DEBUG_LEVEL=0`: the
   locally built signed Secure Boot production image is 1,511,424 B (`0x171000`;
   1,507,328 B / `0x170000` unsigned plus 4 KiB signature), leaving `0x8f000`
-  B (585,728 B / ~28%) free in each 2 MB ES3C35P slot. The current dev image
-  is 1,639,424 B (`0x190400`), leaving `0x6fc00` B (457,728 B / ~22%) free in
-  each 2 MB slot.
+  B (585,728 B / ~28%) free in each 2 MB ES3C35P slot. The 0.6.0 release
+  snapshot dev image is 1,639,424 B (`0x190400`), leaving `0x6fc00` B
+  (457,728 B / ~22%) free in each 2 MB slot.
   Updates stream directly into the inactive OTA slot; no microSD
   card, free-space check, or staging file is required. The active slot remains
   unchanged until commit; an aborted transfer leaves the previous firmware
@@ -425,7 +426,7 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 
 | File | Tier | Contents |
 |---|---|---|
-| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat`, `data_fido_counters.dat`, `data_fido_pin.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages (optional `"ch"` 32-hex ciphertext digest for replay dedupe), outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F credentials + separate signature-counter overlay + independent FIDO PIN verifier/retry state |
+| `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat`, `data_fido_counters.dat`, `data_fido_pin.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages (optional `"ch"` 32-hex ciphertext digest for replay dedupe), outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F credentials (`OSMFIDO 2` only; old `OSMFIDO 1` stores fail closed and require erase/re-provisioning) + separate signature-counter overlay + independent FIDO PIN verifier/retry state |
 | `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host + brightness/screen timeout settings, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
 
 - **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
@@ -443,7 +444,9 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   counting an attempt, matching unlock), rewraps the existing `K_vault` with a
   fresh salt/nonce at `max(96,000, stored_iterations)` and restores the prior
   lock config on save failure; success resets failures and keeps vault
-  data/hosts/SD mirror. The
+  data/hosts/SD mirror. `lock_init()` rejects stored configs with `iter`
+  below the current `LOCK_KDF_ITERATIONS` (96,000) or above 1,000,000 as
+  corrupt; stored counts are never lowered. The
   lock screen shows failed-attempt warnings (`lock_attempt_warning`) and a
   live one-second cooldown countdown (`Too many attempts. Wait Ns`) from boot
   without changing the persisted counter/cooldown rules. Firmware boots
@@ -610,13 +613,15 @@ offset, no `TZ` dependency.
   `OSM-AABBCCDDEEFF`; persists naturally across reflashes/resets. Device name,
   active brightness (`brightness` 5–100, default 65) and persisted screen
   timeouts (`screen_dim_ms`/`screen_off_ms`, defaults 20000/60000) are saved
-  in `data_device.json`; invalid persisted values fall back to defaults.
+  in `data_device.json`; `device_load()` requires all current writer fields
+  and fails closed on missing/invalid values instead of rewriting.
   Rename broadcasts `OSM:DEV_NAME` and updates BLE INFO/status bar.
 - `version.c`: version from repo `VERSION` (`0.6.0`), git short hash + `-dirty`
   from CMake `OSM_BUILD_ID`, `OSM_BUILD_DATE` (commit/`SOURCE_DATE_EPOCH`
   in reproducible production builds, otherwise `__DATE__ " " __TIME__`);
   security version from `SECURITY_VERSION` (`OSM_APP_SECURE_VERSION`). CMake
-  configure aborts if `VERSION` or `SECURITY_VERSION` is missing/empty.
+  configure aborts if `VERSION` is missing/empty or `SECURITY_VERSION` is not
+  a positive integer; `OSM_APP_SECURE_VERSION` has no C fallback default.
 - `OSM:DIAG` also includes `battery_valid`, `battery_pct`, `battery_mv`,
   `screen` (`on`/`dim`/`off`), `screen_dim_ms`, `screen_off_ms`, `brightness`
   (configured active %), `screen_level` (effective output %), `board`,
@@ -697,6 +702,10 @@ offset, no `TZ` dependency.
 
 ### Memory
 
+Recorded 0.6.0 sizes, heap/stack diagnostics and timings in this document are
+historical 0.6.0 release snapshots (dev build `5ef36c7-dirty`, signed
+production `0x171000`); re-measure locally for the current source tree.
+
 - `g_app` (481,576 B including the 32-entry locked inbox; each
   `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
   in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
@@ -727,7 +736,7 @@ offset, no `TZ` dependency.
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- Final 0.6.0 image/build (build ID `5ef36c7-dirty`; ESP-IDF v5.5.5, dev
+- 0.6.0 release snapshot image/build (build ID `5ef36c7-dirty`; ESP-IDF v5.5.5, dev
   defaults with stack protection, USB-OTG composite, protocol v2 crypto,
   Password Manager, FIDO2/U2F, TOTP, Home launcher and work-queue features):
   dev app is **1,639,424 B (`0x190400`, `0x6fc00` B = 457,728 B / ~22% free in

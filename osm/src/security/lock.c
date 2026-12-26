@@ -250,7 +250,7 @@ bool lock_init(void)
         s_auto_lock_min = (int)auto_min;
     }
     secure_storage_free(buf, len);
-    if (!ok || iter < 1000 || iter > 1000000 ||
+    if (!ok || iter < LOCK_KDF_ITERATIONS || iter > 1000000 ||
         !hex_decode(salt_hex, s_salt, sizeof(s_salt)) ||
         !hex_decode(nonce_hex, s_nonce, sizeof(s_nonce)) ||
         !hex_decode(wrap_hex, s_wrapped, 48)) {

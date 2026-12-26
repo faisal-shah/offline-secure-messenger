@@ -468,6 +468,49 @@ def test_pack_firmware_checks_image_and_trust_table(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert ok.is_file()
 
+    # SECURITY_VERSION must exist and be a positive integer; package build
+    # requires an explicit secure_version.
+    probe_script = tmp_path / "security_probe.py"
+    probe_script.write_text(
+        "import sys, tempfile\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, 'tools')\n"
+        "from osm_dev import fw_pack as fp\n"
+        "old = fp.SECURITY_VERSION_FILE\n"
+        "d = Path(tempfile.mkdtemp())\n"
+        "try:\n"
+        "    fp.SECURITY_VERSION_FILE = d / 'missing'\n"
+        "    try:\n"
+        "        fp._read_security_version()\n"
+        "    except ValueError as exc:\n"
+        "        assert 'positive integer' in str(exc), exc\n"
+        "    else:\n"
+        "        raise AssertionError('missing SECURITY_VERSION accepted')\n"
+        "    bad = d / 'bad'\n"
+        "    bad.write_text('0\\n')\n"
+        "    fp.SECURITY_VERSION_FILE = bad\n"
+        "    try:\n"
+        "        fp._read_security_version()\n"
+        "    except ValueError as exc:\n"
+        "        assert '>= 1' in str(exc), exc\n"
+        "    else:\n"
+        "        raise AssertionError('zero SECURITY_VERSION accepted')\n"
+        "finally:\n"
+        "    fp.SECURITY_VERSION_FILE = old\n"
+        "try:\n"
+        "    fp.build_package(b'x', version='0.2.1', build='b',\n"
+        "                     board='es3c35p', seed=bytes(32))\n"
+        "except TypeError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise AssertionError('missing secure_version accepted')\n",
+        encoding="utf-8")
+    probe = subprocess.run(
+        ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+         str(probe_script)],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert probe.returncode == 0, probe.stdout + probe.stderr
+
     # Enforce the ES3C35P 2 MB OTA slot limit for dev and production.
     huge = tmp_path / "huge.bin"
     huge.write_bytes(raw + b"\x00" * 0x200000)
@@ -876,6 +919,88 @@ def test_usb_mode_validation_helpers(capsys):
     assert exc.value.code == 2
 
 
+def test_docs_version_and_validation_snapshot_consistency():
+    import re
+
+    version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+    security = (REPO / "SECURITY_VERSION").read_text(encoding="utf-8").strip()
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+    assert re.fullmatch(r"[1-9][0-9]*", security), security
+    agents = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    root_line = next(line for line in agents.splitlines()
+                     if line.startswith("| Root metadata |"))
+    assert f"`VERSION` (`{version}`)" in root_line, root_line
+    assert f"`SECURITY_VERSION` (`{security}`)" in root_line, root_line
+
+    snapshot_tokens = (
+        "5ef36c7-dirty", "1,639,424", "0x190400", "1,511,424",
+        "0x171000", "1,511,680", "928,528", "0xe2b10",
+    )
+    docs = [
+        REPO / "README.md", REPO / "AGENTS.md",
+        REPO / "firmware" / "README.md", REPO / "osm" / "README.md",
+        REPO / "osm" / "DESIGN.md",
+        *sorted((REPO / "docs").glob("*.md")),
+    ]
+    current_build_claim = re.compile(
+        r"(?is)\bcurrent\b[^.\n]{0,160}(?:" +
+        "|".join(re.escape(tok) for tok in snapshot_tokens) + ")")
+    for path in docs:
+        text = path.read_text(encoding="utf-8")
+        if any(tok in text for tok in snapshot_tokens):
+            assert re.search(r"(?i)snapshot|historical", text), path
+            match = current_build_claim.search(text)
+            assert match is None, (path, match.group(0))
+
+    fido_docs = "\n".join(path.read_text(encoding="utf-8") for path in (
+        REPO / "README.md", REPO / "docs" / "USER_GUIDE.md",
+        REPO / "docs" / "FIDO2_TOKEN_EXPLORATION.md",
+    ))
+    assert "OSMFIDO 1" in fido_docs and "re-provision" in fido_docs
+
+
+def test_make_release_validates_tag_version_and_notes(tmp_path):
+    import make_release as mr
+    from firmware_assets import (
+        staged_package_file, staged_release_files,
+    )
+
+    version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    for name in (*staged_release_files("dev"), staged_package_file("dev")):
+        (staged / name).write_bytes(f"asset:{name}".encode())
+    out = tmp_path / "release"
+    assert mr.main([
+        "--tag", f"v{version}", "--staged", str(staged),
+        "--out", str(out),
+    ]) == 0
+    assets = out / "assets"
+    for name in (*staged_release_files("dev"), staged_package_file("dev")):
+        assert (assets / name).is_file(), name
+    sums = (assets / "SHA256SUMS").read_text(encoding="utf-8")
+    for name in (*staged_release_files("dev"), staged_package_file("dev")):
+        import hashlib
+        digest = hashlib.sha256(((assets / name).read_bytes())).hexdigest()
+        assert f"{digest}  {name}" in sums, name
+    notes = (out / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+    assert "OSMFIDO 2" in notes and "OSMFIDO 1" in notes
+    assert "re-provisioned" in notes
+
+    for tag, needle in (
+            ("0.6.0", "must match vMAJOR.MINOR.PATCH"),
+            ("v0.0.0", "does not match VERSION")):
+        bad_out = tmp_path / f"bad_{tag}"
+        res = subprocess.run(
+            [sys.executable, str(REPO / "tools" / "ci" / "make_release.py"),
+             "--tag", tag, "--staged", str(staged),
+             "--out", str(bad_out)],
+            cwd=REPO, text=True, capture_output=True, timeout=60)
+        assert res.returncode == 2, (tag, res.stdout, res.stderr)
+        assert needle in res.stderr, (tag, res.stderr)
+        assert not bad_out.exists(), tag
+
+
 def test_release_catalog_builds_only_stable_releases(tmp_path):
     import hashlib
     import build_release_catalog as brc
@@ -967,6 +1092,7 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
     # Version/header mismatch and checksum mismatch fail closed.
     bad_tag = release("v0.2.1", "2026-12-24T00:00:00Z", {
         "osm_firmware-dev.osmfw": pkg_020_dev,
+        "SHA256SUMS": sums({"osm_firmware-dev.osmfw": pkg_020_dev}),
     })
     with pytest.raises(ValueError, match="does not match release tag"):
         brc.build_catalog_from_releases(
@@ -979,6 +1105,24 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
     with pytest.raises(ValueError, match="SHA-256 does not match"):
         brc.build_catalog_from_releases(
             [bad_sum], tmp_path / "bad2", lambda url, token: assets[url])
+
+    missing_sums = release("v0.2.1", "2026-12-24T00:00:00Z", {
+        "osm_firmware-dev.osmfw": pkg_021_dev,
+    })
+    with pytest.raises(ValueError, match="missing SHA256SUMS"):
+        brc.build_catalog_from_releases(
+            [missing_sums], tmp_path / "bad3",
+            lambda url, token: assets[url])
+
+    missing_entry = release("v0.2.1", "2026-12-24T00:00:00Z", {
+        "osm_firmware-dev.osmfw": pkg_021_dev,
+        "osm_firmware-prod.osmfw": pkg_021_prod,
+        "SHA256SUMS": sums({"osm_firmware-prod.osmfw": pkg_021_prod}),
+    })
+    with pytest.raises(ValueError, match="missing from release SHA256SUMS"):
+        brc.build_catalog_from_releases(
+            [missing_entry], tmp_path / "bad4",
+            lambda url, token: assets[url])
 
     # A refresh with no packages replaces stale output with an empty catalog.
     empty = brc.build_catalog_from_releases([], out, lambda url, token: b"")

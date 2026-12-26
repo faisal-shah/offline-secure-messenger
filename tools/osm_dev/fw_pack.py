@@ -146,7 +146,7 @@ def public_key_bytes(seed: bytes) -> bytes:
 
 
 def build_package(image: bytes, *, version: str, build: str, board: str,
-                  seed: bytes, secure_version: int = 1,
+                  seed: bytes, secure_version: int,
                   flags: int = 0) -> bytes:
     if not image:
         raise ValueError("image is empty")

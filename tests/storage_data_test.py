@@ -389,6 +389,99 @@ def test_corrupt_device_file_fails_closed_without_overwrite(tmp_path):
             _kill_proc(o)
 
 
+def test_device_file_requires_current_writer_fields(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    o = _start_ready(str(base), sd=False)
+    try:
+        device_id = o.device_info()["id"]
+    finally:
+        _kill_proc(o)
+
+    valid = {
+        "id": device_id,
+        "name": "Alice",
+        "active_host": "",
+        "brightness": 65,
+        "screen_dim_ms": 20000,
+        "screen_off_ms": 60000,
+    }
+    variants = []
+    for field in valid:
+        payload = dict(valid)
+        del payload[field]
+        variants.append((f"missing_{field}", payload))
+    for label, key, value in (
+        ("invalid_id", "id", "OSM-BAD"),
+        ("invalid_active_host", "active_host", "../bad"),
+        ("invalid_brightness", "brightness", 4),
+        ("invalid_dim", "screen_dim_ms", 99),
+        ("invalid_off_order", "screen_off_ms", 10000),
+    ):
+        payload = dict(valid)
+        payload[key] = value
+        variants.append((label, payload))
+
+    import json
+    for idx, (label, payload) in enumerate(variants):
+        work = tmp_path / f"case_{idx}_{label}"
+        shutil.copytree(base, work)
+        o = OsmProc(name="Alice", work_dir=str(work), clean=False,
+                    auto_pair=True).start()
+        try:
+            raw = json.dumps(payload).encode()
+            b64 = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+            assert _has(o.cmd(f"CMD:TEST_WRITE:data_device.json:{b64}"),
+                        "CMD:OK:test_write"), label
+        finally:
+            _kill_proc(o)
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            assert o2.ui_state()["screen"] == "LOCK", label
+            rec = o2.cmd("CMD:RECOVERY_STATE")
+            assert _has(rec, "available=1") and _has(rec, "storage=1"), (label, rec)
+            ls = o2.cmd("CMD:LOCK_STATE")
+            assert _has(ls, "locked=1") and _has(ls, "corrupt=0"), (label, ls)
+        finally:
+            o2.stop()
+
+
+def test_lock_config_requires_current_kdf_iterations(tmp_path):
+    import json
+    work = tmp_path / "lock_floor"
+    work.mkdir()
+    o = _start_ready(str(work), sd=False)
+    _kill_proc(o)
+    o = OsmProc(name="Alice", work_dir=str(work), clean=False,
+                auto_pair=True).start()
+    try:
+        low = {
+            "version": 1,
+            "iter": 95999,
+            "salt": "00" * 16,
+            "nonce": "00" * 24,
+            "wrapped": "00" * 48,
+            "auto_lock_min": 5,
+            "failed": 0,
+        }
+        raw = json.dumps(low).encode()
+        b64 = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        assert _has(o.cmd(f"CMD:TEST_WRITE:data_lock.json:{b64}"),
+                    "CMD:OK:test_write")
+    finally:
+        _kill_proc(o)
+    o2 = _spawn(str(work), sd=False, auto_unlock=None)
+    try:
+        ls = o2.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1") and _has(ls, "pin=1") and \
+            _has(ls, "corrupt=1"), ls
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=0") and \
+            _has(rec, "lock=1"), rec
+    finally:
+        o2.stop()
+
+
 def test_corrupt_locked_inbox_fails_closed_discards_on_unlock(tmp_path):
     work = tmp_path / "inbox"
     work.mkdir()

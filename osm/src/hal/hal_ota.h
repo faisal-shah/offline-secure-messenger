@@ -15,7 +15,7 @@
  * eFuse anti-rollback with the matching CONFIG_BOOTLOADER_APP_SECURE_VERSION
  * (see docs/PRODUCTION_PROVISIONING.md). */
 #ifndef OSM_APP_SECURE_VERSION
-#define OSM_APP_SECURE_VERSION 1u
+#error "OSM_APP_SECURE_VERSION must be defined from SECURITY_VERSION"
 #endif
 
 /* Firmware update platform boundary. The engine streams chunks into the

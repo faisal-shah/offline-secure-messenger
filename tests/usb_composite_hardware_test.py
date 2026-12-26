@@ -503,7 +503,7 @@ def test_signed_ota_install_reboots_to_inactive_slot(composite):
     blob = fw.build_package(
         image, version=version, build="usb-hardware", board="es3c35p",
         seed=fw._read_key_text(fw.DEV_KEY_FILE.read_text()),
-        secure_version=1)
+        secure_version=fw._read_security_version())
 
     _sweep_home(ui)
     _ensure_host(ca, ui)

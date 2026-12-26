@@ -43,6 +43,7 @@ from totp_test_helpers import totp_state  # noqa: E402
 SHOTS = Path(os.environ.get("OSM_SCREENSHOT_DIR", str(ROOT / "tests" / "screenshots")))
 BRIDGE = ROOT / "companion-app" / "run_local.py"
 APP_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+APP_SECURE_VERSION = fw_pack._read_security_version()
 
 
 def pick_sim_ports(count=2):
@@ -475,7 +476,8 @@ def main():
             seed = fw_pack._read_key_text(fw_pack.DEV_KEY_FILE.read_text())
             blob = fw_pack.build_package(bytes(fw_img), version="0.2.1",
                                          build="web-e2e", board="es3c35p",
-                                         seed=seed)
+                                         seed=seed,
+                                         secure_version=APP_SECURE_VERSION)
             fw_file = Path(sim_a_dir) / "update.osmfw"
             fw_file.write_bytes(blob)
             page.set_input_files("#fw-file", str(fw_file))
@@ -521,14 +523,15 @@ def main():
                 img[80:92] = b"osm_firmware"
                 blob = fw_pack.build_package(bytes(img), version=version,
                                              build=build, board="es3c35p",
-                                             seed=seed)
+                                             seed=seed,
+                                             secure_version=APP_SECURE_VERSION)
                 rel_file = f"releases/{tag}/osm_firmware-dev.osmfw"
                 catalog_assets[rel_file] = blob
                 catalog_pkgs.append({
                     "profile": "dev", "key": "dev", "channel": "stable",
                     "release": tag, "released_at": "2026-12-24T00:00:00Z",
                     "board": "es3c35p", "version": version, "build": build,
-                    "secure_version": 1, "image_size": 1024,
+                    "secure_version": APP_SECURE_VERSION, "image_size": 1024,
                     "file": rel_file, "size": len(blob),
                     "sha256": hashlib.sha256(blob).hexdigest(),
                 })
@@ -752,7 +755,8 @@ def main():
             usb_img[80:92] = b"osm_firmware"
             usb_blob = fw_pack.build_package(
                 bytes(usb_img), version="0.3.1", build="web-usb",
-                board="es3c35p", seed=seed)
+                board="es3c35p", seed=seed,
+                secure_version=APP_SECURE_VERSION)
             usb_file = Path(sim_a_dir) / "update_usb.osmfw"
             usb_file.write_bytes(usb_blob)
             page_usb.set_input_files("#fw-file", str(usb_file))

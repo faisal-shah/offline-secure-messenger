@@ -221,17 +221,21 @@ def build_catalog_from_releases(
             continue
         if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
             raise ValueError(f"unsafe release tag: {tag!r}")
-        sums: dict[str, str] = {}
-        if "SHA256SUMS" in assets:
-            sums_text = get_asset(_asset_url(assets["SHA256SUMS"])).decode("utf-8")
-            sums = parse_sha256sums(sums_text)
+        if "SHA256SUMS" not in assets:
+            raise ValueError(f"{tag}: missing SHA256SUMS release asset")
+        sums_text = get_asset(_asset_url(assets["SHA256SUMS"])).decode("utf-8")
+        sums = parse_sha256sums(sums_text)
         published_at = release.get("published_at") or release.get("created_at") or ""
         html_url = release.get("html_url") or ""
         release_added = False
         for profile, name, asset in sorted(package_assets):
             blob = get_asset(_asset_url(asset))
             digest = sha256_bytes(blob)
-            if name in sums and sums[name] != digest:
+            if name not in sums:
+                raise ValueError(
+                    f"{tag}/{name} is missing from release SHA256SUMS"
+                )
+            if sums[name] != digest:
                 raise ValueError(
                     f"{tag}/{name} SHA-256 does not match release SHA256SUMS"
                 )

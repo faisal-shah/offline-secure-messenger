@@ -30,20 +30,6 @@ def read_version() -> str:
     return value
 
 
-def read_security_version() -> int:
-    path = REPO_ROOT / "SECURITY_VERSION"
-    if not path.is_file():
-        return 1
-    text = path.read_text(encoding="utf-8").strip()
-    try:
-        value = int(text, 10)
-    except ValueError as exc:
-        raise SystemExit("SECURITY_VERSION must be an integer") from exc
-    if value < 1:
-        raise SystemExit("SECURITY_VERSION must be >= 1")
-    return value
-
-
 def git_build_id() -> str:
     try:
         rev = subprocess.check_output(
@@ -131,8 +117,13 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"image not found: {image}")
     version = args.version or read_version()
     build_id = args.build_id or git_build_id()
-    secure_version = (args.secure_version if args.secure_version is not None
-                      else read_security_version())
+    if args.secure_version is not None:
+        secure_version = args.secure_version
+    else:
+        try:
+            secure_version = fw_pack._read_security_version()
+        except ValueError as exc:
+            ap.error(str(exc))
     if secure_version < 1:
         ap.error("secure version must be >= 1")
     image_data = load_and_validate_image(

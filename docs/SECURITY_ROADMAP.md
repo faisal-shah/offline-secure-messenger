@@ -238,7 +238,7 @@ must never hold real data.
     is buffered (max 32) in the encrypted device-tier locked inbox and
     processed after unlock; firmware updates are denied; logs redact
     plaintext; microSD only holds an encrypted history mirror.
-  - Validation (final 0.6.0 dev build `5ef36c7-dirty`, 1,639,424 B, no eFuses
+  - Validation (0.6.0 release snapshot dev build `5ef36c7-dirty`, 1,639,424 B, no eFuses
     burned): final standard all 12 groups, ASan/UBSan 263.7 s, extended
     120-iteration soak, GCC analyzer 65 simulator + 25 firmware sources with
     0 findings, QEMU 123/123 checks across three boots in 73.1 s (app

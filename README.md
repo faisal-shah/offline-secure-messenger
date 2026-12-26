@@ -56,6 +56,9 @@ and web-app captures with annotated architecture slides and voice-over.
   vault with an independent FIDO PIN/UV, credential management, multi-account
   picker and an on-device Security Key list; CTAPHID/KEEPALIVE/prompts are
   exposed over BLE FIDO GATT (`0xFFFD`) and USB FIDO HID (usage page `0xF1D0`).
+  Credential storage accepts only the current `OSMFIDO 2` format with its
+  mandatory `data_fido_counters.dat`; old `OSMFIDO 1` prototype stores are
+  rejected without migration and require erasing/re-provisioning internal data.
 - **Companion App queue and send:** recipient-tagged received ciphertext,
   copy/paste send, offline queueing, diagnostics, clock sync and battery and
   microSD status.
@@ -185,9 +188,10 @@ poll.
   eFuse HMAC_UP device root, Secure Boot v2, flash encryption, anti-rollback,
   ROM-download/JTAG lockdown and factory acceptance checks. Production
   eFuses, Secure Boot, flash encryption and anti-rollback have not been burned
-  or tested on this development board; 0.6.0 local production build/sign/package
-  were validated with a local signing key (signed image 1,511,424 B /
-  `0x171000`, package 1,511,680 B), and CI publishes production assets only
+  or tested on this development board; the 0.6.0 release snapshot validated
+  the local production build/sign/package with a local signing key
+  (signed image 1,511,424 B / `0x171000`, package 1,511,680 B), and CI
+  publishes production assets only
   when repository `OSM_PRODUCTION_SIGNING_KEY`/`OSM_FW_SIGNING_KEY` secrets
   are configured.
 - **Ownership:** owners can build firmware with their own Ed25519 update key
@@ -540,7 +544,7 @@ physical confirmation on the OSM touchscreen. No microSD card is needed.
   failure, cancellation or lock. The binary stream uses up to 244-byte
   ATT-MTU writes and an 8 KiB window on BLE, and 1 KiB frames/32 KiB window
   over USB/TCP; BLE 4.0 centrals stay on 1M PHY and are the slowest link
-  ~5.8-5.9 KB/s on BLE 4.0 on the final 0.6.0 run: 278.1 s / 279.1 s full
+  ~5.8-5.9 KB/s on BLE 4.0 on the 0.6.0 release snapshot run: 278.1 s / 279.1 s full
   signed transfers for the 1,639,424 B dev image, 698.28 s / 11:38 for the
   full two-way browser test), within the 15-minute total transfer budget. The receive path also aborts
   after 30 s of inactivity; the approval prompt times out after 120 s. See
@@ -659,7 +663,10 @@ timeouts, lock warning/countdown and capacity visibility), the `fido2` suite
 contains 29 tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning
-and blocked-service-worker tolerance. Final 0.6.0 validation passed: standard
+and blocked-service-worker tolerance. Recorded 0.6.0 validation results below
+are historical release snapshots for dev build `5ef36c7-dirty` (1,639,424 B)
+and signed production `0x171000` (1,511,424 B), not current-tree measurements.
+The 0.6.0 release snapshot validation passed: standard
 all 12 groups (tooling 21, Node 43, bridge 7, builtin 100 + 33 screenshots,
 touch 61, storage 12, firmware_update 14, fuzz 5, FIDO2 29, E2E 20, webui 17
 UI flows + 7 TOTP/QR flows + `pwa-webui`, authsite 3), ASan/UBSan (263.7 s;

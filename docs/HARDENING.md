@@ -88,7 +88,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 | Contact delete | Dependent message and outbox deletions persist before the contact record is deleted, preventing orphaned rows/ID reuse; message save failure aborts the delete and reloads messages |
 | Lock failure/cooldown | Counter/cooldown persists on each failure; boot re-arms cooldown from persisted state. Save failure is logged (residual gap below) |
 | Change PIN | `lock_change_pin()` rejects while a cooldown is active, validates the new 6-12 digit PIN, verifies the current PIN under the same failure/cooldown rules (wrong current or invalid-format current increments `failed`, clears modal fields and can arm a cooldown), unwraps the existing random `K_vault`, generates fresh 16-byte salt + 24-byte nonce, derives the replacement wrap at `max(96,000, stored_iterations)` (never lowering a higher stored count), seals the same `K_vault`, and saves `data_lock.json` atomically. On save failure it restores the prior salt, nonce, wrapped key, iteration count, failure count and cooldown state; vault files, identity, contacts, messages, hosts and the SD mirror are never rewritten. Success resets the failure counter/cooldown. Internal `derive_wrap_key()` failures return `LOCK_ERROR` without incrementing the failure counter (same in `lock_unlock()`), so device KDF errors do not consume PIN attempts. PBKDF2 runs under the busy overlay with cooperative slicing. Desktop-only `CMD:TEST_FAIL_LOCK_SAVE` arms one save failure for rollback tests |
-| Persisted screen timeouts | `device_set_screen_timeouts()` accepts 100..86,400,000 ms with `off_ms >= dim_ms`, saves `screen_dim_ms`/`screen_off_ms` into `data_device.json` and restores the previous in-memory values if the save fails. `device_load()` validates both fields and falls back to 20,000/60,000 ms for invalid/missing pairs without corrupting other device fields; the saved values drive `app_screen_poll()` dim/off transitions. Desktop `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` overrides apply after persisted load and stay in-memory; firmware `CMD:POWER:TIMEOUT` is likewise a runtime debug override. Factory erase resets defaults |
+| Persisted screen timeouts | `device_set_screen_timeouts()` accepts 100..86,400,000 ms with `off_ms >= dim_ms`, saves `screen_dim_ms`/`screen_off_ms` into `data_device.json` and restores the previous in-memory values if the save fails. `device_load()` requires every field written by `device_save()` (`id`, `name`, `active_host`, `brightness`, `screen_dim_ms`, `screen_off_ms`) and validates the ranges/order; a missing or invalid field marks storage corrupt and fails closed to the recovery screen without rewriting the file. The saved values drive `app_screen_poll()` dim/off transitions. Desktop `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` overrides apply after persisted load and stay in-memory; firmware `CMD:POWER:TIMEOUT` is likewise a runtime debug override. Factory erase resets defaults |
 | Clock persistence | Firmware writes epoch/UTC offset to NVS `osmclock` immediately on set and periodically; desktop writes its offset/timezone override to `device_clock.json` in the simulator data directory via temp-file+rename and validates the parsed offset/timezone on load (offset ±4,102,444,800 s, tz ±840 min, tz_set 0/1; malformed/out-of-range JSON is ignored with defaults), so manual changes and authenticated `OSM:TIME` sync survive simulator restarts. A desktop save failure logs `Could not persist clock state`/`Could not persist timezone override` without changing the in-memory clock; epoch validation/return behavior is unchanged |
 | Lock-screen warning/countdown | The attempt warning and cooldown countdown are derived read-only from persisted `failed`/cooldown state (`lock_failed_attempts()`, `lock_cooldown_remaining_s()`, `lock_next_cooldown_seconds()`): 1-4 failures show `N failed attempts - X left before lockout`; an active cooldown shows `Too many attempts. Wait Ns` in `lock_error` from boot, refreshed once per second by `scr_lock_tick()` and preserved while typing; expiry shows the next-wait warning; successful unlock clears the failure state. Displaying them never changes the counter, threshold (5), 30 s doubling or 5 min cap |
 
@@ -105,14 +105,19 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   archive once and repairs internal storage only (no SD rewrite/card wear),
   and a stale SD archive is ignored without decrypting every chunk.
 - Device-tier loaders fail closed without overwriting: unreadable/corrupt
-  `data_device.json` or `data_hosts.json`, or a missing `data_lock.json` while
-  vault files exist, marks `storage_corrupt` and boots locked to the recovery
-  screen; save helpers suppress writes to the corrupt device/host file. A
-  valid empty hosts array (`[ ]` after unpairing all hosts) is accepted.
+  `data_device.json` or `data_hosts.json`, a `data_device.json` missing or
+  invalidating any field written by `device_save()`, or a missing
+  `data_lock.json` while vault files exist, marks `storage_corrupt` and boots
+  locked to the recovery screen; save helpers suppress writes to the corrupt
+  device/host file. A valid empty hosts array (`[ ]` after unpairing all hosts)
+  is accepted. `lock_init()` rejects lock configs with `iter` below the current
+  `LOCK_KDF_ITERATIONS` (96,000) or above 1,000,000 as corrupt; there is no
+  low-iteration config migration.
   Outbox load/enqueue reject non-envelope characters (visible ASCII without
   quotes or backslash), and corrupt outbox/TOTP/password/contact/FIDO stores
   fail closed. FIDO additionally fails closed on a corrupt/missing mandatory
-  counter file (`data_fido_counters.dat`, required once credentials exist) or
+  counter file (`data_fido_counters.dat`, required once credentials exist), an
+  old `OSMFIDO 1` store (never migrated; erase/re-provision internal data), or
   corrupt `data_fido_pin.dat` (independent FIDO PIN verifier); lock/erase wipes
   FIDO credentials, PIN, retry session/token keys and counters from RAM, while
   PIN retries/zero-block persist on disk and the 3-mismatch power-cycle block
@@ -218,7 +223,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
   injection and stack-depth stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  The 0.6.0 dev image is 1,639,424 B (`0x190400`), leaving `0x6fc00` B
+  The 0.6.0 release snapshot dev image is 1,639,424 B (`0x190400`), leaving `0x6fc00` B
   (457,728 B / ~22%) free in each slot; the locally built signed Secure Boot
   production image is 1,511,424 B (`0x171000`; 1,507,328 B / `0x170000`
   unsigned + 4 KiB signature), leaving `0x8f000` B (585,728 B / ~28%) free.
@@ -240,9 +245,11 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 ## 5. Validation
 
 Validation is layered; commands write isolated logs/screenshots under
-`/tmp/osm-dev-$UID/test-runs/latest/`.
+`/tmp/osm-dev-$UID/test-runs/latest/`. All 0.6.0 sizes, build IDs and timings
+in this section are historical 0.6.0 release snapshots (dev build
+`5ef36c7-dirty`, signed production `0x171000`), not current-tree measurements.
 
-- **Final 0.6.0 validation (dev build `5ef36c7-dirty`, 1,639,424 B /
+- **0.6.0 release snapshot validation (dev build `5ef36c7-dirty`, 1,639,424 B /
   `0x190400`, no eFuses burned, production never flashed):** all simulator,
   QEMU and gated hardware suites below passed. FIDO2 suite `tests/fido2_test.py`
   contains **29 tests** and passed in the final standard run (`32.8 s`) plus

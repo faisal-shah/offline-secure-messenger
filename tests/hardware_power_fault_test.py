@@ -230,7 +230,7 @@ def _real_ota_package(build: str) -> tuple[bytes, bytes]:
     blob = fw.build_package(
         image, version=version, build=build, board="es3c35p",
         seed=fw._read_key_text(fw.DEV_KEY_FILE.read_text()),
-        secure_version=1)
+        secure_version=fw._read_security_version())
     return image, blob
 
 
