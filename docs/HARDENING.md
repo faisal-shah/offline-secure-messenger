@@ -387,6 +387,31 @@ in this section are historical 0.6.0 release snapshots (dev build
     observed the device running normally on battery after unplugging USB.
     Voltage telemetry while battery-only still needs a bench measurement
     because the USB host cannot cut VBUS.
+- **Post-0.6.0 cleanup snapshot (unreleased working tree on `64f8e7e` plus
+  dev-console fixes; dev image `1,639,952 B` / `0x190610`, not a 0.6.0 release
+  measurement):** hardware validation exposed and fixed two dev-console-only
+  fidelity issues: firmware `CMD:DELETE` bypassed `app_delete_contact()` and
+  left queued outbound envelopes for the deleted recipient (now removes them
+  like the UI/desktop command), and duplicate `CMD:ADD_CONTACT` now reports
+  `contact_exists` rather than `contacts_full`. Pending reboot replies
+  (`CMD:RESET`, `CMD:USB_OTG`) now `fsync()` stdout and wait 500 ms before
+  reset so the acknowledgement survives USB re-enumeration. On the final
+  flashed dev image, gated hardware suites passed sequentially: UI
+  erase/fresh-setup 2/2 (53.41 s), storage 1/1 (22.65 s), features 3/3
+  (191.82 s, including outbox removal on contact delete and cleanup of its
+  temporary peer), BLE HOGP HID 1/1 (22.00 s), auth-site BLE 3/3 (65.48 s),
+  Companion web-app E2E 1/1 (42.53 s), USB composite 4/4 (65.72 s; USB OTA
+  1,639,952 B at 74.9 KB/s), signed two-way BLE OTA 1/1 (720.05 s; transfers
+  279.3 s / 280.9 s, `ota_1 -> ota_0 -> ota_1`, boot confirmation, stored-token
+  reconnect, reject/reset/cancel/unpair checks), hub power-fault 10/10
+  including `OSM_HARDWARE_POWER_FAULT_ERASE=1` (370.87 s), and recovery +
+  safe-mode erase 2/2 (100.25 s). Final `--scope firmware` static analysis: 25
+  files, 0 findings. Simulator/QEMU validation on `64f8e7e` (unchanged code
+  paths): `./dev test standard --no-build` all 12 groups passed, ASan/UBSan
+  passed, QEMU 123/123 across 3 boots. Final bench state: USJ mode, board
+  locked on `LOCK` with PIN `123456`, hosts/contacts/messages 0, corrupt 0,
+  fw 0.6.0, `app_used=1,639,952 B`, slot `ota_1`, no fuses burned; OS BLE bond
+  present (untrusted) with no active connection.
 - **Not executed / remaining gaps:** production eFuse/Secure Boot/flash-
   encryption provisioning and production hardware sample acceptance;
   production-key package installation and DLE/2M hardware timings; forced-
