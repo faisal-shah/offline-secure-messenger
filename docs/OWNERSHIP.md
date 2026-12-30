@@ -329,7 +329,7 @@ provide a path to old encrypted messages:
   files) and NVS (dev root fallback, clock and marker) on firmware or
   deletes `osm_data.img` on desktop (keeping `device_root.bin` as the
   simulator analog of the one-way hardware root), wipes RAM/UI vault/device/
-  host/outbox/locked-inbox state, zeroizes static storage/lock keys and
+  host/outbox/legacy locked-inbox state, zeroizes static storage/lock keys and
   restarts to fresh Setup (desktop simulator exits cleanly; the firmware
   eFuse-MAC device ID persists). A failed/interrupted firmware erase fails
   closed and is completed by an NVS pending marker on the next boot. It refuses while locked, while the
@@ -374,7 +374,7 @@ Already implemented:
   update-active states; erases internal LittleFS storage and NVS (desktop
   deletes `osm_data.img`; the desktop `device_root.bin` remains as the
   simulator analog of the one-way eFuse root), wipes RAM/UI vault, device,
-  host, outbox and locked-inbox state, zeroizes static storage/lock/vault key
+  host, outbox and legacy locked-inbox state, zeroizes static storage/lock/vault key
   material, and restarts to Setup (desktop simulator exits cleanly); a
   pending-erase marker in NVS lets boot recovery finish and verify an
   interrupted erase (boot recovery failure retries/restarts fail-closed).

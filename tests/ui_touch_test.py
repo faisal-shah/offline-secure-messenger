@@ -1211,6 +1211,25 @@ def test_sd_card_menu_format_eject_and_no_card_fallback():
         o.cmd("CMD:SEND:Peer:internal-after-eject")
         assert any(m["text"] == "internal-after-eject"
                    for m in o.state()["messages"])
+
+        # Locking/unlocking while the user had ejected the card does not
+        # silently remount it (unlocked state is preserved).
+        assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   desc="LOCK with ejected card")
+        lk = lock_state_fields(o)
+        assert lk["locked"] == 1 and lk["sd"] == 0 and lk["transport"] == 0, lk
+        unlock_via_ui(o, open_contacts=False)
+        lk = lock_state_fields(o)
+        assert lk["locked"] == 0 and lk["transport"] == 1 and lk["sd"] == 0, lk
+        o.tap_obj("home_app_settings")
+        o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
+                   desc="HOSTS after unlock with ejected card")
+        o.tap_obj("hosts_tab_device")
+        o.tap_obj("sd_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "SD",
+                   desc="SD menu after unlock with ejected card")
+        assert "Not mounted" in (o.text("sd_state") or "")
         o.tap_obj("sd_mount_btn")
         o.wait_for(lambda: "mounted" in (o.text("sd_message") or "").lower(),
                    desc="card remounted")
@@ -2144,6 +2163,7 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         ca = TcpClient(o.port, "Laptop")
         assert ca.connect(pair=False)
         assert pair_host_via_ui(o, ca, name="Laptop")
+        host_id, token, device_id = ca.host_id, ca.token, ca.device_id
 
         peer_sk, peer_pk = make_peer_keys()
         o.cmd("CMD:ADD:Bob")
@@ -2185,35 +2205,24 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         assert st["locked"] == 1 and st["inbox"] == 0
         assert st["contacts"] == [] and st["messages"] == []
         assert o.text("lock_title") == "Device Locked"
-        assert "No encrypted messages" in o.text("lock_inbox_count")
+        assert o.text("lock_inbox_count") == "Locked - connections off"
+        lk = lock_state_fields(o)
+        assert lk["transport"] == 0 and lk["sd"] == 0, lk
+        assert lk["inbox"] == 0, lk
         o.screenshot("lock_03_lock_screen")
 
-        # Pairing is denied while locked, without a prompt
+        # Locked device is unreachable: no TCP listener, no pairing prompt,
+        # and the existing host connection is dropped.
         ca2 = TcpClient(o.port, "Intruder")
-        assert ca2.connect(pair=False)
-        ca2.pair_request("Intruder")
-        denied = ca2.poll_until(
-            lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:locked")
-                           for _, d in ms), timeout=2)
-        assert denied
+        assert not ca2.connect(pair=False, timeout=0.4)
+        assert ca2.sock is None
         assert o.find("pair_approve_btn", name_only=True) is None
+        ca.disconnect()
+        ca = None
+        assert o.state()["inbox"] == 0
 
-        # Ciphertext arriving while locked is queued, not decrypted
-        ct2 = encrypt_from_peer("Queued while locked", peer_sk, pub)
-        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{ct2}".encode())
-        o.wait_for(lambda: o.state().get("inbox") == 1, desc="locked inbox count")
-        st = o.state()
-        assert st["locked"] == 1 and st["messages"] == []
-        assert "1 encrypted message waiting" in o.text("lock_inbox_count")
-        o.screenshot("lock_04_locked_message_waiting")
-
-        # Diagnostics remain available to authenticated hosts while locked
-        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
-        diag = ca.poll_until(lambda ms: any(d.startswith(b"OSM:DIAG:")
-                                            for _, d in ms), timeout=2)
-        assert diag
-
-        # Wrong PIN keeps the vault locked; correct PIN unlocks and processes queue.
+        # Wrong PIN keeps the vault locked; correct PIN unlocks, remounts the
+        # card and restarts the transport.
         # Every reopened PIN keypad gets a fresh digit scramble.
         o.open_textarea("lock_pin_input")
         layout_wrong = assert_pin_keypad(o)
@@ -2234,12 +2243,24 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
                    desc="home after unlock")
         assert o.find("busy_overlay", name_only=True) is None
         assert o.ui_state()["keyboard"] == "0"
+        lk = lock_state_fields(o)
+        assert lk["locked"] == 0 and lk["transport"] == 1 and lk["sd"] == 1, lk
+        assert lk["inbox"] == 0, lk
+        st = o.state()
+        assert {m["text"] for m in st["messages"]} >= {"LockedSecret42"}
+        # Reconnect with the stored host token; new ciphertext is accepted again.
+        ca = TcpClient(o.port, "Laptop", host_id=host_id)
+        ca.token = token
+        ca.device_id = device_id
+        assert ca.connect(pair=True, timeout=5), ca.last_error
+        ct2 = encrypt_from_peer("UnlockedMessage43", peer_sk, pub)
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{ct2}".encode())
         o.wait_for(lambda: len(o.state()["messages"]) == 2,
-                   desc="locked message processed")
+                   desc="message after unlock")
         st = o.state()
         assert st["locked"] == 0 and st["inbox"] == 0
         assert {m["text"] for m in st["messages"]} >= {
-            "LockedSecret42", "Queued while locked"}
+            "LockedSecret42", "UnlockedMessage43"}
         assert o.text("home_chats_badge") == "2"
         o.screenshot("lock_06_unlocked_home")
 
@@ -3365,27 +3386,25 @@ def test_capacity_visibility_hosts_pending_keys_and_locked_inbox():
         o.screenshot("capacity_b_04b_hosts_unpaired_hint")
         o.tap_obj("hosts_tab_device")
 
-        # Lock and queue 29/32 encrypted envelopes: live lock warning appears.
-        pub = base64.b64decode(osm_pubkey(o))
+        # Locked devices are unreachable; populate the legacy device-tier
+        # inbox fixture to verify lock-screen 29/32 and 32/32 capacity warnings.
         _lock_with_command(o)
-        peer_sk, _ = make_peer_keys()
-        for i in range(29):
-            ct = encrypt_from_peer(f"Locked queue {i}", peer_sk, pub)
-            active[-1].send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
-            o.wait_for(lambda n=i + 1: o.state().get("inbox") == n,
-                       timeout=5.0, desc=f"locked inbox {i + 1}")
+        lk = lock_state_fields(o)
+        assert lk["transport"] == 0 and lk["inbox"] == 0, lk
+        assert o.text("lock_inbox_count") == "Locked - connections off"
+        assert any(line == "CMD:OK:test_locked_inbox"
+                   for line in o.cmd("CMD:TEST_LOCKED_INBOX:29")), \
+            o.state_lines()
         o.wait_for(lambda: "Locked inbox 29/32" in
                    (o.text("lock_inbox_count") or ""),
                    timeout=4.0, desc="locked inbox near-full warning")
         assert "unlock soon to clear" in (o.text("lock_inbox_count") or "")
         o.screenshot("capacity_b_05_locked_inbox_near_full")
 
-        # Fill to 32/32; full guidance replaces the near-full line.
-        for i in range(29, 32):
-            ct = encrypt_from_peer(f"Locked queue {i}", peer_sk, pub)
-            active[-1].send_message(CHAR_UUID_RX, f"OSM:MSG:{ct}".encode())
-            o.wait_for(lambda n=i + 1: o.state().get("inbox") == n,
-                       timeout=5.0, desc=f"locked inbox {i + 1}")
+        # 32/32 replaces the near-full line with full guidance.
+        assert any(line == "CMD:OK:test_locked_inbox"
+                   for line in o.cmd("CMD:TEST_LOCKED_INBOX:32")), \
+            o.state_lines()
         o.wait_for(lambda: "Locked inbox full (32/32)" in
                    (o.text("lock_inbox_count") or ""),
                    timeout=4.0, desc="locked inbox full warning")

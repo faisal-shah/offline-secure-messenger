@@ -37,9 +37,9 @@ bool transport_start(transport_t *t)
     return true;
 }
 
-void transport_stop(transport_t *t)
+bool transport_stop(transport_t *t)
 {
-    if (!t) return;
+    if (!t) return false;
     t->running = false;
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         t->clients[i].state = CLIENT_DISCONNECTED;
@@ -48,6 +48,7 @@ void transport_stop(transport_t *t)
         s_tx_active[i] = false;
         s_tx_asm_len[i] = 0;
     }
+    return true;
 }
 
 void transport_poll(transport_t *t)
@@ -186,4 +187,12 @@ bool transport_ble_debug_state(char *out, size_t out_len)
     (void)out;
     (void)out_len;
     return false;
+}
+
+/* Power-saving advertising is firmware-NimBLE-specific. */
+void transport_set_power_saving(transport_t *t, bool enabled, bool advertise)
+{
+    (void)t;
+    (void)enabled;
+    (void)advertise;
 }

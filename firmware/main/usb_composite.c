@@ -28,6 +28,7 @@
 #include "hal/hal_coop.h"
 #include "hal/hal_id.h"
 #include "esp_system.h"
+#include "app.h"
 #include "debug_ui.h"
 #include "fido/fido_hid.h"
 #include "transport/transport.h"
@@ -133,6 +134,7 @@ typedef struct {
 
 static bool s_inited;
 static bool s_prev_mounted;
+static bool s_was_locked;
 static uint8_t s_kbd_leds;
 static QueueHandle_t s_fido_q;
 
@@ -149,8 +151,13 @@ static size_t s_osm_rx_len;
 static void usb_event_cb(tinyusb_event_t *event, void *arg)
 {
     (void)arg;
-    if (event && event->id == TINYUSB_EVENT_ATTACHED)
+    if (!event) return;
+    if (event->id == TINYUSB_EVENT_ATTACHED) {
+        usb_mode_set_attached(true);
         usb_mode_note_activity();
+    } else if (event->id == TINYUSB_EVENT_DETACHED) {
+        usb_mode_set_attached(false);
+    }
 }
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
@@ -193,6 +200,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
         return;
     }
     if (instance == 1 && buffer && s_fido_q) {
+        if (app_is_locked()) return;
         usb_fido_evt_t evt;
         memset(&evt, 0, sizeof(evt));
         size_t n = bufsize > sizeof(evt.data) ? sizeof(evt.data) : bufsize;
@@ -228,6 +236,7 @@ bool usb_composite_init(void)
     }
     s_inited = true;
     s_prev_mounted = false;
+    s_was_locked = app_is_locked();
     usb_mode_note_activity();
     return true;
 }
@@ -244,7 +253,7 @@ bool usb_hid_ready(void)
 
 bool usb_hid_send_report(const uint8_t report[8])
 {
-    if (!report || !usb_hid_ready()) return false;
+    if (!report || app_is_locked() || !usb_hid_ready()) return false;
     for (int i = 0; i < 50 && !tud_hid_n_ready(0); i++) {
         vTaskDelay(pdMS_TO_TICKS(1));
         hal_cooperate();
@@ -262,7 +271,7 @@ bool usb_hid_caps_lock(void)
 
 bool usb_fido_send_report(const uint8_t report[64])
 {
-    if (!report || !usb_hid_ready()) return false;
+    if (!report || app_is_locked() || !usb_hid_ready()) return false;
     for (int i = 0; i < 100 && !tud_hid_n_ready(1); i++) {
         vTaskDelay(pdMS_TO_TICKS(1));
         hal_cooperate();
@@ -283,11 +292,16 @@ bool usb_fido_send_report(const uint8_t report[64])
 static char s_dbg_line[USB_DBG_LINE_MAX];
 static size_t s_dbg_len;
 static bool s_dbg_overflow;
+static uint8_t s_dbg_bin_hdr[6];
+static size_t s_dbg_bin_hdr_len;
+static size_t s_dbg_bin_skip;
 
 static void usb_dbg_reset(void)
 {
     s_dbg_len = 0;
     s_dbg_overflow = false;
+    s_dbg_bin_hdr_len = 0;
+    s_dbg_bin_skip = 0;
 }
 
 static void usb_dbg_write(const char *data, size_t len)
@@ -343,6 +357,14 @@ static inline void usb_dbg_reset(void) {}
 void usb_composite_poll(void)
 {
     if (!s_inited || !usb_mode_is_active()) return;
+    bool locked = app_is_locked();
+    if (locked != s_was_locked) {
+        if (locked) {
+            if (s_fido_q) xQueueReset(s_fido_q);
+            fido_hid_reset();
+        }
+        s_was_locked = locked;
+    }
     bool mounted = tud_mounted();
     if (mounted != s_prev_mounted) {
         if (!mounted) {
@@ -355,6 +377,7 @@ void usb_composite_poll(void)
     usb_fido_evt_t evt;
     for (int drained = 0; drained < 8; drained++) {
         if (xQueueReceive(s_fido_q, &evt, 0) != pdTRUE) break;
+        if (locked) continue;
         fido_hid_on_report(evt.data);
     }
 }
@@ -380,12 +403,15 @@ void usb_osm_stop(transport_t *t, int slot)
     t->clients[slot].state = CLIENT_DISCONNECTED;
     s_osm_connected = false;
     s_osm_rx_len = 0;
+    if (tud_mounted()) tud_cdc_read_flush();
     usb_dbg_reset();
 }
 
+static uint8_t s_osm_dispatch[USB_CDC_FRAME_MAX];
+
 static void usb_osm_parse(transport_t *t, int slot)
 {
-    while (s_osm_rx_len >= 6) {
+    while (s_osm_rx_len >= 6 && s_osm_connected && t->running) {
         uint32_t msg_len = ((uint32_t)s_osm_rx[0] << 24) |
                            ((uint32_t)s_osm_rx[1] << 16) |
                            ((uint32_t)s_osm_rx[2] << 8) |
@@ -396,15 +422,24 @@ static void usb_osm_parse(transport_t *t, int slot)
             s_osm_rx_len = 0;
             return;
         }
-        if (s_osm_rx_len < 6 + msg_len) return;
+        size_t used = 6 + (size_t)msg_len;
+        if (s_osm_rx_len < used) return;
+        /* Consume the frame before invoking app callbacks: a callback may
+         * fail closed and lock the device (stopping/resetting this transport)
+         * synchronously. */
+        memcpy(s_osm_dispatch, s_osm_rx + 6, msg_len);
+        size_t remaining = s_osm_rx_len - used;
+        if (remaining > 0)
+            memmove(s_osm_rx, s_osm_rx + used, remaining);
+        s_osm_rx_len = remaining;
         if (uuid == CHAR_UUID_FW)
-            transport_process_stream(t, slot, uuid, s_osm_rx + 6, msg_len);
+            transport_process_stream(t, slot, uuid, s_osm_dispatch, msg_len);
         else
-            transport_process_fragment(t, slot, uuid, s_osm_rx + 6, msg_len);
-        size_t used = 6 + msg_len;
-        if (s_osm_rx_len > used)
-            memmove(s_osm_rx, s_osm_rx + used, s_osm_rx_len - used);
-        s_osm_rx_len -= used;
+            transport_process_fragment(t, slot, uuid, s_osm_dispatch, msg_len);
+        if (!s_osm_connected || !t->running) {
+            s_osm_rx_len = 0;
+            return;
+        }
         hal_cooperate();
     }
 }
@@ -460,10 +495,117 @@ static void usb_osm_feed(transport_t *t, int slot,
     }
 }
 
+#if CONFIG_OSM_DEBUG_UI
+/* While the OSM transport is stopped (locked device) the composite CDC
+ * interface remains only as the dev debug console: printable command lines
+ * are still accepted, but binary OSM protocol frames are discarded and no
+ * transport client/session is created. */
+static void usb_dbg_only_feed(const uint8_t *buf, size_t got)
+{
+    for (size_t i = 0; i < got; i++) {
+        uint8_t b = buf[i];
+        if (s_dbg_bin_skip > 0) {
+            s_dbg_bin_skip--;
+            continue;
+        }
+        if (s_dbg_bin_hdr_len > 0) {
+            s_dbg_bin_hdr[s_dbg_bin_hdr_len++] = b;
+            if (s_dbg_bin_hdr_len == sizeof(s_dbg_bin_hdr)) {
+                uint32_t msg_len =
+                    ((uint32_t)s_dbg_bin_hdr[0] << 24) |
+                    ((uint32_t)s_dbg_bin_hdr[1] << 16) |
+                    ((uint32_t)s_dbg_bin_hdr[2] << 8) |
+                    (uint32_t)s_dbg_bin_hdr[3];
+                s_dbg_bin_hdr_len = 0;
+                if (msg_len > 0 && msg_len <= USB_CDC_FRAME_MAX) {
+                    s_dbg_bin_skip = msg_len;
+                }
+            }
+            continue;
+        }
+        if (s_dbg_len == 0 && !s_dbg_overflow) {
+            if (b == '\r' || b == '\n') continue;
+            if (b >= 0x20 && b < 0x7f) {
+                s_dbg_line[s_dbg_len++] = (char)b;
+                continue;
+            }
+            /* Non-printable byte at command boundary: discard the complete
+             * binary protocol frame (length-prefixed header + payload) so
+             * bytes inside it can never be parsed as debug commands. */
+            s_dbg_bin_hdr[0] = b;
+            s_dbg_bin_hdr_len = 1;
+            continue;
+        }
+        if (b == '\r') continue;
+        if (b == '\n') {
+            usb_dbg_finish_line();
+            continue;
+        }
+        if (b >= 0x20 && b < 0x7f) {
+            if (s_dbg_len + 1 < sizeof(s_dbg_line))
+                s_dbg_line[s_dbg_len++] = (char)b;
+            else
+                s_dbg_overflow = true;
+        } else {
+            usb_dbg_reset();
+            s_dbg_bin_hdr[0] = b;
+            s_dbg_bin_hdr_len = 1;
+        }
+    }
+}
+
+static void usb_dbg_only_poll(void)
+{
+    uint32_t budget = USB_POLL_BYTE_BUDGET;
+    while (budget > 0) {
+        uint32_t avail = tud_cdc_available();
+        if (avail == 0) break;
+        uint8_t tmp[512];
+        uint32_t want = avail;
+        if (want > sizeof(tmp)) want = (uint32_t)sizeof(tmp);
+        if (want > budget) want = budget;
+        uint32_t got = tud_cdc_read(tmp, want);
+        if (got == 0) break;
+        usb_mode_note_activity();
+        budget -= got;
+        usb_dbg_only_feed(tmp, got);
+    }
+}
+#else
+static void usb_cdc_discard_poll(void)
+{
+    uint32_t budget = USB_POLL_BYTE_BUDGET;
+    while (budget > 0) {
+        uint32_t avail = tud_cdc_available();
+        if (avail == 0) break;
+        uint8_t tmp[512];
+        uint32_t want = avail;
+        if (want > sizeof(tmp)) want = (uint32_t)sizeof(tmp);
+        if (want > budget) want = budget;
+        uint32_t got = tud_cdc_read(tmp, want);
+        if (got == 0) break;
+        budget -= got;
+    }
+}
+#endif
+
 void usb_osm_poll(transport_t *t, int slot)
 {
     if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
     if (!usb_composite_active()) return;
+    if (!t->running) {
+        /* Locked: drain CDC input without dispatching OSM frames. Dev builds
+         * keep the text debug console; production discards everything so
+         * stale bytes cannot execute after unlock. */
+        if (tud_mounted() && tud_cdc_connected()) {
+#if CONFIG_OSM_DEBUG_UI
+            usb_dbg_only_poll();
+#else
+            usb_cdc_discard_poll();
+#endif
+        }
+        return;
+    }
     bool connected = tud_mounted() && tud_cdc_connected();
     if (connected != s_osm_connected) {
         if (connected) {
@@ -507,7 +649,7 @@ bool usb_osm_send_raw(transport_t *t, int slot, uint16_t char_uuid,
                       const uint8_t *data, size_t len)
 {
     if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return false;
-    if (!usb_composite_active() || !s_osm_connected ||
+    if (!t->running || !usb_composite_active() || !s_osm_connected ||
         t->clients[slot].state != CLIENT_CONNECTED)
         return false;
     if (char_uuid != CHAR_UUID_TX || !data || len == 0 ||
@@ -538,7 +680,7 @@ bool usb_osm_can_send(transport_t *t, int slot, size_t wire_bytes)
 {
     (void)wire_bytes;
     if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return false;
-    return usb_composite_active() && s_osm_connected &&
+    return t->running && usb_composite_active() && s_osm_connected &&
            t->clients[slot].state == CLIENT_CONNECTED;
 }
 

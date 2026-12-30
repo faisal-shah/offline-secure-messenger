@@ -40,7 +40,7 @@ Status: done
 Status: done
 
 - Surface used/total/remaining counts for fixed capacities: contacts (32),
-  messages (256), outbox (32), locked inbox (32), pending keys (8), paired
+  messages (256), outbox (32), legacy locked inbox (32), pending keys (8), paired
   hosts (8), Password Manager entries and Authenticator entries.
 - Show the current counts in Diagnostics/Device and warn before a capacity is
   reached, with cleanup guidance rather than only a rejection after it is full.
@@ -113,6 +113,41 @@ Status: done
   multi-credential selection, counter persistence and locked-device denial;
   update the FIDO exploration, user guide and validation docs.
 
+### 8. Direct nearby BLE contact exchange
+
+Status: done (simulator/UI, firmware build; hardware BLE responder check gated
+for post-bench run)
+
+- Let two unlocked OSM devices exchange identities and establish a mutual
+  contact directly over BLE with no Companion App or USB: Contacts header
+  **Nearby** button -> Nearby Devices scan/candidate list -> connect -> write
+  104-byte request -> responder top-layer approval prompt with labeled
+  Approve/Deny -> mutual `ESTABLISHED` contact with a six-digit safety code
+  compared on both screens.
+- Cover established duplicates by decoded pubkey (identity-bearing `EXISTS`
+  success; pending key duplicates prompt and upgrade), contact-name collisions (` (2)`..` (99)`),
+  early initiator 32-contact full refusal and responder full, status-only
+  non-OK responses, storage-failure rollback/warnings, self/malformed
+  requests/responses, deny, 30 s scan/prompt timeouts, success result
+  persistence/failure result auto-dismiss, 36 s
+  response timeout, connect/discovery/write/read/disconnect failures,
+  requester disconnects/approval liveness, companion-connected state,
+  Setup/unprovisioned/modal/keyboard/FIDO busy interaction, stable candidate
+  rows on live RSSI/name updates, cancellation via Cancel/Back/Home swipe,
+  lock and factory erase, restart persistence, screen-off prompt wake that
+  does not postpone auto-lock and is rate-limited between local touches,
+  pending-key/queued-key-envelope reconciliation and placeholder pending
+  contact upgrade, prompt press-generation guard, publish-failure rollback and
+  local-only fallback, and result modal replacement protection.
+- Firmware NimBLE registers the 0xFE10/0xFE11 service with per-connection
+  response slots and enables central/observer/GATT-client roles within the
+  4-connection budget; scan/attempt generations, shared connect/cancel mutex,
+  sticky disconnect/link-lost flags, deferred scan after connect-cancel,
+  reattempt/slave-match handling, handle revalidation, outbound-link
+  advertising resume and no connect-failure terminate protect races;
+  `CMD:PEER_STATE` and simulator `CMD:PEER_SIM_*` hooks expose deterministic
+  testing.
+
 ## Validation coverage
 
 - Simulator touch coverage for items 1-5 lives in `tests/ui_touch_test.py`
@@ -135,3 +170,13 @@ Status: done
   credential management `0x0A` only (`0x41` returns `INVALID_COMMAND` `0x01`),
   PIN storage-fault handling, Reset PIN-first order and on-device delete by
   credential ID.
+- Item 8 nearby-exchange coverage is `tests/ui_nearby_test.py` (11 simulator
+  touch/protocol tests, included in the 73-test `touch` suite) with
+  `CMD:PEER_SIM_*` hooks and `OSM_PEER_*` timeout overrides; the gated
+  `tests/firmware_nearby_test.py` (`OSM_HARDWARE_NEARBY_TEST=1`) drives the
+  real 0xFE10/0xFE11 BLE responder and debug console; it passed 1/1 in
+  91.52 s on a second ES3C35P dev board (OSM-0638, current dev build), and
+  `tests/firmware_webapp_test.py` passed 1/1 in 27.81 s (Companion BLE
+  pairing/TOTP/encrypted bidirectional chat/unpair/lock cutoff).
+  Architecture and decision records are in `docs/ARCHITECTURE.md` §3.2 and
+  `docs/DECISIONS.md` D36.

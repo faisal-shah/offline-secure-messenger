@@ -327,7 +327,9 @@ bool hal_sd_mount(void)
 void hal_sd_unmount(void)
 {
     if (!s_mounted) return;
-    esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
+    esp_err_t err = esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
+    if (err != ESP_OK)
+        hal_log("SD", "microSD unmount reported an error");
     s_card = NULL;
     s_mounted = false;
 }

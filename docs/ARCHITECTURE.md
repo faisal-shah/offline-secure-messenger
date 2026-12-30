@@ -14,8 +14,8 @@ threat modeling see
 flowchart TB
     subgraph DEVICE["OSM device or desktop simulator"]
         direction LR
-        UI["Touch UI (LVGL 9)<br/>Home launcher, Setup, Contacts, Inbox,<br/>Conversation, Key Exchange, Assign Key,<br/>Date & Time (12-hour), Device & Hosts tabs<br/>(incl. Change PIN, timeouts, Capacity, Reset),<br/>Outbox, Diagnostics, microSD, Update, Lock,<br/>Password Manager, Authenticator, Security Key"]
-        APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, lock state, capacity API,<br/>screen timeout state, fw_update"]
+        UI["Touch UI (LVGL 9)<br/>Home launcher, Setup, Contacts, Inbox,<br/>Conversation, Key Exchange, Assign Key,<br/>Nearby Devices, Date & Time (12-hour),<br/>Device & Hosts tabs (incl. Change PIN,<br/>timeouts, Capacity, Reset), Outbox,<br/>Diagnostics, microSD, Update, Lock,<br/>Password Manager, Authenticator, Security Key"]
+        APP["Shared app core<br/>identity, contacts, messages, outbox,<br/>hosts, pairing, nearby exchange, lock state,<br/>capacity API, screen timeout state, fw_update"]
         HAL["Platform HALs<br/>storage, transport, display/touch,<br/>power, RTC/clock persistence, battery,<br/>SD, OTA, RNG"]
         UI --> APP
         APP --> HAL
@@ -62,7 +62,7 @@ device's behalf.
 ```mermaid
 flowchart TB
     subgraph LVGLTASK["esp_lvgl_port task (single-threaded app/UI/LVGL state)"]
-        APPTICK["app_tick_cb LVGL timer<br/>20 ms active, 100 ms screen off"]
+        APPTICK["app_tick_cb LVGL timer<br/>20 ms active; 100 ms screen off with<br/>USB/client active, else 1 s"]
         POLL["app_transport_poll()"]
         DRAIN["transport_poll()<br/>drain transport events"]
         OUTBOX["outbox_flush / ACK handling"]
@@ -84,7 +84,7 @@ flowchart TB
     DRAIN -->|"TX notifications / CDC frames / ACKs"| RADIO
     POLL --> HAL["HAL calls: LittleFS, NVS, microSD,<br/>OTA, power, RTC, battery, RNG"]
     HAL --> HW["QSPI ST77922 display, I2C ST7123 touch,<br/>SDMMC, eFuse/ADC, USB-Serial/JTAG or<br/>USB-OTG composite (CDC + HID keyboard + FIDO HID)"]
-    SCREEN --> PM["Power policy<br/>80-160 MHz DFS and light sleep idle;<br/>NO_LIGHT_SLEEP while display on/dim;<br/>USJ guard while USB console attached"]
+    SCREEN --> PM["Power policy<br/>80-160 MHz DFS and light sleep idle;<br/>NO_LIGHT_SLEEP while display on/dim;<br/>USJ guard while USB console attached;<br/>panel SLPIN + touch Smart Wake + slow BLE adv when off"]
     LED --> HW
 ```
 
@@ -115,11 +115,30 @@ keeps the console responsive while a dev board is attached over USB.
 The display power manager uses the persisted `screen_dim_ms` /
 `screen_off_ms` values from `data_device.json` (defaults 20 s / 60 s) for the
 dim/off transitions; busy overlays and an active firmware update refresh
-activity, and the first touch while off is consumed by `ui_wake_overlay`.
+activity. When the screen turns off, `hal_power_esp.c` kills the backlight,
+sends ST77922 DISPOFF then SLPIN (stopping panel DC/DC, oscillator and scan;
+wake sends QSPI-encoded SLPOUT, waits 20 ms, then DISPON and redraws with the
+backlight kept off until the full post-wake redraw completes), puts the ST7123 into
+low-power Smart Wake mode with INT GPIO47 low-level-armed as an ESP32-S3
+light-sleep GPIO wake source, pauses LVGL display-refresh and animation timers
+and slows BLE advertising to 1.5-2.0 s via `transport_set_power_saving()`. A
+tap gesture triggers `app_screen_wake()` through the touch read path and the
+first off-touch is consumed by `ui_wake_overlay`; wake resumes rendering,
+advertising cadence and normal touch reads. The app tick runs at 20 ms active,
+100 ms while the screen is off if a USB composite host is attached,
+USB-Serial-JTAG or a connected transport client needs responsiveness, and 1 s
+idle on battery (production composite holds its USB PM lock only while host
+attached). Wake wakes touch/panel with backlight still dark, redraws the full
+screen, then enables backlight. Locking stops the host transports (NimBLE
+stack stopped/deinitialized after parking the host task, OSM CDC disabled,
+TCP listener closed on desktop), USB HID/FIDO muted/reset, and unmounts
+microSD (SDMMC host deinitialized; card rail has no controllable switch);
+unlock restarts the transport and remounts a previously mounted card.
+
 The lock screen runs `scr_lock_tick()` once per second while a persisted
-cooldown countdown is active (otherwise only when the minute, inbox count or
-failure state changes). Packaged data stays in `localStorage` only; the
-service-worker Cache Storage bucket holds only the named static shell assets
+cooldown countdown is active (otherwise only when the minute, legacy inbox
+count or failure state changes). Packaged data stays in `localStorage` only;
+the service-worker Cache Storage bucket holds only the named static shell assets
 and never firmware packages, catalog JSON, `/api/*` or `localStorage` data.
 
 **Watchdog and cooperative slicing:** the 5 s Task WDT runs with
@@ -155,11 +174,17 @@ All stored files and the microSD mirror use chunked authenticated encryption
 (`OSM2`: 4096-byte chunks with XSalsa20-Poly1305, per-file salt, chunk-index
 nonces and authenticated total length, atomic temp+rename writes). Whole-file
 helpers and large JSON stores share streaming writer/reader APIs with 4 KiB
-chunk buffers and a buffered line reader, so message history, outbox, locked
-inbox and password save/load do not materialize the full JSON file in RAM.
-The device tier stays readable while locked so encrypted locked-inbox
-envelopes and lock config work; vault files load only after a successful PIN
-unlock.
+chunk buffers and a buffered line reader, so message history, outbox, legacy
+locked inbox and password save/load do not materialize the full JSON file in
+RAM. A locked device stops BLE/OSM CDC transports and unmounts microSD
+(SDMMC host deinitialized; card rail has no controllable switch; USB HID/FIDO
+remain enumerated but FIDO HID replies are suppressed and keyboard HID output
+is refused); unlock restarts transport and remounts a previously mounted
+card. The device
+tier stays readable for lock config, host records and recovery checks while
+locked; `data_locked_inbox.json` is retained only to process legacy entries
+queued by older firmware at unlock. No host transport runs while locked; vault
+files load only after a successful PIN unlock.
 
 FIDO2/U2F state is vault-tier and wiped from RAM on lock: `data_fido.dat`
 holds credentials (RP/user metadata, keys, last structural signature-count
@@ -241,12 +266,12 @@ overwritten by host sync; Save applies the edited time and leaving/reopening
 the screen reloads the synced clock.
 `app_capacity_get()`/`app_capacity_near_full()`/`app_capacity_warning_summary()`
 compute used/total counts from RAM for the eight fixed stores (Contacts 32,
-Messages 256, Outbox 32, Locked inbox 32, Pending keys 8, Paired hosts 8,
+Messages 256, Outbox 32, Legacy locked inbox 32, Pending keys 8, Paired hosts 8,
 Passwords 16, Authenticator 16); near-full is the last ~10% (minimum one
 slot). Device `device_capacity_row:0..3` + `diag_capacity:0..7` render the
 counts and cleanup hints, while contextual warnings appear in Contacts/Assign
 Key modals, Conversation feedback (draft preserved at full), Outbox summary,
-lock-screen waiting count, Hosts hint (refreshed in place after pair/unpair),
+legacy lock-screen waiting count, Hosts hint (refreshed in place after pair/unpair),
 Password/Authenticator lists/modals and the Password Manager 8-field limit;
 warning strings format totals from the shared capacity API/max constants and
 Diagnostics only changes label colors when the state changes.
@@ -273,19 +298,27 @@ stateDiagram-v2
     Locked --> Setup: Erase and recover confirmed (corrupt lock/vault/storage; wipe internal storage/NVS)
     Unlocked --> Setup: Erase all data confirmed (wipe storage/NVS, reboot)
     note right of Locked
-        Paired hosts: v2 challenge auth, TIME, DIAG, UNPAIR allowed.
-        MSG/KEY go to encrypted locked inbox (max 32).
-        Pairing and firmware updates denied.
+        Unreachable: BLE stack stopped (no advertising/connections),
+        OSM USB CDC disabled, microSD unmounted; all envelopes ignored.
+        Unlock restarts transport and remounts a previously mounted card.
+        Legacy locked-inbox entries processed on unlock (upgrade only).
         Boot re-arms persisted failure cooldown; lock screen shows
-        failed-attempt warning and live cooldown countdown.
+        Locked - connections off, attempt warning and live countdown.
         Change PIN from Settings rewraps K_vault atomically.
     end note
 ```
 
-Locking wipes vault plaintext, keys, contacts, messages, outbox, pending keys
-and sensitive modal/input state from RAM, then loads the lock screen. The
-failure counter and cooldown re-arm from persisted device-tier state at boot.
-The on-device Outbox screen is refreshed to empty while locked and reloads the
+Locking calls `fw_update_on_lock()` (aborting an active update with
+`FW_ERROR:locked` before teardown), wipes vault plaintext, keys, contacts,
+messages, outbox, pending keys and sensitive modal/input state from RAM,
+clears app sessions/outbox sent flags before `transport_stop()` (which
+parks/deletes the NimBLE host task before host/controller deinit and reports
+teardown failure so erase aborts), unmounts microSD, mutes/resets USB
+HID/FIDO, then loads the lock screen. Unlock reloads the vault, remounts the
+card if it was mounted before locking (an explicitly ejected card stays
+ejected), restarts the transport and starts BLE advertising again. The failure
+counter and cooldown re-arm from persisted device-tier state at boot. The
+on-device Outbox screen is refreshed to empty while locked and reloads the
 persisted queue after unlock.
 
 **Factory data erase (`app_factory_erase()`):** the **Device & Hosts →
@@ -301,8 +334,8 @@ verifies it is all `0xFF` (removing lock/device/host/vault files), then erases
 NVS last (removing the dev root, clock and marker), retrying NVS erase; desktop unlinks
 `osm_data.img` before unmount so a precheck/unlink failure leaves the mounted
 filesystem usable (returning `UNCHANGED`). `app_factory_erase()` stops
-transport/clears sessions, wipes RAM vault/outbox/hosts/locked inbox/device
-ID/name/lock material, wipes UI text trees/modals, zeroes storage/lock/vault
+transport/clears sessions, wipes RAM vault/outbox/hosts/legacy locked
+inbox/device ID/name/lock material, wipes UI text trees/modals, zeroes storage/lock/vault
 key material via `secure_storage_wipe_keys()`/`lock_wipe_sensitive()`, sets
 `g_app.factory_erased` so `app_deinit()` skips saves, and restarts with
 `hal_ota_reboot()` on firmware or exits the desktop simulator (`g_app.quit`).
@@ -326,9 +359,9 @@ mirror, `app_load_vault()` fails closed and preserves the files. When
 the lock screen hides PIN entry and shows **Erase and recover**
 (`app_recovery_erase()`) after explicit modal confirmation; it performs the
 same confirmed storage/NVS wipe and restarts to Setup. A corrupt device-tier
-locked inbox alone refuses overwrite while locked but is discarded after a
-valid PIN unlock so the vault remains accessible. Inbound messages, keys,
-locked envelopes, pending keys, pairing records and outbox ACK removals are
+legacy locked inbox alone refuses overwrite while locked but is discarded after
+a valid PIN unlock so the vault remains accessible. Inbound messages, keys,
+legacy locked envelopes, pending keys, pairing records and outbox ACK removals are
 persisted before ACK/state success; on save failure they return no ACK (or
 roll back/reload outbox) so the host retries rather than silently losing
 ciphertext. Setup rolls back a newly written lock config when identity save
@@ -353,7 +386,7 @@ sequenceDiagram
     participant H as Companion host
     participant D as OSM device
     H->>D: OSM:PAIR2:host_id:name_b64:P256_pub(host)
-    Note over D: touchscreen approval (locked/busy denied)
+    Note over D: touchscreen approval (requires unlocked; busy denied)
     D->>H: OSM:PAIR_OK2:device:name:ver:build:host:P256_pub(dev):nonce12:ct
     Note over H,D: key=SHA256("OSM:PAIR-KEY-V2:"||ECDH_Z||host_pub||dev_pub)<br/>AES-256-GCM AAD=OSM:PAIR2:1:host_id:device_id<br/>plaintext=token32hex:totp_key64hex
     H->>D: OSM:AUTH_REQ:host_id:name_b64
@@ -377,7 +410,8 @@ sequenceDiagram
   builds default to USB-Serial/JTAG; one-shot composite activation consumes an
   NVS flag at early boot and auto-recovers on host inactivity timeout or reset.
   Production builds default to USB-OTG composite and keep the same signed
-  `.osmfw` verification, physical approval and locked denial.
+  `.osmfw` verification, physical approval, and unlock-required policy (locked
+  devices stop transports and abort active updates with `FW_ERROR:locked`).
 - **TOTP provisioning:** `OSM:TOTP:2:<host>:<nonce>:<ciphertext>` uses
   `SHA256("OSM:TOTP-KEY-V2:"||totp_key_hex64)` and AAD
   `OSM:TOTP:2:<host>:<device>`.
@@ -389,6 +423,178 @@ sequenceDiagram
   composite trusts physical USB access and exposes keyboard/FIDO while the
   device is unlocked. Protocol v2 protects token/TOTP transfer and reconnect
   against passive eavesdropping/replay, not a compromised browser or host.
+
+## 3.2 Direct nearby contact exchange (BLE device-to-device)
+
+Two unlocked OSM devices can establish mutual contacts directly over BLE when
+they are physically together, without a Companion host, USB connection or
+microSD card. The feature uses shared `osm/src/peer.c/.h` (state machine,
+validation, contact commit) and `osm/src/screens/scr_nearby.c` (Nearby Devices
+screen plus a global top-layer request/result modal). Firmware supplies the
+radio through `firmware/main/peer_ble_nimble.c`; the desktop simulator supplies
+deterministic `CMD:PEER_SIM_*` hooks instead of a BLE stack.
+
+### Wire protocol and GATT service
+
+```mermaid
+sequenceDiagram
+    participant C as Initiator (BLE central)
+    participant R as Responder (BLE peripheral + app task)
+    C->>R: Scan for 0xFE00 OSM advertisers (30 s, active scan)
+    C->>R: GATT connect + MTU exchange (>=107) + discover 0xFE10/0xFE11
+    C->>R: Write 104-byte peer_wire_t REQUEST (nonce, pubkey, name, device_id)
+    R-->>C: Read -> RESPONSE status PENDING (matching nonce, status-only)
+    R->>R: Top-layer Nearby Contact Request prompt (Approve/Deny)
+    Note over R: Approve commits ESTABLISHED contact + status OK<br/>or EXISTS for established duplicate; Deny -> DENIED,<br/>timeout -> TIMEOUT, full -> FULL, save failure -> STORAGE,<br/>malformed/self -> BAD; only OK/EXISTS carry identity
+    loop every 250 ms until final status or 36 s timeout
+        C->>R: Read 0xFE11
+        R-->>C: RESPONSE PENDING (status-only) or final
+    end
+    C->>C: Validate nonce/magic/self, commit contact (OK shows ID + 6-digit code; EXISTS shows matched-contact copy)
+    R->>R: Success result modal (until OK) shows saved name + same code (OK only)
+    C->>R: Disconnect
+```
+
+- **GATT layout:** primary service `0xFE10-0000-1000-8000-00805F9B34FB` with
+  one characteristic `0xFE11-...` (`READ | WRITE`, fixed 104-byte value). The
+  characteristic is on the same unbonded-link trust tier as the host OSM
+  service; it carries only the device name, device ID (`OSM-...`) and X25519
+  public key — no vault data, pairing token or plaintext messages.
+- **Fixed frame (`peer_wire_t`, 104 bytes packed):** magic `OP` (2 B), version
+  `1` (1 B), type request/response (1 B), status (1 B), name_len (1 B),
+  id_len (1 B), reserved=0 (1 B), nonce (8 B), X25519 pubkey (32 B), name
+  field (32 B, NUL-padded, name_len 1..31), device_id field (24 B, NUL-padded,
+  id_len 1..23). Names use the contact-name validation rules (no control
+  characters/quotes/backslash, visible character required); IDs are visible
+  ASCII. Requests require status 0; responses use statuses `OK=0`, `DENIED=1`,
+  `BUSY=2`, `FULL=3`, `STORAGE=4`, `BAD=5`, `TIMEOUT=6`, `PENDING=7`, `EXISTS=8`
+  (established-duplicate identity response without prompt/result).
+- **Initiator (central):** scans actively (60 ms interval / 30 ms window,
+  duplicates unfiltered) for advertisers carrying 16-bit service `0xFE00`;
+  scan-response name reports are associated with previously seen OSM
+  advertiser addresses because scan responses contain only the full name.
+  Candidates merge by BLE address (up to 12), prefer complete names, preserve
+  discovery order (stable rows), and show name/RSSI plus the last address
+  bytes; rows update in place so RSSI/name changes and scan completion do not
+  interrupt taps. Selecting a
+  candidate stops scanning, connects, negotiates ATT MTU (requires >=107;
+  OSM advertises preferred MTU 247), discovers `0xFE10`/`0xFE11`, writes the
+  104-byte request, then polls reads every 250 ms. The response must match the
+  request nonce and protocol fields, reject the device's own ID/pubkey, and
+  pass name/id/pubkey validation. Response timeouts are 36 s; connect is
+  bounded by 14 s (radio connect procedure 12 s) and discovery by 9 s.
+- **Responder (peripheral):** keeps a 4-slot response table keyed by
+  connection handle. The write callback initializes the readable response to
+  status-only `PENDING` with the request nonce (or status-only `BAD` for a
+  malformed header without queueing an app event) before queueing the request
+  to the app task, so central reads arriving before UI processing get a valid
+  pending response. Only one request may be pending at a time; a second
+  requester gets an ATT busy error. Terminal responses stay readable per
+  connection and do not block a new requester. The app task rejects
+  malformed/self payloads and answers `BAD` (status-only), rejects locked,
+  Setup/unprovisioned, firmware update, open pairing/FIDO/keyboard/modal/busy
+  state, another pending/result prompt, or active initiator with `BUSY`, and
+  answers `FULL` when 32 contacts exist. Established duplicate public keys
+  (decoded bytes) return identity-bearing `EXISTS` without a prompt;
+  non-established duplicates still prompt and upgrade to established. New
+  peers show the top-layer **Nearby Contact Request** prompt (name + full/
+  shortened ID, labeled Approve/Deny, press bound to the prompt sequence so
+  replacing prompt A under a held finger cannot approve prompt B) for 30 s;
+  Approve checks the requester's pending slot by nonce, commits an
+  `ESTABLISHED` contact with the peer key, shows a success result modal (kept
+  until explicit OK so the code cannot vanish; failure results auto-dismiss
+  after 10 s) with the saved name and a six-digit code derived from both
+  public keys, and
+  publishes `OK` (identity-bearing). If `set_response` reports no matching
+  pending slot because the link dropped during the save, the commit is
+  rolled back and the result reports `Requester disconnected` (if rollback
+  persistence also fails, the local contact is kept and the modal explicitly
+  says the other device did not get confirmation instead of showing a code).
+  Deny/`FULL`/`STORAGE`/`TIMEOUT`/`BAD`/`BUSY` are status+nonce only.
+  Requester disconnect clears a pending prompt and sets a sticky flag; a
+  queued request whose exact slot/nonce is no longer pending is dropped, and
+  approval checks nonce-matched liveness so a disconnected requester is
+  refused with `Requester disconnected`. Result modals are not replaced by a
+  new request.
+- **State ownership and failure handling:** all peer core code runs on the
+  app/LVGL task. NimBLE host-task callbacks use a 16-entry control queue plus
+  a separate 16-entry lossy scan queue (drained up to 32 control and 16 scan
+  events per `peer_poll()` on every 20 ms/1 s app tick); control events and
+  scan events carry attempt/scan generation IDs and stale ones are discarded;
+  reports queued before `SCAN_DONE` are drained before the scan is finalized,
+  and a host reset fails any active scan/initiation with `Bluetooth reset -
+  try again` instead of leaving a stale search. An outgoing central
+  disconnect/failure/cancel (and simultaneous-connect slave-role match) asks
+  the transport to resume advertising if all connection slots had stopped it;
+  both peripheral and central GAP callbacks clear peer slots by handle,
+  reattempt events fail the active operation, a scan requested immediately
+  after connect-cancel is deferred until NimBLE clears `M_CONN`, and central
+  terminate revalidates handle role/peer address before
+  `ble_gap_terminate()`. Initiator failures
+  (connect/discovery/write/read timeout, disconnect, Bluetooth unavailable,
+  firmware update active) return to a failed screen with an error string and
+  a Scan action; leaving Nearby via Back/Home swipe, Cancel, lock, or factory
+  erase cancels the scan/connection. Explicit
+  scanning/exchange screens follow normal display timeouts; an incoming
+  request wakes the display via `app_screen_wake_passive()` without refreshing
+  the vault auto-lock timestamp, and only once between local touch
+  interactions so request/disconnect spam cannot hold or flash the display.
+  `peer_is_busy()` rejects host pairing during nearby activity/prompts/result;
+  firmware updates abort a pending prompt and cancel an initiator exchange
+  before event draining so a queued response cannot commit a contact.
+  Successful commits reconcile queued pending keys/outbox key envelopes and
+  upgrade a same-name placeholder `PENDING_SENT` contact in place; an
+  initiator already in flight commits a valid response even if a transient
+  local FIDO prompt opens, preventing one-sided saves.
+- **Contact commit semantics:** existing established contact matched by decoded
+  pubkey bytes returns idempotent `EXISTS` (identity-bearing, no prompt/code);
+  otherwise `contacts_add` receives a
+  unique name with ` (2)`..` (99)` suffix on collision and the contact is
+  saved with status `ESTABLISHED`. Initiator full capacity is refused before
+  sending a request (`Contacts full - delete one first`); responder full
+  capacity yields `FULL`. `contacts_save()` failure deletes the newly added
+  RAM row (or restores prior status) and returns `STORAGE`; initiator failure
+  warns `Could not save contact - other device may have added you` and the
+  responder result copy instructs comparing the code on both screens.
+  Locked/factory-erase paths clear all peer state and the top-layer modal
+  before transport/BLE teardown.
+- **NimBLE configuration and connections:** firmware enables peripheral,
+  central, observer and GATT-client roles (`CONFIG_BT_NIMBLE_ROLE_CENTRAL`,
+  `ROLE_OBSERVER`, `GATT_CLIENT`) within the existing
+  `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4` total (peripheral Companion clients,
+  nearby central request and responder connections share it). Advertising
+  remains active while unlocked; the initiator cancels its own connect
+  procedure on timeout/cancel, terminates central links on disconnect, and
+  uses a separate GATT service registration (`ble_gatts_count_cfg`/
+  `ble_gatts_add_svcs`) alongside `0xFE00`, HOGP and FIDO. Connect ownership
+  and cancellation publish/clear handles under one mutex with attempt IDs, so
+  a cancelled connect cannot leave a live link behind; connect-failure events
+  with an unverified handle never terminate an unrelated link. Host reset
+  raises link-lost and requester-disconnect flags for clean app failure.
+- **Trust model:** trust-on-first-use proximity exchange with explicit
+  on-device approval on the responder, status-only non-OK frames, and a
+  six-digit safety code derived from the sorted SHA-512 of both public keys
+  displayed on both screens for comparison. Established duplicates return
+  `EXISTS` without showing a code, so the initiator shows
+  `Matched existing contact` instead of asking for an impossible comparison.
+  It is equivalent to exchanging `OSM:KEY` public keys but removes the
+  Companion copy-paste step; approve only a person physically present and
+  verify the code matches. Passive/active BLE MITM during the exchange is
+  not prevented by an authenticated link (same residual class as Just Works
+  BLE pairing; see Section 3.1), and the responder's local save cannot
+  guarantee the initiator saved until the code is compared on both screens.
+- **Simulator hooks (desktop only):** `CMD:PEER_STATE`,
+  `CMD:PEER_SIM_FOUND:<name>:<rssi>[:<complete>]`, `CMD:PEER_SIM_SCAN_DONE`,
+  `CMD:PEER_SIM_PEER:<status>:<name>:<id>:<b64pub>`,
+  `CMD:PEER_SIM_REQUEST:<name>:<id>:<b64pub>`, `CMD:PEER_SIM_RESPONSE`,
+  `CMD:PEER_SIM_FAIL:<connect_fail>:<ready_fail>`,
+  `CMD:PEER_SIM_DISCONNECT:initiator|requester`,
+  `CMD:PEER_SIM_RSSI:<idx>:<rssi>`, `CMD:PEER_SIM_NAME:<idx>:<name>:<complete>`,
+  `CMD:PEER_SIM_REQLINK:<0|1>`, `CMD:PEER_SIM_RESP_FAIL:<0|1>`,
+  `CMD:PEER_SIM_LINK_LOST`, and `CMD:SIM_IDLE:<ms>` (auto-lock test hook);
+  timeout env overrides `OSM_PEER_SCAN_MS`,
+  `OSM_PEER_RESPONSE_TIMEOUT_MS`, `OSM_PEER_PROMPT_TIMEOUT_MS`
+  (100..600000 ms) exercise real timers quickly.
 
 ## 4. Signed firmware update and rollback
 
@@ -541,6 +747,7 @@ flowchart LR
     HOME --> CHATS["Chats"]
     CHATS --> INBOX["Inbox"]
     HOME --> CONTACTS["Contacts"]
+    CONTACTS -->|"Bluetooth header button"| NEARBY["Nearby Devices<br/>(BLE scan / exchange)"]
     HOME --> HOSTS["Settings<br/>(Device & Hosts tabs)"]
     HOME --> TIME["Date & Time"]
     HOME --> PASSWORDS["Passwords"]
@@ -567,14 +774,14 @@ flowchart LR
     BAR -->|"pending-keys badge"| ASSIGN["Assign Key"]
     BAR -->|"clock"| TIME["Date & Time"]
     BAR -->|"host pill"| HOSTS["Device & Hosts / Hosts tab"]
-    INCOMING["OSM:KEY received while locked,<br/>processed after unlock"] --> ASSIGN
+    INCOMING["Legacy OSM:KEY buffered by older<br/>firmware, processed after unlock"] --> ASSIGN
     TRIGGER["Lock now (Settings)<br/>auto-lock timeout from any unlocked screen"] --> LOCK["Lock screen"]
     TRIGGER -->|"Erase all data (Settings RESET)<br/>confirmed: wipe storage/NVS"| RESET["Setup after reboot<br/>(desktop: simulator exits)"]
     LOCK -->|"correct PIN: normally"| HOME["Home / Apps launcher"]
     LOCK -->|"correct PIN: queued key"| ASSIGN
     SAFE["Safe mode (3 abnormal resets)<br/>minimal pre-storage/pre-BLE screen"] -->|"Retry boot (clear counter)"| CONTACTS
     SAFE -->|"confirmed Erase all data<br/>storage/NVS + reboot recovery"| RESET
-    MODAL["Pair new host? and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
+    MODAL["Pair new host?, Nearby Contact Request<br/>and firmware update modals<br/>on lv_layer_top()"] -.->|"overlay any screen"| ANY["Any screen"]
 ```
 
 `Home` is the root after setup/unlock and lists app tiles for **Chats**,
@@ -602,10 +809,18 @@ and edits 12-hour `H:MM` + AM/PM using the stored UTC offset and shared clock
 formatter (an
 unsaved edit, including one after the keyboard is hidden, is preserved
 against host `OSM:TIME` until save or leaving); **Lock**
-shows the persisted attempt warning (`lock_attempt_warning`) and live cooldown
-countdown in `lock_error`, plus near-full/full waiting-count guidance. Pairing
-prompts and the firmware-update modal live on `lv_layer_top()` so they appear
-over any screen; auto-lock can fire from any unlocked screen. App screens are
+shows `Locked - connections off`, the persisted attempt warning
+(`lock_attempt_warning`) and live cooldown countdown in `lock_error`, plus
+legacy waiting-count guidance when old queued entries exist. **Nearby
+Devices** (reached from the Contacts header **Nearby** button) scans/lists
+nearby OSM devices, updates candidate rows in place, and reports initiator
+exchange progress/errors, with a Done button after success. The **Nearby
+Contact Request** prompt and result modal use the top layer and share it
+with pairing prompts and the firmware-update modal so they appear over any
+screen; the modal shows requester name/ID and labeled Approve/Deny (or OK on
+result), and a success shows the saved name plus the six-digit code for
+comparison on both devices. Auto-lock can fire from any unlocked screen and
+cancels nearby activity. App screens are
 created lazily on navigation and the previous screen is wiped/destroyed on the
 next LVGL tick so only the active app screen tree occupies LVGL heap at steady
 state. A persistent
@@ -639,7 +854,7 @@ flowchart TB
         TRANS --> WS["WebSerialLink (USB CDC)"]
     end
     RUNLOCAL["run_local.py<br/>static server (14 files) + localhost bridge<br/>127.0.0.1:8787"]
-    DEV["OSM device<br/>BLE GATT FE00-FE05 + USB CDC-ACM"]
+    DEV["OSM device (unlocked only)<br/>BLE GATT FE00-FE05 + USB CDC-ACM"]
     LB <-->|"HTTP /api/*"| RUNLOCAL
     BT <-->|"BLE GATT"| DEV
     RUNLOCAL <-->|"TCP transport<br/>19200-19209"| SIM["OSM simulator process"]
@@ -697,9 +912,10 @@ flowchart LR
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 
-Local `./dev test` wraps the simulator, touch UI (62 tests), PWA/offline-shell
-browser test and other web UI flows, firmware-update, fuzz/soak, ASan/UBSan
-and ESP32-S3 QEMU suites; CI runs the deterministic web/simulator checks and
+Local `./dev test` wraps the simulator, touch UI (73 tests, including nearby
+exchange), PWA/offline-shell browser test and other web UI flows,
+firmware-update, fuzz/soak, ASan/UBSan and ESP32-S3 QEMU suites; CI runs the
+deterministic web/simulator checks and
 builds/signs both dev and (when keys are configured) production firmware. No
 automated path burns eFuses; production and owner provisioning are manual
 offline procedures in

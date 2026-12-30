@@ -16,6 +16,7 @@
 #if CONFIG_OSM_DEBUG_UI
 
 #include "app.h"
+#include "osm_board.h"
 #include "crypto.h"
 #include "data/contacts.h"
 #include "data/messages.h"
@@ -25,6 +26,7 @@
 #include "hal/hal_sd.h"
 #include "low_power.h"
 #include "fw_update.h"
+#include "peer.h"
 #include "version.h"
 #include "hal/hal_hid.h"
 #include "fido/fido.h"
@@ -423,8 +425,8 @@ static bool handle_command(char *cmd)
               "LOCK_STATE,BUSY,RESET_BUSY,IDENTITY,ADD_CONTACT,SEND,"
               "RECV_COUNT,DELETE,LOCK,UNPAIR_ALL,RESET,STATE,TIME,DIAG,BATTERY,SD,"
               "POWER,PM,PM:STATS,LP:STATS,LP:RESET,LP:TEST,LP:RESULT,"
-              "LP:CLEAR,FW_STATE,BLE_STATE,HID_STATE,HID_TYPE,FIDO_STATE,FIDO_UP,"
-              "FIDO_HID,FIDO_BLE,PING");
+              "LP:CLEAR,FW_STATE,BLE_STATE,TOUCH_STATE,HID_STATE,HID_TYPE,"
+              "FIDO_STATE,FIDO_UP,FIDO_HID,FIDO_BLE,PEER_STATE,PING");
     } else if (strncmp(cmd, "TAP:", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(cmd + 4, "%d:%d", &x, &y) != 2) {
@@ -555,7 +557,7 @@ static bool handle_command(char *cmd)
             "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
             "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "OUTBOX",
             "PASSWORDS", "PM_ENTRY", "TOTP", "TOTP_ENTRY", "LOCK",
-            "HOME", "FIDO"
+            "HOME", "FIDO", "NEARBY"
         };
         const char *scr_name = ((unsigned)g_app.current_screen < SCR_COUNT)
                                    ? scr_names[g_app.current_screen]
@@ -583,14 +585,16 @@ static bool handle_command(char *cmd)
     } else if (strcmp(cmd, "LOCK_STATE") == 0) {
         reply("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,failed=%u,"
               "contacts=%u,messages=%u,identity=%d,hosts=%u,connected_hosts=%d,"
-              "cooldown=%u",
+              "cooldown=%u,sd=%d,transport=%d",
               g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
               lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
               (unsigned)lock_failed_attempts(), (unsigned)g_app.contact_count,
               (unsigned)g_app.message_count,
               g_app.identity.valid ? 1 : 0, (unsigned)g_app.host_count,
               app_connected_host_count(),
-              (unsigned)lock_cooldown_remaining_s());
+              (unsigned)lock_cooldown_remaining_s(),
+              hal_sd_is_mounted() ? 1 : 0,
+              g_app.transport.running ? 1 : 0);
     } else if (strcmp(cmd, "BUSY") == 0) {
         uint32_t elapsed = s_busy_visible
                                ? (hal_get_ms() - s_busy_show_ms)
@@ -818,6 +822,12 @@ static bool handle_command(char *cmd)
         reply("CMD:SD:mounted=%d,total=%llu,free=%llu",
               mounted ? 1 : 0, (unsigned long long)total,
               (unsigned long long)free_b);
+    } else if (strcmp(cmd, "TOUCH_STATE") == 0) {
+        char buf[256];
+        if (osm_board_touch_debug_state(buf, sizeof(buf)))
+            reply("CMD:TOUCH_STATE:%s", buf);
+        else
+            reply("CMD:ERR:touch_state");
     } else if (strcmp(cmd, "POWER") == 0) {
         uint32_t dim_ms = 0, off_ms = 0;
         app_screen_get_timeouts(&dim_ms, &off_ms);
@@ -1015,6 +1025,14 @@ fido_up_done: ;
                 reply("CMD:ERR:usb_otg_arm_failed");
             }
         }
+    } else if (strcmp(cmd, "PEER_STATE") == 0) {
+        reply("CMD:PEER:state=%d,prompt=%d,prompt_status=%d,"
+              "candidates=%u,scanning=%d,result=%s,error=%s",
+              (int)app_peer_state(), (int)app_peer_prompt_state(),
+              app_peer_prompt_status(),
+              (unsigned)app_peer_candidate_count(),
+              app_peer_scanning() ? 1 : 0,
+              app_peer_result_name(), app_peer_error());
     } else if (strcmp(cmd, "RESET") == 0) {
         reply("CMD:OK:reset");
         reboot = true;
@@ -1024,14 +1042,8 @@ fido_up_done: ;
     return reboot;
 }
 
-static void debug_timer_cb(lv_timer_t *timer)
+void debug_ui_poll(void)
 {
-    static uint32_t s_period = 10;
-    uint32_t period = (app_screen_get_state() == HAL_SCREEN_OFF) ? 100 : 10;
-    if (period != s_period) {
-        s_period = period;
-        lv_timer_set_period(timer, period);
-    }
     debug_cmd_t msg;
     if (!s_cmd_queue || xQueueReceive(s_cmd_queue, &msg, 0) != pdTRUE) return;
     low_power_note_activity();
@@ -1153,7 +1165,6 @@ void debug_ui_lvgl_init(void)
     s_synth_point.y = 0;
     s_synth_pressed = false;
     low_power_init();
-    lv_timer_create(debug_timer_cb, 10, NULL);
 }
 
 void debug_ui_start(void)
@@ -1166,6 +1177,8 @@ void debug_ui_start(void)
 
 /* Keep the translation unit non-empty if compiled without CONFIG_OSM_DEBUG_UI. */
 typedef int debug_ui_disabled_t;
+
+void debug_ui_poll(void) {}
 
 bool debug_ui_handle_cdc_line(const char *line, const char **response,
                               size_t *response_len, bool *reboot_out)

@@ -13,6 +13,7 @@
 #include "scr_key_exchange.h"
 #include "scr_conversation.h"
 #include "scr_hosts.h"
+#include "scr_nearby.h"
 #include "ui_common.h"
 #include "../app.h"
 #include "../data/contacts.h"
@@ -101,6 +102,15 @@ static void settings_open_cb(lv_event_t *e)
 {
     (void)e;
     scr_hosts_open(SCR_CONTACTS);
+}
+
+static void nearby_open_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_keyboard_hide();
+    app_navigate_to(SCR_NEARBY);
+    (void)app_peer_start_scan();
+    scr_nearby_refresh();
 }
 
 static void add_contact_cb(lv_event_t *e)
@@ -396,6 +406,12 @@ void scr_contacts_create(void)
                                              "settings_btn");
     lv_obj_align(settings_btn_hdr, LV_ALIGN_RIGHT_MID, -56, 0);
 
+    lv_obj_t *nearby_btn = ui_button_create(header, "Nearby", 64, 44,
+                                            UI_COL_PRIMARY, nearby_open_cb,
+                                            NULL);
+    ui_set_name(nearby_btn, "nearby_btn");
+    lv_obj_align(nearby_btn, LV_ALIGN_RIGHT_MID, -104, 0);
+
     list_cont = lv_obj_create(scr);
     lv_obj_set_size(list_cont, DEVICE_HOR_RES,
                     DEVICE_VER_RES - UI_STATUS_H - UI_HEADER_H - UI_TAB_H);
@@ -457,7 +473,9 @@ void scr_contacts_refresh(void)
 
     if (g_app.contact_count == 0) {
         lv_obj_t *lbl = lv_label_create(list_cont);
-        lv_label_set_text(lbl, "No contacts yet.\nTap + to create one.");
+        lv_label_set_text(lbl,
+                          "No contacts yet.\nTap + to create one, or the "
+                          "Nearby button to add someone nearby.");
         lv_obj_set_style_text_color(lbl, lv_color_hex(0x888888), 0);
         lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_line_space(lbl, 4, 0);

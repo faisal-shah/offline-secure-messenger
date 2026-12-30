@@ -39,7 +39,8 @@ transport to the browser. User-facing instructions are in
 | Screen | Purpose |
 |---|---|
 | **Setup** | First-launch keypair generation wizard (gates other screens) |
-| **Contacts** | `+` icon adds contact; gear icon opens Device & Hosts; tap row opens; long-press renames; swipe right shows inline delete confirmation (X cancel / trash delete); numeric unread badge; bottom tab bar |
+| **Contacts** | `+` icon adds contact; labeled **Nearby** button opens **Nearby Devices**; gear icon opens Device & Hosts; tap row opens; long-press renames; swipe right shows inline delete confirmation (X cancel / trash delete); numeric unread badge; bottom tab bar |
+| **Nearby** | Opened from the Contacts **Nearby** button. Initiator scans for nearby OSM advertisers for 30 s, lists devices with signal strength (rows update in place) and connects to the selected row; shows stage-specific progress/errors and opens Contacts after **Done**. Global top-layer **Nearby Contact Request** prompt (name, ID, labeled **Deny** / **Approve**) appears over any screen on the responder; success shows a six-digit code on both screens, Approve adds an established contact, and Deny/OK dismisses |
 | **Key Exchange** | Guided Diffie-Hellman exchange (send → receive → establish); icon Back |
 | **Assign Key** | Assign incoming anonymous public keys to a pending contact or create a new one; Later keeps keys pending; icon Back |
 | **Inbox** | Conversation list sorted by recency with numeric unread badges, latest message time (`inbox_meta:<name>`) or `N msgs` if clock unset |
@@ -48,7 +49,8 @@ transport to the browser. User-facing instructions are in
 | **Device & Hosts** | Opened from Contacts gear icon (Device tab), Home Settings tile (Settings tab) or status-bar active-host pill (Hosts tab). Three tabs: **Device** (unique ID, editable device name, firmware version/build, CAPACITY card with eight used/total counts and near/full guidance, Diagnostics, Outbox row with live queued count, microSD Card row with mount/free summary), **Settings** (Lock now + Auto-lock cycle + Change PIN when a PIN exists, brightness slider, SCREEN TIMEOUT `Dim after` / `Screen off` buttons with persisted presets, and RESET section with destructive "Erase all data" after PIN/vault are ready: confirmed modal erases internal storage/NVS, leaves microSD/eFuse keys, restarts to Setup), **Hosts** (host capacity hint, paired host rows: tap = active host for sending; trash = unpair); top-layer "Pair new host?" approval modal |
 | **Diagnostics** | Opened from the Device tab of Device & Hosts. Firmware version, build ID/date, reset reason, uptime, internal heap free/min/total, PSRAM, app/storage flash usage, battery, Capacity card (eight counts + cleanup hints), per-task minimum free stack; refreshes once per second while open |
 | **Outbox** | Opened from the Device tab Outbox row or by tapping the status-bar outbox badge. Lists queued encrypted envelopes (Message to contact / Key exchange to contact, envelope size, target host/routing and queued vs sent-awaiting-ACK state) without showing payload text; near-full/full capacity warning in summary card; live-refreshes, drops one envelope after confirmation, shows empty state and persists across lock/unlock |
-| **microSD Card** | Opened from the microSD Card row on the Device tab. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card |
+| **microSD Card** | Opened from the microSD Card row on the Device tab. Shows mounted/unmounted, card usage and internal message count; Mount/Remount syncs history to card, Eject safely leaves history internal, Format card (FAT32) requires explicit destructive confirmation and shows step progress; works without any card; locked devices unmount the card and deinitialize the SDMMC host and unlock remounts it only if previously mounted |
+| **Lock** | Boot-locked with PIN, Lock now, or auto-lock: clock/date, `Locked - connections off` (legacy locked-inbox count only if old queued entries exist), numeric PIN keypad, error/cooldown countdown and attempt warning; locking wipes vault RAM/UI, stops BLE and OSM USB CDC, clears sessions/pairing prompts and unmounts microSD; unlock restarts transport/remounts SD and processes any legacy inbox; corrupt lock/vault shows confirmed Erase and recover instead of PIN entry |
 
 ### Blocking-operation feedback
 
@@ -147,7 +149,7 @@ TweetNaCl (X25519 + XSalsa20-Poly1305):
 | `data_device.json` | Unique device ID, name, active host ID, active brightness (5–100, default 65), persisted `screen_dim_ms`/`screen_off_ms` (default 20000/60000) |
 | `data_hosts.json` | Paired hosts (host ID, name, token, paired time) |
 | `data_lock.json` | PBKDF2 salt/iterations, wrapped `K_vault`, auto-lock, persisted failed attempts |
-| `data_locked_inbox.json` | Encrypted `OSM:MSG`/`OSM:KEY` envelopes received while locked (max 32) |
+| `data_locked_inbox.json` | Legacy encrypted `OSM:MSG`/`OSM:KEY` envelopes from older firmware (max 32; no new writes while locked; processed on unlock) |
 
 ```bash
 rm osm_data.img   # clear simulator data (1 MB image, auto-created)
@@ -161,7 +163,7 @@ temp+rename) so manual changes and host `OSM:TIME` sync survive restarts.
 **Settings → RESET → Erase all data** (confirmed, unlocked
 with PIN/vault ready and no active update) erases the entire `storage`
 partition and NVS (desktop removes `osm_data.img`), wipes RAM/UI
-vault/device/host/outbox/locked-inbox state and static keys, restarts to Setup
+vault/device/host/outbox/legacy locked-inbox state and static keys, restarts to Setup
 (desktop simulator exits cleanly), and leaves microSD and one-way eFuse keys
 untouched. A failed/interrupted firmware erase fails closed and is completed
 by NVS-marker boot recovery. The firmware device ID persists; the desktop
@@ -303,7 +305,8 @@ osm/
 │   ├── transport/ (transport.h, transport_common.c, transport_tcp.c,
 │   │               transport_ble_bluez.c, transport_ble_nimble.c)
 │   ├── data/ (contacts, messages, identity, device)
-│   └── screens/ (ui_common, scr_setup, scr_contacts, scr_key_exchange,
+│   ├── peer.c/.h (nearby BLE exchange state machine + simulator hooks)
+│   └── screens/ (ui_common, scr_setup, scr_contacts, scr_nearby, scr_key_exchange,
 │                 scr_assign_key, scr_inbox, scr_conversation, scr_time,
 │                 scr_hosts, scr_diag)
 ```
@@ -363,13 +366,22 @@ Touch/introspection commands:
 - **Power/display timeout**: shared screen manager uses persisted
   `screen_dim_ms`/`screen_off_ms` (defaults 20 s / 60 s, editable in Settings
   from dim presets 5/10/20/30 s, 1/2/5 min and off presets 10/20/30 s,
-  1/2/5/10 min; raising dim bumps off), consumes the first touch as wake
-  (transparent top-layer overlay), skips redraw/timeout ticks while off and
-  wakes on pairing prompts; hardware HAL drives backlight/panel and a
-  NO_LIGHT_SLEEP lock while lit, with PM/DFS, tickless light sleep, BLE modem
-  sleep and conservative BLE intervals. Desktop `OSM_SCREEN_DIM_MS`/
+  1/2/5/10 min; raising dim bumps off), consumes the first wake tap, pauses
+  LVGL rendering/animation timers, skips redraw/timeout ticks while off and
+  wakes on pairing prompts; hardware HAL drives backlight/panel DISPOFF+SLPIN
+  + touch Smart Wake with INT GPIO47 light-sleep wake, a NO_LIGHT_SLEEP lock
+  while lit, PM/DFS, tickless light sleep, BLE modem sleep, slow screen-off
+  BLE advertising (1.5-2 s) and 1 s idle app tick on battery; locking stops
+  BLE and unmounts microSD (SDMMC host deinitialized; card rail has no
+  controllable switch). Desktop `OSM_SCREEN_DIM_MS`/
   `OSM_SCREEN_OFF_MS` are in-memory test overrides applied after persisted
   load.
+- **Locked unreachable transport:** `transport_stop()` stops advertising/
+  connections, stops/deinitializes NimBLE, disables OSM USB CDC, and on
+  desktop closes the TCP listener; locked input is ignored in
+  `on_ca_message`/`on_ca_stream`; unlock restarts transport and remounts a
+  previously mounted card. A dev composite CDC debug-only mux remains usable
+  while locked; production compiles it out.
 - **C11 minimal deps**: SDL2 desktop only + LVGL + TweetNaCl + LittleFS.
 - **Dark theme**: bg `#1A1A2E`, panel `#16213E`, card `#0F3460`, primary
   `#00B0FF`, green `#00C853`, red `#FF1744`, amber `#FF9100`.

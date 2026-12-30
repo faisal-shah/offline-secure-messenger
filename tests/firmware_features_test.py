@@ -185,12 +185,22 @@ def test_home_swipe_and_encrypted_feature_ui():
         assert code == "------" or (len(code) == 6 and code.isdigit()), code
         _swipe_home(ui)
 
-        # Lock tile; unlock returns Home and data persists.
+        # Lock tile stops transport/BLE and unmounts microSD; unlock returns
+        # Home, restarts BLE and remounts the card with data persisted.
         ui.tap_obj("home_app_lock")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "LOCK",
                     timeout=5.0, desc="LOCK from Lock tile")
-        assert ui.lock_state()["locked"] == 1
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["transport"] == 0, lk
+        assert lk["sd"] == 0, lk
+        assert "running=0" in ui.cmd("CMD:BLE_STATE")
+        assert "sd_mounted=0" in ui.cmd("CMD:STATE")
         _unlock_to_home(ui, pin)
+        lk = ui.lock_state()
+        assert lk["locked"] == 0 and lk["transport"] == 1, lk
+        assert lk["sd"] == 1, lk
+        assert "running=1" in ui.cmd("CMD:BLE_STATE")
+        assert "sd_mounted=1" in ui.cmd("CMD:STATE")
 
         ui.tap_obj("home_app_passwords")
         ui.wait_for(lambda: ui.ui_state()["screen"] == "PASSWORDS",
@@ -415,11 +425,18 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
                     desc="hardware off by persisted timeout")
         pwr = ui.power()
         assert pwr["overlay"] == 1 and pwr["level"] == 0, pwr
+        touch = ui.cmd("CMD:TOUCH_STATE")
+        assert "smart_wake=1" in touch and "low_power=1" in touch, touch
+        # Synthetic tap drives the wake overlay; physical GPIO47/light-sleep
+        # wake is a battery-only bench check (low_power clears only after the
+        # controller reports Normal mode again).
         ui.tap(160, 120)
         ui.wait_for(lambda: ui.power()["state"] == "on", timeout=3.0,
                     desc="hardware wake over off overlay")
         pwr = ui.power()
         assert pwr["overlay"] == 0, pwr
+        touch = ui.cmd("CMD:TOUCH_STATE")
+        assert "low_power=0" in touch, touch
         assert ui.ui_state()["screen"] == "HOSTS"
 
         # Change PIN modal: mismatch, wrong current under failure rules, success.
@@ -456,6 +473,9 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         ui = _reset_and_reopen(ui, port)
         ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
                     timeout=8.0, desc="LOCK after reset")
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["transport"] == 0 and lk["sd"] == 0, lk
+        assert "running=0" in ui.cmd("CMD:BLE_STATE")
         clock2 = ui.clock()
         assert clock2 is not None
         assert clock2["tz"] == -390, clock2
@@ -464,6 +484,7 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         preserved = ui.lock_state()
         assert preserved["contacts"] == seeded["contacts"], preserved
         assert preserved["messages"] == seeded["messages"], preserved
+        assert preserved["transport"] == 1 and preserved["sd"] == 1, preserved
         pwr = ui.power()
         assert pwr["dim_ms"] == 5000 and pwr["off_ms"] == 10000, pwr
 
@@ -628,6 +649,9 @@ def test_work_queue_lock_attempt_warnings_cooldown_reboot_and_expiry():
         ui = _reset_and_reopen(ui, port)
         ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
                     timeout=8.0, desc="LOCK after cooldown reset")
+        lk = ui.lock_state()
+        assert lk["transport"] == 0 and lk["sd"] == 0, lk
+        assert "running=0" in ui.cmd("CMD:BLE_STATE")
         ui.wait_for(lambda: "Too many attempts" in (ui.text("lock_error") or ""),
                     timeout=5.0, desc="boot cooldown shown on hardware")
         err = ui.text("lock_error") or ""
@@ -648,6 +672,8 @@ def test_work_queue_lock_attempt_warnings_cooldown_reboot_and_expiry():
         _unlock_to_home(ui, pin)
         lk = ui.lock_state()
         assert lk["locked"] == 0 and lk["failed"] == 0 and lk["cooldown"] == 0, lk
+        assert lk["transport"] == 1 and lk["sd"] == 1, lk
+        assert "running=1" in ui.cmd("CMD:BLE_STATE")
         ui.lock_device()
         ui.wait_for(lambda: ui.ui_state().get("screen") == "LOCK",
                     timeout=5.0, desc="clean LOCK")

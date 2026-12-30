@@ -131,6 +131,7 @@ typedef enum {
     SCR_LOCK,
     SCR_HOME,
     SCR_FIDO,
+    SCR_NEARBY,
     SCR_COUNT
 } screen_id_t;
 
@@ -353,6 +354,10 @@ int app_screen_brightness_setting(void);
 /* Preview (persist=false) or persist an active-brightness change. */
 bool app_screen_set_brightness(int percent, bool persist);
 void app_screen_wake(void);
+/* Wake/refresh display for a remote event without moving the auto-lock
+ * activity deadline; true while another prompt/keyboard/setup blocks peer UI. */
+void app_screen_wake_passive(void);
+bool app_peer_ui_busy(void);
 void app_screen_force_state(hal_screen_state_t state);
 void app_screen_set_timeouts(uint32_t dim_ms, uint32_t off_ms);
 bool app_screen_set_timeout_settings(uint32_t dim_ms, uint32_t off_ms);
@@ -420,6 +425,10 @@ bool app_pending_key_add(const char *pubkey_b64);
 void app_pending_key_remove(uint32_t index);
 bool app_pending_keys_save(void) OSM_WARN_UNUSED_RESULT;
 bool app_pending_keys_load(void);
+/* After a successful nearby commit: drop any queued pending key matching the
+ * peer pubkey and stale OSM:KEY envelopes addressed to the saved contact. */
+bool app_nearby_reconcile_contact(const char *saved_name,
+                                  const uint8_t pubkey[CRYPTO_PUBKEY_BYTES]);
 
 /* Screenshot helper */
 void app_take_screenshot(const char *name);

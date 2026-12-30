@@ -78,14 +78,18 @@ OSM hardware screen.
   Each item can be dismissed; duplicated resends are deduplicated by message ID.
 - **Paste & send:** paste ciphertext from any channel into Send. `OSM:MSG:` and
   `OSM:KEY:` envelopes are sent as-is; bare ciphertext is wrapped as
-  `OSM:MSG:`. Items queue locally while the device is offline and clear on
-  transport ACK. Connected paired hosts can send ciphertext while the OSM is
-  locked; the device buffers it encrypted until PIN unlock and ACKs the
-  transport normally.
-- **Locked device:** pairing a new host while the OSM is locked is rejected
-  with `OSM:PAIR_DENIED:locked`; the app shows "The OSM device is locked.
-  Unlock it on the device and try again." An already-paired host can still
-  query diagnostics and sync the clock while locked.
+  `OSM:MSG:`. Items queue locally while the device is offline (including while
+  locked) and clear on transport ACK. Unlock the OSM device and reconnect to
+  deliver queued envelopes.
+- **Locked device:** locking stops the OSM device's host transports (BLE and
+  OSM USB CDC), unmounts microSD, and deinitializes its SDMMC host (the card
+  rail has no controllable switch), so existing connections drop and the
+  device is not discoverable or connectable until unlocked. Pairing, firmware
+  updates, diagnostics and clock sync require unlocking the device first; the
+  app shows "The OSM device is locked. Unlock it on the device and try again."
+  when a locked response arrives, unlock/connection guidance when a local
+  bridge connection is refused, and "Connection lost. Unlock the OSM device
+  and reconnect." for an active Authenticator session.
 - **Clock sync:** on every authenticated connection the app sends
   `OSM:TIME:<utc_epoch>:<tz_offset_minutes>` using host time; the OSM updates
   its status-bar clock and timezone offset.
@@ -229,9 +233,11 @@ mounted/used/total/free statistics (unmounted simulator shows no chip), signed
 firmware upload/prompt/approve/install with slot image verification (plus
 invalid package rejection), multiple devices, multiple hosts routing,
 device-side unpair/re-pair, host-side and offline unpair messaging, mobile
-overflow, locked device pairing denial (with unlock guidance) and the
-unsupported-browser banner. `totp_ui_test.py` covers Authenticator provisioning
-(preview, QR pick/drop/paste decode, encrypted send, locked denial/retry);
+overflow, locked-device unreachable behavior (device disappears, port/bridge
+connections refused with unlock guidance, rediscovery/reconnect after unlock)
+and the unsupported-browser banner. `totp_ui_test.py` covers Authenticator
+provisioning (preview, QR pick/drop/paste decode, encrypted send; locking
+drops the connection, disables send, unlock reconnect re-enables and ACKs);
 `totp.test.mjs` covers RFC 4226/6238 vectors, Base32/URI parsing and limits,
 protocol responses, v2 key/AAD derivation, provisioning envelope crypto and
 decoding the generated QR PNG fixtures with vendored `jsQR`;
@@ -251,7 +257,7 @@ framing/decoder and
 `WebSerialLink`; `ui_test.py` exercises the mock Web Serial CDC pairing,
 reconnect, TOTP provisioning and OTA flows; `tests/protocol_v2_test.py`
 covers device-side encrypted pairing, challenge auth/expiry/replay, locked
-behavior and v2 TOTP provisioning. `firmware.test.mjs` covers `.osmfw` header parsing, hash
+transport-ignore/legacy-inbox behavior and v2 TOTP provisioning. `firmware.test.mjs` covers `.osmfw` header parsing, hash
 verification, base64url helpers and error/denial strings.
 
 ## Wire protocol additions
@@ -299,6 +305,10 @@ TOTP provisioning, firmware update) require an authenticated host session.
 AUTH challenges expire after 10 seconds and a failed response clears the
 pending session; tokenless unpair is accepted on an authenticated session.
 Firmware update messages additionally require an unlocked device and only the
-initiating host can drive a session. Names and update headers use unpadded
-base64url so colon-delimited parsing stays unambiguous; image bytes never
-enter the text/base64 path.
+initiating host can drive a session. A locked device stops its host transports
+(BLE and OSM USB CDC) so it is unreachable and any local connection is dropped
+or refused; `locked` denial/error codes in the table are defensive handler
+responses or legacy compatibility (an update active when the device locks is
+aborted with `FW_ERROR:locked` before the transport closes). Names and update
+headers use unpadded base64url so colon-delimited parsing stays unambiguous;
+image bytes never enter the text/base64 path.

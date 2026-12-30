@@ -40,10 +40,15 @@ serial `OSM-<12 hex device UID>`, interfaces `OSM CDC Serial`,
   `usb_mode_start_after_app()` after app/transport init. On success the shared
   USB PHY mux routes the internal FSLS PHY to USB-OTG (`sw_hw_usb_phy_sel=1`,
   `sw_usb_phy_sel=1`), USJ interrupts are masked, TinyUSB is installed and a
-  `ESP_PM_NO_LIGHT_SLEEP` lock is held while USB-OTG is active (ESP32-S3 cannot
-  reliably wake from light sleep on USB resume). The PM lock is created and
-  acquired before taking over the PHY, so lock/create/init failure cleans up
-  the timer/PM lock, restores the USJ PHY and returns false (one-shot boots
+  `ESP_PM_NO_LIGHT_SLEEP` lock is created before PHY takeover and held while
+  a USB host is actually attached/mounted (ESP32-S3 cannot reliably wake from
+  light sleep on USB resume). The PM lock is created
+  before taking over the PHY but acquired only while a host is attached and
+  mounted (`usb_mode_set_attached()`), so battery-only production units with
+  no USB host can still enter automatic light sleep; a host attached while the
+  device is already asleep needs a touch wake/replug because the FSLS PHY
+  cannot resume from light sleep. Lock/create/init failure cleans up the
+  timer/PM lock, restores the USJ PHY and returns false (one-shot boots
   restart into USB-Serial/JTAG; a production boot keeps BLE running).
 - `firmware/main/debug_ui.c`: dev-only console commands `CMD:USB_STATE`,
   `CMD:USB_OTG:<30..3600>` (arms one-shot and resets), `CMD:USB_OTG:CANCEL`.
@@ -66,16 +71,29 @@ frames on `0xFE06` (`[u32 LE offset][raw image bytes]`, up to 1024-byte frame
 payload), and the device sends on `0xFE02`. Everything above the transport
 (protocol v2 pairing, `AUTH_REQ` challenge-HMAC reconnect, TOTP v2
 provisioning, diagnostics, clock sync, signed `.osmfw` firmware update with
-the same verification/physical approval/locked denial) works over USB because
-it uses the shared transport/app code; image bytes bypass the text envelope
-layer and use the binary firmware-data ring (32 KiB window).
+the same verification/physical approval, unlock-required policy) works over
+USB while unlocked because it uses the shared transport/app code; image bytes
+bypass the text envelope layer and use the binary firmware-data ring (32 KiB
+window). While locked the OSM transport is stopped: `usb_osm_send_raw`/
+`usb_osm_can_send` refuse, binary OSM protocol frames are discarded and no
+client/session is created. The normal parser consumes a frame before invoking
+callbacks so a callback that fails closed and locks cannot underflow receive
+state. The composite device may still enumerate its USB functions, but while
+locked FIDO HID input reports are ignored (no CTAPHID responses), the FIDO
+report queue/channel state is cleared at lock, keyboard HID output is refused,
+and FIDO vault operations are denied; dev-only debug lines remain accepted
+through the debug-only mux described below.
 
 Dev builds (`CONFIG_OSM_DEBUG_UI`) multiplex the line-oriented `CMD:` touch
 debug console on this same CDC stream. Valid OSM protocol frames start with a
 4-byte length <= 1024, so the first byte is always `0x00`; at frame boundaries
 printable ASCII is parsed as a debug command line and answered as plain
-`CMD:...\n` text. Production builds compile this out and keep one binary CDC
-stream. `tests/usb_cdc_client.py` (`CdcMuxSocket`) separates plain debug lines
+`CMD:...\n` text. When the transport is stopped (locked), the dev path accepts
+only printable `CMD:` lines (`usb_dbg_only_feed`/`poll`), discards complete
+length-prefixed binary frames including any embedded newline/text, and creates
+no OSM client/session. Production builds compile the debug mux out, drain and
+discard CDC RX while locked, and keep no OSM client/session.
+`tests/usb_cdc_client.py` (`CdcMuxSocket`) separates plain debug lines
 from binary frames for `TcpClient`, and `tools/osm_dev/hw_ui.py`
 (`RemoteDebugUi`) wraps it with the simulator/hardware touch-console API.
 This is how the automated composite tests unlock the board and approve
@@ -120,17 +138,26 @@ provisioning and signed firmware update.
   installing to the inactive slot and rebooting into it with host records
   preserved, plus a composite-debug `CMD:RESET` test that verifies the reply
   arrives before reboot, the one-shot flag is cleared and the board returns to
-  USB-Serial/JTAG with lock/data state preserved. Final 0.6.2 results are
+  USB-Serial/JTAG with lock/data state preserved, plus a locked-USB test
+  asserting CTAPHID INIT gets no reply while locked, a CDC binary frame with
+  newline-delimited `CMD:PING` is discarded without executing (one reply for
+  the following real command), and unlock restores FIDO HID. Final 0.6.2 results are
   recorded in `HARDENING.md`; the 0.6.2 release snapshot run on the bench dev
   board (build `d1701f8-dirty`, 1,648,592 B, no eFuses burned, production
   never flashed) passed 5/5 in 72.29 s; the 1,648,592 B image streamed over
   `0xFE06` (`max_frame=1024`, `window=32768`) in 20.50 s (21.41 s
   stream+verify/install, 75.1 KB/s), version 0.6.2 build `usb-hardware`;
-  leaves the board in USJ mode. Final 0.6.2 power-fault run passed 10/10 in
-  360.63 s (6:00; 9 tests without the destructive ERASE gate), and final
-  BLE auth-site / BLE HOGP HID hardware suites passed 3/3 in 57.96 s / 1/1
-  in 29.92 s respectively (bench links OS-bonded; full-chip erase removes the
-  board-side bond, recreate it before BLE tests).
+  leaves the board in USJ mode. Working-tree rerun (`d1701f8-dirty`,
+  1,653,616 B) passed 6/6 in 91.65 s; stream 20.32 s, stream+verify/install
+  21.24 s (76.0 KB/s), leaving the board in USJ mode. 0.6.2 release snapshot
+  power-fault run passed 10/10 in 360.63 s (6:00; 9 tests without the
+  destructive ERASE gate), and snapshot BLE auth-site / BLE HOGP HID hardware
+  suites passed 3/3 in 57.96 s / 1/1 in 29.92 s respectively (bench links
+  OS-bonded; full-chip erase removes the board-side bond, recreate it before
+  BLE tests). The power-fault suite requires a battery-free board (or one
+  whose 3.3 V rail drops on VBUS removal); with the bench battery attached,
+  VBUS cuts only re-enumerate the still-running board, so the current-tree
+  full power-fault rerun was not possible.
 - Linux hidraw/evdev helpers live in `tests/usb_hid_helpers.py`; the
   automated composite suite uses them for FIDO HID and keyboard capture.
 - Host Python client: `tests/usb_cdc_client.py` (`UsbCdcClient` is a

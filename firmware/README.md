@@ -16,13 +16,13 @@ Module, 3.5" 320x480 IPS LCD*, ASIN `B0H28X8SQ4`; the Amazon title's
 | Item | Value |
 |---|---|
 | SoC | ESP32-S3 (QFN56), 240 MHz dual-core, BLE 5.0; runtime CPU configured 80/160 MHz via DFS |
-| Power | Automatic light sleep when display off (BLE modem sleep on main XTAL), screen dim/off with touch wake, speaker amp held off |
+| Power | Automatic light sleep when display off (BLE modem sleep on main XTAL, slow BLE advertising), ST77922 Sleep In with backlight off, ST7123 low-power Smart Wake with INT GPIO47 wake source, speaker amp held off; locking stops BLE and unmounts microSD and deinitializes the SDMMC host (no controllable card-power switch) |
 | Memory | 16 MB QSPI flash, 8 MB octal PSRAM (OPI, 80 MHz) |
 | Panel | ST77922, quad SPI, 320x480 native portrait, RGB565, 40 MHz |
 | Panel CS / CLK / D0-D3 | GPIO 10 / 12 / 11, 13, 14, 9 |
 | Panel reset | tied to EN / CHIP_PU (no GPIO) |
 | Backlight | GPIO 41, active HIGH, LEDC PWM 25 kHz |
-| Touch | Sitronix ST7123 (TDDI) at I2C `0x55`, SDA 38 / SCL 39, reset GPIO48, INT 47; factory calibrated, no user calibration mode |
+| Touch | Sitronix ST7123 (TDDI) at I2C `0x55`, SDA 38 / SCL 39, reset GPIO48, active-low INT 47 (event-driven reads and low-power Smart Wake); factory calibrated, no user calibration mode |
 | Status LED | WS2812 RGB on GPIO 40 (GRB) |
 | USB | Native USB-Serial/JTAG (`303a:1001`, dev default) or USB-OTG composite (`303a:8053`, CDC-ACM + HID keyboard + FIDO HID; dev one-shot / production default), GPIO 19/20 |
 | BOOT button | GPIO 0 |
@@ -53,6 +53,7 @@ firmware/
 └── main/
     ├── main.c                  # app_main (dev: NVS/BSP/display/touch/LED; QEMU: headless LVGL + test runner)
     ├── debug_ui.c/.h           # dev-only USB-Serial/JTAG touch/query console (CONFIG_OSM_DEBUG_UI)
+    ├── peer_ble_nimble.c/.h    # direct nearby exchange: 0xFE10/0xFE11 GATT server + central scan/connect/poll
     ├── usb_mode.c/.h           # one-shot/recovering USB-OTG PHY mode, NVS flag, watchdog
     ├── usb_composite.c/.h      # TinyUSB CDC-ACM/HID keyboard/FIDO descriptors + transport slot 4
     ├── qemu_test.c/.h          # ESP32-S3 QEMU firmware tests (boot, crypto, lock, inbox, persistence)
@@ -76,10 +77,11 @@ firmware/
 Shared sources compiled into main include `data/device.c`,
 `data/locked_inbox.c`, `security/lock.c`, `security/secure_storage.c`,
 `security/proto_crypto.c`,
-`fw_update.c`, `version.c`, `hal/hal_time_util.c`, screens `scr_time.c`,
-`scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, `scr_sd.c`, `scr_outbox.c`,
-`scr_update.c` in
-addition to the common app/UI/crypto/transport files. `hal_ota_esp.c` binds
+`peer.c`, `fw_update.c`, `version.c`, `hal/hal_time_util.c`, screens
+`scr_time.c`, `scr_hosts.c`, `scr_lock.c`, `scr_diag.c`, `scr_sd.c`,
+`scr_outbox.c`, `scr_nearby.c`, `scr_update.c` in addition to the common
+app/UI/crypto/transport files. QEMU builds omit `peer_ble_nimble.c` and use
+the `CONFIG_OSM_QEMU_TEST` no-radio stubs in `peer.c`. `hal_ota_esp.c` binds
 the shared update engine to the ESP-IDF OTA partition API.
 
 ### Display and touch drivers
@@ -90,9 +92,16 @@ inversion on, 4-px aligned draw windows, and `esp_lvgl_port` LVGL task. Frame
 buffers are 2 x 40 lines internal DMA RAM (~51 KB). The LVGL tick is driven
 from the wall-clock `esp_timer_get_time()` callback and the esp_lvgl_port
 overflow timer period is 60 s, so LVGL does not wake the CPU at 200 Hz. The
-board display API also exposes `osm_board_display_set_power()` (`DISPOFF` /
-`DISPON`, GRAM retained). `osm_board_touch.c` uses `esp_lcd_touch_st7123` on
-shared I2C (polled).
+board display API also exposes `osm_board_display_set_power()` (`DISPOFF` then
+SLPIN on off to stop the ST77922 DC/DC, oscillator and scan; SLPOUT wait then
+DISPON on wake, GRAM retained and caller redraws). `osm_board_touch.c` uses
+`esp_lcd_touch_st7123` on shared I2C driven by the INT GPIO47 interrupt
+(event-driven reads). For screen-off it can put the controller in Power Down
+with Smart Wake Up (`0xF1` bit 7, `0x02` bit 1); INT is always armed as an
+ESP32-S3 GPIO light-sleep wake source while the display is off, and a tap
+gesture invokes `app_screen_wake()` through the touch read path. When Smart
+Wake is unsupported the controller stays in normal mode and the first touch is
+consumed by the `wake_overlay`. `CMD:TOUCH_STATE` reports driver status.
 
 `osm_board_i2c_init()` pulses touch reset GPIO48 low 10 ms, high 100 ms before
 creating I2C bus (controller can hold SDA low in reset).
@@ -112,22 +121,35 @@ callout near edges).
   20 s, persisted in `data_device.json` and editable via Settings SCREEN
   TIMEOUT `dim_timeout_btn` presets 5/10/20/30 s, 1/2/5 min; dim level scales
   with the selected active brightness: `(brightness*15+32)/65` clamped to
-  2–15 and always below active), turns the backlight fully off and sends
-  panel `DISPOFF` after `screen_off_ms` (default 60 s, persisted; Settings
-  `off_timeout_btn` presets 10/20/30 s, 1/2/5/10 min; raising dim at/past off
-  bumps off to the next valid preset; both validated 100..86400000 ms with
-  off >= dim; an existing `data_device.json` missing any current field or with
-  invalid values fails closed to recovery without rewriting; save failure
-  shows `Could not save timeout` and keeps previous values), and
-  wakes on touch. The first touch while off is consumed by the transparent
-  `wake_overlay`; a touch while dimmed wakes and activates the widget.
-  Incoming pairing prompts wake the screen. Busy progress overlays and an
-  active firmware update refresh activity and suppress timeout transitions
-  during PBKDF2, SD and update operations. Screen-off pauses LVGL
-  invalidation/refresh (including re-pausing the refresh timer if LVGL's own
-  refresh-request event tries to resume it), slows touch polling from 33 ms to
-  50 ms and slows app and debug timers from 20/10 ms to 100 ms; status LED is
-  cleared and the speaker amp shutdown GPIO1 is driven HIGH (off) after boot.
+  2–15 and always below active), turns the backlight fully off, sends panel
+  `DISPOFF` then SLPIN and puts touch in low-power Smart Wake after
+  `screen_off_ms` (default 60 s, persisted; Settings `off_timeout_btn` presets
+  10/20/30 s, 1/2/5/10 min; raising dim at/past off bumps off to the next
+  valid preset; both validated 100..86400000 ms with off >= dim; an existing
+  `data_device.json` missing any current field or with invalid values fails
+  closed to recovery without rewriting; save failure shows `Could not save
+  timeout` and keeps previous values), and wakes on touch. On wake the touch
+  controller leaves Power Down, the panel runs SLPOUT wait then DISPON, and
+  the screen redraws; a tap wake touch is consumed. A touch while dimmed wakes
+  and activates the widget. Incoming pairing prompts wake the screen. Busy
+  progress overlays and an active firmware update refresh activity and
+  suppress timeout transitions during PBKDF2, SD and update operations.
+  Screen-off pauses LVGL invalidation/refresh and animation timers (including
+  re-pausing the refresh timer if LVGL's own refresh-request event tries to
+  resume it), and slows the app tick from 20 ms to 100 ms when a USB composite
+  host is attached (`usb_mode_is_attached()`), USB-Serial/JTAG is connected or
+  a connected transport client is active; otherwise the idle battery app tick
+  is 1 s (the dev debug console poll is folded into that tick). Status LED is cleared and the speaker amp shutdown GPIO1 is driven
+  HIGH (off) after boot.
+- Display/touch wake hardening: ST77922 sleep commands are sent with the
+  driver's 32-bit QSPI write encoding (`0x02` opcode in bits 24..31, register
+  in bits 8..15); panel output and sleep states are tracked separately so
+  partial command failures retry on the next wake. Leaving ST7123 low-power
+  retries the control writes and waits for status Normal before clearing the
+  low-power/GPIO-wake state; failure keeps the panel dark and wake retryable.
+  The HAL keeps the backlight off until LVGL resumes, invalidates all layers,
+  and completes a full `lv_refr_now()` redraw, preventing stale panel GRAM
+  (such as a pre-lock unlocked screen) from showing on wake.
 - CPU power management: `CONFIG_PM_ENABLE=y`, tickless FreeRTOS automatic
   light sleep, DFS max 160 MHz / min 80 MHz, `CONFIG_ESP_PHY_MAC_BB_PD=y`,
   BLE modem sleep Mode 1 using main XTAL as low-power clock (no 32 kHz
@@ -135,14 +157,28 @@ callout near edges).
   working while a host is connected (releases on battery/disconnect). While
   the display is ON/DIM `hal_power_esp.c` holds `ESP_PM_NO_LIGHT_SLEEP` so LEDC
   backlight PWM and APB stay stable; it releases the lock when the display is
-  fully off, allowing automatic light sleep between 50 ms touch polls (and BLE
-  events). `PM_SLP_DISABLE_GPIO`/`ESP_SLEEP_GPIO_RESET_WORKAROUND` are disabled
-  so QSPI, backlight, SD, I2C, amp and LED pins do not float during light sleep.
+  fully off, allowing automatic light sleep until the touch INT GPIO wake,
+  slow BLE advertising event, or a 1 s app tick. Production composite mode
+  creates its USB NO_LIGHT_SLEEP lock at bring-up but acquires it only while a
+  host is mounted (`usb_mode_set_attached()`), so battery-only production
+  units with no USB host sleep normally; attaching a host while already in
+  light sleep requires a touch wake/replug because the ESP32-S3 FSLS PHY
+  cannot wake light sleep on USB resume. `PM_SLP_DISABLE_GPIO`/
+  `ESP_SLEEP_GPIO_RESET_WORKAROUND` are disabled so QSPI, backlight, SD, I2C,
+  amp and LED pins do not float during light sleep. Measured on the ES3C35P
+  dev build over a 60 s battery-only screen-off locked interval: 127 light
+  sleep entries/exits, 0 aborted entries, ~61.0 s sleep in ~61.0 s expected
+  (100% sleep duty, max single sleep ~911 ms); the dev build shows ~2
+  entries/s because the debug serial task sleeps 1 s independently of the
+  1 s app tick, while production compiles the debug UI out (~1/s).
 - BLE cadence: 150-250 ms advertising when no connection exists, 500-750 ms
-  when a host is connected, and an 80-120 ms connection interval requested on
-  each connection (`ble_gap_update_params`) to reduce radio/CPU wakeups.
-  During an active signed firmware transfer `transport_set_fast_link(t,
-  client_idx, enable)` asks for a 7.5 ms interval and requests LE 2M PHY only
+  when a host is connected, 1500-2000 ms while the screen is off
+  (`transport_set_power_saving()`), and an 80-120 ms connection interval
+  requested on each connection (`ble_gap_update_params`) to reduce radio/CPU
+  wakeups. Locking stops the NimBLE host stack/controller entirely (no
+  advertising or connections); unlock restarts it. During an active signed
+  firmware transfer `transport_set_fast_link(t, client_idx, enable)` asks for
+  a 7.5 ms interval and requests LE 2M PHY only
   for the transfer-initiating BLE slot; other connected clients keep the
   low-power interval. Desired/applied interval state is tracked through
   `BLE_GAP_EVENT_CONN_UPDATE` (`ble_session.c/.h` pure state model with
@@ -152,7 +188,12 @@ callout near edges).
   interval. NimBLE requests Data Length Extension on connection establishment;
   newer centrals negotiate it automatically while BLE 4.0 centrals ignore it.
   `CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247` lets capable centrals negotiate a
-  247-byte ATT MTU (the shared protocol fragments at 200 bytes).
+  247-byte ATT MTU (the shared protocol fragments at 200 bytes). Locking
+  quiesces advertising/connections, parks and deletes the NimBLE host task at
+  a top-level event boundary before `ble_hs_stop()`/`nimble_port_deinit()`
+  (avoiding the ESP-IDF host-timer teardown race where a queued timer event
+  raced callout deinit), and `transport_stop()` returns false on teardown
+  errors so factory erase aborts before touching storage.
 - **Low-power bench diagnostics (dev builds only):** `low_power.c` registers
   PM light-sleep callbacks when `CONFIG_PM_LIGHT_SLEEP_CALLBACKS` is set and
   exposes `CMD:PM:STATS`, `CMD:PM:RAW`, `CMD:LP:STATS`, `CMD:LP:RESET`,
@@ -166,10 +207,11 @@ callout near edges).
   recover. Production and QEMU profiles compile out these diagnostics and
   disable PM profiling/callbacks.
 - True deep sleep is intentionally not used: touch INT is GPIO47 (not an RTC
-  GPIO, so it cannot wake from deep sleep), deep sleep drops BLE and
-  locked-inbox reception, and reset-on-wake would break touch-to-wake UX.
-  Screen-off automatic light sleep gives the battery savings while preserving
-  touch wake and BLE connectivity.
+  GPIO, so it cannot wake from deep sleep), it would reset-on-wake and break
+  wake/clock UX, and screen-off light sleep already preserves touch wake and
+  unlocked BLE connectivity. Locking separately stops BLE and powers down
+  unmounts microSD and deinitializes its SDMMC host for the lowest
+  reachable-power state while keeping timekeeping and touch wake available.
 
 ### BLE stack (NimBLE)
 
@@ -184,10 +226,44 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
 | `0000fe04-…` | STATUS | Read (connected client count) |
 | `0000fe05-…` | INFO | Read (current device name) |
 | `0000fe06-…` | FW stream | Write / Write Without Response (binary firmware data plane) |
+| `0000fe10-…` | Nearby exchange service | primary (direct device-to-device exchange) |
+| `0000fe11-…` | Nearby frame | Read / Write (fixed 104-byte `peer_wire_t` request/response) |
 
+- **Nearby exchange (firmware):** `peer_ble_nimble.c` registers the
+  `0xFE10`/`0xFE11` service alongside the host/FIDO/HID services and enables
+  NimBLE peripheral + central + observer + GATT-client roles in
+  `sdkconfig.defaults` within the same 4-connection budget. As responder it
+  keeps a 4-slot response table keyed by connection handle: an exact 104-byte
+  request seeds a status-only nonce-matching `PENDING` frame, malformed headers
+  seed status-only `BAD` without queueing an app event, only one request may be
+  pending (a second requester gets an ATT busy error), and terminal responses
+  remain readable per connection without blocking a new requester. Final
+  responses are published only into the pending slot whose nonce matches;
+  approval checks that slot's liveness, and disconnects raise a sticky flag
+  checked before event draining (host reset also raises a link-lost flag).
+  Reads expose the final status written by `peer.c` after the user
+  approves/denies the top-layer prompt; only approved `OK` and
+  established-duplicate `EXISTS` carry responder identity, while all other
+  non-OK statuses are status+nonce only. `peer_platform_set_response()`
+  returns whether the matching pending slot accepted the frame (failed
+  publication drives responder rollback/local-only handling), queued
+  requests verify exact slot/nonce liveness, reports queued before
+  `SCAN_DONE` drain first, a host reset fails active scans/initiations, and
+  outgoing central link end/failure/cancel resumes advertising. As initiator it
+  actively scans `0xFE00` advertisers (correlating scan-response names by
+  address), connects to the selected device, negotiates ATT MTU (`>=107`,
+  preferred 247), discovers `0xFE10`/`0xFE11`, writes the request and polls
+  reads until a final status or timeout. Host-task events use a 16-entry
+  control queue plus a separate lossy 16-entry scan queue; scan/attempt
+  generations discard stale callbacks, connect/cancel handle publication is
+  mutex-serialized, and connect-failure events with an unverified handle never
+  call `ble_gap_terminate()` (protecting an unrelated handle 0 Companion link).
+  Disconnect/timeout/cancel/lock paths cancel or terminate the central link
+  and clear the active request. The dev console adds `CMD:PEER_STATE`.
 - Up to 4 concurrent BLE connections (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4`);
   up to 8 paired host records persisted in LittleFS. Advertising interval is
-  150-250 ms with no connection and 500-750 ms while a host is connected;
+  150-250 ms with no connection, 500-750 ms while a host is connected and
+  1500-2000 ms while the screen is off; locked devices stop BLE entirely;
   each new connection requests an 80-120 ms connection interval
   (`ble_gap_update_params`) to reduce radio/CPU wakeups; active firmware
   transfers switch that connection to 7.5 ms and prefer LE 2M PHY when the
@@ -198,18 +274,20 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   throughput. The firmware stream characteristic accepts ATT-MTU-sized writes
   (up to 244 B at MTU 247, 8 KiB window; 200 B/4 KiB at MTU 203–246).
 - Advertising includes 128-bit service UUID + up to 8-char name; full device
-  name in scan response. Advertising continues while free connection slots
-  exist (slower when a companion is already connected). INFO returns current
-  name after rename.
+  name in scan response. While unlocked, advertising continues while free
+  connection slots exist (slower when a companion is already connected or the
+  screen is off); locked devices stop the NimBLE stack and do not advertise.
+  INFO returns current name after rename.
 - Modem sleep (Mode 1, main XTAL low-power clock + main XTAL powered during
   light sleep) runs with automatic light sleep when the display is off and no
   USB host is connected.
 - NimBLE host callbacks enqueue events/fragments; `transport_poll()` drains
   them on LVGL task so all app/UI/storage access stays single-threaded. The
-  NimBLE host task subscribes to the Task WDT and arms a 2 s periodic
+  NimBLE host task subscribes to the Task WDT and arms a 3 s periodic
   `ble_npl_callout` on the default event queue that feeds the slot only while
   the event loop runs, so a blocked host task resets instead of leaving BLE
-  wedged.
+  wedged. While the transport is stopped (locked) `transport_poll()` only
+  services the dev composite CDC debug mux and touches no NimBLE state.
   `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48` (48 x 256-byte mbufs) provides
   headroom for burst notification sets: each 200-byte ATT notification needs
   a data mbuf plus an ATT header mbuf, and a 6-fragment diagnostics response
@@ -221,10 +299,12 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   feature read) when `ble_gap_conn_find()` confirms the ACL link is active;
   some centrals (e.g. older CSR/BlueZ stacks) otherwise fail to establish any
   GATT session even though the link is up.
-- A client counts as connected after subscribing to TX **and** negotiating ATT
-  MTU >= 203 (central OS stack handles MTU negotiation; BLE central role is
-  disabled in firmware so no gattc MTU call). Fragments exceeding MTU-3 are
-  refused.
+- A host client counts as connected after subscribing to TX **and**
+  negotiating ATT MTU >= 203 (the central OS stack handles MTU negotiation for
+  host clients; the OSM transport itself does not initiate an MTU exchange for
+  them). The nearby initiator role is a BLE central/GATT client and performs
+  its own MTU exchange (`>=107` required for the 104-byte frame) and GATT
+  discovery on its separate connection. Fragments exceeding MTU-3 are refused.
 - GAP connect/subscribe/MTU/GATT callbacks may arrive in any order (cached
   GATT handles on the central can trigger MTU or TX subscribe before NimBLE's
   delayed `BLE_GAP_EVENT_CONNECT`). Slots are allocated on first sight of the
@@ -242,8 +322,11 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   `MAX_BONDS=8`, `MAX_CCCDS=24`, SM level 2). HOGP keyboard (`0x1812`) and
   FIDO GATT (`0xFFFD`) require a bonded encrypted link before accepting
   writes/notifications; hosts without a BlueZ/OS pairing agent cannot use
-  keyboard/FIDO services. OSM GATT (`0xFE00`) accepts unbonded links and uses
-  protocol v2 application-layer encryption/authentication.
+  keyboard/FIDO services. OSM GATT (`0xFE00`) and the nearby exchange service
+  (`0xFE10`/`0xFE11`) accept unbonded links: `0xFE00` uses protocol v2
+  application-layer encryption/authentication, while `0xFE11` carries only
+  device name/ID/public key with explicit on-device approval (TOFU) and no
+  vault plaintext or host token.
 - Protocol v2: new hosts send `OSM:PAIR2` with an ephemeral P-256 public key;
   after touchscreen approval the device returns `OSM:PAIR_OK2` with
   `token:totp_key` AES-256-GCM encrypted under the ECDH-derived key.
@@ -252,10 +335,12 @@ and fragmentation protocol as the simulator BlueZ backend and web app:
   key grant. Host records require valid token and TOTP key fields. Only
   authenticated hosts can send
   messages/keys/clock/diag/TOTP; outbound envelopes route only to the active
-  host. While locked, pairing is denied with `OSM:PAIR_DENIED:locked`,
-  `OSM:TIME`/`OSM:DIAG_REQ` still work, and `OSM:MSG`/`OSM:KEY` are buffered
-  in the encrypted device-tier locked inbox (max 32) for processing after PIN
-  unlock.
+  host. Locked devices are unreachable: BLE is stopped (no advertising or
+  connections), so the OSM GATT, BLE HOGP and BLE FIDO services are
+  unavailable until unlock restarts the transport. Envelopes/streams delivered
+  despite that are ignored without ACK/response by `on_ca_message`/
+  `on_ca_stream`. `data_locked_inbox.json` holds only legacy entries from
+  older firmware, loaded/processed after a valid PIN unlock.
 - Status LED: blue = idle, green = authenticated/connected host, amber =
   pending keys, purple = locked, orange = storage error, red = storage full.
 - Tap semantics: `ui_touch_guard_attach()` (`osm/src/screens/ui_common.c`)
@@ -283,14 +368,26 @@ stream frames / 32 KiB window. FIDO OUT reports queue to the app task for
 Dev builds keep USB-Serial/JTAG as the default boot mode. Arming the one-shot
 NVS flag and resetting (`python3 tools/osm_dev/usb_mode.py arm --seconds 300
 --yes`, debug console `CMD:USB_OTG:300`) makes early boot consume the flag,
-mux the internal FSLS PHY to USB-OTG, install TinyUSB and hold a
-NO_LIGHT_SLEEP lock (ESP32-S3 cannot reliably wake light sleep on USB
-resume). One-shot mode auto-reboots to USB-Serial/JTAG on host inactivity
-timeout or reset. Production sets `CONFIG_OSM_USB_OTG_DEFAULT_ON=y`;
+mux the internal FSLS PHY to USB-OTG, install TinyUSB and create the
+NO_LIGHT_SLEEP lock (acquired only while a host is actually attached/mounted;
+ESP32-S3 cannot reliably wake light sleep on USB resume). One-shot mode
+auto-reboots to USB-Serial/JTAG on host inactivity timeout or reset. Production sets `CONFIG_OSM_USB_OTG_DEFAULT_ON=y`;
 `CONFIG_OSM_USB_OTG` is disabled in QEMU (no USB-OTG model). Dev builds can
 multiplex the line-oriented `CMD:` debug console on the same CDC stream
 (protocol frames start with length byte `0x00`, printable ASCII lines are
-debug commands); production compiles this out. See
+debug commands); production compiles this out. While the device is locked the
+OSM transport is stopped: USB OSM protocol frames are discarded, no client or
+session is created, and `usb_osm_send_raw`/`usb_osm_can_send` refuse. On dev
+builds the composite CDC still accepts printable `CMD:` debug lines through
+the debug-only mux so hardware tests can unlock over CDC; production drains and
+discards CDC RX while locked and has no debug mux or OSM protocol. The dev
+mux discards complete length-prefixed binary frames (not through the next
+newline), and the normal OSM parser consumes each frame before dispatching
+callbacks so a synchronous fail-closed lock in a callback cannot underflow
+parser state. The composite remains enumerated for USB HID/FIDO functions,
+but while locked FIDO HID input reports are ignored with no responses,
+keyboard HID output is refused, and the FIDO report queue/channel state is
+cleared on lock; vault operations remain denied. See
 [`../docs/USB_OTG_COMPOSITE.md`](../docs/USB_OTG_COMPOSITE.md).
 
 ### Signed BLE firmware updates
@@ -320,9 +417,9 @@ physical confirmation on its touchscreen.
   (`0x200000`), and verifies the signing seed
   matches the built-in or `--update-keys-file` trust table). The locally built
   Secure Boot-signed production image (local signing key, not flashed, no
-  eFuses burned) is 1,380,352 B (`0x151000`; unsigned 1,376,256 B /
-  `0x150000` + 4 KiB signature); a `.osmfw` package adds the 256-byte header
-  (1,380,608 B total), and CI publishes production packages only when
+  eFuses burned) is 1,445,888 B (`0x161000`; unsigned 1,441,792 B /
+  `0x160000` + 4 KiB signature); a `.osmfw` package adds the 256-byte header
+  (1,446,144 B total), and CI publishes production packages only when
   repository update-signing secrets are configured. Self-owned builds replace the key table
   at configure time with `OSM_FW_UPDATE_KEYS_FILE` or `./dev firmware build
   --update-keys-file PATH` (up to 8 `label=64-hex` lines via
@@ -361,8 +458,12 @@ physical confirmation on its touchscreen.
   `OSM:FW_STATUS:installing:100` and `OSM:FW_INSTALLED:<version>:<build>`.
   Only the initiating authenticated host can drive a session; other hosts are
   ignored and same-host concurrent requests get `busy`. Pairing is denied with
-  `PAIR_DENIED:busy` while an update is active; firmware messages while
-  locked are denied with `FW_DENIED:locked`. Prompt timeout 120 s, receive
+  `PAIR_DENIED:busy` while an update is active. Locking aborts an active
+  session/transfer (`fw_update_on_lock()` sends `FW_ERROR:locked` while the
+  link is still up before transports stop and `hal_ota_abort()` restores the
+  running slot); a locked device stops its transports, so updates require
+  unlocking and reconnecting (`FW_DENIED:locked` remains the handler-level
+  defense-in-depth response). Prompt timeout 120 s, receive
   timeout 30 s, absolute transfer deadline 15 min; the 30 s receive timeout
   aborts a stalled link, while the longer absolute budget lets a full signed
   image finish on low-throughput BLE 4.0 links (modern DLE/2M and USB finish
@@ -402,9 +503,10 @@ physical confirmation on its touchscreen.
 - **A/B OTA layout:** the 16 MB ES3C35P uses two 2 MB OTA slots (`0x20000`
   and `0x220000`) with LittleFS at `0x420000`. Production builds use
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` and `TINYUSB_DEBUG_LEVEL=0`: the
-  locally built signed Secure Boot production image is 1,380,352 B (`0x151000`;
-  1,376,256 B / `0x150000` unsigned plus 4 KiB signature), leaving `0xaf000`
-  B (716,800 B / ~34%) free in each 2 MB ES3C35P slot. The 0.6.2 release
+  current locally built signed Secure Boot production image is 1,445,888 B
+  (`0x161000`; 1,441,792 B / `0x160000` unsigned plus 4 KiB signature),
+  leaving `0x9f000` B (651,264 B / ~31.1%) free in each 2 MB ES3C35P slot.
+  The 0.6.2 release
   snapshot dev image is 1,648,592 B (`0x1927d0`), leaving `0x6d830` B
   (448,560 B / ~21.4%) free in each 2 MB slot.
   Updates stream directly into the inactive OTA slot; no microSD
@@ -432,14 +534,19 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 | File | Tier | Contents |
 |---|---|---|
 | `data_identity.json`, `data_contacts.json`, `data_messages.json`, `data_outbox.json`, `data_pending_keys.json`, `data_passwords.json`, `data_totp.json`, `data_fido.dat`, `data_fido_counters.dat`, `data_fido_pin.dat` | Vault (`K_vault`) | Identity keypair, contacts, messages (optional `"ch"` 32-hex ciphertext digest for replay dedupe), outbound queue (host target), pending keys, encrypted Password Manager entries, TOTP authenticator entries, FIDO2/U2F credentials (`OSMFIDO 2` only; old `OSMFIDO 1` stores fail closed and require erase/re-provisioning) + separate signature-counter overlay + independent FIDO PIN verifier/retry state |
-| `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host + brightness/screen timeout settings, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, queued ciphertext envelopes received while locked |
+| `data_device.json`, `data_hosts.json`, `data_lock.json`, `data_locked_inbox.json` | Device (`K_device`) | Device ID/name/active host + brightness/screen timeout settings, paired hosts/tokens, PIN wrap config + auto-lock + failed counter, legacy locked-inbox ciphertext from older firmware (no new writes while locked; processed on unlock) |
 
 - **Key hierarchy:** device root from `hal_secret_esp.c` derives `K_device`;
   PIN-derived PBKDF2-HMAC-SHA512 key (16-byte salt, 96,000 iterations, 6–12
   numeric digits) combined with device root wraps a random 32-byte `K_vault`
-  via XSalsa20-Poly1305 (`data_lock.json`). Locking wipes vault data/keys from
-  RAM, clears UI text, and shows the lock screen. Unlock reloads vault files
-  and processes the locked inbox. Wrong PINs increment a persisted counter;
+  via XSalsa20-Poly1305 (`data_lock.json`). Locking stops host transports
+  (NimBLE stack stopped/deinitialized, OSM CDC disabled, SIM TCP listener
+  closed), clears app sessions/pairing prompts, unmounts microSD, wipes vault
+  data/keys from RAM, clears UI text, and shows the lock screen. A locked boot
+  starts with transport stopped and microSD unmounted; unlock reloads vault
+  files, remounts microSD if it was mounted before locking (or first unlock of
+  a locked boot; explicit eject stays unmounted), restarts transport, and
+  processes any legacy locked-inbox entries. Wrong PINs increment a persisted counter;
   five failures start a 30 s cooldown doubling per extra failure up to 5 min,
   and `lock_init()` re-arms the computed cooldown from the persisted failed
   count on boot (so power-cycling cannot clear the lockout). Auto-lock defaults
@@ -468,9 +575,12 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
 - **Durable ACK/storage ordering:** `messages_save`, `contacts_save`,
   `locked_inbox_save`, `app_pending_keys_save`, `app_outbox_save`,
   `hosts_save`, `device_save` and `identity_save` return persistence success.
-  `on_ca_message()` ACKs an inbound `OSM:MSG`/`OSM:KEY`/locked-inbox envelope
-  only after its save succeeds; on failure the RAM state is kept or rolled
-  back and the envelope returns no ACK so the host retries. Duplicate
+  `on_ca_message()` ignores all envelopes while locked (defense-in-depth;
+  transports are already stopped) and, when unlocked, ACKs an inbound
+  `OSM:MSG`/`OSM:KEY` envelope only after its save succeeds; on failure the
+  RAM state is kept or rolled back and the envelope returns no ACK so the host
+  retries. Legacy `data_locked_inbox.json` entries are loaded/processed after
+  unlock for upgrade compatibility only. Duplicate
   ciphertext/pending-key retries re-save before ACKing. Pairing persists the
   host record before sending `PAIR_OK2` (rolling back on delivery failure);
   unpair removes/persists before
@@ -486,8 +596,9 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   the lock screen shows **Erase and recover** (`app_recovery_erase()`) behind
   an explicit confirmation modal. Confirming runs `hal_storage_erase_all()`
   (mounted or unmounted storage), wipes RAM/UI/keys and restarts to Setup.
-  A corrupt device-tier locked inbox refuses overwrite while locked, then is
-  discarded with a log after a valid PIN unlock so the vault stays usable.
+  A corrupt device-tier legacy locked inbox refuses overwrite while locked,
+  then is discarded with a log after a valid PIN unlock so the vault stays
+  usable.
 - **Erase all data (release):** Device & Hosts → Settings → RESET shows a red
   `Erase all data` button (hidden unless a PIN exists and the vault is ready).
   Confirming the warning modal runs `app_factory_erase()` only when unlocked
@@ -502,7 +613,7 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   rather than continuing into a broken state. Partial failures fail closed and
   restart rather than leaving the app unlocked with dead storage. On success it sets
   `g_app.factory_erased` so `app_deinit()` skips saves, stops transport and
-  clears sessions, wipes RAM/UI text and outbox/hosts/locked inbox/device ID/
+  clears sessions, wipes RAM/UI text and outbox/hosts/legacy locked inbox/device ID/
   name/vault, zeroizes static storage/lock keys, unmounts microSD and calls
   `hal_ota_reboot()` (`esp_restart()`). The device boots fresh Setup with a
   new identity/PIN and empty data (the hardware-derived device ID stays the
@@ -523,7 +634,11 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   `/sdcard` with `format_if_mount_failed=false`; FatFs LFN heap is enabled
   (`CONFIG_FATFS_LFN_HEAP=y`) for `osm_messages.dat`, and a 2 KiB internal
   DMA bounce buffer allocated once at boot keeps later SD mounts/transfers
-  working with `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`. The microSD card is
+  working with `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`. Locking captures
+  whether the card was mounted, unmounts it (deinitializing the SDMMC host;
+  the card rail has no controllable power switch; unmount errors are logged),
+  and unlock remounts it only if it was mounted (or on the first unlock of a
+  locked boot); an explicit user Eject remains unmounted across lock/unlock. The microSD card is
   not erased by Settings → Erase all data; use its menu or discard it
   separately. The X-ray style SD
   menu (`scr_sd.c`, microSD Card row on the Device tab of Device & Hosts) shows status/usage;
@@ -555,7 +670,7 @@ length authenticated in every chunk, temp+rename writes, zeroed buffers):
   and idle checks on CPU0/CPU1 reset on hangs; Interrupt WDT is 800 ms and the
   bootloader RTC WDT is 9 s. The LVGL/app task subscribes at runtime, the
   normal boot main task subscribes during initialization (unsubscribed before
-  its 300 s sleep loop), and the NimBLE host task subscribes with a 2 s
+  its 300 s sleep loop), and the NimBLE host task subscribes with a 3 s
   `ble_npl_callout` on its default event queue that feeds only while the host
   loop runs; `hal_wdt_feed()` also runs at tick/slice progress points.
 - GCC stack-canary protection is enabled in dev, QEMU and production builds
@@ -647,8 +762,8 @@ offset, no `TZ` dependency.
   (configured active %), `screen_level` (effective output %), `board`,
   `ota_supported`, `fw_slot` (`ota_0`/`ota_1`), `update_key`
   (`dev`/`prod`/`custom`), and `sd_mounted`. The device Diagnostics screen
-  also shows the Capacity card for Contacts/Messages/Outbox/Locked inbox/
-  Pending keys/Hosts/Passwords/Authenticator counts with cleanup hints.
+  also shows the Capacity card for Contacts/Messages/Outbox/Legacy locked
+  inbox/Pending keys/Hosts/Passwords/Authenticator counts with cleanup hints.
   Capacity warning/error strings derive from the shared `app_capacity_get()`
   totals/max constants (including the Password Manager 8-field limit); the
   Device & Hosts Hosts hint refreshes in place after pair/unpair, and
@@ -726,17 +841,18 @@ Sizes, heap/stack diagnostics and timings in this document are snapshots of
 the validated 0.6.2 working tree (dev build `d1701f8-dirty`; signed production
 `0x151000`); re-measure locally for the current source tree.
 
-- `g_app` (481,576 B including the 32-entry locked inbox; each
+- `g_app` (481,576 B including the 32-entry legacy locked inbox; each
   `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
   in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 497,316 B. Final 0.6.2 hardware diagnostics
+  Static `.ext_ram.bss` measures 497,316 B. Current working-tree dev build is
+  1,700,752 B (`0x19f390`) and QEMU is 943,408 B (`0xe6530`). Final 0.6.2 hardware diagnostics
   on the ES3C35P: `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B`
   (~49.2 KiB), `heap_total=337,091 B`, `psram_free=7,836,368 B` of
   `7,891,292 B`, `storage_used=73,728 B` of `2,097,152 B`,
   `app_used=1,648,592 B`. Task stack-free marks all >=256 B
   (taskLVGL 6,756, main 6,080, debug_ui 2,280, nimble_host 3,448, ipc1 548,
   IDLE0 584, IDLE1 576, esp_timer 3,180, btController 2,036, ipc0 448,
-  Tmr Svc 1,384). Message history, outbox, locked inbox and
+  Tmr Svc 1,384). Message history, outbox, legacy locked inbox and
   password stores stream through 4 KiB OSM2 chunks and buffered JSON output/
   line readers: worst-case message save uses ~19 KB of transient heap (two
   writers when the SD mirror is mounted) and load ~15 KB (worst escaped line +
@@ -756,24 +872,28 @@ the validated 0.6.2 working tree (dev build `d1701f8-dirty`; signed production
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- 0.6.2 release snapshot image/build (build ID `d1701f8-dirty`; ESP-IDF v5.5.5, dev
-  defaults with stack protection, USB-OTG composite, protocol v2 crypto,
-  Password Manager, FIDO2/U2F, TOTP, Home launcher and work-queue features):
-  dev app is **1,648,592 B (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4% free in
-  each 2 MB ES3C35P OTA slot; `app_used=1,648,592 B` on hardware)**; final
-  QEMU profile app is **934,240 B (`0xe4160`, 114,336 B / `0x1bea0`, ~10.9% free
-  in its 1 MB factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
-  `sdkconfig.qemu.defaults`; delete/regenerate stale `firmware/sdkconfig.qemu`
-  with `--fresh-config`; 125/125 checks across 3 boots in 74.5 s)**. The
+- Working-tree image/build (`d1701f8-dirty`; ESP-IDF v5.5.5,
+  dev defaults with stack protection, USB-OTG composite, protocol v2 crypto,
+  Password Manager, FIDO2/U2F, TOTP, Home launcher, work-queue features,
+  locked-state power cutoff and direct nearby BLE exchange):
+  dev app is **1,700,752 B (`0x19f390`, `0x60c70` B = 396,400 B / ~18.9% free
+  in each 2 MB ES3C35P OTA slot)**; QEMU profile app is **943,408 B (`0xe6530`,
+  105,168 B / `0x19ad0`, ~10.0% free in its 1 MB factory slot;
+  `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults`;
+  delete/regenerate stale `firmware/sdkconfig.qemu` with `--fresh-config`;
+  128/128 checks across 3 boots)**. The 0.6.2 release
+  snapshot sizes were 1,648,592 B (`0x1927d0`, 125/125 QEMU 934,240 B /
+  `0xe4160`); current-tree verification figures are recorded in
+  `../docs/HARDENING.md`. The
   production profile uses `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` with
-  logging/console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`; the 0.6.2
-  locally built signed production image is **1,380,352 B (`0x151000`)**
-  (`0x150000` / 1,376,256 B unsigned plus 4 KiB signature; 716,800 B / `0xaf000`
-  / ~34% free in each 2 MB ES3C35P slot). Production signed bootloader is
+  logging/console/debug UI disabled and `TINYUSB_DEBUG_LEVEL=0`; the current
+  locally built signed production image is **1,445,888 B (`0x161000`)**
+  (`0x160000` / 1,441,792 B unsigned plus 4 KiB signature; 651,264 B / `0x9f000`
+  / ~31.1% free in each 2 MB ES3C35P slot). Production signed bootloader is
   `c000` (49,152 B; 16 KiB free below the
   `0x10000` partition table). The Secure Boot-signed production image was
   built locally with a local signing key (not flashed, no eFuses burned); a
-  `.osmfw` package adds the 256-byte header (1,380,608 B total), and CI
+  `.osmfw` package adds the 256-byte header (1,446,144 B total), and CI
   publishes production packages only when repository update-signing secrets
   are configured. Static PSRAM `.ext_ram.bss` is 497,316 B
   (`g_app` 481,576 B), leaving final measured internal heap margins
@@ -852,13 +972,17 @@ overlay; `POWER:BRIGHTNESS:<5..100>`, `POWER:ON|DIM|OFF`,
 `CMD:PM`/`CMD:PM:STATS`/`CMD:PM:RAW`
 (PM configuration and profiling), `CMD:LP:STATS|RESET|TEST:<ms>|RESULT|CLEAR`
 (low-power self-test/counters, dev bench), `CMD:FW_STATE` (update engine
-state), `CMD:BLE_STATE` (NimBLE slot generation/MTU/subscription and
-per-client fast-link desired/applied/params state), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
+state), `CMD:BLE_STATE` (NimBLE `running`/`transport` plus slot
+generation/MTU/subscription and per-client fast-link desired/applied/params
+state), `CMD:PEER_STATE` (nearby exchange initiator/prompt/candidate state),
+`CMD:TOUCH_STATE` (ST7123 Smart Wake/low-power/INT/register state),
+`CMD:LOCK_STATE` (includes `sd` and `transport`), `CMD:USB_STATE`, `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL`
 (one-shot USB-OTG mode), `CMD:PBKDF2_KAT` (PBKDF2-HMAC-SHA512 known-answer
 vectors plus timed 96,000-iteration KDF) and `CMD:TEST_HANG[:ms]` (dev-only deliberate Task WDT hang used by
 `tests/firmware_recovery_test.py`) on the USB-Serial/JTAG console. In a dev
 one-shot USB-OTG composite boot the same `CMD:` lines are multiplexed on the
-OSM CDC serial interface. Use
+OSM CDC serial interface, including while locked through the dev debug-only
+mux (binary OSM frames are discarded). Use
 `tools/osm_dev/hw_ui.py`, `tests/firmware_ui_test.py`, or
 `tests/firmware_storage_test.py`; protocol and safety notes are in
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md#debug-touch-console-dev-builds-only).
@@ -881,17 +1005,21 @@ console, single-core FreeRTOS, DIO flash mode and
 with `--fresh-config` after QEMU default changes. It replaces the ES3C35P
 display/touch with a headless LVGL display and replaces NimBLE with an
 in-memory loopback transport harness. It runs real ESP-IDF NVS, LittleFS,
-PSRAM, crypto, PIN vault, pairing, locked inbox, clock sync, outbox ACK and
-encrypted-at-rest raw-flash checks across a software reboot
-(47 phase-1 + 66 phase-2 + 12 phase-3 checks, 125 total; real A/B OTA copies
+PSRAM, crypto, PIN vault, pairing, locked transport-stop/legacy-inbox,
+clock sync, outbox ACK and encrypted-at-rest raw-flash checks across a
+software reboot
+(47 phase-1 + 69 phase-2 + 12 phase-3 checks, 128 total; real A/B OTA copies
 run factory→`ota_0` then `ota_0`→`ota_1` through `hal_ota_begin/write/finish/
-commit`, with boot confirmation and committed-slot verification; phase 2 runs
+commit`, with boot confirmation and committed-slot verification; phase 1
+stages a legacy locked-inbox entry, phase 2 verifies the locked boot stopped
+the transport, ignores injected auth/pair/DIAG/TIME/ciphertext envelopes,
+unlocks and processes the legacy entry, then runs
 `hal_storage_erase_all()`, injects partition/NVS erase failures and recovery,
 exercises lock-config save-failure/pending-save fail-closed persistence, and
 runs `app_factory_erase()`; phase 3 verifies the fresh boot after that real
-erase/reboot). Final 0.6.2 run: **125/125 checks across 3 boots in 74.5 s**
-(`RESULT:PASS pass=125 fail=0`), app **934,240 B (`0xe4160`, 114,336 B /
-`0x1bea0`, ~10.9% free in its 1 MB factory slot)**. `./dev firmware qemu`
+erase/reboot). Current run: **128/128 checks across 3 boots**
+(`RESULT:PASS pass=128 fail=0`), app **943,408 B (`0xe6530`, 105,168 B /
+`0x1a2f0`, ~10.2% free in its 1 MB factory slot)**. `./dev firmware qemu`
 launches the same image interactively. QEMU does not emulate ST77922/ST7123,
 microSD, BLE radio or production fuses; see
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for scope and limitations.
@@ -943,6 +1071,20 @@ remaining:
    keeps MTU at 23, check serial log `BLE MTU`. Test reconnecting after a
    device-side unpair in the same browser tab/profile as well as a fresh
    profile.
+   Nearby exchange: with two unlocked boards (or one board plus a BLE central
+   peer), open **Contacts → Nearby**, scan, select the other device, approve
+   the **Nearby Contact Request** prompt on the responder (name, ID, labeled
+   **Approve**/**Deny**), compare the six-digit code shown on both screens,
+   and verify both Contacts lists show an established contact plus duplicate
+   /deny/timeout/lock/malformed/second-requester behavior.
+   `OSM_HARDWARE_NEARBY_TEST=1` runs the automated BLE responder check
+   (`tests/firmware_nearby_test.py`: unique test contact names, status-only
+   rejection parsing, established duplicate `EXISTS` without prompt,
+   terminal-slot reuse on the same connection, pending-slot ATT busy,
+   requester disconnect prompt cancellation, locked unreachable, created-only
+   cleanup; BlueZ shares one LE link per device path so cross-connection slot
+   coexistence and the two-board central path remain manual bench checks)
+   and `CMD:PEER_STATE` reports initiator/prompt state on the console.
 3. On Device & Hosts (tabs: Device / Settings / Hosts): rename device and
    inspect Diagnostics/Outbox/microSD rows on Device, pair a second host,
    select active host on Hosts, verify the status bar shows the active host
@@ -967,8 +1109,10 @@ remaining:
    94% / 4.15 V; Diagnostics showed matching percent/voltage plus `GPIO8 ADC;
    charging state unavailable`, and the web top bar/Device tab matched. The
    owner briefly unplugged USB and observed the device continuing to run
-   normally on battery (no charging indicator); reading voltage telemetry while
-   powered only from the cell still needs a bench measurement.
+   normally on battery (no charging indicator); battery-only locked screen-off
+   60 s light-sleep duty was measured at ~100% (127 entries, max sleep ~911 ms)
+   with battery telemetry drifting 64%/3910 mV to 62%/3898 mV over ~68 s,
+   while multi-day discharge/charge characterization remains open.
    `OSM_BATTERY_PERCENT=10` in the simulator exercises the low-battery note,
    OTA approval/mid-transfer refusal and erase refusal; on hardware that
    requires a depleted cell/bench supply. `tests/firmware_recovery_test.py`
@@ -983,7 +1127,21 @@ remaining:
    buttons and dim/off/wake, Settings → TIME UTC offset view/edit (`UTC-06:30`)
    with persistence across reset and restoration, Change PIN mismatch/wrong/
    success/reboot, Device/Diagnostics capacity rows/warnings, and lock
-   warnings/cooldown countdown/reboot/expiry/unlock recovery. Final 0.6.2 hardware validation on build
+   warnings/cooldown countdown/reboot/expiry/unlock recovery, plus
+   locked-state transport/SD/BLE stop and touch Smart Wake/power assertions.
+   Current working-tree validation on the locked-state dev build
+   (1,653,616 B, no eFuses burned, production never flashed): standard all 12
+   groups passed (touch 62 in 188.0 s, storage 20, E2E 20, webui 29.3 s),
+   ASan/UBSan 289.6 s, GCC analyzer 0 findings, QEMU 128/128 checks
+   (47+69+12 in 121.1 s); features 3/3 in 220.13 s, web-app E2E 1/1 in
+   33.06 s, storage 1/1 in 25.89 s, recovery non-destructive 1/1 in 68.27 s (1 skipped
+   without ERASE gate), USB composite 6/6 in 91.65 s (stream 20.32 s,
+   stream+verify/install 21.24 s, 76.0 KB/s), signed BLE OTA 1/1 in 684.09 s
+   (transfers 278.9 s + 278.5 s with locked-boot console unlock/BLE reconnect
+   after each reset). Full power-fault hub cuts require a battery-free board
+   (attached Li-ion keeps the MCU alive across VBUS cuts), and full
+   simulator/ASan results are in `../docs/HARDENING.md`.
+   Final 0.6.2 snapshot hardware validation on build
    `d1701f8-dirty` (1,648,592 B, no eFuses burned, production never flashed):
    UI erase/fresh-setup 2/2 in 53.29 s, features 3/3 in 200.42 s, storage 1/1
    in 18.56 s, web-app E2E 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE
@@ -1027,9 +1185,14 @@ remaining:
 8. Check RGB status LED states while connecting/pairing/disconnecting and
    locked (purple).
 9. PIN lock: setup/confirm PIN on first boot, lock via Device & Hosts → Settings,
-   power-cycle (must boot locked), wrong PIN error/backoff, unlock restores
-   vault; locked host ciphertext queues and processes on unlock; pairing while
-   locked returns `PAIR_DENIED:locked`. On a dev/owner-provisioned board also
+   power-cycle (must boot locked with `transport=0`, BLE `running=0`, `sd=0`,
+   no BLE advertising/connectability and no OSM TCP/USB client), wrong PIN
+   error/backoff, unlock restores vault, restarts transport (`transport=1`,
+   BLE advertising again) and remounts microSD if it was mounted (explicit
+   Eject remains unmounted); the Companion App disconnects on lock and queues
+   locally for reconnect after unlock. On an upgraded device with legacy
+   `data_locked_inbox.json` entries, legacy ciphertext is processed on unlock.
+   On a dev/owner-provisioned board also
    verify Settings → RESET → Erase all data: Cancel leaves contacts/hosts/
    outbox and microSD intact; confirm restarts to fresh Setup, clears internal
    storage/NVS, keeps microSD contents unchanged and leaves eFuse keys intact,
@@ -1058,17 +1221,23 @@ remaining:
     brightness, screen dims/off at the configured timeouts (defaults 20 s /
     60 s), touch wakes (first touch consumed when fully off), pairing requests
     wake the screen, busy format/unlock/update keeps the screen on, and the
-    status LED clears while off. With USB attached
+    status LED clears while off. While off verify ST77922 SLPIN, ST7123
+    Smart Wake/low power and INT wake source via `CMD:TOUCH_STATE`, slow BLE
+    advertising, LVGL refresh/animation timers paused, app tick 1 s idle on
+    battery (100 ms with USB/connected client), and touch wake restores the
+    screen/redraws. With USB attached
     confirm `CMD:PM` reports `max_mhz=160,min_mhz=80,light_sleep=1`; note
     USB-attached dev boards intentionally hold NO_LIGHT_SLEEP so the
     USB-Serial/JTAG console stays alive (`sdkconfig.lptest.defaults` is a
     dev-only bench overlay that disables this guard and may leave the USB link
     needing a physical replug). Unplug USB to run on battery: confirm touch
-    wake, BLE pairing/companion traffic and screen timeout behavior still work
-    with automatic light sleep enabled between screen-off touch polls; use
+    wake, unlocked BLE pairing/companion traffic and screen timeout behavior
+    still work with automatic light sleep and slow advertising; use
     `CMD:PM:STATS`/`CMD:LP:*` on a bench build to quantify light-sleep duty
-    cycle. Audio stays untouched (speaker amp shutdown GPIO1 held HIGH); USB
-    serial logs heap free internal/PSRAM every 300 s.
+    cycle. Locking must show `LOCK_STATE ... sd=0,transport=0`, BLE stopped,
+    and near-100% light sleep when screen-off/battery-only. Audio stays
+    untouched (speaker amp shutdown GPIO1 held HIGH); USB serial logs heap
+    free internal/PSRAM every 300 s.
 13. Firmware update: with and without a mounted microSD card on a dev board,
     use the Companion App **Install firmware update** with a dev-signed
     `.osmfw` built by `fw_pack.py` (or select the catalog's latest dev package
@@ -1081,7 +1250,9 @@ remaining:
     path: browser hash/board guards, device denial/cancel, bad-signature,
     descriptor-mismatch and invalid-image rejections, reset mid-transfer, full
     signed updates in both A/B directions, boot-confirmation resets and
-    token-authenticated reconnection. On a BLE 4.0 adapter the final 0.6.2
+    token-authenticated reconnection. Reboots/boot-locked devices stop BLE
+    until the hardware test unlocks over the debug console and reconnects the
+    proxy. On a BLE 4.0 adapter the 0.6.2 release snapshot
     dev image (1,648,592 B, build `d1701f8-dirty`) took 277.7 s and 279.9 s
     per transfer (~5.9 KB/s; 701.34 s / 11:41 for the full two-way browser
     test); the device logs `BLE fast

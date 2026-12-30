@@ -614,3 +614,109 @@ def test_composite_debug_reset_replies_and_reboots_to_usj():
         assert diag["fw"] == before["fw"], (before, diag)
     finally:
         ui.close()
+
+def test_locked_usb_fido_blocked_and_cdc_frames_discarded():
+    """Locked composite USB: no FIDO replies, and CDC binary frames are
+    discarded completely without hidden CMD lines executing."""
+    comp = find_tty_for_usb(USB_VID, COMPOSITE_PID)
+    if comp is None:
+        usj = wait_for_tty(USB_VID, USJ_PID, timeout=40.0)
+        time.sleep(0.5)
+        boot = FirmwareUi(usj)
+        try:
+            assert boot.wait_ready(timeout=10).startswith("CMD:PONG:")
+            resp = boot.cmd("CMD:USB_OTG:300", timeout=5.0)
+            assert resp.startswith("CMD:OK:usb_otg_armed:"), resp
+        finally:
+            boot.close()
+        comp = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=25.0)
+        time.sleep(0.5)
+
+    ca = UsbCdcClient(comp, "USB Locked Gate Test")
+    fido = None
+    try:
+        assert ca.open(), ca.last_error
+        ui = RemoteDebugUi(ca.debug_cmd)
+        assert ui.wait_ready(timeout=10).startswith("CMD:PONG:")
+        if ui.lock_state()["locked"]:
+            ui.open_textarea("lock_pin_input")
+            ui.type_text(PIN)
+            ui.tap_obj("unlock_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME", timeout=10.0,
+                    desc="HOME before lock gate test")
+
+        resp = ui.cmd("CMD:LOCK", timeout=8.0)
+        assert resp.startswith("CMD:OK:lock"), resp
+        lk = ui.lock_state()
+        assert lk["locked"] == 1 and lk["transport"] == 0 and lk["sd"] == 0, lk
+
+        # A binary CDC frame whose payload contains newline-delimited debug
+        # commands must be discarded as a frame; only the following real
+        # command line should execute, producing exactly one response.
+        ser = ca.sock.ser
+        try:
+            ser.reset_input_buffer()
+        except Exception:
+            pass
+        old_timeout = ser.timeout
+        ser.timeout = 0.15
+        try:
+            payload = (b"\nCMD:PING\n" + b"A" * 64)[:64]
+            frame = struct.pack("!IH", len(payload), CHAR_UUID_RX) + payload
+            ser.write(frame + b"CMD:PING\n")
+            ser.flush()
+            raw = b""
+            deadline = time.time() + 1.5
+            while time.time() < deadline:
+                chunk = ser.read(256)
+                if chunk:
+                    raw += chunk
+                    if raw.count(b"CMD:PONG:") >= 1:
+                        time.sleep(0.2)
+                        raw += ser.read(256)
+                        break
+            assert raw.count(b"CMD:PONG:") == 1, raw
+        finally:
+            ser.timeout = old_timeout
+
+        # FIDO HID input is ignored while locked (no response to CTAPHID_INIT).
+        fido = HidrawFido(_select_fido_node())
+        fido.write_report(
+            struct.pack(">IBH", 0xFFFFFFFF, 0x86, 8) + bytes(range(8)) + b"\0" * 49)
+        try:
+            fido.read_report(timeout=0.8)
+            raise AssertionError("locked USB FIDO replied to CTAPHID_INIT")
+        except AssertionError as exc:
+            assert "timed out" in str(exc), str(exc)
+
+        # Unlocking restores FIDO HID responses.
+        ui.open_textarea("lock_pin_input")
+        ui.type_text(PIN)
+        ui.tap_obj("unlock_btn", timeout=60.0)
+        ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME", timeout=10.0,
+                    desc="HOME after unlock")
+        cid = fido.init()
+        assert cid and cid != 0xFFFFFFFF
+        fido.close()
+        fido = None
+
+        ui.cmd("CMD:LOCK", timeout=8.0)
+    finally:
+        if fido is not None:
+            fido.close()
+        try:
+            ca.debug_cmd("CMD:RESET", timeout=5.0)
+        except Exception:
+            pass
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+    ui2 = wait_for_console(timeout=30.0, ready_timeout=6.0)
+    try:
+        usb = ui2.cmd("CMD:USB_STATE", timeout=5.0)
+        assert "active=0" in usb and "one_shot=0" in usb and "armed=0" in usb, usb
+        lk = ui2.lock_state()
+        assert lk["locked"] == 1 and lk["transport"] == 0, lk
+    finally:
+        ui2.close()

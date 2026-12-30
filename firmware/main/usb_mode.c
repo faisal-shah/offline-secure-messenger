@@ -23,6 +23,7 @@
 #define USB_MODE_WD_PERIOD_US 1000000LL
 
 static bool s_active;
+static bool s_usb_attached;
 static bool s_one_shot;
 static uint32_t s_timeout_s;
 static esp_timer_handle_t s_wd_timer;
@@ -67,6 +68,7 @@ static void usb_mode_takeover_phy(void)
 bool usb_mode_boot_check(void)
 {
     s_active = false;
+    s_usb_attached = false;
     s_one_shot = false;
     s_timeout_s = 0;
 
@@ -105,6 +107,34 @@ bool usb_mode_boot_check(void)
 bool usb_mode_is_active(void)
 {
     return s_active;
+}
+
+bool usb_mode_is_attached(void)
+{
+    return s_active && s_usb_attached;
+}
+
+void usb_mode_set_attached(bool attached)
+{
+    if (!s_active) {
+        s_usb_attached = false;
+        return;
+    }
+    if (attached == s_usb_attached) return;
+    s_usb_attached = attached;
+#if CONFIG_PM_ENABLE
+    if (attached) {
+        if (s_pm_lock && !s_pm_lock_held) {
+            if (esp_pm_lock_acquire(s_pm_lock) == ESP_OK)
+                s_pm_lock_held = true;
+            else
+                ESP_LOGW("usb_mode", "Could not acquire USB-OTG PM lock on attach");
+        }
+    } else if (s_pm_lock && s_pm_lock_held) {
+        esp_pm_lock_release(s_pm_lock);
+        s_pm_lock_held = false;
+    }
+#endif
 }
 
 bool usb_mode_is_one_shot(void)
@@ -178,9 +208,10 @@ bool usb_mode_start_after_app(void)
         s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
     }
 #if CONFIG_PM_ENABLE
-    /* On ESP32-S3 the FSLS PHY cannot wake from light sleep on USB resume;
-     * hold a no-light-sleep lock while USB-OTG is active. Obtain it before
-     * taking over the PHY so a lock failure leaves USB-Serial/JTAG intact. */
+    /* Create the USB-OTG no-light-sleep lock before taking over the PHY so a
+     * lock failure leaves USB-Serial/JTAG intact. It is acquired only while
+     * a host is actually mounted/attached (see usb_mode_set_attached) so a
+     * battery-only production unit can still enter automatic light sleep. */
     if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_otg",
                            &s_pm_lock) != ESP_OK) {
         s_pm_lock = NULL;
@@ -194,20 +225,7 @@ bool usb_mode_start_after_app(void)
         usb_mode_restore_usj_phy();
         return false;
     }
-    if (esp_pm_lock_acquire(s_pm_lock) != ESP_OK) {
-        ESP_LOGE("usb_mode", "Could not acquire USB-OTG PM lock");
-        esp_pm_lock_delete(s_pm_lock);
-        s_pm_lock = NULL;
-        if (s_one_shot) esp_restart();
-        if (s_wd_timer) {
-            esp_timer_delete(s_wd_timer);
-            s_wd_timer = NULL;
-        }
-        s_active = false;
-        usb_mode_restore_usj_phy();
-        return false;
-    }
-    s_pm_lock_held = true;
+    s_pm_lock_held = false;
 #endif
     usb_mode_takeover_phy();
     esp_log_level_set("*", ESP_LOG_NONE);
@@ -248,6 +266,8 @@ bool usb_mode_start_after_app(void)
 
 bool usb_mode_boot_check(void) { return false; }
 bool usb_mode_is_active(void) { return false; }
+bool usb_mode_is_attached(void) { return false; }
+void usb_mode_set_attached(bool attached) { (void)attached; }
 bool usb_mode_is_one_shot(void) { return false; }
 uint32_t usb_mode_timeout_ms(void) { return 0; }
 bool usb_mode_arm_one_shot(uint32_t seconds) { (void)seconds; return false; }

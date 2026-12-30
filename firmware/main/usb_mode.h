@@ -16,6 +16,10 @@
  * the one-shot flag and returns whether USB-OTG mode is active for this boot. */
 bool usb_mode_boot_check(void);
 bool usb_mode_is_active(void);
+/* True while a USB host is attached/mounted in composite mode (the USB
+ * no-light-sleep PM lock is held only during that window). */
+bool usb_mode_is_attached(void);
+void usb_mode_set_attached(bool attached);
 bool usb_mode_is_one_shot(void);
 uint32_t usb_mode_timeout_ms(void);
 /* Write the one-shot NVS flag (seconds, 30..3600); caller resets the device. */

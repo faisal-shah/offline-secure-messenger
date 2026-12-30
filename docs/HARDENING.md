@@ -8,9 +8,12 @@ Current-state design for the ESP32-S3 firmware reliability requirements:
   OTA work are cooperatively sliced and feed watchdogs only at real progress
   boundaries.
 - **Bounded data loss and fail-closed corruption:** inbound data is
-  acknowledged only after durable storage; corrupt vault/lock/inbox files are
-  never silently overwritten; interrupted format/erase recovers on reboot;
-  corrupt lock/storage offers an explicit on-device recovery wipe.
+  acknowledged only after durable storage; corrupt vault/lock/legacy inbox
+  files are never silently overwritten; interrupted format/erase recovers on
+  reboot; corrupt lock/storage offers an explicit on-device recovery wipe.
+- **Locked unreachable/power cutoff:** locking stops BLE and OSM USB CDC,
+  unmounts microSD (SDMMC host deinitialized; card rail has no controllable switch), ignores locked input and remounts the card on
+  unlock only if previously mounted.
 
 Related documents: [Architecture](ARCHITECTURE.md),
 [Decisions](DECISIONS.md), [Production Provisioning](PRODUCTION_PROVISIONING.md),
@@ -23,8 +26,8 @@ Related documents: [Architecture](ARCHITECTURE.md),
 |---|---|---|
 | Interrupt WDT | `CONFIG_ESP_INT_WDT=y`, 800 ms, both cores | Panic/reset on ISR spin or an interrupt-disabled/cache-disabled window longer than 800 ms |
 | Task WDT | `CONFIG_ESP_TASK_WDT_EN=y`, `CONFIG_ESP_TASK_WDT_INIT=y`, 5 s timeout, `CONFIG_ESP_TASK_WDT_PANIC=y`, idle CPU0/CPU1 checks enabled | Panic/reset when an idle task or any subscribed task fails to reset within 5 s |
-| NimBLE host task | Subscribes in `host_task()` (`transport_ble_nimble.c`) and runs a 2 s periodic `ble_npl_callout` on NimBLE's default event queue that calls `hal_wdt_feed()` | A blocked/deadlocked BLE host event loop stops feeding and resets via the 5 s Task WDT instead of leaving BLE wedged |
-| LVGL/app task | `app_tick_cb()` calls `hal_wdt_subscribe_current()`; `hal_wdt_feed()` runs at each 20/100 ms tick and cooperative feed points | A blocked/hung UI, crypto, storage, SD or OTA callback resets instead of wedging |
+| NimBLE host task | Subscribes in `host_task()` (`transport_ble_nimble.c`) and runs a 3 s periodic `ble_npl_callout` on NimBLE's default event queue that calls `hal_wdt_feed()` | A blocked/deadlocked BLE host event loop stops feeding and resets via the 5 s Task WDT instead of leaving BLE wedged |
+| LVGL/app task | `app_tick_cb()` calls `hal_wdt_subscribe_current()`; `hal_wdt_feed()` runs at each 20 ms active / 100 ms screen-off-with-USB-or-client / 1 s idle on-battery tick and cooperative feed points | A blocked/hung UI, crypto, storage, SD or OTA callback resets instead of wedging |
 | Boot main task | Subscribed in normal `app_main()` before NVS/storage/display/app init; fed at progress boundaries; unsubscribed before the 300 s idle sleep loop | Boot hangs reset; the sleeping runtime main task is not falsely monitored |
 | Bootloader RTC WDT | `CONFIG_BOOTLOADER_WDT_ENABLE=y`, 9 s | Protects bootloader/startup before app code runs |
 | Panic policy | `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y`, reboot delay 0, no GDB stub panic by default | Panic prints a backtrace and immediately reboots |
@@ -59,10 +62,10 @@ from the task doing the work; there is no timer/ISR/helper-task blind feeder.
 | Flash erase/verify (`hal_storage_flash.c`) | Partition erase in 64 KB slices with yield between slices; blank/verification scans yield each 256 B block |
 | Signed OTA (`hal_ota_esp.c`) | Image-sized inactive-region erase up front via block erases (measured ~3.3 s for 1.6 MB on dev hardware, under the 5 s Task WDT; flash driver yields between erase blocks); yields before/after `esp_ota_begin`, after every `esp_ota_write` write and around `esp_ota_end` validation |
 | microSD format (`hal_sd_esp.c`) | `fmt_write()` calls `hal_cooperate()` on every write independently of progress percent, so the post-95% FAT/metadata tail also yields; explicit yield before `f_fdisk` |
-| JSON parse/serialize | `hal_cooperate()` in message/contact/pending-key/outbox/locked-inbox loops and outbox/contact saves |
+| JSON parse/serialize | `hal_cooperate()` in message/contact/pending-key/outbox/legacy locked-inbox loops and outbox/contact saves |
 | BLE RX drain (`transport_ble_nimble.c`) | At most 24 queued fragments/stream frames processed per 20 ms transport poll; leftover events drain next tick (well above BLE throughput) |
 | HID typing / USB CDC TX (`hal_hid_esp.c`, `usb_composite.c`) | `hal_hid_type_text()` calls `hal_cooperate()` after each key (~16 ms pacing); USB CDC/HID readiness wait loops call `hal_cooperate()` so long field typing or a stalled CDC host cannot trip the 5 s Task WDT |
-| Status/UI tick (`main.c`) | `app_transport_poll()` runs every 20 ms (100 ms screen off); `hal_wdt_feed()` at the tick boundary |
+| Status/UI tick (`main.c`) | `app_transport_poll()` and `debug_ui_poll()` run together in `app_tick_cb()` every 20 ms active, 100 ms screen off while USB/connected client needs responsiveness, and 1 s idle on battery; `hal_wdt_feed()` at the tick boundary |
 
 Desktop simulator builds use the no-op HAL, so slip tests and sanitizer runs
 see the same application logic without RTOS delays.
@@ -80,7 +83,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 |---|---|
 | Unlocked `OSM:MSG` | Decrypt, add message, increment unread, save messages + contacts; `on_ca_message` returns true (transport ACK) only if both saves succeed. On failure RAM retains the message and returns false so the host keeps and retries it; duplicate-ciphertext retries re-attempt persistence and ACK only after success |
 | Pending `OSM:KEY` | Add pending key, save pending keys; return false (no ACK) on failure. Duplicate retry re-saves and refreshes Assign Key before ACKing |
-| Locked `OSM:MSG`/`OSM:KEY` | Add to locked inbox, save device-tier inbox; on failure roll back the in-memory addition and return false so the retry adds once. Duplicate ciphertext on unlock is ignored after durable save |
+| Locked state (all envelopes/streams) | Locking stops the host transports, clears app sessions/outbox sent flags and pairing prompts, unmounts microSD and clears/zeroizes vault state; `on_ca_message()`/`on_ca_stream()` ignore anything delivered while locked without ACK/response. `data_locked_inbox.json` is only read/processed after a valid PIN unlock for legacy entries from older firmware (duplicate ciphertext ignored after durable save); no new entries are accepted while locked |
 | Pairing approval | Persist host record/token (`hosts_save`) before sending `PAIR_OK2`; if save fails the host change is rolled back in RAM, prompt stays retryable and no token is issued. If sending `PAIR_OK2` fails, RAM is rolled back and the compensating `hosts_save()` persists the restored list; if that compensating write also fails, `hosts_load()` reloads the disk state and sets `storage_error` while leaving the prompt retryable. `CMD:PAIR_APPROVE` returns `pair_failed` on failure |
 | Host rename / unpair | Rename via HELLO saves before auth proceeds and reverts on failure (`HELLO_ERR:storage`). Unpair removes + persists before notifying or clearing sessions; failure restores the exact host array order so session indices remain valid. Removing the active host persists a fallback active host; a save failure logs, marks `storage_error`, and updates the in-memory fallback so new outbox entries do not target the removed host |
 | Outbox ACK / manual drop | Removal is persisted; on save failure outbox reloads from disk so a reboot cannot resend an ACKed envelope or leave RAM/disk divergent |
@@ -127,7 +130,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   PIN retries/zero-block persist on disk and the 3-mismatch power-cycle block
   persists across lock/unlock but clears on real reboot. FIDO assertions write
   only the small counter file (not the credential store), keeping signature
-  counters monotonic across reboots. Locked inbox corruption keeps the existing
+  counters monotonic across reboots. Legacy locked inbox corruption keeps the
   fail-closed queue behavior (discarded only after a valid PIN unlock).
 - UI edits that persist fail closed: contact add/rename/delete, unread
   clearing, key assignment/exchange state, device settings and single/thread
@@ -160,9 +163,9 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   transport stop, SD unmount, `hal_storage_erase_all()` (storage + NVS),
   RAM/UI/key wipe and reboot to Setup. Ordinary locked devices never expose
   this path; a normal locked device still requires the PIN.
-- A corrupt device-tier locked inbox refuses overwrite while locked; after a
-  successful PIN unlock the unreadable inbox file is removed, logged and
-  recreated empty so an intact vault remains usable.
+- A corrupt device-tier legacy locked inbox refuses overwrite while locked;
+  after a successful PIN unlock the unreadable inbox file is removed, logged
+  and recreated empty so an intact vault remains usable.
 - `hal_storage_erase_all()` works for both mounted and unmounted/corrupt
   storage, writes the NVS `osmstore/erase_pending` marker before erasing,
   erases in slices, verifies all `0xFF`, and erases NVS last. Boot recovery
@@ -178,13 +181,148 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   erase recovery before restarting. No blind NVS erase occurs on arbitrary
   errors.
 
+### 3.3 Nearby BLE exchange reliability
+
+- **Bounded wire validation:** `peer_parse_wire()` requires exact magic,
+  version, type, reserved=0, nonzero lengths below field capacity, no embedded
+  NULs, zero padding after both fixed-length fields, valid contact/name and
+  device-ID characters, nonzero pubkey, and rejects the local device ID or
+  pubkey; requests must carry status 0. `peer_wire_t` is `_Static_assert`ed to
+  remain 104 bytes. Only an approved
+  `OK` response and established-duplicate `EXISTS` response carry responder
+  identity; `PENDING`, `BAD`, `BUSY`, `FULL`, `DENIED`, `STORAGE`, and
+  `TIMEOUT` are built by `peer_fill_response_wire()` with status+nonce only
+  (zero name/id lengths and zero pubkey).
+- **Storage ordering and rollback:** responder approval and initiator response
+  commit call `contacts_save()` before reporting success; save failure deletes
+  a newly added row (or restores the previous status) and returns `STORAGE`.
+  Duplicate keys are matched by decoded 32-byte public key rather than base64
+  string spelling; an existing non-established key prompts and is upgraded with
+  rollback on save failure; name collisions get deterministic unique suffixes.
+  Initiator full capacity is refused before sending (no one-sided responder
+  save); initiator storage failure warns that the other device may have added
+  the contact. Both success screens show a six-digit comparison code derived
+  from `SHA-512(min(pubA,pubB) || max(pubA,pubB))` so users can verify both
+  sides persisted the same keys (success modal stays until OK; failure modal
+  auto-dismisses after 10 s). A confirmed commit removes matching queued
+  pending keys by decoded pubkey and stale `OSM:KEY` outbox envelopes for the
+  saved name, and a same-name `PENDING_SENT` contact holding the local
+  own-key placeholder is upgraded in place (restoring status and placeholder
+  key if OK publication fails and the commit is rolled back). Established
+  duplicate replies use identity-bearing `EXISTS`; initiator copy
+  distinguishes an already-present contact from one added from the other
+  device's existing entry. An initiator that has already sent its request
+  commits a valid `OK`/`EXISTS` even if a transient local FIDO prompt opens
+  while waiting (lock/corruption/update still abort), avoiding a responder
+  save with no local commit.
+- **Per-connection response slots / nonce correlation:** firmware registers
+  one peer GATT service and keeps a 4-slot response table keyed by connection
+  handle. The write callback initializes the readable response to status-only
+  `PENDING` (or status-only `BAD` for a malformed header without queueing an
+  app event) and queues valid requests to the app task; a second valid
+  requester while one is pending gets an ATT busy error, while terminal
+  responses remain readable per connection without blocking new requesters.
+  Final responses are published only into the pending slot whose request nonce
+  matches and report whether a slot matched; approval re-checks that slot for
+  liveness (`peer_platform_requester_connected(nonce)`), so a disconnected
+  requester is refused (`Requester disconnected`) and a stale approval cannot
+  overwrite a newer connection's response. If publication fails after the
+  local commit, the commit is undone (new contact removed / pending upgrade
+  status restored) and the result reports `Requester disconnected`; if the
+  rollback save also fails, the local contact is kept and the modal explicitly
+  reports local-only save without a code. The initiator accepts final
+  responses only with its request nonce, and handles `EXISTS` (established
+  duplicate) with `Matched existing contact` rather than an uncomparable code.
+  Prompt Approve/Deny clicks are bound to the prompt sequence captured on
+  press, so replacing prompt A with prompt B under a held finger cannot
+  approve B. Queued request events verify their exact slot handle+nonce is
+  still pending before dispatch (dropping ghosts from a disconnected
+  requester). Requester disconnect sets a sticky flag checked before event
+  draining; host reset additionally sets a link-lost flag that fails active
+  scanning/initiation (`Bluetooth reset - try again`) instead of leaving a
+  stale scan. Reports queued before `SCAN_DONE` are drained before the scan is
+  finalized; candidate names preserve completeness flags and prefer the
+  longer shortened report (never marking a first short advertisement
+  complete); stable discovery order avoids row rebuild on scan completion;
+  outgoing central link end/failure/cancel resumes peripheral advertising when
+  connection slots had stopped it.
+- **Queues and stale-event filtering:** host-task callbacks use a 16-entry
+  control queue and a separate 16-entry lossy scan queue (drained up to 32
+  control and 16 scan events per `peer_poll()` on every 20 ms/1 s app tick);
+  host-task code never mutates app/contact/UI state. Scan callbacks/events
+  carry a monotonically bumped scan ID and are discarded once cancelled or a
+  new scan starts; central callbacks/events carry an attempt ID and live
+  handle, and connect/publication plus cancellation clear/publish handles under
+  the same mutex. A connect failure event with an unverified handle never calls
+  `ble_gap_terminate()`, so it cannot kill an unrelated Companion handle 0.
+  Transport stop resets peer slots/queues/state before host-task creation and
+  again after `nimble_port_deinit()`; routing reset raises link-lost. Both
+  peripheral and central GAP callbacks clear peer slots for a disconnect
+  handle (including simultaneous-connect master-match links routed through
+  the central callback), accepted slave-role match links and central
+  disconnect/failure/cancel resume peripheral advertising, and reattempt
+  events fail the current operation instead of leaving a stale connection
+  state. Cancelling a connect marks cancel-in-flight so an immediate scan is
+  deferred until NimBLE clears `M_CONN`; connect shows `Bluetooth busy - try
+  again`. Central teardown revalidates handle role/peer address with
+  `ble_gap_conn_find()` immediately before `ble_gap_terminate()` to avoid
+  killing a reused handle.
+- **Cancellation and lifecycle:** lock, factory erase, leave/Back/Home swipe,
+  and firmware updates cancel scans/connections and clear pending prompts
+  before draining platform events; the NimBLE connect attempt is bounded and
+  cancelled on disconnect/timeout. Both kill points cancel in-flight
+  scanning/connections before transport teardown. Success result modals stay
+  until explicit **OK** (so the comparison code cannot vanish); failure
+  results auto-dismiss after 10 s (`OSM_PEER_RESULT_MS` desktop override), and
+  new requests are rejected busy until dismissed/expired.
+- **Timeouts, wake and coexistence:** 30 s scan, 30 s responder approval
+  prompt, 36 s initiator response wait (longer than prompt timeout so TIMEOUT
+  is delivered cleanly), 14 s connect, 9 s discovery, 5 s write, 250 ms read
+  poll. Explicit Nearby scan/exchange screens follow normal display timeouts;
+  a remote request may wake an off/dimmed display once between local user
+  interactions via `app_screen_wake_passive()` (screen on without refreshing
+  the vault auto-lock timestamp; repeated request/disconnect cycles cannot
+  refresh display time or flash prompts, and local activity re-arms one
+  wake), so incoming requests cannot postpone auto-lock or hold the panel
+  awake. Successful initiator commits continue in the background if a
+  transient FIDO/other local prompt opens while waiting, preventing a
+  responder-saved/initiator-aborted split. Incoming requests are answered busy while locked,
+  unprovisioned/Setup, during firmware update, with an open pairing/FIDO/
+  keyboard/modal/busy overlay, another pending/result prompt, or an active
+  initiator exchange; host pairing is rejected while nearby is active/prompting.
+  Active firmware updates abort nearby prompts and cancel initiators before
+  queue draining so no queued OK can commit in the update tick.
+- **Testing hooks:** desktop builds use simulated transport hooks and
+  env overrides (`OSM_PEER_SCAN_MS`, `OSM_PEER_RESPONSE_TIMEOUT_MS`,
+  `OSM_PEER_PROMPT_TIMEOUT_MS`, `OSM_PEER_RESULT_MS`), plus `CMD:PEER_SIM_RSSI`,
+  `CMD:PEER_SIM_NAME`, `CMD:PEER_SIM_REQLINK`, `CMD:PEER_SIM_RESP_FAIL`,
+  `CMD:PEER_SIM_LINK_LOST`, `CMD:PEER_SIM_FOUND` complete flag, and
+  `CMD:SIM_IDLE`; test hooks validate full strings/ranges and percent-escape
+  comma/equals fields. Hardware
+  builds replace stubs with `firmware/main/peer_ble_nimble.c` GATT
+  server/central code and expose `CMD:PEER_STATE` in the dev debug console.
+  `tests/ui_nearby_test.py` (11 tests) covers the shared state machine/UI
+  (including prompt-generation guard, `EXISTS`, publish-failure rollback and
+  local-only fallback, pending-key/contact reconciliation, passive-wake rate
+  limit, result persistence and failure auto-dismiss); the gated
+  `tests/firmware_nearby_test.py` drives the
+  real 0xFE10/0xFE11 GATT responder with BLE and the debug console using
+  unique test contact names, status-only rejection parsing, `EXISTS`
+  duplicate handling, terminal-slot reuse on the same connection, requester
+  disconnect prompt cancellation, pending-slot ATT busy handling, and
+  created-only cleanup. BlueZ shares one LE link per device path, so
+  simultaneous cross-connection slot coexistence and the hardware
+  initiator/central path remain two-adapter/two-board bench work.
+
 ## 4. Residual reliability gaps
 
 - **NimBLE host task / stop timeout:** the host task is subscribed and its
   event loop feeds through a NimBLE callout, so a deadlocked host resets via
-  the Task WDT. `nimble_port_stop()` has no vendor timeout: a wedge inside that
-  call blocks factory/recovery erase until the subscribed LVGL task's 5 s TWDT
-  panic resets the MCU, then boot recovery retries.
+  the Task WDT. `transport_stop()` quiesces advertising/connections, parks the
+  host task at a top-level event boundary and waits up to 2 s for it; if the
+  host task wedges, stop returns false (erase aborts before touching flash/NVS)
+  and the subscribed LVGL task's 5 s TWDT reset/boot recovery remains the
+  fallback.
 - **Blocked main task during boot:** the boot task is subscribed only during
   normal firmware initialization; QEMU and bootloader early phases rely on
   bootloader RTC WDT/idle checks. Long boot scans in QEMU test helpers should
@@ -211,9 +349,24 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   recoverable); missing battery does not block. There is no graceful
   low-battery shutdown. The owner observed the device continuing to run
   normally on battery after unplugging USB (no charging indicator); the final
-  0.6.2 bench state with USB attached read battery 94% / 4.15 V, while
-  battery-only discharge/charge voltage characterization still needs a bench
-  measurement while powered from the cell alone.
+  0.6.2 bench state with USB attached read battery 94% / 4.15 V. Locked
+  screen-off power was measured on the current dev build by cutting VBUS:
+  over ~60 s the PM counters recorded 127 light-sleep entries/exits, 0 aborted
+  entries, ~61.0 s sleep / ~61.0 s expected (100% duty, max sleep ~911 ms)
+  and battery telemetry changed only from 64% / 3910 mV to 62% / 3898 mV over
+  ~68 s boot-to-boot uptime with reset reason USB (no reboot). Full multi-day
+  discharge/charge characterization remains a bench gap.
+- **Locked-state reachability and SD power:** locking quiesces app state
+  before `transport_stop()` so disconnect callbacks cannot create prompts or
+  wake the screen; BLE NimBLE is stopped/deinitialized (no advertising,
+  connections, HOGP or FIDO), OSM USB CDC is disabled (dev composite keeps the
+  debug-only console mux and discards binary OSM frames; production compiles
+  it out), a simulator TCP listener closes, and microSD is unmounted and the SDMMC host is deinitialized
+  (card rail has no controllable power switch). Unlock restarts transport and remounts a previously mounted card;
+  explicit user eject stays unmounted. A locked boot starts with transport
+  stopped and SD unmounted. Legacy locked-inbox entries are processed only
+  after unlock; corrupt legacy data is discarded on valid unlock. Defense-
+  in-depth `on_ca_message()`/`on_ca_stream()` guards ignore all locked input.
 - **Memory safety:** GCC stack-canary protection
   (`CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`) and FreeRTOS task stack
   high-water diagnostics are enabled in dev, QEMU and production builds; the
@@ -221,16 +374,21 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   high-water mark `>= 256 B`. Firmware ASan/UBSan, allocator-failure injection
   and stack-depth stress tests are not enabled (sanitizers run on the
   simulator only); several 1–2 KB staging buffers remain on task stacks. GCC
-  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 66
-  first-party simulator C sources and 25 firmware C sources (`firmware/main`
-  plus the `osm_board` component; vendored TweetNaCl excluded), with 0
-  findings under GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure
-  injection and stack-depth stress remain unenabled.
+  `-fanalyzer` runs in CI via `tools/ci/static_analysis.py` over the 68
+  first-party simulator C sources and 26 firmware C sources (`firmware/main`
+  plus the `osm_board` component, including `peer.c`, `scr_nearby.c` and
+  `peer_ble_nimble.c`; vendored TweetNaCl excluded), with 0 findings under
+  GCC 13/15.2 and ESP-IDF Xtensa GCC 14.2. Allocator-failure injection and
+  stack-depth stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  The 0.6.2 release snapshot dev image is 1,648,592 B (`0x1927d0`), leaving `0x6d830` B
-  (448,560 B / ~21.4%) free in each slot; the locally built signed Secure Boot
-  production image is 1,380,352 B (`0x151000`; 1,376,256 B / `0x150000`
-  unsigned + 4 KiB signature), leaving `0xaf000` B (716,800 B / ~34%) free.
+  Current working-tree dev app is 1,700,752 B (`0x19f390`, `0x60c70` B =
+  396,400 B / ~18.9% free in each slot); the current QEMU profile app is
+  943,408 B (`0xe6530`, 105,168 B / `0x19ad0`, ~10.0% free in its 1 MB factory
+  slot). The 0.6.2 release snapshot dev image was 1,648,592 B (`0x1927d0`),
+  leaving `0x6d830` B (448,560 B / ~21.4%) free in each slot; the current
+  locally built signed Secure Boot production image is 1,445,888 B
+  (`0x161000`; 1,441,792 B / `0x160000` unsigned + 4 KiB signature), leaving
+  `0x9f000` B (651,264 B / ~31.1%) free.
   Leftover `.tmp` files are ignored/replaced and a stale SD `.bak` is removed
   after a successful POSIX rename; LittleFS headroom/reserved-space refusal is
   not automated.
@@ -418,14 +576,116 @@ measurements.
     connected cell while USB was attached (GPIO8 ADC/curve/Diagnostics card,
     matched by status bar and Companion top bar/Device tab); the owner
     observed the device running normally on battery after unplugging USB.
-    Voltage telemetry while battery-only still needs a bench measurement
-    because the USB host cannot cut VBUS.
+    Battery-only locked screen-off light-sleep duty and voltage drift were
+    measured separately (127 entries, ~100% sleep duty, 64%/3910 mV to
+    62%/3898 mV over ~68 s); multi-day discharge/charge characterization
+    remains open.
+- **Direct nearby BLE exchange and hardware verification validation (current
+  tree):** simulator/UI coverage in `tests/ui_nearby_test.py` passed 11/11 in
+  21.55 s within the **73-test** touch suite (`73 passed in 207.14 s`,
+  `touch passed` in 207.4 s), and 11/11 under the ASan/UBSan build (23.80 s);
+  the sanitizer build is clean. The remaining standard groups passed on the
+  same tree (tooling 25 in 5.7 s, Node 47, bridge 7, builtin 100 + 33
+  screenshots, storage 20, firmware_update 14, fuzz 5, FIDO2 29, E2E 20,
+  webui 23.5 s, authsite 3). Dev firmware builds at 1,700,752 B (`0x19f390`,
+  ~18.9% free per 2 MB slot) and QEMU at 943,408 B (`0xe6530`, ~10.0% free in
+  its 1 MB slot) with QEMU **128/128** checks across 3 boots
+  (`RESULT:PASS pass=128 fail=0`) and GCC `-fanalyzer` 0 findings over
+  **68** simulator + **26** firmware first-party sources. On a second ES3C35P
+  dev board (serial `CC:68:C7:8D:06:38`, device OSM-0638, current dev build
+  `05a4f55-dirty`, fresh Setup PIN `123456`), the gated hardware tests
+  passed: `tests/firmware_nearby_test.py`
+  (`OSM_HARDWARE_NEARBY_TEST=1 OSM_BLE_NAME=OSM-0638 OSM_PORT=/dev/ttyACM0`)
+  1/1 in 91.52 s (real `0xFE10`/`0xFE11` responder: status-only
+  PENDING/denials, prompt/approve, six-digit code, `EXISTS` duplicate,
+  terminal-slot reuse, malformed/padding/self rejections, pending ATT busy,
+  requester disconnect prompt clear, locked unreachable, created-only
+  cleanup), and `tests/firmware_webapp_test.py` 1/1 in 27.81 s (Companion BLE
+  proxy bridge pairing approval, diagnostics, TOTP provisioning, encrypted
+  hardware-to-web queue and web-to-hardware decrypt/ACK chat, host unpair,
+  locked BLE stop/disconnect; SD-chip assertion conditional for a cardless
+  board). Cross-connection slot coexistence and the initiator central path
+  remain two-adapter/two-board manual checks; the battery-experiment board
+  was untouched (UART only). Locally signed production firmware compiles with
+  NimBLE central/observer/GATT-client roles at 1,445,888 B (`0x161000`;
+  1,441,792 B / `0x160000` unsigned + 4 KiB signature, 651,264 B / `0x9f000`
+  ~31.1% free; not flashed, no eFuses burned; `.osmfw` 1,446,144 B).
+- **Previous locked-state/power validation (pre-nearby tree):** QEMU passed
+  128/128 checks across 3 boots (47 + 69 + 12) in 121.1 s (`RESULT:PASS
+  pass=128 fail=0`) with the locked boot transport-stopped guard, injected
+  locked input ignored and legacy locked-inbox processing on unlock; app
+  934,176 B (`0xe4120`, 114,400 B / `0x1bee0`, ~10.9% free). GCC `-fanalyzer`
+  (`tools/ci/static_analysis.py`) passed over 66 first-party simulator + 25
+  firmware C sources with 0 findings. `./dev test standard --no-build` passed
+  all 12 groups on that tree: tooling 25 (16.0 s), Node 47 (0.6 s),
+  bridge 7 (2.6 s), builtin 100 + 33 screenshots (4.9 s), touch 62 (188.0 s),
+  storage 20 (19.9 s), firmware_update 14 (22.5 s), fuzz 5 (14.5 s), FIDO2 29
+  (32.1 s), E2E 20 (29.5 s), webui 29.3 s (18 UI flows + 7 TOTP/QR flows +
+  `pwa-webui`), authsite 3 (4.1 s). `./dev test asan --no-build` passed in
+  289.6 s: builtin 100, touch/Home 40 in 146.67 s, 4 critical E2E in 19.46 s,
+  firmware_update 14 in 25.48 s, fuzz 5 in 15.10 s, storage 20 in 26.21 s,
+  FIDO2 29 in 38.98 s. Hardware on the working-tree dev build
+  (`d1701f8-dirty`, 1,653,616 B, no eFuses burned, production never flashed):
+  - `firmware_features_test.py`: 3/3 passed in 220.13 s on the locked-state
+    build, asserting `LOCK_STATE` `locked=1,sd=0,transport=0` / unlock
+    `sd=1,transport=1`, BLE `running=0`, screen-off `CMD:TOUCH_STATE`
+    `smart_wake=1,low_power=1` and `low_power=0` after a synthetic-tap wake,
+    plus existing clock/Change PIN/timeout/capacity/lock-warning coverage
+    (physical GPIO47 Smart Wake/light-sleep wake still requires a bench tap;
+    battery-only sleep duty is measured separately).
+  - `firmware_webapp_test.py`: 1/1 passed in 33.06 s, including lock stopping
+    transport/SD/BLE, proxy disconnect, browser unlock/connection guidance,
+    local queue retention, console unlock + BLE reconnect + delivery, unpair
+    and cleanup.
+  - `firmware_ota_test.py`: 1/1 passed in 684.09 s (11:24), transfer+install
+    278.9 s (`ota_1 -> ota_0`) and 278.5 s (`ota_0 -> ota_1`) on the
+    1,653,760 B working-tree image; after each OTA or reset boot the board
+    verified locked (`transport=0,sd=0`, BLE stopped), unlocked via console,
+    reconnected BLE proxy, confirmed boot/HELLO/unpair. The subsequent final
+    1,653,616 B image (shorter stop-poll failure-path code) was reflashed and
+    passed a 6-cycle lock/unlock BLE stress smoke + final locked-state check.
+  - `firmware_storage_test.py`: 1/1 passed in 25.89 s; `firmware_recovery_test.py`
+    non-destructive test 1/1 passed in 68.27 s (1 skipped without
+    `OSM_HARDWARE_RECOVERY_ERASE=1`); `usb_composite_hardware_test.py`: 6/6
+    passed in 91.65 s (1,653,616 B image stream 20.32 s,
+    stream+verify/install 21.24 s, 76.0 KB/s, plus a locked-USB test asserting
+    FIDO HID gets no reply while locked, CDC binary-frame newline/CMD payloads
+    are discarded without executing, and unlock restores FIDO; leaves board in
+    USJ mode).
+  - `hardware_power_fault_test.py`: with the bench Li-ion battery connected,
+    a VBUS cut only disconnects/re-enumerates USB without resetting the MCU,
+    so the hub cold-power-cut cases cannot run in that configuration; the
+    one-shot inactivity timeout test passed and the destructive ERASE case
+    skipped. The 10/10 snapshot run above remains the last completed full
+    power-cut matrix (battery-free bench condition).
+  - Non-power-loss reset paths: along with the standard/features/storage/OTA/
+    USB suites' `CMD:RESET` software resets (including mid-OTA transfer and
+    post-install confirmation) and `firmware_recovery_test.py`'s Task WDT
+    panic resets, a JTAG/OpenOCD reset (`halt`, `reset halt`, `resume`) on the
+    locked board rebooted cleanly to `reset=Software` (uptime 13) with PIN/
+    lock state preserved, hosts/contacts/messages 0, `sd=0`, `transport=0`,
+    BLE `running=0`, `crash_count=0`, `safe_mode=0`, and USJ console
+    responsive. This is still not equivalent to sudden VBUS loss during
+    flash writes.
+  - Final current-tree bench state after the final flash/smoke: USJ mode
+    (`CMD:USB_STATE` active=0, one_shot=0, armed=0), locked on `LOCK`
+    (`LOCK_STATE` locked=1, pin=1, corrupt=0, inbox=0, failed=0, cooldown=0,
+    hosts=0, contacts=0, messages=0, `sd=0`, `transport=0`; BLE
+    `running=0`), `app_used=1,653,616 B`, slot `ota_0`, battery
+    95% / 4156 mV, `crash_count=0`, `safe_mode=0`, default 20 s / 60 s
+    timeouts; no eFuses burned and production never flashed. Screen-off
+    touch Smart Wake/low-power state was verified earlier in the same runs.
 - **Not executed / remaining gaps:** production eFuse/Secure Boot/flash-
   encryption provisioning and production hardware sample acceptance;
   production-key package installation and DLE/2M hardware timings; forced-
   rollback hardware fixture and production-provisioned downgrade refusal;
-  exhaustive power-cut injection at every save/format point; battery-only
-  discharge/charge voltage characterization; firmware ASan/UBSan and
+  exhaustive power-cut injection at every save/format point; multi-day
+  battery-only discharge/charge characterization (locked screen-off 60 s
+  light-sleep duty and voltage drift measured only); battery-free bench
+  power-cut rerun on the current tree; physical GPIO47 touch wake from
+  light sleep (wake harness uses synthetic touch; low-power state handoff is
+  asserted); QEMU locked/receive tests inject through app callbacks rather
+  than exercising transport TX/ACK frames end-to-end; firmware ASan/UBSan and
   allocator-failure/stack-depth tests; hardware-in-the-loop CI.
 
 ## 6. Operating and tuning notes

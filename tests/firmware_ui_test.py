@@ -81,6 +81,7 @@ def test_debug_console_reports_state(ui):
         "SETUP", "CONTACTS", "KEY_EXCHANGE", "INBOX", "CONVERSATION",
         "ASSIGN_KEY", "TIME", "HOSTS", "DIAG", "SD", "OUTBOX", "LOCK",
         "HOME", "FIDO", "PASSWORDS", "PM_ENTRY", "TOTP", "TOTP_ENTRY",
+        "NEARBY",
     }, st
     lk = ui.lock_state()
     for key in ("locked", "pin", "corrupt", "inbox", "failed",

@@ -822,7 +822,10 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
             if (settled && deviceId) handleAck(deviceId, msgId);
           },
           onDisconnect: () => {
-            if (!settled) return fail("Connection closed before pairing completed.");
+            if (!settled) {
+              return fail("Connection closed before pairing completed. "
+                + "Make sure the OSM device is unlocked and nearby.");
+            }
             if (deviceId) handleConnectionClosed(deviceId, conn);
           },
         });
@@ -1049,6 +1052,8 @@ function handleConnectionClosed(deviceId, conn) {
     try { conn.close(); } catch { /* already closed */ }
   }
   rejectPendingTotp(deviceId, "Connection lost before the OSM device confirmed the entry.");
+  if (deviceId === selectedDeviceId && activeTab === "totp")
+    setTotpStatus("Connection lost. Unlock the OSM device and reconnect.", true);
   for (const timer of r.ackTimers?.values() || []) clearTimeout(timer);
   r.ackTimers?.clear();
   r.conn = null;

@@ -442,26 +442,35 @@ def _run_full_update(page, ui, port, work: Path, proxy_log: Path, *,
     assert f"v{APP_VERSION}" in detail and build in detail, detail
     _close_web_installed_modal(page)
 
-    # Device reboots itself ~1.5s after commit. Wait for the BLE proxy to see
-    # the rebooted app advertise/connect, then check the running slot.
-    _wait_log_count(proxy_log, "BLE connected:", connects_before, timeout=45.0)
+    # Device reboots itself ~1.5s after commit into the locked state, so BLE
+    # stays off until the device is unlocked on the touchscreen. Reconnect the
+    # debug console, verify the running slot and unlock; only then does BLE
+    # start and the proxy reconnect.
+    time.sleep(2.0)
     ui = _reopen_board(ui, port)
     diag = _diag(ui)
     assert diag["fw_slot"] == expected_slot, diag
     assert diag["fw"] == APP_VERSION, diag
     lk = _lock_state(ui)
     assert lk["pin"] == 1 and lk["locked"] == 1, lk
+    assert lk.get("transport") == 0 and lk.get("sd") == 0, lk
     _unlock_if_locked(ui, PIN)
+    lk = _lock_state(ui)
+    assert lk["locked"] == 0 and lk.get("transport") == 1, lk
+    _wait_log_count(proxy_log, "BLE connected:", connects_before, timeout=45.0)
     assert _diag(ui)["fw_slot"] == expected_slot
 
     # A second reset proves the new image confirmed boot; otherwise the
     # bootloader would roll back to the previously confirmed slot.
     connects_before = _count_lines(proxy_log, "BLE connected:")
     ui.reset()
-    _wait_log_count(proxy_log, "BLE connected:", connects_before, timeout=45.0)
+    time.sleep(2.0)
     ui = _reopen_board(ui, port)
     assert _diag(ui)["fw_slot"] == expected_slot
+    lk = _lock_state(ui)
+    assert lk["locked"] == 1 and lk.get("transport") == 0, lk
     _unlock_if_locked(ui, PIN)
+    _wait_log_count(proxy_log, "BLE connected:", connects_before, timeout=45.0)
     return ui
 
 
@@ -675,14 +684,18 @@ def test_hardware_webapp_signed_ota():
             print(f"  resetting device mid-transfer at {aborted_progress} bytes")
             connects = _count_lines(proxy_log, "BLE connected:")
             ui.reset()
-            _wait_log_count(proxy_log, "BLE connected:", connects, timeout=45.0)
+            time.sleep(2.0)
             ui = _reopen_board(ui, port)
             diag = _diag(ui)
             assert diag["fw_slot"] == slot0, diag
             assert _fw_state(ui)["state"] == "0"
             lk = _lock_state(ui)
             assert lk["pin"] == 1 and lk["corrupt"] == 0, lk
+            assert lk["locked"] == 1 and lk.get("transport") == 0, lk
             _unlock_if_locked(ui, PIN)
+            lk = _lock_state(ui)
+            assert lk["locked"] == 0 and lk.get("transport") == 1, lk
+            _wait_log_count(proxy_log, "BLE connected:", connects, timeout=45.0)
             page.wait_for_selector(".modal-card .fw-step.failed", timeout=12000)
             fail_detail = page.locator(".modal-card .fw-detail").first.inner_text()
             assert "connection" in fail_detail.lower() or "update" in fail_detail.lower(), fail_detail

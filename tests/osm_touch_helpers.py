@@ -423,23 +423,29 @@ class OsmProc:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        # Wait until the TCP listener accepts connections.
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
-            try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.3)
-                s.connect(("127.0.0.1", self.port))
-                s.close()
-                time.sleep(0.05)
-                return self
-            except OSError:
-                if self.p.poll() is not None:
-                    raise RuntimeError(
-                        f"OSM {self.name} exited early: "
-                        + self.p.stderr.read().decode(errors="replace"))
-                time.sleep(0.05)
-        raise RuntimeError(f"OSM {self.name} did not start on port {self.port}")
+        # A locked boot intentionally does not listen on the transport port,
+        # so wait for the first debug command response instead of the TCP
+        # listener. A single probe avoids queued duplicate responses.
+        try:
+            resp = self.cmd("CMD:UI_STATE", timeout=5.0)
+        except TimeoutError as exc:
+            err = ""
+            if self.p.poll() is not None:
+                err = self.p.stderr.read().decode(errors="replace")
+            raise RuntimeError(
+                f"OSM {self.name} did not become ready: {exc!r}\n{err}") from exc
+        if not any(line.startswith("CMD:UI:") for line in resp):
+            err = ""
+            if self.p.poll() is not None:
+                err = self.p.stderr.read().decode(errors="replace")
+            raise RuntimeError(
+                f"OSM {self.name} unexpected startup response: {resp!r}\n{err}")
+        if self.p.poll() is not None:
+            raise RuntimeError(
+                f"OSM {self.name} exited early: "
+                + self.p.stderr.read().decode(errors="replace"))
+        time.sleep(0.02)
+        return self
 
     def _read_until(self, stop_fn, timeout=3.0):
         lines = []

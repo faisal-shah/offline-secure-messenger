@@ -478,19 +478,11 @@ class OsmProcess:
             )
         except FileNotFoundError:
             return False
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                return False
-            try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.2)
-                s.connect(("127.0.0.1", self.port))
-                s.close()
-                return True
-            except OSError:
-                time.sleep(0.02)
-        return False
+        # Probe the debug command channel: a locked boot keeps the host
+        # transport stopped/unreachable, so the TCP port is intentionally not
+        # listening until a PIN unlock starts it.
+        resp = self.send_cmd("CMD:UI_STATE", timeout=5.0)
+        return "CMD:UI:" in resp and self.proc.poll() is None
 
     def _stop_proc(self, do_kill: bool = False) -> str:
         err = ""
@@ -1734,10 +1726,14 @@ def test_lock_vault_at_rest_locked_inbox_and_boot_lock(tmp_path):
         for needle in (secret1, out_secret, "Confidant"):
             assert needle.encode() not in img
 
-        # Lock clears the vault from RAM and shows the lock screen.
+        host_id, token, device_id = ca.host_id, ca.token, ca.device_id
+
+        # Lock clears the vault from RAM, stops the transport (port closed /
+        # unreachable) and shows the lock screen.
         assert "CMD:OK:lock" in osm.send_cmd("CMD:LOCK")
         ls = osm.send_cmd("CMD:LOCK_STATE")
-        assert "locked=1" in ls and "inbox=0" in ls, ls
+        assert "locked=1" in ls and "inbox=0" in ls and \
+            "transport=0" in ls, ls
         st = parse_state(osm)
         assert st["contacts"] == {} and st["messages"] == []
         assert st["screen"] == "LOCK" and secret1 not in st["raw"] and \
@@ -1745,54 +1741,55 @@ def test_lock_vault_at_rest_locked_inbox_and_boot_lock(tmp_path):
         assert "CMD:ERR:no_identity" in osm.send_cmd("CMD:PRIVKEY")
         assert len(st["hosts"]) == 1  # device-tier metadata still usable
 
-        # Pairing is denied while locked and emits no secrets.
+        # While locked no host can connect: the TCP listener is closed, the
+        # old connection was dropped, and no pairing denial/ACK is sent.
         rogue = TcpClient(port, "Intruder")
-        assert rogue.connect(pair=False)
-        rogue.pair_request("Intruder")
-        denied = rogue.poll_until(
-            lambda ms: any(d == b"OSM:PAIR_DENIED:locked" for _, d in ms),
-            timeout=2)
-        assert denied
+        assert not rogue.connect(pair=False, timeout=0.4)
+        assert rogue.sock is None
+        # The already-connected host's socket was closed by the device.
+        ca.sock.settimeout(1.0)
+        old_closed = False
+        try:
+            while True:
+                raw = ca.sock.recv(4096)
+                if not raw:
+                    old_closed = True
+                    break
+        except (ConnectionResetError, BrokenPipeError):
+            old_closed = True
+        except socket.timeout:
+            raise AssertionError(
+                "locked device left the existing TCP connection open")
+        assert old_closed
+        ca.disconnect()
+        ca = None
         assert len(parse_state(osm)["hosts"]) == 1
+        diag = json.loads(osm.send_cmd("CMD:DIAG").split("CMD:DIAG:", 1)[1])
+        assert diag["locked"] == 1 and diag["sd_mounted"] == 0, diag
 
-        # Authenticated host may send ciphertext, TIME and DIAG while locked.
-        secret2 = f"LOCKED-QUEUE-{uuid.uuid4().hex}"
-        cipher2 = encrypt_from_peer(secret2, dev_pub, peer_sk)
-        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{cipher2}".encode())
-        wait_state(osm, lambda s: s["inbox"] == 1, desc="locked inbox queued")
-        st = parse_state(osm)
-        assert st["locked"] == 1 and st["screen"] == "LOCK"
-        assert secret2 not in st["raw"] and st["messages"] == []
-
-        # Fill the 32-entry locked inbox; overflow ciphertext must not be
-        # ACKed while DIAG/TIME still work.
-        for i in range(31):
-            ca.send_message(CHAR_UUID_RX, f"OSM:MSG:DUMMY{i:02d}".encode())
-        wait_state(osm, lambda s: s["inbox"] == 32, desc="locked inbox full")
-        ca.poll(timeout=0.1)
-        ca.acks_received.clear()
-        overflow_env = b"OSM:MSG:FULLDROP"
-        ca.send_message(CHAR_UUID_RX, overflow_env)
-        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
-        diag_msg = wait_until_count(
-            ca, lambda d: d.startswith(b"OSM:DIAG:"), 1)[0]
-        assert TcpClient.compute_msg_id(overflow_env) not in ca.acks_received
-        assert parse_state(osm)["inbox"] == 32
-        dj = json.loads(diag_msg.decode()[len("OSM:DIAG:"):])
-        assert dj["locked"] == 1 and dj["sd_mounted"] == 0, dj
-        assert secret1 not in diag_msg.decode() and secret2 not in diag_msg.decode()
-        ca.send_message(CHAR_UUID_RX, b"OSM:TIME:1966632000:0")
-        wait_clock_epoch(osm, 1966632000)
-
-        # Wrong PIN fails; correct PIN unlocks and drains the inbox.
+        # Wrong PIN fails; correct PIN unlocks, starts the transport and
+        # remounts/restores the vault. A real host can then reconnect and the
+        # message history is intact.
         assert "CMD:ERR:wrong_pin" in osm.send_cmd("CMD:UNLOCK:000000")
         ls = osm.send_cmd("CMD:LOCK_STATE")
         assert "locked=1" in ls and "failed=1" in ls, ls
         assert "CMD:OK:unlock" in osm.send_cmd("CMD:UNLOCK:123456")
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=0" in ls and "transport=1" in ls, ls
         st = parse_state(osm)
         assert st["locked"] == 0 and st["inbox"] == 0 and st["screen"] == "HOME"
-        assert secret1 in st["raw"] and secret2 in st["raw"] and \
-            out_secret in st["raw"]
+        assert secret1 in st["raw"] and out_secret in st["raw"]
+        ca = TcpClient(port, "Laptop")
+        ca.host_id = host_id
+        ca.token = token
+        ca.device_id = device_id
+        assert ca.connect(pair=True, timeout=5), ca.last_error
+        secret2 = f"AFTER-UNLOCK-{uuid.uuid4().hex}"
+        cipher2 = encrypt_from_peer(secret2, dev_pub, peer_sk)
+        ca.send_message(CHAR_UUID_RX, f"OSM:MSG:{cipher2}".encode())
+        wait_state(osm, lambda s: any(m["text"] == secret2
+                                      for m in s["messages"]),
+                   desc="inbound after unlock")
 
         ca.disconnect()
         ca = None
@@ -1805,17 +1802,23 @@ def test_lock_vault_at_rest_locked_inbox_and_boot_lock(tmp_path):
             assert needle.encode() not in img, needle
         assert len(open(os.path.join(work, "device_root.bin"), "rb").read()) == 32
 
-        # Restart without auto-unlock: boots locked and loads vault on unlock.
+        # Restart without auto-unlock: boots locked/unreachable, then unlocks
+        # and restores the vault.
         osm2 = OsmProcess(port, "OSM-Lock", work_dir=work,
                           env_overrides={"OSM_AUTO_UNLOCK_PIN": ""})
         assert osm2.start(clean=False), "restart failed"
         try:
             ls = osm2.send_cmd("CMD:LOCK_STATE")
-            assert "locked=1" in ls and "pin=1" in ls, ls
+            assert "locked=1" in ls and "pin=1" in ls and \
+                "transport=0" in ls, ls
             st = parse_state(osm2)
             assert st["contacts"] == {} and st["screen"] == "LOCK"
             assert secret1 not in st["raw"]
+            boot_probe = TcpClient(port, "BootProbe")
+            assert not boot_probe.connect(pair=False, timeout=0.4)
             assert "CMD:OK:unlock" in osm2.send_cmd("CMD:UNLOCK:123456")
+            ls = osm2.send_cmd("CMD:LOCK_STATE")
+            assert "locked=0" in ls and "transport=1" in ls, ls
             st = parse_state(osm2)
             assert st["locked"] == 0
             assert secret1 in st["raw"] and secret2 in st["raw"] and \
@@ -1879,6 +1882,18 @@ def test_sd_encrypted_mirror_and_fallback(tmp_path):
         diag_msg = wait_until_count(ca, lambda d: d.startswith(b"OSM:DIAG:"), 1)[0]
         dj = json.loads(diag_msg.decode()[len("OSM:DIAG:"):])
         assert dj["sd_mounted"] == 1 and dj["sd_total"] > 0, dj
+
+        # Lock unmounts the microSD and stops the transport; unlock remounts
+        # the card and restarts transport with the encrypted history intact.
+        assert "CMD:OK:lock" in osm.send_cmd("CMD:LOCK")
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=1" in ls and "sd=0" in ls and "transport=0" in ls, ls
+        dj = json.loads(osm.send_cmd("CMD:DIAG").split("CMD:DIAG:", 1)[1])
+        assert dj["locked"] == 1 and dj["sd_mounted"] == 0, dj
+        assert "CMD:OK:unlock" in osm.send_cmd("CMD:UNLOCK:123456")
+        ls = osm.send_cmd("CMD:LOCK_STATE")
+        assert "locked=0" in ls and "sd=1" in ls and "transport=1" in ls, ls
+        assert any(m["text"] == secret for m in parse_state(osm)["messages"])
         ca.disconnect()
         ca = None
         osm.stop()

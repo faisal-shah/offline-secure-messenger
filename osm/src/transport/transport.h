@@ -113,7 +113,7 @@ void transport_init(transport_t *t, uint16_t port);
 bool transport_start(transport_t *t);
 
 /* Stop transport and close all connections */
-void transport_stop(transport_t *t);
+bool transport_stop(transport_t *t);
 
 /* Poll for new connections and incoming data (non-blocking) */
 void transport_poll(transport_t *t);
@@ -151,6 +151,12 @@ bool transport_ble_debug_state(char *out, size_t out_len);
  * client (the firmware-update initiator) while its transfer is active.
  * Per-client on firmware NimBLE; no-op on TCP, QEMU and BlueZ backends. */
 void transport_set_fast_link(transport_t *t, int client_idx, bool enable);
+
+/* Screen-off power-saving profile for BLE advertising. When `enabled` is
+ * true, firmware NimBLE uses a slow advertising interval; `advertise` false
+ * stops advertising entirely while no paired host can reconnect (and resumes
+ * it when called again with true). No-op on TCP, QEMU and BlueZ backends. */
+void transport_set_power_saving(transport_t *t, bool enabled, bool adv_enable);
 
 /* Compute message ID (first 8 bytes of SHA-512 of payload) */
 void transport_compute_msg_id(const uint8_t *data, size_t len,

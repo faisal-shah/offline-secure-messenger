@@ -715,18 +715,45 @@ def main():
             sim_a.wait_for(lambda: sim_a.state()["hosts"] == [],
                            desc="all hosts unpaired")
 
-            # Locked device rejects pairing with a clear "unlock" message
+            # Locked device is unreachable: transport port closes, discovery
+            # drops it, and bridge connect guidance tells the user to unlock.
             assert "CMD:OK:lock" in sim_a.cmd("CMD:LOCK")
-            page.locator(f".sim-row:has-text(':{port_a}') button").click()
+            lock_lines = sim_a.cmd("CMD:LOCK_STATE")
+            assert "locked=1" in " ".join(lock_lines) and \
+                "transport=0" in " ".join(lock_lines), lock_lines
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                probe = socket.socket()
+                probe.settimeout(0.1)
+                refused = probe.connect_ex(("127.0.0.1", port_a)) != 0
+                probe.close()
+                if refused:
+                    break
+                time.sleep(0.05)
+            assert refused, "locked simulator TCP port still accepts connections"
+            bridge_error = page.evaluate(
+                """async (port) => {
+                    const r = await fetch('./api/connect', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ port })
+                    });
+                    return { status: r.status, body: await r.json() };
+                }""", port_a)
+            assert bridge_error["status"] == 400, bridge_error
+            assert "unlock" in bridge_error["body"]["error"].lower(), bridge_error
             page.wait_for_function(
-                "document.getElementById('toast').textContent.toLowerCase().includes('locked')",
-                timeout=4000)
-            toast_text = page.locator("#toast").inner_text()
-            assert "unlock" in toast_text.lower(), toast_text
-            page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
-            screenshot(page, "web_11_locked_pair_denied.png")
+                f"!Array.from(document.querySelectorAll('.sim-row'))"
+                f".some(r => r.textContent.includes(':{port_a}'))",
+                timeout=5000)
+            screenshot(page, "web_11_locked_unreachable.png")
             unlock_via_ui(sim_a)
-            print("PASS: locked pairing denial message")
+            wait_bridge(web_port, [port_a])
+            page.wait_for_function(
+                f"Array.from(document.querySelectorAll('.sim-row'))"
+                f".some(r => r.textContent.includes(':{port_a}'))",
+                timeout=5000)
+            print("PASS: locked device unreachable and rediscovers after unlock")
 
             # Pair, reconnect, provision TOTP and install firmware over a
             # Web Serial port that speaks the firmware USB CDC framing.

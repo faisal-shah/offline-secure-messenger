@@ -18,6 +18,8 @@
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define LCD_HOST        SPI2_HOST
 
@@ -33,8 +35,13 @@
 static const char *TAG = "osm_display";
 
 static esp_lcd_panel_handle_t s_panel;
+static esp_lcd_panel_io_handle_t s_panel_io;
 static bool s_panel_on = true;
+static bool s_panel_sleeping;
 static int s_brightness = -1;
+
+#define ST77922_QSPI_WRITE_CMD(cmd) \
+    (int)((((uint32_t)(cmd) & 0xFFu) << 8) | (0x02u << 24))
 
 static uint32_t board_tick_get_cb(void)
 {
@@ -147,16 +154,58 @@ void osm_board_set_brightness(int percent)
     s_brightness = percent;
 }
 
-void osm_board_display_set_power(bool on)
+bool osm_board_display_set_power(bool on)
 {
-    if (!s_panel || s_panel_on == on) return;
-    esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, on);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "panel %s failed: %s", on ? "on" : "off",
-                 esp_err_to_name(err));
-        return;
+    if (!s_panel) return false;
+    if (!on) {
+        /* Blank the output first, then enter Sleep In (0x10): ST77922 sleep
+         * stops its DC/DC converter, internal oscillator and panel scan,
+         * which is the dominant display power saving while the screen is
+         * off. Backlight is already off before this is called. */
+        if (s_panel_on) {
+            esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, false);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "panel DISPOFF failed: %s", esp_err_to_name(err));
+                return false;
+            }
+            s_panel_on = false;
+        }
+        if (!s_panel_sleeping && s_panel_io) {
+            /* QSPI commands carry the write opcode in the top byte and the
+             * register number in bits 8..15 (matches the ST77922 driver). */
+            esp_err_t err = esp_lcd_panel_io_tx_param(
+                s_panel_io, ST77922_QSPI_WRITE_CMD(0x10), NULL, 0);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "panel SLPIN failed: %s", esp_err_to_name(err));
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(5));
+            s_panel_sleeping = true;
+        }
+        return true;
     }
-    s_panel_on = on;
+
+    /* Sleep Out (0x11), wait >=5 ms per the ST77922 datasheet, then
+     * re-enable display output and its DC/DC converter. */
+    if (s_panel_sleeping) {
+        esp_err_t err = esp_lcd_panel_io_tx_param(
+            s_panel_io, ST77922_QSPI_WRITE_CMD(0x11), NULL, 0);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "panel SLPOUT failed: %s", esp_err_to_name(err));
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+        s_panel_sleeping = false;
+    }
+    if (!s_panel_on) {
+        esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, true);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "panel DISPON failed: %s", esp_err_to_name(err));
+            return false;
+        }
+        s_panel_on = true;
+    }
+    return true;
 }
 
 lv_display_t *osm_board_display_init(void)
@@ -197,7 +246,9 @@ lv_display_t *osm_board_display_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(panel, true));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, true));
     s_panel = panel;
+    s_panel_io = io;
     s_panel_on = true;
+    s_panel_sleeping = false;
 
     ESP_LOGI(TAG, "Start LVGL port");
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();

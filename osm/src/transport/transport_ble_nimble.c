@@ -18,6 +18,7 @@
 #include "../hal/hal_log.h"
 #include "../hal/hal_coop.h"
 #include "ble_services.h"
+#include "peer_ble_nimble.h"
 #include "usb_composite.h"
 
 #include <string.h>
@@ -27,6 +28,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "esp_err.h"
+#include "esp_task_wdt.h"
 
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -95,6 +97,14 @@ static volatile bool s_state_dirty;
 static uint8_t s_own_addr_type;
 static uint16_t s_tx_val_handle;
 static volatile bool s_running;
+static TaskHandle_t s_host_task;
+static volatile bool s_host_parked;
+static struct ble_npl_event s_host_park_ev;
+static bool s_host_park_ev_inited;
+/* Screen-off power-saving profile: slow advertising, or no advertising while
+ * no paired host exists to reconnect. */
+static volatile bool s_power_saving;
+static volatile bool s_adv_enabled = true;
 /* Protects the session table and app link state shared between the NimBLE host task
  * (GAP/GATT callbacks) and the LVGL/app task (poll/send/stop). Critical
  * sections only copy or update plain fields; NimBLE calls stay outside. */
@@ -279,6 +289,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     (void)arg;
 
     ble_services_on_gap_event(event);
+    peer_ble_on_gap_event(event);
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT: {
         if (event->connect.status != 0) {
@@ -435,9 +446,18 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
+void transport_ble_resume_advertising(void)
+{
+    if (s_running) advertise();
+}
+
 static void advertise(void)
 {
     if (!s_running) return;
+    if (!s_adv_enabled) {
+        ble_gap_adv_stop();
+        return;
+    }
 
     /* If all client slots are occupied there is no point advertising. */
     bool free_slot = false;
@@ -506,8 +526,13 @@ static void advertise(void)
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
     /* Keep the radio discoverable with a low duty cycle. First-companion
      * discovery is faster; once a host is connected, additional pairings are
-     * rare and use a slower cadence to save radio/CPU wakeups. */
-    if (any_connected) {
+     * rare and use a slower cadence to save radio/CPU wakeups. While the
+     * display is off, drop to a much slower cadence so idle light sleep is
+     * dominated by ~1-2 s wakeups instead of constant radio events. */
+    if (s_power_saving) {
+        params.itvl_min = BLE_GAP_ADV_ITVL_MS(1500);
+        params.itvl_max = BLE_GAP_ADV_ITVL_MS(2000);
+    } else if (any_connected) {
         params.itvl_min = BLE_GAP_ADV_ITVL_MS(500);
         params.itvl_max = BLE_GAP_ADV_ITVL_MS(750);
     } else {
@@ -521,6 +546,17 @@ static void advertise(void)
         snprintf(msg, sizeof(msg), "adv_start failed rc=%d", rc);
         hal_log(TAG, msg);
     }
+}
+
+void transport_set_power_saving(transport_t *t, bool enabled, bool adv_enable)
+{
+    (void)t;
+    bool changed = (enabled != s_power_saving) ||
+                   (adv_enable != s_adv_enabled);
+    s_power_saving = enabled;
+    s_adv_enabled = adv_enable;
+    if (changed && s_running)
+        advertise();
 }
 
 /* ---- GATT server ---- */
@@ -630,13 +666,16 @@ static int gatt_svr_init(void)
     if (rc != 0) return rc;
     rc = ble_gatts_add_svcs(s_svcs);
     if (rc != 0) return rc;
-    return ble_services_gatt_add();
+    rc = ble_services_gatt_add();
+    if (rc != 0) return rc;
+    return peer_ble_gatt_add();
 }
 
 /* ---- NimBLE host lifecycle ---- */
 
 static void on_reset(int reason)
 {
+    peer_ble_on_reset();
     taskENTER_CRITICAL(&s_slot_mux);
     ble_session_clear(&s_sessions);
     taskEXIT_CRITICAL(&s_slot_mux);
@@ -660,6 +699,7 @@ static void on_sync(void)
         hal_log(TAG, "infer_auto addr failed");
         return;
     }
+    peer_ble_on_sync();
     advertise();
     hal_log(TAG, "BLE advertising");
 }
@@ -673,7 +713,7 @@ static void host_wdt_callout_cb(struct ble_npl_event *ev)
     if (!s_host_wdt_callout_ready) return;
     hal_wdt_feed();
     ble_npl_callout_reset(&s_host_wdt_callout,
-                          ble_npl_time_ms_to_ticks32(2000));
+                          ble_npl_time_ms_to_ticks32(3000));
 }
 
 static void host_task(void *param)
@@ -682,7 +722,8 @@ static void host_task(void *param)
     /* NimBLE's host task owns the event loop and radio callbacks. Subscribe it
      * to the Task WDT and arm a periodic callout so a deadlocked/hung host
      * task cannot leave BLE wedged forever without resetting the MCU. The
-     * 2 s callout is only a liveness feed; it yields/resets nothing else. */
+     * 3 s callout is only a liveness feed (under the 5 s TWDT); it yields/
+     * resets nothing else. */
     struct ble_npl_eventq *evq = nimble_port_get_dflt_eventq();
     if (evq &&
         ble_npl_callout_init(&s_host_wdt_callout, evq,
@@ -690,16 +731,30 @@ static void host_task(void *param)
         s_host_wdt_callout_ready = true;
         hal_wdt_subscribe_current();
         ble_npl_callout_reset(&s_host_wdt_callout,
-                              ble_npl_time_ms_to_ticks32(2000));
+                              ble_npl_time_ms_to_ticks32(3000));
     }
     nimble_port_run();
+    /* transport_stop() parks and deletes this task after quiescing BLE, so
+     * this path is only a fallback if the event loop ever exits on its own. */
     if (s_host_wdt_callout_ready) {
         s_host_wdt_callout_ready = false;
         ble_npl_callout_stop(&s_host_wdt_callout);
         ble_npl_callout_deinit(&s_host_wdt_callout);
         hal_wdt_unsubscribe_current();
     }
-    nimble_port_freertos_deinit();
+    s_host_task = NULL;
+    vTaskDelete(NULL);
+}
+
+/* Runs on the NimBLE host task at a top-level event-loop point (no NimBLE
+ * locks held, no callout callback in flight). Suspending here gives
+ * transport_stop() a race-free point to tear the stack down: core 0 cannot
+ * process a queued host-timer event while the app core deinitializes it. */
+static void host_park_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    s_host_parked = true;
+    vTaskSuspend(NULL);
 }
 
 /* ---- transport_t interface ---- */
@@ -717,7 +772,10 @@ void transport_init(transport_t *t, uint16_t port)
     (void)port;
     memset(t, 0, sizeof(*t));
     s_transport = t;
+    t->running = false;
     s_running = false;
+    s_power_saving = false;
+    s_adv_enabled = true;
     taskENTER_CRITICAL(&s_slot_mux);
     ble_session_init(&s_sessions);
     reset_ble_links();
@@ -728,6 +786,50 @@ void transport_init(transport_t *t, uint16_t port)
     if (!s_evt_q) s_evt_q = xQueueCreate(48, sizeof(ble_evt_t));
     if (!s_state_q) s_state_q = xQueueCreate(16, sizeof(ble_session_evt_t));
     __atomic_store_n(&s_state_dirty, false, __ATOMIC_RELEASE);
+}
+
+static bool ble_any_connection(void)
+{
+    struct ble_gap_conn_desc desc;
+    /* ESP32-S3 NimBLE peripheral handles stay within the max-connection
+     * range, but scan a small window to cover controller allocation. */
+    for (uint16_t h = 0; h < 16; h++) {
+        if (ble_gap_conn_find(h, &desc) == 0) return true;
+    }
+    return false;
+}
+
+static void ble_terminate_connections(void)
+{
+    struct ble_gap_conn_desc desc;
+    for (uint16_t h = 0; h < 16; h++) {
+        if (ble_gap_conn_find(h, &desc) == 0)
+            (void)ble_gap_terminate(h, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
+static bool wait_ble_connections_clear(uint32_t timeout_ms)
+{
+    TickType_t start = xTaskGetTickCount();
+    while (ble_any_connection()) {
+        if ((xTaskGetTickCount() - start) >= pdMS_TO_TICKS(timeout_ms))
+            return false;
+        ble_terminate_connections();
+        hal_cooperate_force();
+    }
+    return true;
+}
+
+static void wait_host_parked(void)
+{
+    /* Bounded by the 5 s Task WDT: both tasks are subscribed and a wedged
+     * NimBLE host task stops feeding its callout, so the MCU resets instead
+     * of freeing the park event while it is still queued. */
+    while (!s_host_parked) hal_cooperate_force();
+    /* host_park_cb sets the flag immediately before vTaskSuspend(NULL);
+     * make sure the task has actually left the running state before the app
+     * task touches NimBLE internals or deletes it. */
+    while (eTaskGetState(s_host_task) != eSuspended) hal_cooperate_force();
 }
 
 bool transport_start(transport_t *t)
@@ -764,14 +866,30 @@ bool transport_start(transport_t *t)
     ble_svc_gap_device_name_set(name);
     ble_store_config_init();
 
+    s_host_parked = false;
     s_running = true;
-    nimble_port_freertos_init(host_task);
+    t->running = true;
+    peer_ble_on_transport_start();
+    BaseType_t created = xTaskCreatePinnedToCore(
+        host_task, "nimble_host", NIMBLE_HS_STACK_SIZE,
+        NULL, configMAX_PRIORITIES - 4, &s_host_task, NIMBLE_CORE);
+    if (created != pdPASS) {
+        s_running = false;
+        t->running = false;
+        s_host_task = NULL;
+        peer_ble_on_transport_stop();
+        hal_log(TAG, "nimble host task create failed");
+        (void)nimble_port_deinit();
+        return false;
+    }
     return true;
 }
 
-void transport_stop(transport_t *t)
+bool transport_stop(transport_t *t)
 {
-    if (!t) return;
+    if (!t) return false;
+    t->running = false;
+    peer_ble_on_transport_stop();
     usb_osm_stop(t, TRANSPORT_USB_CLIENT_IDX);
     if (!s_running) {
         taskENTER_CRITICAL(&s_slot_mux);
@@ -780,22 +898,17 @@ void transport_stop(transport_t *t)
         taskEXIT_CRITICAL(&s_slot_mux);
         for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
             t->clients[i].state = CLIENT_DISCONNECTED;
-        return;
+        return true;
     }
     s_running = false;
+
+    /* Quiesce app-level state before touching NimBLE. Advertising must not
+     * restart from GAP callbacks while disconnecting. */
     ble_gap_adv_stop();
-    uint16_t terminate[TRANSPORT_BLE_MAX_CLIENTS];
-    int terminate_count = 0;
     taskENTER_CRITICAL(&s_slot_mux);
-    for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
-        if (s_sessions.slots[i].used)
-            terminate[terminate_count++] = s_sessions.slots[i].conn_handle;
-    }
     ble_session_clear(&s_sessions);
     reset_ble_links();
     taskEXIT_CRITICAL(&s_slot_mux);
-    for (int i = 0; i < terminate_count; i++)
-        ble_gap_terminate(terminate[i], BLE_ERR_REM_USER_CONN_TERM);
     for (int i = 0; i < TRANSPORT_BLE_MAX_CLIENTS; i++) {
         t->clients[i].state = CLIENT_DISCONNECTED;
         t->clients[i].rx_active = false;
@@ -803,27 +916,77 @@ void transport_stop(transport_t *t)
         t->clients[i].stream_max_frame = 0;
         t->clients[i].stream_window = 0;
     }
-    /* Stop the NimBLE host task/controller before NVS or flash is erased,
-     * and so a refused erase can restart the stack cleanly. */
-    int stop_rc = nimble_port_stop();
-    if (stop_rc == 0) {
-        esp_err_t deinit_rc = nimble_port_deinit();
-        if (deinit_rc != ESP_OK) {
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
+        t->clients[i].state = CLIENT_DISCONNECTED;
+
+    ble_terminate_connections();
+    bool conns_clear = wait_ble_connections_clear(2000);
+    if (!conns_clear)
+        hal_log(TAG, "NimBLE connections did not terminate before stop");
+
+    bool ok = true;
+    if (!s_host_task) {
+        s_running = false;
+        return true; /* never started */
+    }
+
+    /* Park the NimBLE host task at a top-level event boundary. Deinitializing
+     * the host timer while the host task is running races queued timer events
+     * against callout teardown in ESP-IDF's NimBLE port. */
+    s_host_parked = false;
+    ble_npl_event_init(&s_host_park_ev, host_park_cb, NULL);
+    s_host_park_ev_inited = true;
+    struct ble_npl_eventq *evq = nimble_port_get_dflt_eventq();
+    if (!evq) {
+        ble_npl_event_deinit(&s_host_park_ev);
+        s_host_park_ev_inited = false;
+        hal_log(TAG, "NimBLE event queue unavailable");
+        return false;
+    }
+    ble_npl_eventq_put(evq, &s_host_park_ev);
+    wait_host_parked();
+
+    if (s_host_wdt_callout_ready) {
+        s_host_wdt_callout_ready = false;
+        ble_npl_callout_stop(&s_host_wdt_callout);
+        ble_npl_callout_deinit(&s_host_wdt_callout);
+    }
+    (void)esp_task_wdt_delete(s_host_task);
+
+    /* With no live connections, ble_hs_stop() completes synchronously on
+     * this task; it performs the host-timer stop/deinit with the host task
+     * parked. If a link refused to disconnect, controller deinit below tears
+     * it down instead. */
+    if (conns_clear) {
+        int hs_rc = ble_hs_stop(NULL, NULL, NULL);
+        if (hs_rc != 0) {
             char msg[48];
-            snprintf(msg, sizeof(msg), "NimBLE deinit failed rc=%d", (int)deinit_rc);
+            snprintf(msg, sizeof(msg), "ble_hs_stop rc=%d", hs_rc);
             hal_log(TAG, msg);
         }
-    } else {
+    }
+
+    vTaskDelete(s_host_task);
+    s_host_task = NULL;
+    if (s_host_park_ev_inited) {
+        ble_npl_event_deinit(&s_host_park_ev);
+        s_host_park_ev_inited = false;
+    }
+    esp_err_t deinit_rc = nimble_port_deinit();
+    if (deinit_rc != ESP_OK) {
         char msg[48];
-        snprintf(msg, sizeof(msg), "NimBLE stop failed rc=%d", stop_rc);
+        snprintf(msg, sizeof(msg), "NimBLE deinit failed rc=%d",
+                 (int)deinit_rc);
         hal_log(TAG, msg);
+        ok = false;
     }
     if (s_evt_q) xQueueReset(s_evt_q);
     if (s_state_q) xQueueReset(s_state_q);
     ble_services_reset();
-    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
-        t->clients[i].state = CLIENT_DISCONNECTED;
+    peer_ble_on_transport_stop();
     __atomic_store_n(&s_state_dirty, false, __ATOMIC_RELEASE);
+    s_running = false;
+    return ok;
 }
 
 static void apply_state_evt(transport_t *t, const ble_session_evt_t *evt)
@@ -943,6 +1106,13 @@ static void reconcile_state(transport_t *t)
 
 void transport_poll(transport_t *t)
 {
+    if (!t) return;
+    /* While stopped (locked device) keep the dev composite CDC debug mux
+     * responsive without exposing the OSM protocol or touching NimBLE. */
+    if (!s_running) {
+        usb_osm_poll(t, TRANSPORT_USB_CLIENT_IDX);
+        return;
+    }
     ble_services_poll();
     if (!s_evt_q) return;
 
@@ -951,6 +1121,7 @@ void transport_poll(transport_t *t)
         apply_state_evt(t, &se);
     if (__atomic_exchange_n(&s_state_dirty, false, __ATOMIC_ACQ_REL))
         reconcile_state(t);
+    if (!s_running || !t->running) return;
 
     ble_evt_t evt;
     /* Bound RX work per poll. Each completed envelope can trigger a durable
@@ -972,15 +1143,18 @@ void transport_poll(transport_t *t)
         else
             transport_process_fragment(t, slot, CHAR_UUID_RX,
                                        evt.data, evt.len);
+        if (!s_running || !t->running) return;
         hal_cooperate();
     }
-    usb_osm_poll(t, TRANSPORT_USB_CLIENT_IDX);
+    if (s_running && t->running)
+        usb_osm_poll(t, TRANSPORT_USB_CLIENT_IDX);
 }
 
 bool transport_send_raw(transport_t *t, int client_idx,
                         uint16_t char_uuid,
                         const uint8_t *data, size_t len)
 {
+    if (!t || !t->running) return false;
     if (client_idx == TRANSPORT_USB_CLIENT_IDX)
         return usb_osm_send_raw(t, client_idx, char_uuid, data, len);
     if (!s_running || !t) return false;
@@ -1023,7 +1197,9 @@ bool transport_ble_debug_state(char *out, size_t out_len)
 {
     if (!out || out_len == 0) return false;
     size_t pos = 0;
-    int n = snprintf(out, out_len, "running=%d", s_running ? 1 : 0);
+    int n = snprintf(out, out_len, "running=%d,transport=%d",
+                     s_running ? 1 : 0,
+                     (s_transport && s_transport->running) ? 1 : 0);
     if (n < 0 || (size_t)n >= out_len) return false;
     pos = (size_t)n;
     taskENTER_CRITICAL(&s_slot_mux);
@@ -1055,7 +1231,8 @@ bool transport_ble_debug_state(char *out, size_t out_len)
 
 bool transport_can_send(transport_t *t, int client_idx, size_t wire_bytes)
 {
-    if (!t || client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS)
+    if (!t || !t->running || client_idx < 0 ||
+        client_idx >= TRANSPORT_MAX_CLIENTS)
         return false;
     if (client_idx == TRANSPORT_USB_CLIENT_IDX)
         return usb_osm_can_send(t, client_idx, wire_bytes);

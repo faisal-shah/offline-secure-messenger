@@ -43,7 +43,7 @@ Repository basis: `VERSION` 0.6.2, `SECURITY_VERSION` 1. Related documents:
 |---|---|
 | Identity X25519 private key | Vault tier (`data_identity.json`), `OSM2` under `K_vault`, RAM only while unlocked |
 | Vault plaintext and key | Contacts, messages, outbox, pending keys under `K_vault`; random `K_vault` wrapped in `data_lock.json`; vault plaintext/key wiped on lock |
-| Device root and device-tier data | Per-device eFuse `HMAC_UP` root in production; `K_device` protects host tokens, lock config, device settings and the encrypted locked inbox (`data_locked_inbox.json`) |
+| Device root and device-tier data | Per-device eFuse `HMAC_UP` root in production; `K_device` protects host tokens, lock config, device settings and the legacy locked inbox (`data_locked_inbox.json`, upgrade compatibility only; no new writes while locked) |
 | Firmware integrity and update trust | Secure Boot v2, release flash encryption, eFuse anti-rollback, embedded Ed25519 update key table |
 | Availability and privacy metadata | No cloud/backup/escrow; recipient-tagged envelopes, BLE presence/name, diagnostics, timing and envelope size |
 
@@ -98,12 +98,16 @@ Assumptions and distinctions:
   (`OSM:MSG:<recipient>:<cipher>`, `OSM:KEY:<recipient>:<pubkey>`) visible to
   the companion and channel. Hiding envelope existence, timing, size or
   recipient metadata is an explicit non-goal.
-- **State and pending messages:** locking must protect not only historical
-  messages but contacts, identity, outbox and pending keys; the locked device
-  deliberately keeps a device-tier host record and encrypted locked inbox (up
-  to 32 envelopes) so paired hosts can deliver ciphertext for later processing.
-  Device-tier host tokens and metadata are therefore part of the locked-device
-  attack surface.
+- **State and pending messages:** locking protects historical messages,
+  contacts, identity, outbox, pending keys, host sessions and microSD use: the
+  locked device stops BLE (no advertising/connections), disables OSM USB CDC
+  and unmounts microSD and deinitializes its SDMMC host (card rail has no
+  controllable switch), so hosts cannot deliver ciphertext or query
+  diagnostics while locked. Paired host records and the legacy
+  `data_locked_inbox.json` (up to 32 entries from older firmware) still exist
+  at rest under `K_device`; those device-tier fields remain part of the
+  physical/flash attack surface but are not reachable over the network while
+  locked.
 - **Firmware authenticity and anti-downgrade:** physical approval on-device,
   Ed25519-signed `.osmfw`, image hash/descriptor checks, inactive-slot
   streaming, boot-confirmation rollback and eFuse anti-rollback. If runtime
@@ -161,7 +165,7 @@ on physical samples.
 | RNG | Dedicated TRNG/DRBG in SE with health tests/certification | ESP32-S3 hardware RNG (`esp_fill_random`); production HMAC root generated on provisioning host via `/dev/urandom` and burned; no external certification | On-die, shares MCU fault surface; certified SE RNG in stage c |
 | Tamper / fault / side channel | Shields, sensors, fault detectors, glitch hardening; lab side-channel testing on higher tiers | No tamper mesh, battery RTC, tamper wipe or dedicated fault/EM countermeasure; brownout is reset only; reset reason/time informational (clock restored from NVS/host) | G1/G13; explicitly out of scope for ESP32-S3; optional tier stage e |
 | Key backup / recovery | Seed phrase backup/restore; user choosable; backup is a portable theft target | No backup, seed, escrow or PIN recovery; microSD is only a device-bound encrypted history mirror; lost PIN/device/storage is unrecoverable; on-device erase requires unlock | Deliberate availability trade-off; open decision §7 |
-| Connectivity / RF stack attack surface | Often no radio or isolated radio/USB/NFC with small stack | BLE controller + NimBLE host + USB TinyUSB stack + app + keys on same MCU; HOGP/FIDO require bonded encrypted links and OSM GATT uses protocol v2 ECDH-encrypted pairing + challenge-HMAC auth (accepting unbonded links); Just Works first-pairing MITM remains; USB composite trusts physical access; locked device accepts ciphertext into encrypted inbox from paired hosts; WiFi unused, BLE central/observer disabled | G2/D19/D20; radio boundary absent; host OS/browser validation pending; stage a/d |
+| Connectivity / RF stack attack surface | Often no radio or isolated radio/USB/NFC with small stack | BLE controller + NimBLE host + USB TinyUSB stack + app + keys on same MCU; HOGP/FIDO require bonded encrypted links and OSM GATT uses protocol v2 ECDH-encrypted pairing + challenge-HMAC auth (accepting unbonded links); Just Works first-pairing MITM remains; USB composite trusts physical access while unlocked; locked device stops BLE/OSM CDC, suppresses USB FIDO replies/HID output, and unmounts microSD (SDMMC host deinitialized; card rail has no controllable switch; legacy inbox only); screen-off slows BLE advertising; WiFi unused, BLE central/observer disabled | G2/D19/D20; radio boundary absent; host OS/browser validation pending; stage a/d |
 | Provisioning / supply chain / attestation | Factory SE personalization, key injection under HSM, device attestation, audited records | Manual offline per-device eFuse provisioning (HMAC_UP, Secure Boot digest, flash XTS, anti-rollback, ROM DL, JTAG policy); no HSM/fixture/attestation; signing keys in files/CI secrets; reproducible unsigned builds and owner update-key override exist; 3 of 6 key blocks used | G4/G11/G12/G19; physical validation, HSM signing, attestation, owner-provisioned edition; stage b/c |
 | Certifications / assurance | CC/PSA/FIPS-type certification, independent pen test/fault evaluation (varies by product) | None; simulator/QEMU suites plus gated hardware tests; full two-way BLE OTA on dev firmware/dev-signed packages passed; hub power-fault coverage includes post-transfer verify/commit, post-commit cold boot, factory-erase recovery, PIN setup/cooldown, pairing prompt and TOTP; production-sample acceptance, production-key/DLE/2M timing and forced-rollback HIL pending; no hardware-in-the-loop CI | G4/G7/G19; stage b/e |
 
@@ -215,7 +219,7 @@ must never hold real data.
     enabled.
   - Embedded reliability: 5 s Task WDT with `CONFIG_ESP_TASK_WDT_PANIC=y`,
     800 ms Interrupt WDT and bootloader RTC WDT; LVGL/app, boot main and
-    NimBLE host task subscribed (the host task also arms a 2 s NimBLE callout
+    NimBLE host task subscribed (the host task also arms a 3 s NimBLE callout
     on its event queue) at progress boundaries; cooperative `hal_cooperate()`
     slicing for PBKDF2, OSM2/LittleFS, flash erase/verify, OTA, SD format, JSON
     and bounded BLE drain; durable-save-before-ACK, corrupt-load fail-closed
@@ -233,11 +237,16 @@ must never hold real data.
     streaming; `esp_ota_end` validation; commit only after checks; boot
     confirmation rollback; anti-rollback; production key table separate from
     dev; owner key table override and bridge rotation implemented.
-  - Locked receive surface: paired hosts can use `HELLO`, `TIME`,
-    `DIAG_REQ` and `UNPAIR`; new pairings are denied; `MSG`/`KEY` ciphertext
-    is buffered (max 32) in the encrypted device-tier locked inbox and
-    processed after unlock; firmware updates are denied; logs redact
-    plaintext; microSD only holds an encrypted history mirror.
+  - Locked device unreachable: locking stops the host transports (NimBLE BLE
+    stack stopped/deinitialized so no advertising, connections, HOGP or BLE
+    FIDO; OSM USB CDC disabled with dev debug-only mux discarding binary OSM
+    frames; simulator TCP listener closed), clears host sessions/pairing
+    prompts, unmounts microSD (SDMMC host deinitialized; card rail has no controllable switch), and wipes vault RAM/UI. Defense-in-
+    depth `on_ca_message`/`on_ca_stream` ignore all envelopes/streams while
+    locked. Unlock restarts transport and remounts a previously mounted card
+    (explicit user eject preserved); legacy `data_locked_inbox.json` entries
+    from older firmware are processed only on unlock; logs redact plaintext;
+    microSD only holds an encrypted history mirror.
   - Validation (0.6.2 snapshot dev build `d1701f8-dirty`, 1,648,592 B, no eFuses
     burned): final standard all 12 groups (tooling 25, Node 47, touch 62, storage 20), ASan/UBSan 287.8 s, extended
     120-iteration soak, GCC analyzer 66 simulator + 25 firmware sources with
@@ -250,9 +259,19 @@ must never hold real data.
     power-fault 10/10 in 360.63 s, recovery/safe-mode erase 2/2 in 104.46 s
     and full two-way dev-signed BLE OTA 1/1 in 701.34 s passed; hub power cuts
     cover mid-transfer, verify/commit, post-commit cold boot, factory erase,
-    PIN setup, pairing prompt, cooldown and TOTP saves. Production fuse/Secure
-    Boot/flash-encryption/rollback physical acceptance, production-key/DLE-2M
-    OTA timings and forced-rollback HIL remain pending (G4/G7).
+    PIN setup, pairing prompt, cooldown and TOTP saves. Current-tree locked/
+    power hardening: QEMU 128/128 checks across 3 boots in 121.1 s (47+69+12)
+    with locked-boot transport-stop, injected locked input ignored and legacy
+    inbox processed after unlock; standard all 12 groups passed (touch 62 in
+    188.0 s, storage 20, E2E 20, webui 29.3 s), ASan/UBSan 289.6 s, GCC
+    analyzer 0 findings; dev
+    app 1,653,616 B (`0x193b70`), QEMU
+    app 934,176 B (`0xe4120`); battery-only locked screen-off 60 s measured 127
+    light-sleep entries/exits, 0 aborted, ~61.0 s sleep/~61.0 s expected (~100%
+    duty, max ~911 ms), battery 64%/3910 mV to 62%/3898 mV over ~68 s.
+    Production fuse/Secure Boot/flash-encryption/rollback physical acceptance,
+    production-key/DLE-2M OTA timings and forced-rollback HIL remain pending
+    (G4/G7).
   - Known current gaps that cannot be fixed in software on this board: no
     secure element, no hardware attempt counter, no tamper/RTC/wipe, no
     isolated radio, Just Works initial-pairing MITM / physical USB trust,
@@ -274,8 +293,8 @@ opportunistic or next revision; **P3** future hardware.
 | **PIN policy, KDF budget and cooldown** (current + proposal): keep persisted cooldown and consider raising the minimum from 6 to 8 digits (recommend 10–12 for high value), consider alphanumeric passphrase, use the hardware SHA-512 headroom to raise PBKDF2 iterations with stored `iter` migration while keeping unlock latency acceptable; persist documented policy | Raises online and offline guessing cost; reduces 6-digit (~20-bit) risk; better UX guidance | No hardware attempt counter/monotonic state; software cooldown can be triggered as DoS and bypassed by code exec/root extraction; offline PBKDF2 remains fast on attacker hardware; no wipe-on-attempt | Low/medium effort; **P0** minimum-length/UX decision, **P1** higher-iteration benchmark |
 | **Flash-encrypted partitions and memory hygiene** (current + proposal): flash encryption + OSM2 already cover storage; audit for plaintext leaks, logs, NVS, erased-block remanence; keep lock/erase zeroization; consider SCRUB/cold-boot mitigations and minimizing PSRAM plaintext residency | Defense in depth at rest and after lock; avoids plaintext recovery from deleted blocks/logs | Flash encryption key is in eFuse; PSRAM/internal RAM plaintext while unlocked is not encrypted; physical probing/cold boot not addressed | Low/medium effort; **P1** audit |
 | **Optional microSD risk control** (current + proposal): current card holds only `OSM2` encrypted history mirror under `K_vault`, no keys/identity/tokens, no auto-format, newest authenticated revision; proposal disable card in high-assurance profile/default, treat card as hostile filesystem input (fuzz FatFs paths, size/depth limits), document erase/format and metadata/size leakage | Keeps removable media from becoming a key vault; limits parser/memory-corruption exposure and offline ciphertext exposure | FatFs runs in same MCU address space as keys; card ciphertext enables offline PIN guessing if root also extracted; card metadata/size visible; card loss/retention is user responsibility | Low effort policy, medium fuzzing; **P1** high-assurance default off |
-| **BLE LE Secure Connections bonding, link encryption and protocol v2** (implemented, G2/D19): NimBLE enables LE SC/NVS bonds and requires bonded/encrypted links for HOGP/FIDO; OSM GATT relies on protocol v2 (ephemeral P-256 ECDH PAIR_OK2, 10 s nonce/HMAC AUTH_REQ reconnects, encrypted TOTP grants; only protocol v2 accepted) and accepts unbonded links | Removes passive token capture/replay and clear-token reconnects; protects pairing/TOTP secrets; prevents sniffed-token locked-inbox flooding | BLE controller/host still on same MCU; bonded keys in flash; radio DoS/jamming; compromised host; first pairing still Just Works on hosts without passkey UI (active MITM during initial pairing); Web Bluetooth/OS pairing agent compatibility and real Windows/macOS behavior still need bench validation | Implemented; **P1** remaining host compatibility/passkey UX work |
-| **Reduce exposed protocol and metadata surface** (current + proposal): current advertising carries service UUID + up to 8-char name/full name in scan response, locked device answers `DIAG_REQ`/`TIME`, inbox 32 entries; proposal minimize advertising name/payload, gate or trim diagnostics/time while locked, tighten frame/rate/replay limits, shorten locked session/inbox retention, add host-token rotation/revocation UX, optional advertise-off | Less fingerprinting/presence leakage, smaller attack surface and DoS impact; clearer locked-state policy | Paired-host locked ciphertext delivery is a feature with residual metadata/presence; recipient metadata remains non-goal; RF activity still observable | Low/medium effort; **P1/P2** |
+| **BLE LE Secure Connections bonding, link encryption and protocol v2** (implemented, G2/D19): NimBLE enables LE SC/NVS bonds and requires bonded/encrypted links for HOGP/FIDO; OSM GATT relies on protocol v2 (ephemeral P-256 ECDH PAIR_OK2, 10 s nonce/HMAC AUTH_REQ reconnects, encrypted TOTP grants; only protocol v2 accepted) and accepts unbonded links | Removes passive token capture/replay and clear-token reconnects; protects pairing/TOTP secrets; locked devices stop BLE so no locked-session input is accepted | BLE controller/host still on same MCU; bonded keys in flash; radio DoS/jamming; compromised host; first pairing still Just Works on hosts without passkey UI (active MITM during initial pairing); Web Bluetooth/OS pairing agent compatibility and real Windows/macOS behavior still need bench validation | Implemented; **P1** remaining host compatibility/passkey UX work |
+| **Reduce exposed protocol and metadata surface** (current + proposal): locked devices stop BLE entirely (no advertising/connections) and disable OSM USB CDC; unlocked screen-off advertising slows to 1500-2000 ms and carries service UUID + up to 8-char name/full name in scan response; legacy locked inbox entries (32 max) are processed after unlock only; proposal minimize unlocked advertising name/payload, tighten frame/replay limits, add host-token rotation/revocation UX, optional advertise-off while unlocked with no paired hosts | Less fingerprinting/presence leakage, smaller attack surface and DoS impact; clearer locked-state policy | Recipient metadata and unlocked presence remain non-goal; RF activity is still observable while unlocked; legacy locked-inbox data remains at rest until unlocked | Low/medium effort; **P1/P2** |
 | **Limit unused radios/peripherals** (current + proposal): current firmware leaves WiFi uninitialized, disables BLE central/observer roles, holds speaker amp off, ignores unused audio; proposal compile out unused WiFi/BT profiles and drivers where possible, power/reset unused blocks, keep peripheral set minimal | Less dead code/driver surface and fewer paths to accidentally enable | Silicon and board peripherals still present; touch/display/SD/USB remain; physical attacks unchanged | Low effort; **P2** |
 | **Memory safety, stack protection and runtime hardening** (current + proposal): production config has IRAM/DRAM memory protection + lock and brownout detector on; Task WDT panic + boot/LVGL/NimBLE-host subscription + cooperative slicing implemented (Section 3.1/HARDENING); GCC stack canaries (`CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`) enabled in dev/QEMU/prod; static analysis implemented in CI (GCC analyzer over first-party simulator + firmware sources); remaining proposal: fuzz BLE/fragment/OSM2/update/FatFs/JSON parsers, allocator-failure/stack-depth tests, firmware ASan where feasible, task isolation where supported | Raises bar against RCE from hostile envelopes/cards/BLE; reduces corruption impact | Shared address space: any app RCE still reaches HMAC oracle/plaintext while unlocked; no secure world/key isolation on ESP32-S3; stack canaries cover stack-buffer overflows only, not heap/UAF or ROP | Medium effort; **P1** (stack canaries/WDT liveness/static analysis current; allocator/stack-depth tests pending) |
 | **Watchdog, brownout and power-loss recovery** (current + proposal): Task WDT panic (5 s) + Interrupt WDT (800 ms) + cooperative HAL slicing, NimBLE host-task callout liveness, persistent crash counter + safe mode (Retry/confirmed erase), reset-reason diagnostics, atomic OSM2 temp+rename, durable-save-before-ACK, corrupt-load fail-closed + lock-screen recovery erase, NVS erase/format markers + boot recovery retries/restarts, OTA inactive slot/rollback, low-battery (<=15%) warning, approval/mid-transfer/erase gating, dev-board hardware suites/OTA pass under panic (including mid-transfer, verify/commit, post-commit, factory-erase, PIN-setup, cooldown, pairing-prompt and TOTP hub power cuts), hardware Task WDT hang/reset/recovery test and confirmed destructively erased safe mode reaching fresh Setup; remaining proposal: production-unit HIL/forced-rollback tests, exhaustive save/format power-cut injection, graceful low-battery shutdown | Keeps corrupted/interrupted states fail-closed and recoverable; protects integrity/availability; catches hangs without rebuild loops | No battery RTC/tamper wipe or charger status; crashes only after >30 s stable uptime reset the crash streak; voltage-only battery readings taken on USB cannot yet confirm battery-only discharge/charge characterization; lockout DoS does not erase data; bricked storage/root or failing NVS may need authorized rework; clock is untrusted | Medium effort; **P1** remaining HIL/production tests, P2 graceful shutdown |
@@ -427,9 +446,8 @@ sequenceDiagram
     BLE->>APP: bounded framed message - treated as untrusted RF input
     APP->>APP: validate framing, length, sequence, replay and rate limits
     alt Device locked
-        APP->>SE: verify host/session challenge using SE-held secret
-        SE-->>APP: accept or deny per locked policy
-        APP->>APP: store OSM2-encrypted locked-inbox ciphertext only
+        APP->>APP: transports stopped (no BLE/USB OSM input); ignore any stale frame
+        APP->>APP: legacy locked-inbox entries processed only after unlock
     else Device unlocked
         USER->>UI: enter PIN on device
         UI->>SE: integrity-protected PIN entry - tier-dependent path
@@ -457,8 +475,8 @@ Control/data constraints:
   compromised coprocessor is treated as a network attacker that can drop,
   delay, replay or inject frames, not as a trusted proxy. Host auth should use
   challenge-response or SE-bound secrets so a captured frame does not yield a
-  reusable bearer token; locked receive remains a bounded, rate-limited
-  policy choice.
+  reusable bearer token; the current locked policy is radio/USB OSM transport
+  off, not receiving ciphertext while locked.
 - **PIN entry:** PIN is verified inside the SE with an SE-owned hardware
   attempt counter and lockout/wipe policy. Baseline: app MCU transports PIN
   over a dedicated point-to-point link without logging/buffering. Stronger
@@ -508,7 +526,7 @@ to test, not commitments.
 | **(a) Current-board maximal hardening now** (no new hardware) | Harden production build/config: production overlay guards, debug console off + console/log policy, PIN minimum/KDF benchmark, bonded LE SC BLE + protocol v2 pairing/auth/TOTP (done), USB composite CDC/HID/FIDO with one-shot recovery, reduced advertising/metadata and locked protocol surface, stack protector/memory-safety/static analysis/fuzzing, microSD high-assurance policy, WDT/brownout verification, CI production-config assertions; document remaining single-chip ceiling | All P0/P1 items either landed with tests/evidence or explicitly accepted as risks; production overlay builds reproducibly; dev board marked non-secure; no real data on dev boards | Low/medium cost; UX impact from longer PIN/unlock latency and possible BLE pairing changes. **Unverified:** Web Bluetooth/OS pairing agent compatibility for bonded HOGP/FIDO, achievable KDF latency, USB composite physical activation/OS HID/Web Serial behavior, exact locked-protocol UX |
 | **(b) Production provisioning, validation and test assurance** | Provision pilot production units per [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) (never dev boards/CI); record every acceptance check and eFuse summary per unit/batch; move signing to HSM/offline dual control; publish unsigned hashes + signed packages/`SHA256SUMS`/manifest; build locked-unit HIL fixture (BLE-only, power/reset control) for flash ciphertext, downgrade refusal, forced rollback, power-cut update/erase, PIN cooldown, BLE sniff/impersonation; independent non-invasive review/pen test; offer owner-provisioned edition | Pilot batch acceptance evidence complete; key ceremony/HSM documented; reproducible builds published and owner-verifiable; HIL tests pass; P0 review findings closed; claims match evidence; production-config CI guard active | Medium cost, operational/provisioning complexity, no major UX change. **Unverified:** production fuse/Secure Boot/flash-encryption behavior, production-key/DLE-2M package installation and power-cut/forced-rollback on ES3C35P (dev-board dev-signed two-way OTA passes; G4/G7); HIL automation without debug console; HSM availability/cost |
 | **(c) PCB/architecture revision with independent secure element** | Custom minimal-MCU board: app MCU with secure boot + encrypted flash + minimal peripherals, independent SE over narrow point-to-point link holding root/identity/vault key/PIN verifier/hardware attempt counter and performing key agreement/signing; SE confirmation digest for pairing/update/reset; PIN/touch isolation tier decision; provisioning fixture + per-device key injection/attestation + SE update/rollback; choose curve support (X25519 or protocol migration); fresh-device migration plan | Prototype passes locked-device tests (flash ciphertext, debug locked, SE-enforced PIN attempts/lockout, host auth/update cannot bypass SE, link protocol fuzz/fault tests); interface/protocol reviewed independently; BOM/PCB/UX approval; backup and PIN policies decided | Medium/high cost and PCB complexity; PIN latency; possible identity/protocol migration or fresh-device boundary; no vendor lock (capability-based SE selection); stronger UI tier may add cost. **Unverified:** SE support/performance for required curve/KDF, link fault tolerance, SE fault/assurance claims, provisioning fixtures |
-| **(d) Separate BLE network coprocessor** | Dedicated BLE module/MCU with narrow framed protocol over SPI/UART, no memory access to SE/app MCU, no keys/plaintext/signing keys; app MCU controls reset/power (option to power radio off while locked, losing locked receive); radio firmware signed separately with anti-rollback and MCU-mediated updates; app MCU treats radio as untrusted network; verify throughput/DLE/2M and LE SC compatibility | Containment test proves a compromised radio cannot read/modify app/SE memory, extract keys/plaintext, bypass host auth/update signature, or persist unauthorized firmware; framing/parser fuzzing; radio update/rollback/power-loss safe; BLE compatibility and update-time UX target met | Adds BOM/PCB area and split firmware/update complexity; may require native companion if Web Bluetooth bonding is incompatible; loss of locked receive if radio is off while locked. **Unverified:** narrow protocol can stay small/robust, radio compromise cannot exploit app parser, throughput/battery targets; may share PCB revision with stage c |
+| **(d) Separate BLE network coprocessor** | Dedicated BLE module/MCU with narrow framed protocol over SPI/UART, no memory access to SE/app MCU, no keys/plaintext/signing keys; app MCU controls reset/power (radio is already stopped while locked on the current board); radio firmware signed separately with anti-rollback and MCU-mediated updates; app MCU treats radio as untrusted network; verify throughput/DLE/2M and LE SC compatibility | Containment test proves a compromised radio cannot read/modify app/SE memory, extract keys/plaintext, bypass host auth/update signature, or persist unauthorized firmware; framing/parser fuzzing; radio update/rollback/power-loss safe; BLE compatibility and update-time UX target met | Adds BOM/PCB area and split firmware/update complexity; may require native companion if Web Bluetooth bonding is incompatible. **Unverified:** narrow protocol can stay small/robust, radio compromise cannot exploit app parser, throughput/battery targets; may share PCB revision with stage c |
 | **(e) Tamper, assurance and certification tier** | Optional tamper switch/mesh, battery-backed RTC/monotonic counter, tamper wipe, certified/tamper-hardened SE, independent lab fault-injection/side-channel/pen testing, targeted certification (CC/PSA/FIPS class as required); ongoing HIL/fuzz/security review | Market/regulatory requirement justifies BOM/battery/enclosure/cert cost; independent results match declared tier; tamper response tested for reliability/false triggers; certification scope/cost approved; otherwise explicitly ship best-effort tier with no certification claim | High cost, battery/industrial design, false-trigger/maintenance risk, longer schedule. **Unverified:** tamper reliability, certification scope/cost, fault/side-channel results; only pursue if product requires it |
 
 Sequencing notes: stage (b) is a prerequisite for putting real data on any
@@ -540,14 +558,17 @@ Current-board production unit (stage b):
   sensitive state; raw flash read returns ciphertext; OSM2 covers storage and
   optional microSD mirror; debug console is absent; unsigned, tampered and
   downgraded firmware is rejected; JTAG/ROM download is inaccessible; locked
-  pairings/updates are denied; updates require physical approval.
+  devices stop BLE/OSM CDC transports and unmount microSD (SDMMC host
+  deinitialized; card rail has no controllable switch) so pairing,
+  messages, diagnostics and updates require unlock; updates require physical
+  approval.
 - PIN policy is documented with measured unlock latency, persistent cooldown
   re-armed after power cycle, and an explicit offline-guessing risk statement;
   no dev board holds real data.
 - Post-hardening BLE test shows passive sniffing cannot recover a reusable
   host token and cannot inject accepted host/update traffic without link or
-  session authorization; locked metadata/diagnostic policy and inbox limits
-  are documented and tested.
+  session authorization; locked transport cutoffs, ignored locked input and
+  legacy locked-inbox processing are documented and tested.
 - Every production acceptance check in
   [`PRODUCTION_PROVISIONING.md`](PRODUCTION_PROVISIONING.md) §5 is recorded per
   batch; signing is HSM/offline dual-control; reproducible unsigned builds and

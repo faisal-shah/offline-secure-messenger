@@ -325,7 +325,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     raise ValueError("simulator port out of range")
                 session = BridgeSession(port)
             except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
-                self._send_json(400, {"error": f"Simulator not reachable: {e}"})
+                self._send_json(400, {
+                    "error": "Simulator not reachable "
+                             f"(if the OSM device is locked, unlock it): {e}"})
                 return
             with _sessions_lock:
                 if len(_sessions) >= _MAX_SESSIONS:

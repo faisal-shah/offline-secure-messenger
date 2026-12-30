@@ -509,7 +509,20 @@ class FirmwareUi:
         x2 = min(319, x1 + distance)
         return self.swipe(x1, rect["cy"], x2, rect["cy"], steps=steps)
 
+    def wake_if_off(self, timeout: float = 3.0) -> bool:
+        """Touch-wake the screen when off (first touch is consumed)."""
+        try:
+            if self.power().get("state") != "off":
+                return False
+            self.tap(160, 120)
+            self.wait_for(lambda: self.power().get("state") != "off",
+                          timeout=timeout, desc="screen wake")
+            return True
+        except Exception:
+            return False
+
     def open_textarea(self, name: str) -> str:
+        self.wake_if_off()
         self.tap_obj(name)
         st = self.ui_state()
         if st.get("keyboard") != "1" or st.get("ta") != name:

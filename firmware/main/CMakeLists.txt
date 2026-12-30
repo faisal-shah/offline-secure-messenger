@@ -5,6 +5,7 @@ set(OSM_LFS "${CMAKE_CURRENT_LIST_DIR}/../../osm/littlefs")
 
 set(OSM_APP_SOURCES
     "${OSM_SRC}/app.c"
+    "${OSM_SRC}/peer.c"
     "${OSM_SRC}/crypto.c"
     "${OSM_SRC}/tweetnacl.c"
     "${OSM_SRC}/data/contacts.c"
@@ -36,6 +37,7 @@ set(OSM_APP_SOURCES
     "${OSM_SRC}/screens/scr_totp.c"
     "${OSM_SRC}/screens/scr_totp_entry.c"
     "${OSM_SRC}/screens/scr_home.c"
+    "${OSM_SRC}/screens/scr_nearby.c"
     "${OSM_SRC}/screens/scr_fido.c"
     "${OSM_SRC}/screens/scr_lock.c"
     "${OSM_SRC}/screens/scr_update.c"
@@ -64,7 +66,7 @@ if(CONFIG_OSM_QEMU_TEST)
     list(APPEND OSM_QEMU_SRCS "qemu_test.c")
 else()
     list(APPEND OSM_APP_SOURCES "${OSM_SRC}/transport/transport_ble_nimble.c")
-    list(APPEND OSM_BLE_SRCS "ble_services.c")
+    list(APPEND OSM_BLE_SRCS "ble_services.c" "peer_ble_nimble.c")
 endif()
 if(CONFIG_OSM_DEBUG_UI)
     list(APPEND OSM_QEMU_SRCS "debug_ui.c" "low_power.c")

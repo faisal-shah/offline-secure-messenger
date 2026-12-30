@@ -487,51 +487,38 @@ def test_corrupt_locked_inbox_fails_closed_discards_on_unlock(tmp_path):
     work = tmp_path / "inbox"
     work.mkdir()
     o = _start_ready(str(work), sd=False)
-    ca = TcpClient(o.port, "Laptop")
     try:
-        assert ca.connect(pair=True), ca.last_error
         assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
-        ca.send_message(CHAR_UUID_RX, b"OSM:MSG:QUEUED-INBOX")
-        o.wait_for(lambda: o.state()["inbox"] == 1, desc="locked inbox queued")
         assert _has(o.cmd("CMD:TEST_CORRUPT:data_locked_inbox.json"),
                     "CMD:OK:corrupt")
-        ca.disconnect()
         _kill_proc(o)
         o = None
 
-        # Boot locked (no auto-unlock override needed).
+        # Boot locked (no auto-unlock override needed). The corrupt legacy
+        # locked-inbox file is flagged but does not block a normal unlock.
         o2 = _spawn(str(work), sd=False, auto_unlock=None)
         try:
             ls = o2.cmd("CMD:LOCK_STATE")
             assert _has(ls, "locked=1") and _has(ls, "corrupt=0"), ls
+            assert _has(ls, "transport=0"), ls
             rec = o2.cmd("CMD:RECOVERY_STATE")
             assert _has(rec, "available=0") and _has(rec, "inbox=1"), rec
             assert _has(rec, "storage=0")
             assert o2.state()["inbox"] == 0
 
-            # Reconnect the authenticated host; a new ciphertext must not be
-            # accepted/ACKed while the corrupt inbox refuses overwrite.
-            ca.port = o2.port
-            assert ca.connect(pair=True), ca.last_error
-            ca.acks_received.clear()
-            env = b"OSM:MSG:NEW-WHILE-CORRUPT"
-            ca.send_message(CHAR_UUID_RX, env)
-            ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
-            msgs = ca.poll_until(
-                lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms),
-                timeout=3)
-            assert any(d.startswith(b"OSM:DIAG:") for _, d in msgs), msgs
-            assert ca.compute_msg_id(env) not in ca.acks_received
-            assert o2.state()["inbox"] == 0
+            # Locked boot is unreachable (TCP listener is closed).
+            probe = TcpClient(o2.port, "LockedProbe")
+            assert not probe.connect(pair=False, timeout=0.4)
+            assert probe.sock is None
 
-            # Unlock succeeds and discards the unreadable queue; the corrupt
-            # file is cleared so the next boot is healthy.
+            # Unlock succeeds, starts the transport and discards the
+            # unreadable queue so the next boot is healthy.
             assert _has(o2.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
             assert o2.state()["locked"] == 0
+            ls = o2.cmd("CMD:LOCK_STATE")
+            assert _has(ls, "transport=1"), ls
             rec = o2.cmd("CMD:RECOVERY_STATE")
             assert _has(rec, "available=0") and _has(rec, "inbox=0"), rec
-            ca.disconnect()
-            ca = None
         finally:
             o2.stop()
 
@@ -543,8 +530,6 @@ def test_corrupt_locked_inbox_fails_closed_discards_on_unlock(tmp_path):
         finally:
             o3.stop()
     finally:
-        if ca:
-            ca.disconnect()
         if o:
             _kill_proc(o)
 

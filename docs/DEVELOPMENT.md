@@ -127,9 +127,11 @@ brand-new Setup flow.
    in that device's web **Queue**. Copy the ciphertext into the other browser's
    **Send** tab to deliver it to the destination simulator.
 5. Lock a simulator (**Device & Hosts → Settings → Lock now** or **Auto-lock** presses),
-   verify the clock/waiting count, try a wrong PIN, inspect cooldown feedback,
-   send ciphertext from an authenticated web session while locked, then unlock
-   with the PIN and confirm the queued ciphertext is processed.
+   verify the lock screen (`Locked - connections off`), try a wrong PIN,
+   inspect cooldown feedback, confirm the web session disconnects/refuses
+   local connections and keeps its queued envelope locally, then unlock with
+   the PIN and confirm the transport/SD recover and the web app reconnects and
+   delivers the queued envelope.
 6. Rename the device, change the active host, add a second host, and unpair
    from either side; inspect **Diagnostics** and **Outbox** from the Device tab
    of Device & Hosts (or tap the status-bar outbox badge to review/drop queued
@@ -196,6 +198,7 @@ introspection protocol and widget names).
 | `OSM_SCREEN_POWER=1` | Enable shared display dim/off state machine on the simulator (no physical backlight) |
 | `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | In-memory simulator timeout overrides applied after persisted `data_device.json` `screen_dim_ms`/`screen_off_ms` (defaults 20 s / 60 s; accepted ms 100..86400000, off >= dim, off bumped if below dim). They are not persisted; outside tests the Settings SCREEN TIMEOUT buttons drive the persisted values |
 | `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` / `OSM_FW_TRANSFER_TIMEOUT_MS` | Override firmware-update prompt (120 s), receive-inactivity (30 s) and absolute transfer (900 s) timeouts in desktop tests |
+| `OSM_PEER_SCAN_MS` / `OSM_PEER_RESPONSE_TIMEOUT_MS` / `OSM_PEER_PROMPT_TIMEOUT_MS` / `OSM_PEER_RESULT_MS` | Override nearby-exchange scan (30 s), initiator response wait (36 s), responder prompt (30 s) and failure-result auto-dismiss (10 s) timers in desktop tests (100..600000 ms) |
 | `OSM_OTA_SLOT_SIZE` | Override desktop update slot size limit (default 2 MiB) |
 | `OSM_OTA_FAIL_BEGIN` / `OSM_OTA_FAIL_FINISH` / `OSM_OTA_FAIL_COMMIT` | Inject desktop OTA HAL failures at begin/finish/commit |
 | `OSM_OTA_FAIL_WRITE_AT` | Inject a desktop OTA write failure at the given byte offset |
@@ -218,7 +221,17 @@ Desktop-only test hooks include
 `CMD:TEST_CORRUPT:<file>`,
 `CMD:TEST_WRITE:<file>:<b64url>` (writes base64url content to a device-tier OSM2
 fixture file, e.g. a `data_device.json` missing a current-writer field or a
-low-iteration `data_lock.json`) and `CMD:RECOVERY_STATE`.
+low-iteration `data_lock.json`) and `CMD:RECOVERY_STATE`. Nearby-exchange
+simulator hooks are `CMD:PEER_STATE`, `CMD:PEER_SIM_FOUND:<name>:<rssi>[:<complete>]`,
+`CMD:PEER_SIM_SCAN_DONE`,
+`CMD:PEER_SIM_PEER:<status>:<name>:<id>:<b64pub>`,
+`CMD:PEER_SIM_REQUEST:<name>:<id>:<b64pub>`, `CMD:PEER_SIM_RESPONSE`,
+`CMD:PEER_SIM_FAIL:<connect_fail>:<ready_fail>`,
+`CMD:PEER_SIM_DISCONNECT:initiator|requester`,
+`CMD:PEER_SIM_RSSI:<idx>:<rssi>`,
+`CMD:PEER_SIM_NAME:<idx>:<name>:<complete>`, `CMD:PEER_SIM_REQLINK:<0|1>`,
+`CMD:PEER_SIM_RESP_FAIL:<0|1>`, `CMD:PEER_SIM_LINK_LOST`, and
+`CMD:SIM_IDLE:<ms>`.
 
 ## Testing
 
@@ -241,11 +254,11 @@ low-iteration `data_lock.json`) and `CMD:RECOVERY_STATE`.
 | `node` | 47 tests: 32 protocol/transport (incl. ACK-after-acceptance/rollback/ordering and old-link cleanup) + 7 firmware-package/catalog + 8 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 7 local bridge HTTP API tests (static allowlist, validation, origin/host checks, session cap, overflow) |
 | `builtin` | 100 built-in simulator checks + 33 screenshots, size/set persistence validation |
-| `touch` | 62 tests: 38 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync dirty-edit guard and restart persistence + Settings TIME UTC offset row/modal sign+HH:MM edit, validation, cancel, host-sync refresh and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + storage-failure rollback of contact delete/device name/brightness/timeouts + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/locked inbox/passwords/authenticator + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
-| `storage` | 20 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips, lock pending-save/clean-unlock skip, contact delete rollback, pairing/host-rename rollback, setup rollback/fail-closed, and outbox persist-routing-before-send |
+| `touch` | 73 tests: 38 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync dirty-edit guard and restart persistence + Settings TIME UTC offset row/modal sign+HH:MM edit, validation, cancel, host-sync refresh and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + storage-failure rollback of contact delete/device name/brightness/timeouts + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/legacy locked inbox/passwords/authenticator + locked transport/SD stop+restore/legacy inbox fixture + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 2 Home launcher (tiles/swipe/clock/badge/modal blocking) + 11 nearby exchange (initiator scan/list/connect/back/cancel/Home swipe + responder approve/deny/status-only responses/duplicates/EXISTS/pending-key prompt/suffixes/self/malformed/storage rollback/requester-disconnect approval/prompt-generation guard/publish-failure rollback/local-only fallback/pending-key and pending-contact reconciliation + scan/response/prompt timeout/connect/service/disconnect/link-lost failures + contacts-full/lock/restart + RSSI/name updates during held touch and scan completion + modal/keyboard/Setup/unprovisioned busy + pairing-busy/firmware-update-busy/screen-off wake + auto-lock not postponed + passive-wake rate limit + result persistence/auto-dismiss) + 6 password-manager (UI/HID/lock-wipe + encrypted data) + 7 TOTP authenticator/protocol/data/RFC/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
+| `storage` | 20 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/legacy locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips, lock pending-save/clean-unlock skip, contact delete rollback, pairing/host-rename rollback, setup rollback/fail-closed, and outbox persist-routing-before-send |
 | `firmware_update` | 14 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal and whole-KB progress) |
 | `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
-| `e2e` | 20 consolidated TCP protocol / adversarial / lock / SD integration tests |
+| `e2e` | 20 consolidated TCP protocol / adversarial / lock / SD integration tests (locked boot/device unreachable, transport/SD stop+restore, explicit eject preserved, legacy locked inbox, Companion guidance) |
 | `fido2` | 29 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, corrupt PIN/counter fail-closed behavior, Security Key UI (delete by credential ID), and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) plus `pwa-webui`: `companion-app/tests/pwa_test.py` (prints `PWA TEST PASSED` on success) covering manifest link/three icon entries and `any`/`maskable` purposes, service-worker registration/shell cache boundary (version read dynamically from `sw.js`), stalled shell-request timeout fallback to cache, offline reload with localStorage queue, catalog-refresh network update and package passthrough, version bump/cache invalidation and blocked/unavailable service workers |
 | `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
@@ -271,14 +284,35 @@ in 26.61 s, fuzz 5 in 15.60 s, FIDO2 29 in 38.13 s). Extended 120-iteration
 fuzz soak (`OSM_SOAK_ITERS=120`, 5 passed each): seed `0x5eed` 17.27 s normal
 and 18.08 s under ASan/UBSan; seed `0xC0FFEE` 17.31 s normal. GCC `-fanalyzer`
 static analysis: 66 first-party simulator + 25 firmware sources, 0 findings.
-QEMU: 125/125 checks across 3 boots in 74.5 s (`RESULT:PASS pass=125 fail=0`),
-app 934,240 B (`0xe4160`, 114,336 B / `0x1bea0`, ~10.9% free in its 1 MB factory
-slot). Gated hardware suites also passed on the 0.6.2 dev board: UI
-erase/fresh-setup 2/2 in 53.29 s, features 3/3 in 200.42 s, storage 1/1 in
-18.56 s, web-app E2E 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE HOGP
-HID keyboard 1/1 in 29.92 s, USB composite 5/5 in 72.29 s, power-fault 10/10
-in 360.63 s, recovery + safe-mode erase 2/2 in 104.46 s and signed BLE OTA
-1/1 in 701.34 s; detailed hardware coverage and final bench state are in
+QEMU (current working tree): 128/128 checks across 3 boots in 121.1 s
+(`RESULT:PASS pass=128 fail=0`; 47+69+12), app 934,176 B (`0xe4120`,
+114,400 B / `0x1bee0`, ~10.9% free in its 1 MB factory slot); the historical
+0.6.2 release snapshot was 125/125 in 74.5 s with app 934,240 B (`0xe4160`).
+Current working tree with the direct nearby BLE exchange feature and bug-hunt
+fixes (dev firmware 1,700,752 B / `0x19f390`, QEMU 943,408 B / `0xe6530`):
+`./dev test standard --no-build` passed all 12 groups (tooling 25 in 5.7 s,
+Node 47 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33 screenshots in 4.4 s,
+touch **73 passed in 207.14 s** including `tests/ui_nearby_test.py` 11 passed
+in 21.55 s, storage 20 in 18.9 s, firmware_update 14 in 21.4 s, fuzz 5 in
+14.3 s, FIDO2 29 in 30.9 s, E2E 20 in 27.1 s, webui 23.5 s [18 UI flows + 7
+TOTP/QR flows + `pwa-webui`], authsite 3 in 2.9 s). The nearby suite also
+passed 11/11 under the ASan/UBSan build (`osm/build-asan`, 23.80 s);
+`./dev firmware qemu-test` passed **128/128** checks across 3 boots
+(`RESULT:PASS pass=128 fail=0`); GCC `-fanalyzer` passed over **68**
+simulator + **26** firmware first-party sources with 0 findings; the locally
+signed production build compiles with NimBLE roles at 1,445,888 B
+(`0x161000`; not flashed, no eFuses burned). On a second ES3C35P dev board
+(OSM-0638, current dev build `05a4f55-dirty`, fresh Setup PIN `123456`),
+gated `tests/firmware_nearby_test.py` passed 1/1 in 91.52 s and
+`tests/firmware_webapp_test.py` passed 1/1 in 27.81 s (real BLE nearby
+responder exchange plus Companion BLE pairing/diagnostics/TOTP/encrypted
+bidirectional chat/unpair/locked cutoff). Gated hardware suites previously
+passed on the 0.6.2 dev board (UI erase/fresh-setup 2/2 in 53.29 s, features
+3/3 in 200.42 s, storage 1/1 in 18.56 s, web-app E2E 1/1 in 45.25 s,
+auth-site BLE 3/3 in 57.96 s, BLE HOGP HID keyboard 1/1 in 29.92 s, USB
+composite 5/5 in 72.29 s, power-fault 10/10 in 360.63 s, recovery +
+safe-mode erase 2/2 in 104.46 s, signed BLE OTA 1/1 in 701.34 s). Detailed
+hardware coverage and final bench state are in
 [`HARDENING.md`](HARDENING.md) and the hardware sections below.
 
 Companion browser suites can also be run directly:
@@ -462,6 +496,14 @@ OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_HARDWARE_POWER_FAULT_ERASE=1 \
     --no-project pytest tests/hardware_power_fault_test.py -q -s
 ```
 
+Current-tree note: with a Li-ion battery connected, cutting VBUS through the
+hub disconnects/re-enumerates USB without resetting the MCU, so the
+cold-power-cut tests require the battery-free bench condition documented in
+the test docstring. A battery-attached current-tree attempt passed the
+one-shot inactivity timeout test but could not exercise true power loss
+(skipped the ERASE-gated test); the full 10/10 and recovery/erase runs below
+are 0.6.2 release snapshot hardware results.
+
 The power-fault suite verifies one-shot inactivity timeout recovery (30 s
 minimum), cold power-cycle recovery from composite mode, cutting power
 mid-OTA over BLE and USB composite (running slot and host records remain
@@ -539,13 +581,15 @@ automatically without the USB-Serial/JTAG console.
 | `CMD:KEYPOS:key` | keyboard key rectangle by legend (`a`, `1`, `Shift`, `Space`, `BKSP`, `ENTER`, ...); on the scrambled PIN keypad digits resolve to their current scrambled slots |
 | `CMD:TEXT:name` | textarea/label/button text (`CMD:TEXT:...`) |
 | `CMD:UI_STATE` | `CMD:UI:screen=...,keyboard=...,ta=...,text=...,modals=...,locked=...,busy=...,busy_pct=...` |
-| `CMD:LOCK_STATE` | lock/PIN/corrupt/inbox/failed/contacts/messages/identity/hosts/connected_hosts/cooldown flags |
+| `CMD:LOCK_STATE` | lock/PIN/corrupt/legacy-inbox/failed/contacts/messages/identity/hosts/connected_hosts/cooldown plus `sd` mounted and `transport` running flags |
 | `CMD:IDENTITY` | device identity public key (`CMD:IDENTITY:<base64>`) |
 | `CMD:PBKDF2_KAT` | Run PBKDF2-HMAC-SHA512 known-answer vectors plus a timed 96,000-iteration KDF (`CMD:PBKDF2_KAT:vectors_ok=1,bench_ok=1,ms=<n>`) |
 | `CMD:ADD_CONTACT:<name>:<status>:<pubkey>` | test setup: add contact (status `0` pending sent, `1` pending received, `2` established) |
 | `CMD:SEND:<name>:<text>` | encrypt and queue a message to an established contact |
 | `CMD:RECV_COUNT:<name>` | count received messages for a contact (`CMD:OK:recv_count:<name>:<n>`) |
 | `CMD:DELETE:<name>` | delete a contact, its messages, and its queued outbound envelopes |
+| `CMD:PEER_STATE` | nearby exchange initiator/prompt/candidate state (`CMD:PEER:state=...,prompt=...,prompt_status=...,candidates=...,scanning=...,result=...,error=...`) |
+| `CMD:PEER_SIM_RSSI` / `CMD:PEER_SIM_NAME` / `CMD:PEER_SIM_REQLINK` / `CMD:PEER_SIM_RESP_FAIL` / `CMD:PEER_SIM_LINK_LOST` / `CMD:SIM_IDLE` | nearby test hooks (strict full-string integer/0/1 validation, percent-escaped name/result fields): update a candidate's RSSI/name/name-complete flag in place, toggle simulated responder requester-link liveness, inject final response publication failure, inject a host link-lost/reset event, and age the auto-lock idle origin for auto-lock tests |
 | `CMD:LOCK` | lock the device (PIN vault must exist) |
 | `CMD:UNPAIR_ALL` | remove all paired host records (`CMD:OK:unpair_all`) |
 | `CMD:SIM_BATTERY:<0-100|off>` | Desktop simulator-only battery override (overrides env, refreshes telemetry; `off` clears the override); used by mid-transfer low-battery OTA test |
@@ -558,9 +602,10 @@ automatically without the USB-Serial/JTAG console.
 | `CMD:POWER:TIMEOUT:<dim_ms>:<off_ms>` | Runtime-only screen dim/off timeout override for hardware tests (`100..86400000`, `off_ms >= dim_ms`); does not persist, so next boot/read uses `data_device.json` persisted settings |
 | `CMD:PM` | `CMD:PM:ok=1,max_mhz=160,min_mhz=80,light_sleep=1` (ESP-IDF PM configuration) |
 | `CMD:PM:STATS`, `CMD:PM:RAW` | Parsed PM lock/time-in-mode statistics or raw `esp_pm_dump_locks` output (dev PM profiling) |
+| `CMD:TOUCH_STATE` | ST7123 present/Smart Wake/low-power/INT level/registers/max-touches/read result |
 | `CMD:LP:STATS`, `CMD:LP:RESET`, `CMD:LP:TEST:<ms>`, `CMD:LP:RESULT`, `CMD:LP:CLEAR` | Dev low-power bench light-sleep counters/self-test result (`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`; `LP:TEST` reboots and stores result in NVS) |
 | `CMD:FW_STATE` | Firmware-update engine state (`state=...` (7 pre-erase), `received` durable bytes, `queued` ring bytes, `size`, `window`, `max_frame`, `version`, `build`, `error`) |
-| `CMD:BLE_STATE` | NimBLE session diagnostics (`running=0/1`; per used slot `s<i>:h=<conn_handle>,g=<generation>,mtu=<att_mtu>,sub=,rdy=,fd=<fast_desired>,fa=<fast_applied>,pi=<params_initialized>,pr=<params_requested>,pf=<params_fast>,link=`) |
+| `CMD:BLE_STATE` | NimBLE session diagnostics (`running=0/1`, `transport=0/1`; per used slot `s<i>:h=<conn_handle>,g=<generation>,mtu=<att_mtu>,sub=,rdy=,fd=<fast_desired>,fa=<fast_applied>,pi=<params_initialized>,pr=<params_requested>,pf=<params_fast>,link=`) |
 | `CMD:USB_STATE` | USB mode state (`active`, `one_shot`, `timeout_s`, `armed`) |
 | `CMD:USB_OTG:<30..3600>` / `CMD:USB_OTG:CANCEL` | Arm one-shot USB-OTG composite for N seconds then reset / clear a pending flag |
 | `CMD:DIAG` | `CMD:DIAG:<json>` snapshot (heap/PSRAM/reset reason/SD/battery/screen/`screen_dim_ms`/`screen_off_ms`/configured brightness/`screen_level`/board/OTA support/slot/update key/crash guard; forces a fresh battery read) |
@@ -633,8 +678,9 @@ KDF ~2.3 s, unlock ~3.1 s.
 
 Reset/persistence hardware test (provisioned board, non-destructive to existing
 data; creates and removes `ResetPeer`, resets twice, verifies locked-boot,
-vault restore, and deletion persistence; final 0.6.2 run 1 passed in 18.56 s,
-leaves unlocked Contacts):
+vault restore, and deletion persistence; 0.6.2 snapshot run 1 passed in
+18.56 s, current-tree locked-state build passed 1/1 in 25.89 s; leaves
+unlocked Contacts):
 
 ```bash
 OSM_HARDWARE_STORAGE_TEST=1 uv run --with pytest --no-project \
@@ -656,15 +702,33 @@ Device/Diagnostics capacity rows and near-full/full warnings; plus
 lock-screen attempt warnings (1-4 failures), 5th-attempt
 cooldown countdown, typing/correct-PIN rejection during cooldown, immediate
 countdown at boot after reset, expiry warning (`5 failed attempts - next wrong
-PIN waits 60s`), unlock recovery and clean re-lock. Final 0.6.2 run: 3 passed
-in 200.42 s (leaves the board locked with original PIN and default 20 s /
-60 s timeouts restored, temporary contacts deleted and failure counter
-cleared):
+PIN waits 60s`), unlock recovery and clean re-lock. They also assert the
+locked-state power cutoff (`LOCK_STATE` `sd=0,transport=0`, BLE stopped,
+`CMD:TOUCH_STATE` Smart Wake/low power with INT wake, screen-off light sleep)
+and that unlock restores `sd=1,transport=1` and BLE advertising. 0.6.2
+snapshot run: 3 passed in 200.42 s; current-tree locked-state build passed
+3/3 in 220.13 s (leaves the board locked with original PIN and default 20 s / 60 s
+timeouts restored, temporary contacts deleted and failure counter cleared):
 
 ```bash
 OSM_HARDWARE_FEATURES_TEST=1 OSM_PORT=/dev/ttyACM0 \
     uv run --with pytest --with pyserial --no-project \
     pytest tests/firmware_features_test.py -v
+```
+
+Nearby-exchange responder hardware test (`tests/firmware_nearby_test.py`,
+gated by `OSM_HARDWARE_NEARBY_TEST=1`; requires the peer GATT service in the
+flashed dev firmware and a host BlueZ adapter; drives the board's
+`0xFE10`/`0xFE11` service with the real 104-byte peer wire frame, approves and
+denies on the touch UI, checks duplicates/self rejection/locked BLE
+unreachability, removes temporary contacts and leaves the board locked on its
+original PIN; restart/`CMD:SYNC` or recreate the OS BLE bond if a full-chip
+erase removed the board-side bond before connecting):
+
+```bash
+OSM_HARDWARE_NEARBY_TEST=1 OSM_PORT=/dev/ttyACM0 \
+    uv run --with pytest --with pynacl --with bleak --no-project \
+    pytest tests/firmware_nearby_test.py -v
 ```
 
 The console reports textarea contents (including PIN entry) and widget state
@@ -697,9 +761,13 @@ It verifies pairing approval, hardware diagnostics in the Device tab
 provisioning from the Companion app with live on-device code verification and
 touch-screen deletion, device→web queue metadata + clipboard copy, web→device
 encrypted message delivery/decrypt/ACK, unpair from the web app removing the
-hardware host, and locked-device pairing denial with unlock guidance. It
-leaves the board locked and cleans up its test contact and TOTP entry. Final
-0.6.2 run: 1 passed in 45.25 s on the 0.6.2 dev build; the bench CSR/BlueZ link
+hardware host, and locking the board: the transport/SD stop (`LOCK_STATE`
+`sd=0,transport=0`, BLE `running=0`), the BLE proxy disconnects, the browser
+shows the locked/unlocked guidance and queues locally with no pairing prompt,
+and after console unlock + BLE reconnect the queued envelope can be delivered.
+It leaves the board locked and cleans up its test contact and TOTP entry.
+Current-tree locked-state build passed 1/1 in 33.06 s (0.6.2 snapshot run:
+45.25 s); the bench CSR/BlueZ link
 was OS-bonded, and full-chip/erase removes the board-side bond, so recreate it
 before BLE tests. The board must already be provisioned with PIN + identity
 (`OSM_HW_PIN` defaults to `123456`); `OSM_BLE_NAME` defaults to `OSM-F3BC`. The
@@ -721,19 +789,26 @@ OSM_HARDWARE_OTA_TEST=1 OSM_PORT=/dev/ttyACM0 \
 It covers browser-side image-hash/board guards; device prompt metadata plus
 device denial and web cancellation; device-side bad signature, package/image
 metadata mismatch and invalid ESP image rejection over real BLE; a reset
-mid-transfer leaving the running slot selected; and full signed updates across both A/B slots
+mid-transfer leaving the running slot selected (rebooted board locks/stops
+BLE, the test reopens the console, verifies `transport=0`/`sd=0`, unlocks and
+waits for the BLE proxy to reconnect); and full signed updates across both A/B slots
 (`ota_0` → `ota_1` → `ota_0` in the final run) through the web app, including
 automatic reboot, boot confirmation surviving a further `CMD:RESET`, and
-authenticated reconnection with the stored host token. It leaves hosts removed
-and the board unlocked. The firmware requests a 7.5 ms connection interval and
+authenticated reconnection with the stored host token after each locked boot
+is unlocked. It leaves hosts removed and the board unlocked. The firmware
+requests a 7.5 ms connection interval and
 LE 2M PHY during the transfer, restores 80-120 ms after failures, and raises
 the absolute transfer budget to 15 minutes (30 s receive inactivity still
 aborts stalls). On the BLE 4.0 CSR adapter used for final 0.6.2 bench tests,
 the 1,648,592 B dev image (`d1701f8-dirty`) started on `ota_0` (fw 0.6.2) and
 completed the two signed transfers in 277.7 s and 279.9 s (~5.9 KB/s; whole
 two-way test 701.34 s / 11:41); a modern DLE/2M adapter should be substantially
-faster. The board must be running the dev firmware with the debug console and
-already provisioned with PIN `123456` (`OSM_HW_PIN` override).
+faster. Current-tree locked-state build passed 1/1 in 684.09 s (11:24) (run on the
+preceding 1,653,760 B working-tree image; final 1,653,616 B smoke-tested with
+6 lock/unlock cycles), with transfer+install 278.9 s (`ota_1 -> ota_0`) and
+278.5 s (`ota_0 -> ota_1`) and lock/unlock+BLE-reconnect after every reset. The board
+must be running the dev firmware with the debug console and already
+provisioned with PIN `123456` (`OSM_HW_PIN` override).
 
 For simulated firmware nodes + the simulated web app, `./dev test webui`
 already runs the equivalent Playwright flow against two live simulators
@@ -764,7 +839,9 @@ one-shot flag is cleared and the board returns to USB-Serial/JTAG with
 lock/data state preserved). 0.6.2 release snapshot run: 5 passed in 72.29 s,
 image 1,648,592 B, `max_frame=1024`, `window=32768`, USB OTA stream 20.50 s,
 stream+verify/install 21.41 s, 75.1 KB/s, version 0.6.2 build `usb-hardware`,
-leaves board in USJ mode; final 0.6.2 results are in `HARDENING.md`.
+leaves board in USJ mode; 0.6.2 results are in `HARDENING.md`. Current-tree
+locked-state build passed 6/6 in 91.65 s (image 1,653,616 B, stream 20.32 s,
+stream+verify/install 21.24 s, 76.0 KB/s, leaves board in USJ mode).
 
 ### Hardware watchdog, crash counter and safe-mode test
 
@@ -782,10 +859,12 @@ OSM_HARDWARE_RECOVERY_TEST=1 OSM_PORT=/dev/ttyACM0 \
     uv run --with pytest --no-project pytest tests/firmware_recovery_test.py -v -s
 ```
 
-The destructive safe-mode erase path is also covered by the simulator
+Current-tree locked-state build passed the non-destructive test 1/1 in
+68.27 s (1 skipped without the erase gate). The destructive safe-mode erase
+path is also covered by the simulator
 safe-mode test and shared `hal_storage_erase_all()` QEMU tests. On the bench
 board it is verified with `OSM_HARDWARE_RECOVERY_ERASE=1` (with the test
-file; final 0.6.2 run 2 passed in 104.46 s including the non-destructive test):
+file; 0.6.2 snapshot run 2 passed in 104.46 s including the non-destructive test):
 the device enters safe mode via three hangs, taps **Erase all data** ->
 confirm, reboots to fresh Setup with no PIN/vault, and generates a fresh
 identity; then re-provision the board with
@@ -868,13 +947,14 @@ USB-OTG composite and `TINYUSB_DEBUG_LEVEL=0`) and is signed at `0x151000`
 Secure Boot-signed production image was built locally with a local signing
 key (not flashed, no eFuses burned); a `.osmfw` package adds the 256-byte
 header (1,380,608 B total), and CI publishes production packages only when
-repository update-signing secrets are configured. The validated dev image (`d1701f8-dirty`) is 1,648,592 B
-(`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4% free in each 2 MB ES3C35P OTA
-slot). The validated QEMU profile
-app is 934,240 B (`0xe4160`, 114,336 B / `0x1bea0`, ~10.9% free in its 1 MB
-factory slot; `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
-`sdkconfig.qemu.defaults`, regenerate stale `sdkconfig.qemu` with
-`--fresh-config`; 125/125 checks (47 + 66 + 12) in 74.5 s). CMake rejects a `--prod` configure/build unless
+repository update-signing secrets are configured. The current working-tree dev
+image (`d1701f8-dirty`, including locked transport/SD cutoff and screen-off
+power work) is 1,653,616 B (`0x193b70`, `0x6c490` B = 443,536 B / ~21.1% free
+in each 2 MB ES3C35P OTA slot); the current QEMU profile app is 934,176 B
+(`0xe4120`, 114,400 B / `0x1bee0`, ~10.9% free in its 1 MB factory slot;
+`CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults`,
+regenerate stale `sdkconfig.qemu` with `--fresh-config`; 128/128 checks
+(47 + 69 + 12)). CMake rejects a `--prod` configure/build unless
 `CONFIG_OSM_REQUIRE_EFUSE_ROOT=y`, Secure Boot v2, release flash encryption,
 anti-rollback, `CONFIG_SECURE_DISABLE_ROM_DL_MODE=y`,
 `CONFIG_ESP_CONSOLE_NONE=y`, `CONFIG_LOG_DEFAULT_LEVEL_NONE=y`,
@@ -908,7 +988,7 @@ profile** (`CONFIG_OSM_QEMU_TEST`, `firmware/sdkconfig.qemu.defaults`):
   at `0x620000` so QEMU exercises real A/B OTA switching, boot confirmation
   and rollback-enabled boot; the shared dev defaults enable
   `CONFIG_ESP_TASK_WDT_PANIC=y` (5 s) and cooperative `hal_cooperate()` slices,
-  so the 125-check run validates PBKDF2, saves, erase/format recovery and OTA
+  so the 128-check run validates PBKDF2, saves, erase/format recovery and OTA
   copying without false watchdog resets,
 - `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults` keeps the
   app inside the 1 MB factory partition; delete/regenerate a stale
@@ -935,29 +1015,30 @@ software `esp_restart()` calls (RTC retention tracks phase/counts):
   contact validation/storage, message encryption/revisioned save, pending key,
   device-side pairing approval, challenge-response re-auth, DIAG JSON, rename
   broadcast, `OSM:TIME` clock/timezone sync, fragmented `OSM:MSG` transmit plus
-  host ACK clearing the outbox, pre-staging a locked-inbox envelope in NVS, and
-  streaming/copying the running factory image into `ota_0` through the real
-  ESP-IDF OTA HAL with boot-slot commit (47 phase-1 checks).
+  host ACK clearing the outbox, pre-staging a legacy locked-inbox envelope via
+  `locked_inbox_add()/save()` for upgrade coverage, and streaming/copying the
+  running factory image into `ota_0` through the real ESP-IDF OTA HAL with
+  boot-slot commit (47 phase-1 checks).
 - **Phase 2 (after reboot):** boots committed `ota_0`, PIN persisted, device
   boots locked, vault absent from RAM, device-tier name/host persisted, NVS
-  clock/timezone restored, challenge authentication while locked, locked pairing
-  denied, diagnostics/clock sync while locked, ciphertext buffered in the
-  encrypted locked inbox, wrong PIN rejected, correct PIN unlocks and processes
-  the inbox, original messages/contacts/pending key/host survive, raw
-  storage-partition bytes contain no `QEMU_LOCKED_SECRET` / message/contact/
-  device-name plaintext, real `hal_storage_erase_all()` leaves the entire
-  `storage` and NVS partitions all `0xFF` and blank LittleFS remounts, an
-  interrupted erase is completed by `hal_storage_boot_recover()`, injected
-  partition/NVS erase failures return `FAILED`/false while preserving the
-  pending marker for retry, lock-config save failures exercise pending-save/
-  storage-error fail-closed persistence, a second real OTA copy selects
-  `ota_1`, and `app_factory_erase()` performs a real erase + reboot (66
-  phase-2 checks).
+  clock/timezone restored, transport stopped while locked
+  (`transport.running=0`), injected auth/pair/DIAG/TIME/ciphertext envelopes
+  are ignored with no response or ACK, wrong PIN rejected, correct PIN unlocks,
+  processes the legacy locked-inbox entry, restarts the transport, original
+  messages/contacts/pending key/host survive, raw storage-partition bytes
+  contain no `QEMU_LOCKED_SECRET` / message/contact/device-name plaintext, real
+  `hal_storage_erase_all()` leaves the entire `storage` and NVS partitions all
+  `0xFF` and blank LittleFS remounts, an interrupted erase is completed by
+  `hal_storage_boot_recover()`, injected partition/NVS erase failures return
+  `FAILED`/false while preserving the pending marker for retry, lock-config
+  save failures exercise pending-save/storage-error fail-closed persistence, a
+  second real OTA copy selects `ota_1`, and `app_factory_erase()` performs a
+  real erase + reboot (69 phase-2 checks).
 - **Phase 3 (after app factory erase):** fresh Setup with no PIN, vault key or
   RAM state, hardware device ID and committed `ota_1` slot preserved, old
   vault/device files and NVS namespace/marker gone, no old plaintext in flash
   storage, and storage writable with a regenerated dev root (12 phase-3
-  checks; 125 total).
+  checks; 128 total).
 
 `./dev test qemu` runs the same test as part of the test runner and archives
 the log. `./dev firmware qemu` launches the QEMU image interactively (serial

@@ -143,12 +143,17 @@ Device responses (envelopes over the existing TX characteristic/queue):
 
 ### 3.3 Authentication, locked behavior, duplicates and logging
 
-- `on_ca_message()` intercepts `OSM:TOTP:` before the generic unauthenticated
-  and locked branches:
+- Locked devices stop BLE/OSM CDC transports and `on_ca_message()` ignores all
+  envelopes without ACK/response, so provisioning requires unlocking and
+  reconnecting; `OSM:TOTP_ERR:locked` (and `FW_DENIED:locked`-style checks)
+  remains handler-level/legacy defense-in-depth if an envelope reaches the
+  handler while locked or the vault key is unavailable.
+- When unlocked, `on_ca_message()` intercepts `OSM:TOTP:` before the generic
+  unauthenticated branch:
   - unauthenticated session → `OSM:TOTP_ERR:unauth`, nothing stored, transport
     ACKed so the host gets an explicit result;
-  - authenticated but locked or vault key not ready → `OSM:TOTP_ERR:locked`,
-    nothing queued or stored; after unlock the Companion can retry;
+  - authenticated but vault key not ready → `OSM:TOTP_ERR:locked`, nothing
+    queued or stored; retry after the vault is ready;
   - malformed outer envelope (version/host/nonce/ciphertext encoding/size) →
     `OSM:TOTP_ERR:invalid`; valid encoding but wrong token/AAD/tampered tag →
     `OSM:TOTP_ERR:bad_crypto`.
@@ -282,7 +287,8 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   Base32 tolerance; authenticated provisioning success, idempotent duplicate,
   unauth/no-host denial, wrong token/tamper/AAD/crypto, malformed envelopes,
   invalid decrypted JSON, `\u0000`/control escapes, invalid UTF-8 and
-  duplicate/missing/oversized fields, locked denial + unlock retry, capacity
+  duplicate/missing/oversized fields, locked transport-ignore/legacy
+  handler denial + unlock retry, capacity
   full; device UI add via raw Base32 and URI, duplicate rejection, live
   code/countdown tick, entry view metadata/masked secret, rename validation/save,
   delete cancel/confirm, persistence across reload, lock/modal wipe and
@@ -293,8 +299,8 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   QR file/drop/paste decode with generated fixtures via vendored jsQR,
   invalid/non-QR feedback, failed-QR-after-valid-preview status (existing input
   explicitly left unchanged), rapid two-file decode race (newest started wins),
-  send ACK `#N`, device entry verification, locked-device error and retry after
-  unlock.
+  send ACK `#N`, device entry verification, lock drops connection/disables
+  send, unlock reconnect re-enables and ACKs.
 - `./dev test asan --no-build` (final 0.6.2) passed in 287.8 s: built-in 100,
   touch/Home 40 in 147.49 s, storage 20 in 29.58 s, 4 critical E2E in
   16.67 s, firmware_update 14 in 26.61 s, fuzz 5 in 15.60 s, FIDO2 29 in
@@ -325,7 +331,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   (original feature tests + clock/Change PIN/timeouts/capacity and lock
   warnings/cooldown); Companion web-app E2E over BLE 1/1 in 45.25 s
   (encrypted TOTP provisioning, live on-device code verify, delete, message
-  decrypt/ACK, unpair, locked pairing denial); auth-site BLE 3/3 in 57.96 s
+  decrypt/ACK, unpair, locked-device unreachable/unlock-reconnect); auth-site BLE 3/3 in 57.96 s
   (device TOTP code login, BLE FIDO resident/U2F-style, Reset); recovery +
   destructive safe-mode erase 2/2 in 104.46 s; USB composite 5/5 in 72.29 s;
   BLE HOGP HID keyboard 1/1 in 29.92 s; hub power-fault 10/10 in 360.63 s

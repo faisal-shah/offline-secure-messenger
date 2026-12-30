@@ -267,8 +267,13 @@ def test_hardware_companion_webapp_e2e():
             assert "FLASH — STORAGE" in diag_upper
             assert "MICROSD" in diag_upper
             assert "BATTERY" in diag_upper
-            sd_title = page.locator("#sd-chip").get_attribute("title") or ""
-            assert "microSD mounted" in sd_title and "free of" in sd_title, sd_title
+            sd_resp = ui.cmd("CMD:SD")
+            if "mounted=1" in sd_resp:
+                sd_title = page.locator("#sd-chip").get_attribute("title") or ""
+                assert "microSD mounted" in sd_title and "free of" in sd_title, sd_title
+            else:
+                sd_classes = page.locator("#sd-chip").get_attribute("class") or ""
+                assert "hidden" in sd_classes, (sd_resp, sd_classes)
             _screenshot(page, "hwweb_02_diagnostics.png")
 
             # Authenticator: provision a TOTP entry over authenticated BLE
@@ -367,19 +372,53 @@ def test_hardware_companion_webapp_e2e():
             ui.wait_for(lambda: ui.lock_state()["hosts"] == 0, timeout=6.0,
                         desc="hardware host removed by webapp unpair")
 
-            # Locked hardware rejects a new pairing with unlock guidance.
+            # Locked hardware is unreachable: BLE stops, SD unmounts, the live
+            # browser connection drops, and a new pair attempt cannot reach it.
             ui.delete_contact("WebPeer")
+            ble_before = ui.cmd("CMD:BLE_STATE")
+            assert "running=1" in ble_before and "link=1" in ble_before, ble_before
+            log_before = proxy_log.read_text(errors="replace")
+            disconnects_before = log_before.count("BLE disconnected")
+            assert disconnects_before == 0 or log_before.rstrip().endswith(
+                "BLE connected:"), log_before
             ui.lock_device()
-            assert ui.lock_state()["locked"] == 1
+            lk = ui.lock_state()
+            assert lk["locked"] == 1 and lk.get("transport") == 0, lk
+            assert lk.get("sd") == 0, lk
+            ble_state = ui.cmd("CMD:BLE_STATE")
+            assert "running=0" in ble_state and "transport=0" in ble_state, ble_state
+            state_resp = ui.cmd("CMD:STATE")
+            assert "sd_mounted=0" in state_resp, state_resp
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                try:
+                    log_now = proxy_log.read_text(errors="replace")
+                    if log_now.count("BLE disconnected") > disconnects_before:
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.2)
+            else:
+                raise AssertionError(
+                    f"BLE did not disconnect on lock:\n{_tail(proxy_log)}")
+            # The browser session was dropped by the proxy when BLE stopped;
+            # the unpaired device list is already empty, so retry pairing.
+            page.wait_for_function(
+                "document.querySelectorAll('.device-item').length === 0",
+                timeout=4000)
+            assert not ui.find_rect("pair_approve_btn"), \
+                "locked hardware exposed a pairing prompt"
             page.locator(f".sim-row:has-text(':{vport}') button").click()
             page.wait_for_function(
-                "document.getElementById('toast').textContent.toLowerCase().includes('locked')",
-                timeout=6000)
+                "() => { const t = document.getElementById('toast').textContent.toLowerCase();"
+                " return t.includes('unlock') || t.includes('connection'); }",
+                timeout=8000)
             toast = page.locator("#toast").inner_text()
-            assert "unlock" in toast.lower(), toast
+            assert "unlock" in toast.lower() or "connection" in toast.lower(), toast
             page.wait_for_selector(".modal-overlay", state="detached",
                                    timeout=4000)
-            _screenshot(page, "hwweb_05_locked_pair_denied.png")
+            assert not ui.find_rect("pair_approve_btn")
+            _screenshot(page, "hwweb_05_locked_unreachable.png")
             assert not errors, f"page errors: {errors}"
             browser.close()
             browser = None

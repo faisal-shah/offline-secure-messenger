@@ -22,11 +22,12 @@ bool hal_power_screen_supported(void)
     return s_supported;
 }
 
-void hal_power_set_screen(hal_screen_state_t state)
+bool hal_power_set_screen(hal_screen_state_t state)
 {
     if (state < HAL_SCREEN_OFF || state > HAL_SCREEN_ON)
         state = HAL_SCREEN_ON;
     s_state = state;
+    return true;
 }
 
 void hal_power_set_brightness(int percent)

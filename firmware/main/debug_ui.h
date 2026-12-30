@@ -14,6 +14,8 @@ extern "C" {
  * lock is released so the serial reader task is independent of LVGL. */
 void debug_ui_lvgl_init(void);
 void debug_ui_start(void);
+/* Drain one queued console command from the app/LVGL tick. */
+void debug_ui_poll(void);
 
 /* Handle one CMD: line synchronously on the app/LVGL task (used by the
  * dev-only USB-OTG composite debug CDC interface). The returned response

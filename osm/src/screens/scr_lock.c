@@ -362,7 +362,7 @@ void scr_lock_refresh(void)
 
     uint32_t n = g_app.locked_inbox_count;
     if (n == 0) {
-        lv_label_set_text(waiting_lbl, "No encrypted messages waiting");
+        lv_label_set_text(waiting_lbl, "Locked - connections off");
         lv_obj_set_style_text_color(waiting_lbl, lv_color_hex(UI_COL_MUTED), 0);
     } else {
         app_capacity_t cap;

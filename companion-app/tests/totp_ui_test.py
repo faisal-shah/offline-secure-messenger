@@ -294,7 +294,8 @@ def main():
             page.screenshot(path=str(SHOTS / "totp_web_07_qr_invalid.png"))
             print("PASS: invalid/non-QR image feedback")
 
-            # 6) Locked device denies provisioning with clear web feedback.
+            # 6) Locking makes the device unreachable: the live connection
+            # drops, the UI shows offline/unlock guidance and disables send.
             page.locator("#totp-qr-status").evaluate(
                 "n => { n.textContent = ''; n.style.color = ''; }")
             page.locator("#totp-input").fill("JBSWY3DPEHPK3PXP")
@@ -308,18 +309,22 @@ def main():
             assert page.locator("#totp-preview-name").inner_text() == "Locked Test"
             assert sim.cmd("CMD:LOCK") == ["CMD:OK:lock"]
             assert totp_state(sim) == {"entries": 0, "locked": True, "vault": False}
-            page.locator("#totp-send-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent !== 'Connected'",
+                timeout=5000)
             wait_text(page, "#totp-status", "Unlock the OSM device")
-            assert page.locator("#totp-status").evaluate(
-                "n => n.style.color") != ""
-            assert not page.locator("#totp-send-btn").is_disabled()
-            page.screenshot(path=str(SHOTS / "totp_web_08_locked_error.png"))
+            assert page.locator("#totp-send-btn").is_disabled()
+            page.screenshot(path=str(SHOTS / "totp_web_08_locked_unreachable.png"))
             unlock_via_ui(sim)
             assert totp_state(sim) == {"entries": 3, "locked": False, "vault": True}
+            page.locator("#dev-connect-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
             page.locator("#totp-send-btn").click()
             wait_text(page, "#totp-status", "Saved on device (entry #4).")
             assert totp_state(sim)["entries"] == 4
-            print("PASS: locked-device denial, unlock retry and ACK")
+            print("PASS: locked-device unreachable, unlock reconnect and ACK")
 
             # Confirm the provisioned entries actually appear on the device UI.
             sim.tap_obj("settings_btn")

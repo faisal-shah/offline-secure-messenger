@@ -24,11 +24,12 @@ bool hal_power_screen_supported(void)
     return false;
 }
 
-void hal_power_set_screen(hal_screen_state_t state)
+bool hal_power_set_screen(hal_screen_state_t state)
 {
     if (state < HAL_SCREEN_OFF || state > HAL_SCREEN_ON)
         state = HAL_SCREEN_ON;
     s_state = state;
+    return true;
 }
 
 void hal_power_set_brightness(int percent)
@@ -118,7 +119,7 @@ void hal_power_init(void)
     s_state = HAL_SCREEN_ON;
     s_initialized = true;
     screen_no_light_sleep(true);
-    osm_board_display_set_power(true);
+    (void)osm_board_display_set_power(true);
     osm_board_set_brightness(effective_brightness(HAL_SCREEN_ON));
 }
 
@@ -127,26 +128,52 @@ bool hal_power_screen_supported(void)
     return true;
 }
 
-void hal_power_set_screen(hal_screen_state_t state)
+bool hal_power_set_screen(hal_screen_state_t state)
 {
     if (!s_initialized) hal_power_init();
     if (state < HAL_SCREEN_OFF || state > HAL_SCREEN_ON)
         state = HAL_SCREEN_ON;
-    if (state == s_state) return;
+    if (state == s_state) return true;
 
     if (state == HAL_SCREEN_OFF) {
         /* Kill the backlight first so the panel-off command cannot show a
-         * diagnostic flash, then stop panel scanning/output. */
+         * diagnostic flash, then stop panel scanning/output and put the touch
+         * controller into low-power Smart Wake mode (INT stays armed as a
+         * light-sleep GPIO wake source). Only then release the PM lock so
+         * automatic light sleep can start. */
         osm_board_set_brightness(HAL_POWER_BRIGHTNESS_OFF);
-        osm_board_display_set_power(false);
+        if (!osm_board_display_set_power(false))
+            hal_log("Power", "Display sleep sequence incomplete");
+        (void)osm_board_touch_set_low_power(true);
         screen_no_light_sleep(false);
-    } else {
-        screen_no_light_sleep(true);
-        if (s_state == HAL_SCREEN_OFF)
-            osm_board_display_set_power(true);
-        osm_board_set_brightness(effective_brightness(state));
+        s_state = HAL_SCREEN_OFF;
+        return true;
     }
+
+    screen_no_light_sleep(true);
+    if (s_state == HAL_SCREEN_OFF) {
+        if (!osm_board_touch_set_low_power(false)) {
+            hal_log("Power", "Touch wake failed; staying off");
+            screen_no_light_sleep(false);
+            return false;
+        }
+        if (!osm_board_display_set_power(true)) {
+            hal_log("Power", "Display wake failed; staying off");
+            (void)osm_board_touch_set_low_power(true);
+            screen_no_light_sleep(false);
+            return false;
+        }
+        /* Leave the backlight dark until the app has woken, resumed LVGL and
+         * completed a full redraw; the caller applies brightness after that
+         * so stale panel GRAM contents (e.g. a previous unlocked screen) are
+         * never visible on wake. */
+        s_state = state;
+        return true;
+    }
+
     s_state = state;
+    osm_board_set_brightness(effective_brightness(state));
+    return true;
 }
 
 void hal_power_set_brightness(int percent)

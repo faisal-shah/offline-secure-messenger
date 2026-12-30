@@ -195,7 +195,7 @@ def test_challenge_auth_and_replay_rejection():
         shutil.rmtree(work, ignore_errors=True)
 
 
-def test_locked_device_allows_challenge_auth_but_denies_pair2():
+def test_locked_device_unreachable_and_restarts_after_unlock():
     work = tempfile.mkdtemp(prefix="osm_v2_locked_")
     o = ca = newcomer = None
     try:
@@ -204,33 +204,33 @@ def test_locked_device_allows_challenge_auth_but_denies_pair2():
         assert ca.connect(pair=True, timeout=5), ca.last_error
         token, hid, did = ca.token, ca.host_id, ca.device_id
         ca.disconnect()
+        ca = None
         assert o.cmd("CMD:LOCK") == ["CMD:OK:lock"]
+        ls = o.cmd("CMD:LOCK_STATE")
+        line = next(l for l in ls if l.startswith("CMD:LOCK_STATE:"))
+        assert "locked=1" in line and "transport=0" in line, line
 
-        # Reconnect auth works while locked (needed for locked inbox/clock).
+        # While locked the device is unreachable: neither an existing host
+        # reconnect nor a new pairing can open a transport connection, so no
+        # PAIR_DENIED/auth response is emitted.
+        ca = TcpClient(o.port, "Laptop", host_id=hid)
+        ca.token = token
+        ca.device_id = did
+        assert not ca.connect(pair=True, timeout=0.4)
+        newcomer = TcpClient(o.port, "Newcomer")
+        assert not newcomer.connect(pair=False, timeout=0.4)
+        assert len(o.state()["hosts"]) == 1
+
+        # Unlock restarts the transport; challenge-response auth works again
+        # and provisioning functions for the existing host.
+        unlock_via_ui(o, open_contacts=False)
+        ls = o.cmd("CMD:LOCK_STATE")
+        line = next(l for l in ls if l.startswith("CMD:LOCK_STATE:"))
+        assert "locked=0" in line and "transport=1" in line, line
         ca = TcpClient(o.port, "Laptop", host_id=hid)
         ca.token = token
         ca.device_id = did
         assert ca.connect(pair=True, timeout=5), ca.last_error
-
-        # New PAIR2 is denied while locked and emits no secrets.
-        newcomer = TcpClient(o.port, "Newcomer")
-        assert newcomer.connect(pair=False)
-        key = PairingKey()
-        newcomer.send_message(
-            CHAR_UUID_RX,
-            f"OSM:PAIR2:{newcomer.host_id}:{b64url_encode('Newcomer')}:"
-            f"{b64url_encode(key.pub_bytes)}".encode())
-        deadline = time.time() + 3
-        got = []
-        while time.time() < deadline:
-            got += newcomer._poll_new(0.1)
-            if any(x.startswith(b"OSM:PAIR_DENIED:") for _, x in got):
-                break
-        assert any(x == b"OSM:PAIR_DENIED:locked" for _, x in got), got
-        assert len(o.state()["hosts"]) == 1
-
-        # Unlock restores provisioning functionality for the existing host.
-        unlock_via_ui(o, open_contacts=False)
         entry = totp_entry()
         assert provision_entry(o, ca, entry) == "OSM:TOTP_OK:1"
         assert totp_state(o)["entries"] == 1

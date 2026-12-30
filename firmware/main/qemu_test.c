@@ -489,16 +489,13 @@ static bool phase1(void)
     b64url_text(c->name, s_recipient_b64, sizeof(s_recipient_b64));
     snprintf(s_locked_env, sizeof(s_locked_env), "OSM:MSG:%s:%s",
              s_recipient_b64, s_locked_ct);
-    nvs_handle_t h;
-    bool nvs_ok = nvs_open("qemu_test", NVS_READWRITE, &h) == ESP_OK;
-    if (nvs_ok) {
-        qemu_check(nvs_set_str(h, "locked_env", s_locked_env) == ESP_OK &&
-                   nvs_commit(h) == ESP_OK,
-                   "locked-inbox envelope staged in NVS for reboot");
-        nvs_close(h);
-    } else {
-        qemu_fail("could not open NVS staging namespace");
-    }
+    /* Stage a legacy device-tier locked-inbox entry (from older firmware)
+     * so phase 2 still covers processing it after unlock. New firmware does
+     * not enqueue envelopes while locked because the transport is stopped. */
+    locked_inbox_clear();
+    qemu_check(locked_inbox_add(TEST_HOST_ID, s_locked_env) &&
+               locked_inbox_save(),
+               "legacy locked-inbox envelope staged for reboot");
 
     qemu_persist(contacts_save(), "phase1 contacts checkpoint save");
     qemu_persist(messages_save(), "phase1 messages checkpoint save");
@@ -538,6 +535,8 @@ static bool phase2(void)
 
     qemu_check(lock_has_pin(), "PIN config persisted across reboot");
     qemu_check(g_app.locked, "device boots locked");
+    qemu_check(!g_app.transport.running,
+               "host transport stopped while device is locked");
     qemu_check(!app_factory_erase(),
                "factory erase refused while locked and vault not ready");
     qemu_check(g_app.current_screen == SCR_LOCK, "lock screen active on reboot");
@@ -552,6 +551,8 @@ static bool phase2(void)
     qemu_check(g_app.host_count == 1 &&
                strcmp(g_app.hosts[0].host_id, TEST_HOST_ID) == 0,
                "paired host persisted in device tier");
+    qemu_check(g_app.locked_inbox_count == 1,
+               "legacy locked inbox loaded from device tier");
 
     long long restored = (long long)hal_time_now();
     qemu_check(restored >= 1790000000LL && restored <= 1790000500LL,
@@ -562,57 +563,39 @@ static bool phase2(void)
     snprintf(s_host_id, sizeof(s_host_id), "%s", g_app.hosts[0].host_id);
     snprintf(s_token, sizeof(s_token), "%s", g_app.hosts[0].token);
     b64url_text("QEMU Browser", s_name_b64, sizeof(s_name_b64));
+    /* Even if a stale/injected client exists, a locked device ignores all
+     * envelopes (no pairing/auth/DIAG/TIME responses, no ACK, no inbox add). */
     qemu_transport_test_connect(&g_app.transport, 0);
-    bool locked_auth = qemu_auth_request(0, s_host_id, "QEMU Browser",
-                                         s_token);
-    qemu_check(locked_auth &&
-               g_app.client_sessions[0].state == CLIENT_SESS_AUTHED,
-               "paired host re-authenticates while locked");
-    bool got = qemu_transport_test_pop_tx(&g_app.transport, 0,
-                                          s_tx, sizeof(s_tx));
-    qemu_check(got && strncmp(s_tx, "OSM:HELLO_OK2:", 14) == 0,
-               "HELLO_OK transmitted while locked");
-
-    qemu_transport_test_connect(&g_app.transport, 1);
+    qemu_check(!qemu_auth_request(0, s_host_id, "QEMU Browser", s_token),
+               "locked device ignores host authentication");
+    qemu_check(g_app.client_sessions[0].state == CLIENT_SESS_NONE,
+               "locked device leaves no authenticated session");
+    qemu_check(!qemu_transport_test_pop_tx(&g_app.transport, 0,
+                                           s_tx, sizeof(s_tx)),
+               "locked device transmits no HELLO response");
     const char *host2 = "22222222-3333-4444-5555-666666666666";
     snprintf(s_env, sizeof(s_env), "OSM:PAIR2:%s:%s:AAAA",
              host2, s_name_b64);
-    qemu_transport_test_inject(&g_app.transport, 1, s_env);
-    got = qemu_transport_test_pop_tx(&g_app.transport, 1, s_tx, sizeof(s_tx));
-    qemu_check(got && strcmp(s_tx, "OSM:PAIR_DENIED:locked") == 0,
-               "new pairing denied while locked");
-    qemu_transport_test_disconnect(&g_app.transport, 1);
-
+    qemu_transport_test_inject(&g_app.transport, 0, s_env);
+    qemu_check(!qemu_transport_test_pop_tx(&g_app.transport, 0,
+                                           s_tx, sizeof(s_tx)),
+               "locked device ignores pairing requests");
     qemu_transport_test_inject(&g_app.transport, 0, "OSM:DIAG_REQ");
-    got = qemu_transport_test_pop_tx(&g_app.transport, 0, s_tx, sizeof(s_tx));
-    qemu_check(got && strncmp(s_tx, "OSM:DIAG:", 9) == 0 &&
-               strstr(s_tx, "\"locked\":1") && strstr(s_tx, "\"psram_total\":"),
-               "diagnostics available to authenticated host while locked");
-
+    qemu_check(!qemu_transport_test_pop_tx(&g_app.transport, 0,
+                                           s_tx, sizeof(s_tx)),
+               "locked device ignores diagnostics requests");
     const long long epoch2 = 1790003600LL;
     snprintf(s_env, sizeof(s_env), "OSM:TIME:%lld:120", epoch2);
     qemu_transport_test_inject(&g_app.transport, 0, s_env);
     long long now2 = (long long)hal_time_now();
-    qemu_check(now2 >= epoch2 && now2 <= epoch2 + 5 &&
-               hal_time_tz_offset_minutes() == 120,
-               "clock sync accepted from authenticated host while locked");
-
-    memset(s_locked_env, 0, sizeof(s_locked_env));
-    size_t locked_len = sizeof(s_locked_env);
-    nvs_handle_t h;
-    bool have_env = false;
-    if (nvs_open("qemu_test", NVS_READONLY, &h) == ESP_OK) {
-        have_env = nvs_get_str(h, "locked_env", s_locked_env, &locked_len) == ESP_OK;
-        nvs_close(h);
-    }
-    qemu_check(have_env, "staged locked-envelope ciphertext loaded from NVS");
-    if (have_env) {
-        qemu_transport_test_inject(&g_app.transport, 0, s_locked_env);
-    }
+    qemu_check(now2 < epoch2 && hal_time_tz_offset_minutes() == -360,
+               "locked device ignores clock sync");
+    qemu_transport_test_inject(&g_app.transport, 0, s_locked_env);
     qemu_check(g_app.locked_inbox_count == 1,
-               "ciphertext buffered in encrypted locked inbox");
+               "locked device does not queue new ciphertext");
     qemu_check(g_app.message_count == 0,
                "vault remains wiped while locked");
+    qemu_transport_test_disconnect(&g_app.transport, 0);
 
     lock_result_t bad = app_unlock_device("000000");
     qemu_check(bad == LOCK_WRONG_PIN && g_app.locked,
@@ -667,6 +650,8 @@ static bool phase2(void)
     qemu_check(g_app.host_count == 1 &&
                strcmp(g_app.hosts[0].host_id, s_host_id) == 0,
                "host pairing intact after unlock");
+    qemu_check(g_app.transport.running,
+               "host transport restarted after unlock");
 
     qemu_check(!storage_partition_contains("QEMU_LOCKED_SECRET"),
                "no locked-message plaintext on flash storage");

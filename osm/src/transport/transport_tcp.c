@@ -79,8 +79,9 @@ bool transport_start(transport_t *t)
     return true;
 }
 
-void transport_stop(transport_t *t)
+bool transport_stop(transport_t *t)
 {
+    if (!t) return false;
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         if (t->clients[i].fd >= 0) {
             close(t->clients[i].fd);
@@ -98,6 +99,7 @@ void transport_stop(transport_t *t)
         t->server_fd = -1;
     }
     t->running = false;
+    return true;
 }
 
 static int find_free_slot(transport_t *t)
@@ -346,4 +348,12 @@ void transport_set_fast_link(transport_t *t, int client_idx, bool enable)
     (void)t;
     (void)client_idx;
     (void)enable;
+}
+
+/* Power-saving advertising is firmware-NimBLE-specific. */
+void transport_set_power_saving(transport_t *t, bool enabled, bool advertise)
+{
+    (void)t;
+    (void)enabled;
+    (void)advertise;
 }

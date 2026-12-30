@@ -24,7 +24,7 @@
 
 /* Touch controller (Sitronix ST7123 register map at 0x55) */
 #define OSM_TOUCH_RST       GPIO_NUM_48     /* active low */
-#define OSM_TOUCH_INT       GPIO_NUM_47     /* unused; touch is polled */
+#define OSM_TOUCH_INT       GPIO_NUM_47     /* active-low touch interrupt / smart wake */
 
 /* WS2812 RGB status LED, colour order GRB */
 #define OSM_RGB_LED         GPIO_NUM_40

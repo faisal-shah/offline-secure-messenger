@@ -150,10 +150,16 @@ their bottom **Contacts | Inbox** tabs.
   selectable in **Device & Hosts → Settings → SCREEN TIMEOUT** (**Dim after**
   cycles 5/10/20/30 s and 1/2/5 min; **Screen off** cycles 10/20/30 s and
   1/2/5/10 min; raising dim past off bumps off automatically). The dim level
-  scales with the brightness setting. The first touch while the screen is
-  fully off wakes it and is consumed; a touch while dimmed wakes the screen
-  and activates the control. Incoming pairing prompts wake the screen.
-  Settings persist across reboot and are reset to defaults by factory erase.
+  scales with the brightness setting. While off, the ST77922 panel enters
+  sleep (QSPI-encoded DISPOFF then SLPIN), the ST7123 touch controller enters
+  low-power Smart Wake with its interrupt armed as a light-sleep wake source,
+  and BLE advertising slows to a 1.5–2.0 s interval so the radio does not
+  keep the CPU awake. Wake brings up touch/panel with the backlight still
+  dark, redraws the full screen, then enables the backlight so stale frame
+  content is never shown. A tap wakes the screen and that wake touch is consumed (a touch
+  while dimmed wakes the screen and activates the control); incoming pairing
+  prompts and firmware progress keep/wake the screen. Settings persist across
+  reboot and are reset to defaults by factory erase.
 - **Date & Time:** open from the status-bar clock or the Home **Date & Time**
   tile. The screen shows the local date and 12-hour `H:MM AM/PM` time according
   to the stored UTC offset (set automatically by host sync or manually in
@@ -193,8 +199,10 @@ encrypted TOTP key grant.
 
 Rules and edge cases:
 
-- Pairing is rejected while the device is **locked** (`OSM:PAIR_DENIED:locked`)
-  and while a firmware update is active (`PAIR_DENIED:busy`).
+- Pairing requires an **unlocked** device: locking stops the transports, so
+  the device is undiscoverable and unreachable until you unlock it and
+  reconnect. A firmware update active while unlocked rejects new pairing with
+  `PAIR_DENIED:busy`.
 - A ninth host is refused.
 - Reconnecting uses `AUTH_REQ`/challenge/HMAC response; stale, expired
   (10 s), replayed or wrong-token responses are rejected as unpaired.
@@ -240,6 +248,120 @@ Contact capacity is 32. When the last ~10% of slots are in use (from 29/32)
 the add-contact modal shows `Near full (3 left) - delete old contacts`; at
 32/32 it shows `Contacts full (32) - delete one first` and refuses the add.
 
+### Add a contact directly nearby (BLE, no Companion App or USB)
+
+Two unlocked OSM devices can add each other as established contacts in person
+over Bluetooth Low Energy without a Companion App, USB cable, or QR/code
+copying. Both devices keep their existing contacts and identity; a paired
+Companion connection may remain connected during the exchange.
+
+1. On both devices, unlock with the PIN and stay within a few metres.
+2. On one device, open **Contacts** and tap the blue **Nearby** button in the
+   header (between the gear and `+`). **Nearby Devices** starts a 30-second
+   scan (`Searching for nearby OSM devices...`). Only unlocked OSM devices
+   advertising the OSM service appear; a device that is locked, in a firmware
+   update, or has Bluetooth occupied by four connections is not reachable.
+   Locked, updating, Setup, or busy devices cannot show a prompt.
+3. Tap the other device's row in the list (the row shows its advertised
+   device name, signal in dBm, and the last three bytes of its BLE address for
+   disambiguation; rows update in place while the signal changes). The screen
+   shows `Connecting to …`, `Checking nearby services...`,
+   `Sending request...`, then `Waiting for … to approve...`. Tap **Cancel** to
+   abort (the action button is **Stop scan** during scanning and **Scan
+   again** afterward).
+4. On the other device, a top-layer **Nearby Contact Request** prompt appears
+   over whatever screen is open, showing the requester's device name,
+   full/shortened device ID, and labeled **Deny** / **Approve** buttons. The
+   prompt wakes the display if it was off, without postponing vault
+   auto-lock. Approve only if the name matches the person physically present
+   with you.
+5. Approve saves an **established** contact on the responder immediately and
+   returns the responder's identity to the initiator, which saves the local
+   established contact. The responder result modal shows **Contact Added**,
+   the saved name, and a six-digit comparison code derived from both public
+   keys; the initiator screen shows `Added: <name>`, the responder's `ID:` and
+   the same code. Compare the code on both devices: it must match. The
+   responder's success result modal stays until you tap **OK** (so the code
+   cannot disappear before comparison); failure results dismiss automatically
+   after 10 seconds. The initiator's **Done** button returns to Contacts.
+   Both devices now have an established contact and can encrypt messages to
+   it immediately; pending key-exchange
+   envelopes are not needed for a nearby exchange. If the code does not match,
+   or the other device did not save the contact, remove the contact and do not
+   use it. A successful exchange also removes any queued pending key matching
+   the peer pubkey and stale queued key envelope for that contact.
+
+Behavior and edge cases:
+
+- **Trust model:** the keys are exchanged trust-on-first-use over an
+  unencrypted local BLE link with an on-device approval prompt on the
+  responder, followed by the six-digit code comparison. Only an **approved**
+  `OK` response or an established-duplicate `EXISTS` response carries the
+  responder's stable device ID, name, and public key; `PENDING` and all
+  rejection statuses are status/nonce only. The code proves
+  both devices saw the same pair of keys, but the BLE exchange itself is not
+  an authenticated encrypted channel (residual MITM class equals Just Works
+  BLE pairing). Approve only when meeting the person; if the codes differ,
+  delete the contact.
+- **Duplicates:** if the same public key is already an **established**
+  contact, the responder returns an identity-bearing `EXISTS` reply without
+  prompting or showing a code; the initiator shows `Already in contacts` (or
+  `Added ... (existing contact on other device)` when this device did not yet
+  have it) with the responder ID, and does not add a second row. A pending
+  contact with that key still asks the responder to approve the upgrade. A
+  same-name pending contact created with the local placeholder key is upgraded
+  in place and its queued key envelope removed. If the peer
+  name collides with a different contact's name, the new contact is saved as
+  `<name> (2)`, `<name> (3)`, and so on; the result shows the saved name.
+- **Full capacity:** an initiator at 32/32 contacts refuses before sending a
+  request (`Contacts full - delete one first`), avoiding a one-sided save on
+  the responder. A responder at 32/32 rejects new keys with **Contacts full**
+  (`Request Failed` on the requester). Existing-key duplicates still succeed.
+  Delete a contact first and retry.
+- **Storage failure:** if the responder save fails, it reports `Request
+  Failed` / `Could not save contact` and no contact is left in RAM or on disk.
+  If the link drops while the responder saves, the responder rolls the save
+  back and reports `Requester disconnected`; if the rollback write itself
+  fails, it keeps the contact and the result explicitly says the other device
+  did not get confirmation (no code is shown). If the initiator save fails
+  after the responder saved, it shows `Could not save contact - other device
+  may have added you`; check/remove the contact on the other device. Retry
+  after fixing storage.
+- **Timeout/deny/disconnect:** scan stops automatically after 30 s with **No
+  nearby devices found** or a selectable list; the approval prompt times out
+  after 30 s and answers timeout; the initiator waits up to ~36 s for a final
+  response. Deny returns `Request denied`; a requester disconnect cancels an
+  unanswered prompt (or refuses approval with `Requester disconnected`);
+  connect/discovery/write/disconnect failures, a second requester while a
+  prompt is pending (busy), malformed payloads, and a peer responding with
+  your own identity fail cleanly without adding a contact. A new request while
+  a result modal is open is answered busy and does not replace the modal.
+- **Busy states:** a request is answered busy when the device is locked
+  (radio off), on Setup/unprovisioned, in a firmware update, while a pairing
+  prompt, FIDO prompt, keyboard, busy overlay, or other modal is open, while
+  another nearby prompt/result is visible, or while this device is actively
+  initiating. Starting a nearby exchange while a pairing prompt is open (or
+  vice versa) is rejected as busy; pairing during Nearby scanning is rejected
+  as busy immediately. Incoming nearby requests do not hold the display awake
+  or extend auto-lock; a remote request may wake an off/dimmed display at most
+  once between local touch interactions, and the Scan/connecting/waiting
+  screens follow normal display timeouts. Firmware updates abort a pending
+  nearby prompt and cancel an initiator exchange.
+- **Leaving/cancelling/locking:** tapping **Cancel**, **Back**, the Home
+  bottom-edge swipe, or locking the device cancels the initiator exchange or
+  scan. Locking also clears a pending request and hides the prompt; the device
+  stops advertising and accepting BLE until unlocked. Back returns to
+  Contacts.
+- **Companion connections:** Nearby uses one additional BLE connection for
+  the initiator (and one incoming connection for the responder) within the
+  device's 4-connection BLE limit; it does not disconnect an existing
+  Companion host, though an already-full connection table rejects the
+  connection attempt. Responder GATT responses are tracked per connection and
+  matched by nonce, so a terminal response on one link does not block a new
+  requester.
+
+### Send and receive messages
+
 ### Send and receive messages
 
 1. Open a contact (or start from **Conversation**) and type a message in the
@@ -249,9 +371,9 @@ the add-contact modal shows `Near full (3 left) - delete old contacts`; at
    with recipient metadata. Copy it (canonical envelope) and send it through
    any channel to the recipient.
 3. The recipient pastes the envelope (or bare ciphertext) into their
-   Companion App **Send** tab and sends it to their OSM device. If their
-   device is locked, the already-encrypted envelope is buffered in the
-   encrypted locked inbox and processed after unlock.
+   Companion App **Send** tab and sends it to their OSM device. The envelope
+   waits in the Companion App queue while the device is offline or locked;
+   unlock the OSM device and reconnect to deliver it.
 4. Incoming messages appear in **Inbox** with unread counts; open a
    conversation to read, reply, tap a bubble to delete one message, or use the
    header trash to delete the thread.
@@ -313,7 +435,7 @@ including Home) and three tabs: **Device**, **Settings**, **Hosts**.
   characters). Shows the unique device ID (`OSM-<12 hex>`) and firmware
   version/build ID. Device renames broadcast `OSM:DEV_NAME` to connected hosts.
 - **CAPACITY** card: four compact rows show Contacts, Messages, Outbox,
-  Locked inbox, Pending keys, Hosts, Passwords and Authenticator used/total
+  Legacy locked inbox, Pending keys, Hosts, Passwords and Authenticator used/total
   counts. A warning line beneath the rows lists near-full stores (within the
   last ~10% of capacity, at least one slot) in amber or full stores in red
   with cleanup guidance (for example `Near full: Contacts 29/32 (3 left) -
@@ -416,7 +538,9 @@ credentials for a site, an on-device **Select account** picker lists the
 matching accounts (Cancel returns operation denied; timeout returns the user
 action timeout). Lock and erase cancel a pending request or picker, hide the
 prompt, reset transport channels/reassembly and wipe FIDO RAM state (PIN,
-tokens, credentials); host FIDO requests are denied while locked. See
+tokens, credentials); locking stops BLE (removing BLE FIDO/HID and the OSM
+transport); while locked, USB FIDO HID input is ignored with no response
+(and FIDO state is reset) rather than answering locked CTAP commands. See
 `docs/FIDO2_TOKEN_EXPLORATION.md` for protocol coverage, credential/storage
 files (`data_fido.dat`, `data_fido_counters.dat`, `data_fido_pin.dat`),
 counter-wear tradeoffs, security limits (software crypto, no secure
@@ -601,8 +725,8 @@ until reset, including `device_clock.json` (manual clock set and host
   digits, period and a masked secret. **Send to OSM device** requires a paired
   connected device; the secret is AES-256-GCM encrypted with the independent
   per-host TOTP key and sent as `OSM:TOTP:2:...`. The device replies `OSM:TOTP_OK:<id>` or
-  a clear error (locked device, unauthenticated, invalid entry, full,
-  storage); unlock the OSM and retry after a locked denial. The secret is not
+  a clear error (unauthenticated, invalid entry, full, storage, or handler-level
+  locked); locked devices are unreachable until unlocked and reconnected. The secret is not
   saved in browser storage.
 - **Local storage:** browser `localStorage` stores the host identity, paired
   device records/tokens, queued ciphertext with recipient names, pending
@@ -727,17 +851,33 @@ eFuses on a development board.
   locks it immediately.
 - Locking wipes vault plaintext, identity private key, contacts, messages,
   outbox and pending keys from RAM, clears input fields and hides modals, and
-  shows only the lock screen: clock/date, waiting-ciphertext count (with
-  near-full/full guidance from 29/32: `Locked inbox 29/32 - unlock soon to
-  clear` or `Locked inbox full (32/32) - unlock to clear`), numeric PIN field,
-  error/cooldown line and attempt warning.
-- Already-paired hosts can still authenticate (v2 challenge/HMAC), sync the
-  clock (`OSM:TIME`) and request diagnostics (`OSM:DIAG_REQ`) while locked.
-- Incoming `OSM:MSG`/`OSM:KEY` envelopes from paired hosts are stored as
-  ciphertext in the encrypted device-tier locked inbox (up to 32 entries) and
-  processed after unlock. No plaintext is decrypted or logged.
-- New pairings are denied; firmware update messages are denied with
-  `FW_DENIED:locked`; the lock screen hides host/contact/message UI.
+  stops the host transports: BLE is shut down (no advertising or connections)
+  and the OSM USB CDC protocol is disabled (the dev composite keeps the debug
+  console mux only and discards complete binary OSM frames; production drains
+  CDC input while locked). USB HID/FIDO remain enumerated, but FIDO HID
+  requests get no response and HID keyboard output is refused while locked.
+  The microSD card is unmounted and its SDMMC host deinitialized (the card rail
+  has no controllable power switch); unlocking remounts it if it was mounted
+  before locking, while an explicitly ejected card stays unmounted. On the
+  desktop simulator the TCP listener closes while locked.
+- The lock screen shows clock/date, `Locked - connections off`, the numeric
+  PIN field, error/cooldown line and attempt warning. Older firmware could
+  buffer ciphertext in a legacy locked inbox; if such entries exist on an
+  upgraded device, the lock screen still shows their count and near-full/full
+  guidance (29/32, 32/32) until unlock processes them. New inbound envelopes
+  are not accepted while locked.
+- The Companion App disconnects when the device locks and keeps its queued
+  envelopes locally. Unlock the device, then reconnect/pair again; a legacy
+  locked-inbox item is processed on unlock. The lock screen hides
+  host/contact/message UI.
+- An in-progress firmware update is aborted on lock (`FW_ERROR:locked` when
+  the connection is still up, then transport shutdown); firmware update
+  messages, pairing and all other envelopes are ignored while locked. The
+  clock is not synced while locked; the device clock keeps running from its
+  RTC/NVS state.
+- If the screen is off while locked, only touch wake, the display/touch
+  low-power wake path, clock/timekeeping and housekeeping remain active; touch
+  taps wake the screen (the wake touch is consumed).
 - Wrong PIN attempts are rate-limited by the persisted failure counter and
   doubling cooldown. The lock screen displays the persisted attempt warning
   after 1-4 failures and a live one-second cooldown countdown from the moment
@@ -790,20 +930,21 @@ eFuses on a development board.
   `crash_count`, `crash_limit` (3), `safe_mode` from the persistent boot
   guard, and `screen_dim_ms`/`screen_off_ms` (along with `screen`, `brightness`
   and `screen_level`).
-- **In Companion App:** Device tab snapshot and **Refresh** button. Works while
-  locked for paired hosts over diagnostics only.
+- **In Companion App:** Device tab snapshot and **Refresh** button. Requires an
+  unlocked, connected device; locked devices stop their host transports.
 
 ### Common issues
 
 | Symptom | What to check |
 |---|---|
-| Screen is black/unresponsive | Tap once to wake; verify brightness is not at minimum, check the persisted Screen timeout setting in **Settings → SCREEN TIMEOUT**, check battery, and inspect Diagnostics after connecting the Companion App |
-| Pairing prompt does not appear | Device may be locked (unlock first), a firmware update may be active, or the 8-host limit may be full |
+| Screen is black/unresponsive | Tap once to wake (the display enters panel sleep and touch Smart Wake while off); verify brightness is not at minimum, check the persisted Screen timeout setting in **Settings → SCREEN TIMEOUT**, check battery, and inspect Diagnostics after unlocking the OSM device and reconnecting the Companion App |
+| Pairing prompt does not appear | Device may be locked or its screen off with transports stopped (unlock first, then reconnect), a firmware update may be active, or the 8-host limit may be full |
 | Browser cannot pair over Bluetooth | Use Chrome/Edge over HTTPS or localhost; Safari/Firefox lack Web Bluetooth. For simulators use `./companion-app/run_local.py` |
 | Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
+| Nearby exchange shows no devices / times out / fails | Unlock both devices, keep them within a few metres, close keyboards/modals/pairing or FIDO prompts, and make sure no firmware update is active. Scanning stops after 30 s and the approval prompt after 30 s; tap **Scan again** or retry. A packed connection table (4 BLE connections) or radio unavailable reports `Could not connect`/`Bluetooth unavailable`; disconnect unused hosts. Self/malformed responses, denies, busy rejection, requester disconnect, and storage failures add no contact; clear space/retry. The responder must tap **Approve** on the **Nearby Contact Request** prompt, then both screens should show the same six-digit code; if the codes differ, delete the contact |
 | Wrong PIN / cooldown message | Wait for the displayed live countdown; the warning shows failures remaining before lockout, the countdown is shown immediately at boot while a persisted cooldown is active, and keeping it visible while typing never changes the counter. Cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min; a successful unlock clears the counter |
-| Near-full or full capacity warning | Check **Device & Hosts → Device → CAPACITY** or **Diagnostics → Capacity** for counts and cleanup guidance. Delete contacts/messages/entries, assign or dismiss pending keys, connect a host or drop outbox envelopes, unpair unused hosts, or unlock to process the locked inbox; at full, the add/send action is rejected with guidance |
+| Near-full or full capacity warning | Check **Device & Hosts → Device → CAPACITY** or **Diagnostics → Capacity** for counts and cleanup guidance. Delete contacts/messages/entries, assign or dismiss pending keys, connect a host or drop outbox envelopes, unpair unused hosts, or unlock to process any legacy locked-inbox entries; at full, the add/send action is rejected with guidance |
 | Change PIN fails | Verify the current PIN (wrong current entries count as failed unlocks and obey cooldown); use a 6–12 digit new PIN and confirm it. `Could not change PIN` means the save failed (the old configuration was restored) or an internal KDF error occurred without counting an attempt; `Storage error - try again` means the lock-config write failed and is retried before the next attempt; retry |
 | Unlock shows `Storage error - try again` | The lock-config write recording/clearing failures failed. The device keeps the prior failure/cooldown state and refuses PIN verification until the pending save succeeds; retry when storage is writable. A clean unlock with no failure streak does not rewrite the lock file |
 | Contact delete shows `Delete failed` | Storage could not persist message/outbox/contact deletion. The contact is kept or restored and dependent entries reload; free storage or retry |
@@ -827,7 +968,8 @@ eFuses on a development board.
 | Screen timeouts | Dim default 20 s (presets 5/10/20/30 s, 1/2/5 min); screen off default 60 s (presets 10/20/30 s, 1/2/5/10 min); persisted, off ≥ dim, raising dim bumps off; reset to defaults on erase |
 | Paired hosts | Up to 8 |
 | Contacts / messages | Up to 32 contacts / 256 messages |
-| Outbox / locked inbox | Up to 32 queued envelopes / 32 encrypted locked inbox entries |
+| Nearby exchange | BLE 0xFE10/0xFE11 fixed 104-byte frames; 30 s scan (up to 12 listed candidates), 30 s responder approval prompt, success result stays until OK (failure auto-dismiss 10 s), ~36 s initiator response wait, 250 ms read polling; TOFU approval with a six-digit code derived from both public keys; only OK/EXISTS carry identity, all rejection statuses are status+nonce only; established duplicate keys return EXISTS (matched-existing copy) and name collisions are suffixed ` (2)`, ` (3)`, …; uses an extra BLE connection within the 4-connection limit |
+| Outbox / legacy locked inbox | Up to 32 queued envelopes / 32-entry legacy unlocked-on-upgrade queue (no new entries while locked) |
 | Pending keys | Up to 8 |
 | Password Manager / Authenticator | Up to 16 entries each; near-full/full warnings in list and add flows |
 | Capacity visibility | Device and Diagnostics count all stores, warn within the last ~10% (min 1 slot) or at full, and show cleanup guidance |

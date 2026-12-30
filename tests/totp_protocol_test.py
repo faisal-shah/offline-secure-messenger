@@ -149,6 +149,8 @@ def test_totp_provisioning_auth_locked_errors_and_full():
         ca = TcpClient(o.port, "CA")
         assert ca.connect(pair=True), ca.last_error
         assert len(ca.token) == 32
+        ca_host_id, ca_token, ca_device_id = (
+            ca.host_id, ca.token, ca.device_id)
 
         first = totp_entry()
         assert provision_entry(o, ca, first) == "OSM:TOTP_OK:1"
@@ -221,15 +223,22 @@ def test_totp_provisioning_auth_locked_errors_and_full():
             assert send_totp_envelope(ca, env) == "OSM:TOTP_ERR:invalid", pt
         assert totp_state(o)["entries"] == 1
 
-        # Locked device: explicit denial, RAM wiped, unlock restores.
+        # Locked device: unreachable transport, RAM wiped; unlock remounts
+        # and restarts transport so the host can reconnect and provision.
         assert o.cmd("CMD:LOCK") == ["CMD:OK:lock"]
         assert totp_state(o) == {"entries": 0, "locked": True, "vault": False}
+        locked_probe = TcpClient(o.port, "LockedProbe")
+        assert not locked_probe.connect(pair=False, timeout=0.4)
+        ca.disconnect()
+        ca = None
         second = totp_entry(title="Second", account="bob@example.com",
                             secret="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
-        assert provision_entry(o, ca, second) == "OSM:TOTP_ERR:locked"
-        assert totp_state(o)["entries"] == 0
         unlock_via_ui(o)
         assert totp_state(o) == {"entries": 1, "locked": False, "vault": True}
+        ca = TcpClient(o.port, "CA", host_id=ca_host_id)
+        ca.token = ca_token
+        ca.device_id = ca_device_id
+        assert ca.connect(pair=True, timeout=5), ca.last_error
         assert provision_entry(o, ca, second) == "OSM:TOTP_OK:2"
         assert totp_state(o)["entries"] == 2
 

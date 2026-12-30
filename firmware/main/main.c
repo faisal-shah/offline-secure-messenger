@@ -15,6 +15,7 @@
 #include "esp_mac.h"
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_system.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -158,8 +159,22 @@ static void app_tick_cb(lv_timer_t *timer)
      * Feeds happen only here (task context, real progress boundary). */
     hal_wdt_subscribe_current();
     app_transport_poll();
+#if CONFIG_OSM_DEBUG_UI
+    debug_ui_poll();
+#endif
     hal_wdt_feed();
-    uint32_t period = (app_screen_get_state() == HAL_SCREEN_OFF) ? 100 : 20;
+    uint32_t period = 20;
+    if (app_screen_get_state() == HAL_SCREEN_OFF) {
+        /* Idle screen-off on battery: no periodic BLE/LVGL work beyond the
+         * slow advertising cadence and housekeeping. Keep 100 ms when a
+         * client is connected, USB-OTG composite is active or the USB
+         * debug console is attached so protocol/console stays responsive. */
+        if (usb_mode_is_attached() || usb_serial_jtag_is_connected() ||
+            transport_connected_count(&g_app.transport) > 0)
+            period = 100;
+        else
+            period = 1000;
+    }
     static uint32_t s_period;
     if (period != s_period) {
         s_period = period;
@@ -229,6 +244,7 @@ void app_main(void)
     /* Empty override name -> device_load() restores the user-set name or
      * derives the default from the unique device ID (eFuse base MAC). */
     app_init(disp, touch, NULL, group, false, 0, "");
+    if (touch) osm_board_touch_set_wake_callback(app_screen_wake);
     hal_wdt_feed();
     lv_timer_create(app_tick_cb, 20, NULL);
 #if CONFIG_OSM_DEBUG_UI

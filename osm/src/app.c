@@ -20,6 +20,8 @@
 #include "screens/scr_totp_entry.h"
 #include "screens/scr_home.h"
 #include "screens/scr_fido.h"
+#include "screens/scr_nearby.h"
+#include "peer.h"
 #include "totp.h"
 #include "screens/scr_lock.h"
 #include "screens/scr_update.h"
@@ -85,10 +87,21 @@ static bool b64url_encode_text(const char *text, char *out, size_t out_len);
 /* Screen power manager state (only touched on the LVGL/app task). */
 static hal_screen_state_t s_screen_state = HAL_SCREEN_ON;
 static uint32_t s_screen_activity_ms;
+static bool s_passive_wake_used;
 static uint32_t s_screen_dim_ms = SCREEN_DIM_DEFAULT_MS;
 static uint32_t s_screen_off_ms = SCREEN_OFF_DEFAULT_MS;
 static bool s_screen_inited;
 static bool s_boot_guard_cleared;
+
+/* Locked-state hardware lifecycle (single app/LVGL task). When the vault is
+ * locked the host transports are stopped (BLE radio off, no BLE advertising
+ * or GATT connections, USB OSM CDC disabled) and the microSD card is
+ * unmounted/host-deinitialized. Unlock remounts the card if it was mounted
+ * before locking (or on the first unlock of a locked boot) and restarts the
+ * transport. */
+static bool s_transport_managed;
+static bool s_transport_active;
+static bool s_sd_resume_on_unlock = true;
 
 static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
@@ -156,6 +169,12 @@ static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 static void app_fido_ui_show(const char *action, const char *rp,
                              const char *account)
 {
+    /* FIDO user-presence prompts and nearby-contact approval are mutually
+     * exclusive; a security-key prompt takes priority. */
+    if (app_peer_prompt_state() == PEER_PROMPT_PENDING)
+        app_peer_prompt_deny();
+    else if (app_peer_prompt_state() == PEER_PROMPT_RESULT)
+        app_peer_prompt_dismiss();
     scr_fido_prompt_show(action, rp, account);
     if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
 }
@@ -915,6 +934,11 @@ static void handle_pair2_request(int client_idx, const char *arg)
         app_log("CA->OSM", "Pairing denied: firmware update in progress");
         return;
     }
+    if (peer_is_busy()) {
+        send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "busy");
+        app_log("CA->OSM", "Pairing denied: nearby exchange active");
+        return;
+    }
     if (session_is_authed(client_idx)) return;
 
     const char *c1 = strchr(arg, ':');
@@ -1443,6 +1467,12 @@ static void screen_suspend_rendering(void)
     if (!g_app.dev_disp) return;
     lv_timer_t *rt = lv_display_get_refr_timer(g_app.dev_disp);
     if (rt) lv_timer_pause(rt);
+    /* The animation refresher is a second 33 ms LVGL timer whenever an
+     * animation/transition is active; pause it too so it cannot wake light
+     * sleep while the panel is off. lv_anim_start() resumes it automatically
+     * when a new animation begins. */
+    lv_timer_t *anim = lv_anim_get_timer();
+    if (anim) lv_timer_pause(anim);
     /* Suppress dirty-area accumulation and REFR_REQUEST wakeups while the
      * panel is off; a full redraw happens when the screen wakes. */
     lv_display_enable_invalidation(g_app.dev_disp, false);
@@ -1454,6 +1484,10 @@ static void screen_resume_rendering(void)
     lv_display_enable_invalidation(g_app.dev_disp, true);
     lv_timer_t *rt = lv_display_get_refr_timer(g_app.dev_disp);
     if (rt) lv_timer_resume(rt);
+    if (lv_anim_count_running() > 0) {
+        lv_timer_t *anim = lv_anim_get_timer();
+        if (anim) lv_timer_resume(anim);
+    }
 }
 
 /* LVGL's own LV_EVENT_REFR_REQUEST callback resumes the display refresh timer.
@@ -1493,6 +1527,7 @@ void app_refresh_screen(screen_id_t scr)
     case SCR_LOCK: scr_lock_refresh(); break;
     case SCR_HOME: scr_home_refresh(); break;
     case SCR_FIDO: scr_fido_refresh(); break;
+    case SCR_NEARBY: scr_nearby_refresh(); break;
     default: break;
     }
 }
@@ -1510,44 +1545,66 @@ static void app_refresh_after_wake(void)
     if (sys) lv_obj_invalidate(sys);
 }
 
-static void screen_apply_state(hal_screen_state_t new_state)
+static bool screen_apply_state(hal_screen_state_t new_state)
 {
     if (new_state < HAL_SCREEN_OFF || new_state > HAL_SCREEN_ON)
         new_state = HAL_SCREEN_ON;
     hal_screen_state_t old_state = s_screen_state;
-    if (old_state == new_state) return;
+    if (old_state == new_state) return true;
 
     if (new_state == HAL_SCREEN_OFF) {
         s_screen_state = HAL_SCREEN_OFF;
+        /* Slow BLE advertising for the screen-off idle state while keeping
+         * pairing/reconnect and BLE HID/FIDO discoverability. */
+        transport_set_power_saving(&g_app.transport, true, true);
         ui_wake_overlay_show(true);
         screen_suspend_rendering();
         screen_set_touch_poll_period(SCREEN_OFF_TOUCH_POLL_MS);
-        hal_power_set_screen(HAL_SCREEN_OFF);
-    } else if (new_state == HAL_SCREEN_DIM) {
-        s_screen_state = HAL_SCREEN_DIM;
-        hal_power_set_screen(HAL_SCREEN_DIM);
-        if (old_state == HAL_SCREEN_OFF) {
-            screen_set_touch_poll_period(LV_DEF_REFR_PERIOD);
-            ui_wake_overlay_show(false);
-            screen_resume_rendering();
-            app_refresh_after_wake();
-        }
-    } else {
-        s_screen_state = HAL_SCREEN_ON;
-        hal_power_set_screen(HAL_SCREEN_ON);
-        if (old_state == HAL_SCREEN_OFF) {
-            screen_set_touch_poll_period(LV_DEF_REFR_PERIOD);
-            ui_wake_overlay_show(false);
-            screen_resume_rendering();
-            app_refresh_after_wake();
-        }
+        (void)hal_power_set_screen(HAL_SCREEN_OFF);
+        return true;
     }
+
+    if (old_state == HAL_SCREEN_OFF) {
+        /* Wake touch/panel before resuming LVGL. The HAL keeps the backlight
+         * dark until after the full redraw below, so stale GRAM pixels from
+         * before sleep (for example an unlocked screen that auto-locked while
+         * off) are never exposed. */
+        if (!hal_power_set_screen(new_state)) {
+            app_log("Power", "Screen wake failed; staying off");
+            return false;
+        }
+        s_screen_state = new_state;
+        transport_set_power_saving(&g_app.transport, false, true);
+        screen_set_touch_poll_period(LV_DEF_REFR_PERIOD);
+        ui_wake_overlay_show(false);
+        screen_resume_rendering();
+        app_refresh_after_wake();
+        if (g_app.dev_disp) lv_refr_now(g_app.dev_disp);
+        hal_power_set_brightness(app_screen_brightness_setting());
+        return true;
+    }
+
+    if (!hal_power_set_screen(new_state)) return false;
+    s_screen_state = new_state;
+    return true;
 }
 
 void app_screen_wake(void)
 {
     if (!s_screen_inited) return;
     app_note_activity();
+}
+
+void app_screen_wake_passive(void)
+{
+    if (!s_screen_inited) return;
+    /* Remote nearby requests may wake an off/dimmed display at most once
+     * between local user interactions; repeated request/disconnect cycles
+     * must not keep the panel lit or flash prompts. */
+    if (s_screen_state == HAL_SCREEN_ON || s_passive_wake_used) return;
+    s_passive_wake_used = true;
+    s_screen_activity_ms = hal_get_ms();
+    (void)screen_apply_state(HAL_SCREEN_ON);
 }
 
 void app_screen_force_state(hal_screen_state_t state)
@@ -1559,7 +1616,7 @@ void app_screen_force_state(hal_screen_state_t state)
     }
     if (state < HAL_SCREEN_OFF || state > HAL_SCREEN_ON)
         state = HAL_SCREEN_ON;
-    screen_apply_state(state);
+    (void)screen_apply_state(state);
     s_screen_activity_ms = hal_get_ms();
 }
 
@@ -1569,7 +1626,9 @@ static void app_screen_poll(uint32_t now)
         s_screen_state == HAL_SCREEN_OFF)
         return;
     /* Never dim or blank the panel while a blocking progress dialog is
-     * active (format/unlock may run for many seconds). */
+     * active (format/unlock may run for many seconds). Nearby scanning and
+     * exchanges follow normal display timeouts; an incoming request only
+     * wakes the panel briefly so one remote device cannot hold it on. */
     if (ui_busy_is_visible() || fw_update_keeps_screen_awake() ||
         fido_user_presence_pending()) {
         s_screen_activity_ms = now;
@@ -1577,10 +1636,10 @@ static void app_screen_poll(uint32_t now)
     }
     uint32_t elapsed = now - s_screen_activity_ms;
     if (elapsed >= s_screen_off_ms) {
-        screen_apply_state(HAL_SCREEN_OFF);
+        (void)screen_apply_state(HAL_SCREEN_OFF);
     } else if (s_screen_state == HAL_SCREEN_ON &&
                elapsed >= s_screen_dim_ms) {
-        screen_apply_state(HAL_SCREEN_DIM);
+        (void)screen_apply_state(HAL_SCREEN_DIM);
     }
 }
 
@@ -1589,8 +1648,9 @@ void app_note_activity(void)
     uint32_t now = hal_get_ms();
     g_app.last_activity_ms = now;
     s_screen_activity_ms = now;
+    s_passive_wake_used = false;
     if (s_screen_inited && s_screen_state != HAL_SCREEN_ON)
-        screen_apply_state(HAL_SCREEN_ON);
+        (void)screen_apply_state(HAL_SCREEN_ON);
 }
 
 static void activity_event_cb(lv_event_t *e)
@@ -1716,6 +1776,7 @@ static void app_clear_ui_sensitive(void)
         }
     }
     scr_fido_prompt_hide();
+    scr_nearby_prompt_hide();
     lv_obj_t *top = lv_layer_top();
     if (top) {
         wipe_text_rec(top, false);
@@ -1736,6 +1797,48 @@ static void app_clear_ui_sensitive(void)
     scr_fido_refresh();
 }
 
+static void app_clear_client_sessions_for_lock(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        client_session_t *sess = &g_app.client_sessions[i];
+        if (sess->state == CLIENT_SESS_AUTHED && sess->host_id[0])
+            outbox_reset_for_host(sess->host_id);
+        session_clear(i);
+    }
+    app_pairing_show_next();
+    scr_hosts_refresh_if_active();
+    refresh_kex_ui();
+}
+
+static void app_quiesce_for_lock(void)
+{
+    /* Clear app-side sessions first so transport disconnect callbacks cannot
+     * surface a queued pairing prompt or wake the screen during lock. */
+    peer_on_lock();
+    scr_nearby_prompt_hide();
+    app_clear_client_sessions_for_lock();
+    if (s_transport_active || g_app.transport.running) {
+        if (!transport_stop(&g_app.transport))
+            app_log("Transport", "Stop reported an error");
+        s_transport_active = false;
+    }
+    s_sd_resume_on_unlock = hal_sd_is_mounted();
+    hal_sd_unmount();
+}
+
+static void app_start_transport_if_unlocked(void)
+{
+    if (g_app.locked || !s_transport_managed || s_transport_active) return;
+    transport_set_power_saving(&g_app.transport,
+                               s_screen_state == HAL_SCREEN_OFF, true);
+    if (transport_start(&g_app.transport)) {
+        s_transport_active = true;
+        app_log("Transport", "Started");
+    } else {
+        app_log("Transport", "Failed to start");
+    }
+}
+
 void app_lock_device(void)
 {
     if (g_app.locked || !lock_has_pin()) return;
@@ -1743,21 +1846,13 @@ void app_lock_device(void)
     app_clear_vault();
     lock_lock();
     g_app.locked = true;
-    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
-        client_session_t *sess = &g_app.client_sessions[i];
-        if (sess->state == CLIENT_SESS_PAIR_PROMPT ||
-            sess->state == CLIENT_SESS_PAIR_QUEUED) {
-            send_envelope_to_client(i, MSG_PREFIX_PAIR_DENIED "locked");
-            sess->state = CLIENT_SESS_DENIED;
-        }
-    }
-    app_pairing_show_next();
+    app_quiesce_for_lock();
     app_clear_ui_sensitive();
     scr_lock_clear_input();
     scr_lock_refresh();
     app_navigate_to(SCR_LOCK);
     scr_lock_refresh();
-    app_log("Lock", "Device locked");
+    app_log("Lock", "Device locked (transports stopped, microSD off)");
 }
 
 void app_vault_fail_closed(const char *reason)
@@ -1770,9 +1865,11 @@ void app_vault_fail_closed(const char *reason)
         app_lock_device();
         if (g_app.locked) return;
     }
+    fw_update_on_lock();
     app_clear_vault();
     secure_storage_lock();
     g_app.locked = true;
+    app_quiesce_for_lock();
     app_clear_ui_sensitive();
     scr_lock_clear_input();
     scr_lock_refresh();
@@ -1858,8 +1955,13 @@ lock_result_t app_unlock_device(const char *pin)
     ui_keyboard_hide();
     scr_lock_clear_input();
     app_clear_vault();
+    if (s_sd_resume_on_unlock && !hal_sd_is_mounted()) {
+        if (!hal_sd_mount())
+            app_log("SD", "Could not mount microSD on unlock");
+    }
     if (!app_load_vault()) {
         app_clear_vault();
+        hal_sd_unmount();
         lock_lock();
         g_app.locked = true;
         app_navigate_to(SCR_LOCK);
@@ -1869,6 +1971,7 @@ lock_result_t app_unlock_device(const char *pin)
     }
     g_app.locked = false;
     app_note_activity();
+    app_start_transport_if_unlocked();
     if (g_app.locked_inbox_corrupt) {
         app_log("Lock", "Locked inbox was corrupt; discarding unreadable queue after unlock");
         locked_inbox_clear();
@@ -2416,7 +2519,7 @@ static void __attribute__((noinline)) handle_totp_provision(int client_idx, cons
 static void on_ca_stream(int client_idx, uint16_t char_uuid,
                          const uint8_t *data, size_t len)
 {
-    if (char_uuid != CHAR_UUID_FW) return;
+    if (char_uuid != CHAR_UUID_FW || g_app.locked) return;
     if (!session_is_authed(client_idx)) return;
     fw_update_handle_stream(client_idx, data, len);
 }
@@ -2425,6 +2528,12 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
                           const uint8_t *data, size_t len)
 {
     if (char_uuid != CHAR_UUID_RX || len == 0) return false;
+    /* Locked devices are unreachable by design: transports are stopped, and
+     * any stale/injected delivery is ignored without ACK or response. */
+    if (g_app.locked) {
+        app_log("CA->OSM", "Ignored envelope while locked");
+        return false;
+    }
 
     if (len >= 7 && memcmp(data, "OSM:FW_", 7) == 0) {
         if (!session_is_authed(client_idx)) {
@@ -2547,45 +2656,6 @@ static bool on_ca_message(int client_idx, uint16_t char_uuid,
         return true;
     }
 
-    if (g_app.locked) {
-        /* Ciphertext/keys are accepted into the encrypted device-tier inbox
-         * while locked and only decrypted after PIN unlock. */
-        if (strncmp(buf, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0 ||
-            strncmp(buf, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
-            const char *host_id =
-                g_app.hosts[g_app.client_sessions[client_idx].host_idx].host_id;
-            if (locked_inbox_add(host_id, buf)) {
-                if (!locked_inbox_save()) {
-                    /* Roll back the in-memory add so the host's retry does
-                     * not duplicate the buffered ciphertext. */
-                    g_app.locked_inbox_count--;
-                    memset(&g_app.locked_inbox[g_app.locked_inbox_count], 0,
-                           sizeof(g_app.locked_inbox[g_app.locked_inbox_count]));
-                    app_log("Lock", "Locked inbox save failed; acknowledgement deferred");
-                    return false;
-                }
-                char logbuf[48];
-                snprintf(logbuf, sizeof(logbuf), "Buffered while locked (%u waiting)",
-                         (unsigned)g_app.locked_inbox_count);
-                app_log("Lock", logbuf);
-                if (g_app.current_screen == SCR_LOCK) scr_lock_refresh();
-                return true;
-            }
-            app_log("Lock", "Locked inbox full or invalid envelope — not acknowledged");
-            return false;
-        }
-        if (strncmp(buf, MSG_PREFIX_TIME, strlen(MSG_PREFIX_TIME)) == 0) {
-            handle_time_msg(buf + strlen(MSG_PREFIX_TIME));
-            return true;
-        }
-        if (strcmp(buf, MSG_PREFIX_DIAG_REQ) == 0) {
-            app_send_diag_to_client(client_idx);
-            return true;
-        }
-        app_log("CA->OSM", "Message ignored while locked");
-        return true;
-    }
-
     if (strncmp(buf, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0) {
         return handle_key_exchange_msg(buf + strlen(MSG_PREFIX_KEY));
     }
@@ -2683,7 +2753,6 @@ void app_init(lv_display_t *disp,
         fprintf(stderr, "FATAL: Could not init storage\n");
         g_app.storage_error = true;
     }
-    hal_sd_mount();
     if (!secure_storage_init()) {
         fprintf(stderr, "FATAL: Could not initialize device root key\n");
         g_app.storage_error = true;
@@ -2742,10 +2811,19 @@ void app_init(lv_display_t *disp,
 #else
     g_app.locked = lock_has_pin() || device_tier_corrupt;
 #endif
+    /* microSD stays powered down while locked. An unlocked boot mounts it
+     * before vault loading so the encrypted history mirror can be adopted.
+     * A locked boot defers the mount to the first successful unlock. */
+    s_sd_resume_on_unlock = true;
+    if (!g_app.locked) {
+        (void)hal_sd_mount();
+        s_sd_resume_on_unlock = hal_sd_is_mounted();
+    }
     if (!g_app.locked && secure_storage_vault_ready()) {
         if (!app_load_vault()) {
             g_app.locked = true;
             app_clear_vault();
+            hal_sd_unmount();
         }
     }
 
@@ -2809,7 +2887,11 @@ void app_init(lv_display_t *disp,
     app_note_activity();
     app_battery_poll(true);
 
-    /* Start transport (non-blocking, OK if port unavailable in test mode) */
+    /* Start transport (non-blocking, OK if port unavailable in test mode).
+     * A locked boot keeps the host transport stopped/unreachable until a PIN
+     * unlock starts it. */
+    s_transport_managed = !test_mode;
+    s_transport_active = false;
     transport_init(&g_app.transport, port);
     transport_set_device_name(&g_app.transport,
         g_app.device_name[0] ? g_app.device_name : "OSM");
@@ -2820,12 +2902,8 @@ void app_init(lv_display_t *disp,
         .on_ack        = on_ca_ack,
         .on_stream     = on_ca_stream,
     });
-    if (!test_mode) {
-        if (transport_start(&g_app.transport))
-            app_log("Transport", "Started");
-        else
-            app_log("Transport", "Failed to start (port in use?)");
-    }
+    if (!test_mode && !g_app.locked)
+        app_start_transport_if_unlocked();
 
     /* Start on lock, setup or home */
     if (g_app.locked) {
@@ -2926,16 +3004,34 @@ static bool app_erase_impl(bool recovery)
 
     ui_busy_show(recovery ? "Erasing corrupted data..."
                           : "Erasing device data...");
-    /* Quiesce the host transports and microSD before touching NVS/flash so
-     * BLE bonds/NVS users and FAT writes cannot race the erase. */
+    /* Cancel any nearby exchange/scan and quiesce the host transports and
+     * microSD before touching NVS/flash so BLE bonds/NVS users and FAT writes
+     * cannot race the erase. */
+    peer_on_lock();
+    scr_nearby_prompt_hide();
     bool sd_was_mounted = hal_sd_is_mounted();
-    transport_stop(&g_app.transport);
+    bool transport_was_active = s_transport_active || g_app.transport.running;
+    bool transport_stopped = true;
+    if (transport_was_active)
+        transport_stopped = transport_stop(&g_app.transport);
+    s_transport_active = false;
+    if (!transport_stopped) {
+        ui_busy_hide();
+        app_log("Lock", "Transport stop failed; erase aborted");
+        return false;
+    }
     hal_sd_unmount();
     hal_storage_erase_result_t res = hal_storage_erase_all();
     if (res == HAL_STORAGE_ERASE_UNCHANGED) {
-        if (sd_was_mounted) (void)hal_sd_mount();
-        if (!transport_start(&g_app.transport))
-            app_log("Lock", "Transport restart failed after erase refusal");
+        if (sd_was_mounted && hal_sd_mount())
+            s_sd_resume_on_unlock = true;
+        if (transport_was_active && !g_app.locked) {
+            if (transport_start(&g_app.transport)) {
+                s_transport_active = true;
+            } else {
+                app_log("Lock", "Transport restart failed after erase refusal");
+            }
+        }
         ui_busy_hide();
         app_log("Lock", recovery ? "Recovery erase unavailable; storage unchanged"
                                  : "Factory erase unavailable; storage unchanged");
@@ -3011,6 +3107,7 @@ static void app_screen_leave(screen_id_t scr)
     case SCR_PASSWORDS: scr_passwords_leave(); break;
     case SCR_TOTP: scr_totp_leave(); break;
     case SCR_TIME: scr_time_leave(); break;
+    case SCR_NEARBY: scr_nearby_leave(); break;
     default: break;
     }
 }
@@ -3036,6 +3133,7 @@ static bool app_screen_create(screen_id_t scr)
     case SCR_LOCK: scr_lock_create(); break;
     case SCR_HOME: scr_home_create(); break;
     case SCR_FIDO: scr_fido_create(); break;
+    case SCR_NEARBY: scr_nearby_create(); break;
     default: return false;
     }
     return g_app.screens[scr] != NULL;
@@ -3062,6 +3160,7 @@ static void app_screen_destroy(screen_id_t scr)
     case SCR_LOCK: scr_lock_destroy(); break;
     case SCR_HOME: scr_home_destroy(); break;
     case SCR_FIDO: scr_fido_destroy(); break;
+    case SCR_NEARBY: scr_nearby_destroy(); break;
     default: break;
     }
 }
@@ -3276,6 +3375,7 @@ void app_transport_poll(void)
         app_screen_poll(now);
 
     fw_update_tick(now);
+    peer_poll();
 
     /* Auto-lock runs even while the display is off. */
     if (!g_app.locked && lock_has_pin()) {
@@ -3295,6 +3395,7 @@ void app_transport_poll(void)
     bool screen_off = hal_power_screen_supported() &&
                       s_screen_state == HAL_SCREEN_OFF;
     if (screen_off) return;
+    scr_nearby_tick();
 
     /* Keep the status bar (clock, active host, pending keys, storage) live. */
     static int last_hosts = -1;
@@ -3575,10 +3676,12 @@ bool app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
     return app_outbox_enqueue(CHAR_UUID_TX, envelope);
 }
 
-/* Remove queued OSM:MSG / OSM:KEY envelopes addressed to one recipient.
- * Compacts matching entries out while preserving host routing and state of
- * unrelated entries. */
-static bool outbox_delete_for_recipient(const char *recipient_name)
+/* Remove queued OSM:MSG / OSM:KEY envelopes addressed to one recipient
+ * (selectable kinds), compacting matching entries out while preserving host
+ * routing and state of unrelated entries. */
+static bool outbox_delete_kinds_for_recipient(const char *recipient_name,
+                                             bool match_msgs,
+                                             bool match_keys)
 {
     if (!recipient_name || !recipient_name[0]) return true;
     char recipient_b64[128];
@@ -3600,8 +3703,9 @@ static bool outbox_delete_for_recipient(const char *recipient_name)
     uint32_t write = 0;
     for (uint32_t read = 0; read < old_count; read++) {
         const outbox_entry_t *e = &g_app.outbox[read];
-        bool matches = strncmp(e->data, msg_prefix, (size_t)mn) == 0 ||
-                       strncmp(e->data, key_prefix, (size_t)kn) == 0;
+        bool matches =
+            (match_msgs && strncmp(e->data, msg_prefix, (size_t)mn) == 0) ||
+            (match_keys && strncmp(e->data, key_prefix, (size_t)kn) == 0);
         if (matches) continue;
         if (write != read) g_app.outbox[write] = g_app.outbox[read];
         write++;
@@ -3619,6 +3723,16 @@ static bool outbox_delete_for_recipient(const char *recipient_name)
              (unsigned)(old_count - write));
     app_log("Outbox", logbuf);
     return true;
+}
+
+static bool outbox_delete_for_recipient(const char *recipient_name)
+{
+    return outbox_delete_kinds_for_recipient(recipient_name, true, true);
+}
+
+static bool outbox_delete_keys_for_recipient(const char *recipient_name)
+{
+    return outbox_delete_kinds_for_recipient(recipient_name, false, true);
 }
 
 bool app_delete_contact(uint32_t id)
@@ -3751,6 +3865,48 @@ bool app_pending_keys_save(void)
     return ok;
 }
 
+bool app_nearby_reconcile_contact(const char *saved_name,
+                                  const uint8_t pubkey[CRYPTO_PUBKEY_BYTES])
+{
+    bool ok = true;
+    bool pending_changed = false;
+    if (pubkey) {
+        uint8_t raw[CRYPTO_PUBKEY_BYTES];
+        for (uint32_t i = 0; i < g_app.pending_key_count; ) {
+            if (crypto_b64_to_pubkey(g_app.pending_keys[i].pubkey_b64,
+                                     raw) &&
+                memcmp(raw, pubkey, CRYPTO_PUBKEY_BYTES) == 0) {
+                app_pending_key_remove(i);
+                pending_changed = true;
+            } else {
+                i++;
+            }
+        }
+        if (pending_changed && !app_pending_keys_save()) {
+            (void)app_pending_keys_load();
+            app_log("Peer", "Pending-key cleanup not persisted");
+            ok = false;
+        }
+    }
+    bool outbox_changed = false;
+    if (saved_name && saved_name[0]) {
+        uint32_t before = g_app.outbox_count;
+        if (!outbox_delete_keys_for_recipient(saved_name)) {
+            app_log("Peer", "Queued key-envelope cleanup not persisted");
+            ok = false;
+        }
+        outbox_changed = g_app.outbox_count != before;
+    }
+    if (pending_changed) {
+        if (g_app.current_screen == SCR_ASSIGN_KEY)
+            scr_assign_key_refresh();
+        ui_status_bar_refresh_all();
+    }
+    if (pending_changed || outbox_changed)
+        refresh_kex_ui();
+    return ok;
+}
+
 bool app_pending_keys_load(void)
 {
     g_app.pending_key_count = 0;
@@ -3846,7 +4002,7 @@ static bool app_home_gesture_blocked(void)
     if (ui_keyboard_is_visible() || ui_busy_is_visible() ||
         ui_wake_overlay_is_visible() || fw_update_is_active() ||
         scr_update_is_active() || scr_fido_prompt_visible() ||
-        app_pairing_has_prompt())
+        app_pairing_has_prompt() || app_peer_prompt_pending())
         return true;
     if (has_visible_modal_rec(lv_screen_active())) return true;
     lv_obj_t *layers[] = {
@@ -3856,6 +4012,21 @@ static bool app_home_gesture_blocked(void)
         if (has_visible_modal_rec(layers[i])) return true;
     }
     return false;
+}
+
+bool app_peer_ui_busy(void)
+{
+    if (g_app.locked || !g_app.identity.valid ||
+        !secure_storage_vault_ready() || g_app.storage_corrupt)
+        return true;
+    if (g_app.current_screen == SCR_SETUP) return true;
+    if (ui_keyboard_is_visible() || ui_busy_is_visible() ||
+        fw_update_is_active() || scr_update_is_active() ||
+        fido_user_presence_pending() || scr_fido_prompt_visible() ||
+        app_pairing_has_prompt())
+        return true;
+    /* Other modals on the active screen (rename/delete/TOTP/PM/erase...). */
+    return has_visible_modal_rec(lv_screen_active());
 }
 
 static void app_home_swipe_cb(void)
@@ -4082,6 +4253,59 @@ static void print_rect_cmd(const lv_area_t *a)
     int32_t cy = (a->y1 + a->y2) / 2;
     printf("CMD:RECT:%d:%d:%d:%d:%d:%d\n", cx, cy, a->x1, a->y1, a->x2, a->y2);
     fflush(stdout);
+}
+
+/* Desktop test-hook helpers: strict colon splitting, full-string integer
+ * parsing, and percent-escaping for comma/equals-delimited responses. */
+static int split_colon_fields(char *buf, char **fields, int max_fields)
+{
+    if (!buf || !fields || max_fields <= 0) return -1;
+    int n = 0;
+    char *p = buf;
+    fields[n++] = p;
+    while ((p = strchr(p, ':')) != NULL) {
+        if (n >= max_fields) return -1;
+        *p++ = '\0';
+        fields[n++] = p;
+    }
+    return n;
+}
+
+static bool copy_hook_arg(const char *src, char *dst, size_t cap)
+{
+    if (!src || !dst || cap == 0) return false;
+    size_t n = strlen(src);
+    if (n >= cap) return false;
+    memcpy(dst, src, n + 1);
+    return true;
+}
+
+static bool parse_dec_full(const char *s, long lo, long hi, long *out)
+{
+    if (!s || !*s || !out) return false;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || !end || *end != '\0' || v < lo || v > hi) return false;
+    *out = v;
+    return true;
+}
+
+static void kv_escape(const char *in, char *out, size_t out_len)
+{
+    if (!out || out_len == 0) return;
+    if (!in) in = "";
+    size_t o = 0;
+    for (size_t i = 0; in[i] && o + 4 < out_len; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == ',' || c == '=' || c == '%' || c < 0x20 || c == 0x7F) {
+            int n = snprintf(out + o, out_len - o, "%%%02X", c);
+            if (n <= 0) break;
+            o += (size_t)n;
+        } else {
+            out[o++] = (char)c;
+        }
+    }
+    out[o] = '\0';
 }
 
 static void process_stdin_command(char *cmd)
@@ -4350,6 +4574,29 @@ static void process_stdin_command(char *cmd)
         printf("CMD:%s:test_write\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
+    else if (strncmp(cmd, "CMD:TEST_LOCKED_INBOX:", 22) == 0) {
+        /* Desktop test harness only: populate the legacy device-tier
+         * locked-inbox queue (up to MAX_LOCKED_INBOX) to exercise lock-screen
+         * capacity warnings without a reachable transport. */
+        char *end = NULL;
+        long n = strtol(cmd + 22, &end, 10);
+        bool ok = end && *end == '\0' && n >= 0 && n <= MAX_LOCKED_INBOX;
+        if (ok) {
+            locked_inbox_clear();
+            for (long i = 0; i < n; i++) {
+                char env[64];
+                snprintf(env, sizeof(env), "OSM:MSG:LEGACY%02ld", i);
+                if (!locked_inbox_add("testhost", env)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) ok = locked_inbox_save();
+            if (g_app.current_screen == SCR_LOCK) scr_lock_refresh();
+        }
+        printf("CMD:%s:test_locked_inbox\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
     else if (strcmp(cmd, "CMD:HID_STATE") == 0) {
         /* Desktop simulator fake HID sink state: exact typed text is
          * base64url-encoded so spaces/symbols survive the line protocol. */
@@ -4484,6 +4731,184 @@ static void process_stdin_command(char *cmd)
             totp_parsed_wipe(&parsed);
         }
     }
+    else if (strcmp(cmd, "CMD:PEER_STATE") == 0) {
+        char res[200], err[160];
+        kv_escape(app_peer_result_name(), res, sizeof(res));
+        kv_escape(app_peer_error(), err, sizeof(err));
+        printf("CMD:OK:peer_state:state=%d,prompt=%d,prompt_status=%d,"
+               "candidates=%u,scanning=%d,result=%s,error=%s\n",
+               (int)app_peer_state(), (int)app_peer_prompt_state(),
+               app_peer_prompt_status(),
+               (unsigned)app_peer_candidate_count(),
+               app_peer_scanning() ? 1 : 0, res, err);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_FOUND:", 19) == 0) {
+        char buf[128];
+        char *f[4];
+        int nf = -1;
+        long rssi = -50, complete = 1;
+        bool ok = copy_hook_arg(cmd + 19, buf, sizeof(buf)) &&
+                  (nf = split_colon_fields(buf, f, 4)) >= 1 && nf <= 3 &&
+                  f[0][0] && strlen(f[0]) < PEER_WIRE_NAME_FIELD &&
+                  contact_valid_name(f[0]);
+        if (ok && nf >= 2 && !parse_dec_full(f[1], -127, 20, &rssi)) ok = false;
+        if (ok && nf >= 3 && !parse_dec_full(f[2], 0, 1, &complete)) ok = false;
+        if (!ok) {
+            printf("CMD:ERR:peer_found_syntax\n");
+        } else {
+            peer_sim_found(f[0], (int)rssi, complete != 0);
+            printf("CMD:OK:peer_found\n");
+        }
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:PEER_SIM_SCAN_DONE") == 0) {
+        peer_sim_scan_complete();
+        printf("CMD:OK:peer_scan_done\n");
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_RSSI:", 18) == 0) {
+        char buf[64];
+        char *f[3];
+        long idx = -1, rssi = 0;
+        if (!copy_hook_arg(cmd + 18, buf, sizeof(buf)) ||
+            split_colon_fields(buf, f, 3) != 2 ||
+            !parse_dec_full(f[0], 0, 1000, &idx) ||
+            !parse_dec_full(f[1], -127, 20, &rssi)) {
+            printf("CMD:ERR:peer_rssi_syntax\n");
+        } else {
+            const peer_candidate_t *c = app_peer_candidate((uint32_t)idx);
+            if (!c) {
+                printf("CMD:ERR:peer_rssi_index\n");
+            } else {
+                peer_on_scan_result(c->addr, c->addr_type, c->name, (int)rssi,
+                                    c->name_complete != 0);
+                printf("CMD:OK:peer_rssi\n");
+            }
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_NAME:", 18) == 0) {
+        char buf[128];
+        char *f[4];
+        long idx = -1, complete = -1;
+        int nf = copy_hook_arg(cmd + 18, buf, sizeof(buf))
+                     ? split_colon_fields(buf, f, 4) : -1;
+        bool ok = nf == 3 && parse_dec_full(f[0], 0, 1000, &idx) &&
+                  parse_dec_full(f[2], 0, 1, &complete) && f[1][0] &&
+                  strlen(f[1]) < PEER_WIRE_NAME_FIELD &&
+                  contact_valid_name(f[1]);
+        if (!ok) {
+            printf("CMD:ERR:peer_name_syntax\n");
+        } else {
+            const peer_candidate_t *c = app_peer_candidate((uint32_t)idx);
+            if (!c) {
+                printf("CMD:ERR:peer_name_index\n");
+            } else {
+                peer_on_scan_result(c->addr, c->addr_type, f[1], c->rssi,
+                                    complete != 0);
+                printf("CMD:OK:peer_name\n");
+            }
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_PEER:", 18) == 0) {
+        char buf[256];
+        char *f[5];
+        long status = -1;
+        int nf = copy_hook_arg(cmd + 18, buf, sizeof(buf))
+                     ? split_colon_fields(buf, f, 5) : -1;
+        bool ok = nf == 4 && parse_dec_full(f[0], 0, 8, &status);
+        if (!ok) {
+            printf("CMD:ERR:peer_peer_syntax\n");
+        } else if (!peer_sim_set_peer((int)status, f[1], f[2], f[3])) {
+            printf("CMD:ERR:peer_peer_config\n");
+        } else {
+            printf("CMD:OK:peer_peer\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_REQUEST:", 21) == 0) {
+        char buf[256];
+        char *f[4];
+        int nf = copy_hook_arg(cmd + 21, buf, sizeof(buf))
+                     ? split_colon_fields(buf, f, 4) : -1;
+        if (nf != 3 || !f[0][0] || !f[1][0]) {
+            printf("CMD:ERR:peer_request_syntax\n");
+        } else {
+            peer_sim_remote_request(f[0], f[1], f[2]);
+            printf("CMD:OK:peer_request\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_DISCONNECT:", 24) == 0) {
+        const char *which = cmd + 24;
+        if (strcmp(which, "initiator") == 0) {
+            peer_sim_disconnect(false);
+        } else if (strcmp(which, "requester") == 0) {
+            peer_sim_disconnect(true);
+        } else {
+            printf("CMD:ERR:peer_disconnect_syntax\n");
+            fflush(stdout);
+            return;
+        }
+        printf("CMD:OK:peer_disconnect\n");
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_REQLINK:", 21) == 0) {
+        long connected = -1;
+        if (!parse_dec_full(cmd + 21, 0, 1, &connected)) {
+            printf("CMD:ERR:peer_reqlink_syntax\n");
+        } else {
+            peer_sim_set_requester_connected(connected != 0);
+            printf("CMD:OK:peer_reqlink:%ld\n", connected);
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_RESP_FAIL:", 23) == 0) {
+        long fail = -1;
+        if (!parse_dec_full(cmd + 23, 0, 1, &fail)) {
+            printf("CMD:ERR:peer_resp_fail_syntax\n");
+        } else {
+            peer_sim_set_response_fail(fail != 0);
+            printf("CMD:OK:peer_resp_fail:%ld\n", fail);
+        }
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:PEER_SIM_LINK_LOST") == 0) {
+        peer_sim_link_lost();
+        printf("CMD:OK:peer_link_lost\n");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:PEER_SIM_RESPONSE") == 0) {
+        int status = 0;
+        char name[PEER_WIRE_NAME_FIELD] = "";
+        char id[PEER_WIRE_ID_FIELD] = "";
+        char ename[128], eid[96];
+        bool own_key = false;
+        bool ok = peer_sim_get_response(&status, name, sizeof(name),
+                                        id, sizeof(id), &own_key);
+        kv_escape(name, ename, sizeof(ename));
+        kv_escape(id, eid, sizeof(eid));
+        printf("CMD:OK:peer_response:ok=%d,status=%d,name=%s,id=%s,own_key=%d\n",
+               ok ? 1 : 0, status, ename, eid, own_key ? 1 : 0);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:PEER_SIM_FAIL:", 18) == 0) {
+        char buf[64];
+        char *f[3];
+        long cf = -1, rf = -1;
+        if (!copy_hook_arg(cmd + 18, buf, sizeof(buf)) ||
+            split_colon_fields(buf, f, 3) != 2 ||
+            !parse_dec_full(f[0], 0, 1, &cf) ||
+            !parse_dec_full(f[1], 0, 1, &rf)) {
+            printf("CMD:ERR:peer_fail_syntax\n");
+        } else {
+            peer_sim_set_fail(cf != 0, rf != 0);
+            printf("CMD:OK:peer_fail\n");
+        }
+        fflush(stdout);
+    }
     else if (strcmp(cmd, "CMD:RECOVERY_STATE") == 0) {
         printf("CMD:RECOVERY:available=%d,storage=%d,inbox=%d,lock=%d\n",
                app_recovery_available() ? 1 : 0,
@@ -4496,6 +4921,18 @@ static void process_stdin_command(char *cmd)
         static char json[2200];
         app_build_diag_json(json, sizeof(json));
         printf("CMD:DIAG:%s\n", json);
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:SIM_IDLE:", 13) == 0) {
+        /* Test hook: move the auto-lock idle origin into the past without
+         * touching the display activity timer. */
+        long ms = -1;
+        if (!parse_dec_full(cmd + 13, 0, 3600000, &ms)) {
+            printf("CMD:ERR:sim_idle_range\n");
+        } else {
+            g_app.last_activity_ms = hal_get_ms() - (uint32_t)ms;
+            printf("CMD:OK:sim_idle:%ld\n", ms);
+        }
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:SIM_BATTERY:", 16) == 0) {
@@ -4547,13 +4984,14 @@ static void process_stdin_command(char *cmd)
             hal_sd_get_usage(&sd_total, &sd_free);
         printf("CMD:LOCK_STATE:locked=%d,pin=%d,corrupt=%d,inbox=%u,"
                "failed=%u,cooldown=%u,auto_lock=%d,sd=%d,"
-               "sd_total=%llu,sd_free=%llu\n",
+               "transport=%d,sd_total=%llu,sd_free=%llu\n",
                g_app.locked ? 1 : 0, lock_has_pin() ? 1 : 0,
                lock_is_corrupt() ? 1 : 0, (unsigned)g_app.locked_inbox_count,
                (unsigned)lock_failed_attempts(),
                (unsigned)lock_cooldown_remaining_s(),
                lock_auto_lock_minutes(),
                hal_sd_is_mounted() ? 1 : 0,
+               g_app.transport.running ? 1 : 0,
                (unsigned long long)sd_total, (unsigned long long)sd_free);
         fflush(stdout);
     }
@@ -4573,7 +5011,7 @@ static void process_stdin_command(char *cmd)
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
             "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK",
-            "HOME","FIDO"
+            "HOME","FIDO","NEARBY"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";
@@ -5153,7 +5591,7 @@ static void process_stdin_command(char *cmd)
             "SETUP","CONTACTS","KEY_EXCHANGE",
             "INBOX","CONVERSATION","ASSIGN_KEY","TIME","HOSTS","DIAG","SD",
             "OUTBOX","PASSWORDS","PM_ENTRY","TOTP","TOTP_ENTRY","LOCK",
-            "HOME","FIDO"
+            "HOME","FIDO","NEARBY"
         };
         const char *scr_name = (g_app.current_screen < SCR_COUNT) ?
             scr_names[g_app.current_screen] : "UNKNOWN";

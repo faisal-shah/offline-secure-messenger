@@ -31,14 +31,15 @@ flowchart TD
     KW -->|"SHA-512"| WRAP["wrapping key"]
     KPIN --> WRAP
     WRAP -->|"XSalsa20-Poly1305 unwrap"| KVAULT["K_vault (random 256-bit)<br/>RAM only while unlocked"]
-    KDEV --> DEVT["Device tier files<br/>hosts, tokens, device name,<br/>lock config, locked ciphertext inbox"]
+    KDEV --> DEVT["Device tier files<br/>hosts, tokens, device name,<br/>lock config, legacy locked inbox"]
     KVAULT --> VAULTT["Vault tier files<br/>identity, contacts, messages,<br/>outbox, pending keys"]
     KVAULT --> SD["microSD encrypted archive<br/>osm_messages.dat"]
 ```
 
-- **`K_device`** protects the device tier that must remain readable while the
-  device is locked: device settings, paired host records/tokens, lock config,
-  and the queue of already-encrypted envelopes received while locked.
+- **`K_device`** protects the device tier that remains readable for boot/lock
+  recovery: device settings, paired host records/tokens, lock config, and any
+  legacy `data_locked_inbox.json` from older firmware (not written while
+  locked; processed only after a valid PIN unlock).
 - **`K_vault`** is random per vault (generated at first PIN setup) and is
   wrapped under the PIN-derived key combined with the device root. It is
   loaded only on successful PIN unlock and zeroized on lock (`lock_lock()` /
@@ -61,12 +62,26 @@ flowchart TD
   LittleFS is formatted only when the storage partition is blank/erased; a
   corrupt non-blank partition fails closed rather than wiping device data.
 - **Locked state** wipes vault plaintext, identity/private key, messages,
-  contacts, pending keys and outbox from `g_app` RAM, wipes and clears UI text
-  fields/lists, and shows only the clock/date/waiting-count lock screen.
-  Authenticated hosts can still authenticate, send `OSM:TIME` and `OSM:DIAG_REQ`;
-  `OSM:MSG` / `OSM:KEY` envelopes are stored encrypted in the device-tier
-  locked inbox and processed only after unlock. New pairings get
-  `OSM:PAIR_DENIED:locked` without a prompt.
+  contacts, pending keys and outbox from `g_app` RAM, clears app sessions/
+  pairing prompts, wipes/clears UI text fields/lists, stops the host
+  transports (BLE NimBLE stack stopped/deinitialized with no advertising or
+  connections, OSM USB CDC disabled; dev composite keeps a debug-only console
+  mux that discards complete length-prefixed binary OSM frames; production
+  drains/discards CDC RX; simulator TCP listener closed), unmounts microSD and
+  deinitializes its SDMMC host (the card rail has no controllable power
+  switch), and shows only the clock/date/`Locked - connections off`
+  lock screen (legacy waiting count only if older queued entries exist).
+  Locked boots start with transport stopped and microSD unmounted; unlock
+  restarts transport and remounts microSD if it was mounted before locking (or
+  first unlock of a locked boot; an explicit eject remains unmounted).
+  USB HID/FIDO remain enumerated but FIDO HID requests get no response, HID
+  keyboard output is refused, and the FIDO report queue/channel state is
+  cleared on lock. The dev CDC debug-only mux discards complete length-prefixed
+  binary frames; production drains/discards CDC RX while locked. Defense-in-
+  depth handlers ignore all envelopes/streams while locked; legacy
+  `data_locked_inbox.json` entries from older firmware are processed after
+  unlock. Pairing, diagnostics, clock sync and firmware updates require an
+  unlocked, reconnected host.
 - **Firmware update trust chain:** production builds embed the production
   Ed25519 update public key table (`OSM_FW_USE_PROD_KEY`; private seed kept
   offline / in the `OSM_FW_SIGNING_KEY` GitHub Actions secret, never in git).
@@ -389,7 +404,7 @@ lock it down. Keep separate build directories for dev (`build/`) and production
 - On an unlocked unit with a configured PIN and ready vault, **Device & Hosts
   → Settings → RESET → Erase all data** (confirmed) destructively erases the
   entire internal LittleFS `storage` partition (device/host/lock/vault/
-  locked-inbox records) and NVS (dev root, clock and erase marker), wipes RAM/UI
+  legacy locked-inbox records) and NVS (dev root, clock and erase marker), wipes RAM/UI
   vault/device/host/outbox state and static keys, and restarts to Setup with
   a new identity/PIN (the eFuse-MAC device ID persists). If flash erase is
   interrupted or fails part-way, the device fails closed and a pending NVS
@@ -455,18 +470,26 @@ Run these checks on a sample from each production batch (and record results):
    must be ciphertext; app-layer storage files remain `OSM2` encrypted blobs
    even if flash encryption is considered transparent.
 4. **PIN lock**: first-boot Setup requires 6–12 digit PIN and confirmation;
-   setup creates vault. Lock via **Lock now**; verify lock screen/waiting count
-   only, no contacts/messages in UI or Companion App diagnostics snapshot,
-   wrong PIN error, correct PIN restores vault, five wrong PINs trigger
-   cooldown and a power-cycle/boot re-applies the persisted cooldown (correct
-   PIN still blocked until it expires). Power-cycle with PIN configured must
-   start locked. Check the brightness slider (Device & Hosts → Settings)
-   adjusts backlight, dim scales with selected brightness, and the value
-   persists across reboot.
-5. **Async ciphertext while locked**: pair a host, lock device, send
-   encrypted message from host — verify no plaintext appears on device or
-   Companion App, new-host pairing is denied (`PAIR_DENIED:locked`), and
-   unlock processes the queued locked-inbox message.
+   setup creates vault. Lock via **Lock now**; verify clock/date and
+   `Locked - connections off` (no contacts/messages), BLE is no longer
+   advertising/connectable, OSM USB CDC is disabled and microSD is unmounted,
+   no contacts/messages appear in Companion diagnostics, wrong PIN error,
+   correct PIN restores vault, five wrong PINs trigger cooldown and a
+   power-cycle/boot re-applies the persisted cooldown (correct PIN still
+   blocked until it expires). Power-cycle with PIN configured must start
+   locked with transports stopped/SD unmounted. Unlock restarts BLE/USB and
+   remounts a previously mounted microSD card. Check the brightness slider
+   (Device & Hosts → Settings) adjusts backlight, dim scales with selected
+   brightness, and the value persists across reboot.
+5. **Locked unreachable / reconnect**: pair a host, lock device, attempt to
+   send an encrypted message/pair/DIAG/TIME/update from the Companion App and
+   a new host — verify the device disappears from BLE, connections are refused
+   or dropped, the Companion App shows unlock/reconnect guidance, keeps the
+   envelope in its local queue, and no pairing prompt or plaintext appears on
+   device or Companion App. Unlock the device and reconnect: verify the
+   transport restarts, the queued envelope is delivered/decrypted, and an
+   upgraded device with legacy `data_locked_inbox.json` processes it on unlock
+   only.
 6. **At-rest data**: with messages/contacts present, image dump/flash read must
    not contain message/contact plaintext or private keys; SD card (if fitted)
    contains only `OSM2` encrypted `osm_messages.dat`; corrupting/removing SD
@@ -497,8 +520,10 @@ Run these checks on a sample from each production batch (and record results):
    battery warning and firmware-update approval/erase-all refuse with
    `low_battery` / battery-too-low messaging while recovery erase remains
    available; confirm the cell voltage/charging observation is recorded in
-   the batch manifest. Battery-only/charging characterization requires
-   unplugging USB and noting the readings.
+   the batch manifest. Locked screen-off battery-only 60 s light-sleep duty
+   and voltage drift were measured (127 entries, ~100% sleep duty,
+   64%/3910 mV to 62%/3898 mV over ~68 s); multi-day discharge/charge
+   characterization requires unplugging USB and recording readings.
 
 ---
 
@@ -509,7 +534,7 @@ Run these checks on a sample from each production batch (and record results):
   `osm_board_pins.h`). Status LED is WS2812 on GPIO40. USB-Serial/JTAG is the
   native USB-C port. Keep `CONFIG_LV_USE_CLIB_MALLOC=y` and PSRAM budgets as
   documented in `firmware/README.md`; static `.ext_ram.bss` is 497,316 B
-  (`g_app` 481,576 B including the 32-entry locked inbox), and worst-case
+  (`g_app` 481,576 B including the 32-entry legacy locked inbox), and worst-case
   streaming `messages_save` transient is ~19 KB (~15 KB load).
 - Production bootloader is 49,152 B (`0xc000`), leaving 16,384 B (`0x4000`)
   below the `0x10000` partition-table offset; the signed production image is
@@ -577,20 +602,38 @@ physical unit.
 - **At-rest encryption:** vault files and the microSD message mirror are
   chunked XSalsa20-Poly1305 `OSM2` blobs under `K_vault`; the key is wrapped
   by PBKDF2-HMAC-SHA512(PIN) combined with the device root. Device-tier files
-  (device settings, paired-host tokens, lock config, encrypted locked inbox)
-  are under `K_device`, derived from the device root. Flash encryption adds a
+  (device settings, paired-host tokens, lock config, legacy locked inbox from
+  older firmware) are under `K_device`, derived from the device root. Flash
+  encryption adds a
   hardware layer for all flash contents when provisioned.
 - **Root key non-exportability:** production root is an eFuse HMAC_UP key
   read/write-protected and consumed via `esp_hmac_calculate()`; it never
   appears in RAM/flash in plaintext. Secure Boot v2 and flash encryption
   release mode protect boot integrity and flash confidentiality; ROM
   download/JTAG are disabled by policy.
-- **Locked BLE surface:** only already-paired hosts can authenticate
-  (`OSM:AUTH_REQ` challenge/response) while locked. They may receive/queue encrypted `OSM:MSG`/
-  `OSM:KEY` ciphertext in the device-tier locked inbox (max 32), query
-  `OSM:DIAG_REQ`, and send `OSM:TIME`. New pairings are denied
-  (`PAIR_DENIED:locked`), `FW_*` updates are denied while locked, and no
-  plaintext is decrypted or revealed.
+- **Locked transport surface:** locking stops the host transports. BLE is
+  shut down (NimBLE stack stopped/deinitialized: no advertising, connections,
+  BLE HOGP or BLE FIDO), OSM USB CDC is disabled (dev composite retains only
+  a debug-console mux that discards binary OSM frames; production compiles it
+  out), and simulator TCP closes. Defense-in-depth `on_ca_message`/
+  `on_ca_stream` ignore all locked input without ACK/response. Pairing,
+  messages/keys, diagnostics, clock sync and firmware updates therefore
+  require unlocking first; legacy locked-inbox entries from older firmware are
+  processed only after unlock and no plaintext is decrypted or revealed while
+  locked.
+- **Locked microSD/radio power:** locking unmounts microSD and deinitializes
+  its SDMMC host (the card rail has no controllable power switch);
+  unlock remounts only if it was mounted before locking (explicit eject stays
+  ejected). Screen-off light sleep with the panel/touch/radio power-down
+  stages (ST77922 Sleep In with QSPI-encoded commands and backlight held off
+  until the post-wake full redraw, ST7123 Smart Wake with INT light-sleep wake
+  and status-Normal confirmed exit, BLE advertising slowed to 1.5-2.0 s while
+  unlocked, 1 s idle app tick; production USB NO_LIGHT_SLEEP is acquired only
+  while a host is attached, though a host attached while asleep needs a touch
+  wake/replug because the FSLS PHY cannot resume from light sleep)
+  measured 127 light-sleep entries/exits and ~100% sleep duty over 60 s
+  battery-only locked operation, with battery telemetry drifting from 64% /
+  3910 mV to 62% / 3898 mV over ~68 s.
 - **PIN brute force:** online guessing is limited by the persisted failure
   counter + exponential cooldown (30 s after 5 failures, doubling to 5 min,
   re-armed on boot from persisted `failed`). Wrong PINs never unlock or expose
@@ -636,14 +679,15 @@ physical unit.
   planned migration or erase/re-provisioning path after measuring UX on target
   hardware.
 - **Device-tier metadata while stolen:** `K_device`-protected records (host
-  IDs/names/tokens, device name, active host, encrypted inbox) are designed to
-  remain usable while locked. With flash encryption + Secure Boot + eFuse root
-  they stay confidential at rest; an attacker who unlocks the device root
-  could read/forge host tokens (and must still get past the PIN to read the
-  vault). If that risk is unacceptable, the in-device **Erase all data**
-  flow erases internal storage/NVS and wipes RAM vault state but does not
-  remove the eFuse root; physical destruction/disposal policy should match
-  the deployment threat model.
+  IDs/names/tokens, device name, active host, legacy locked inbox) remain at
+  rest for lock recovery/upgrade compatibility, but a locked device stops its
+  host transports so none of it is reachable. With flash encryption + Secure
+  Boot + eFuse root they stay confidential at rest; an attacker who unlocks
+  the device root could read/forge host tokens (and must still get past the
+  PIN to read the vault). If that risk is unacceptable, the in-device **Erase
+  all data** flow erases internal storage/NVS and wipes RAM vault state but
+  does not remove the eFuse root; physical destruction/disposal policy should
+  match the deployment threat model.
 - **BLE/USB link layer and bearer tokens:** BLE HOGP/FIDO require a bonded
   encrypted link (NimBLE LE Secure Connections preferred, legacy fallback
   allowed; NVS bonds). OSM GATT accepts unbonded links and relies on protocol

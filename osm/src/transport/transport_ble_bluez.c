@@ -520,8 +520,9 @@ bool transport_start(transport_t *t)
 /*===========================================================================
  * transport_stop — unregister and disconnect
  *=========================================================================*/
-void transport_stop(transport_t *t)
+bool transport_stop(transport_t *t)
 {
+    if (!t) return false;
     if (g_dbus) {
         if (g_adv_registered) {
             DBusError err;
@@ -568,6 +569,7 @@ void transport_stop(transport_t *t)
     g_notifying = false;
     g_transport = NULL;
     fprintf(stderr, "%s transport stopped\n", TAG);
+    return true;
 }
 
 /*===========================================================================
@@ -641,4 +643,12 @@ void transport_set_fast_link(transport_t *t, int client_idx, bool enable)
     (void)t;
     (void)client_idx;
     (void)enable;
+}
+
+/* Power-saving advertising is firmware-NimBLE-specific. */
+void transport_set_power_saving(transport_t *t, bool enabled, bool advertise)
+{
+    (void)t;
+    (void)enabled;
+    (void)advertise;
 }

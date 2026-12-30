@@ -511,14 +511,17 @@ def test_fw_update_header_and_policy_rejections():
         time.sleep(0.3)
         assert o.find("update_card") is None
 
-        # Locked device rejects update requests from an already-authed host.
+        # Locked device is unreachable: locking drops the existing host
+        # connection and closes the transport port, so no update request can
+        # reach the firmware-update engine.
         assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
-        begin_update(ca, blob)
-        resp = poll_until(ca, pending,
-                          lambda d: d.startswith(b"OSM:FW_DENIED:"),
-                          desc="locked denial")
-        assert resp == b"OSM:FW_DENIED:locked"
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert "locked=1" in " ".join(ls) and "transport=0" in " ".join(ls), ls
         assert o.ui_state()["screen"] == "LOCK"
+        with pytest.raises(OSError):
+            begin_update(ca, blob)
+        locked_peer = TcpClient(o.port, "LockedUpdatePeer")
+        assert not locked_peer.connect(pair=False, timeout=0.4)
     finally:
         cleanup(o, ca, work)
         if bad:
