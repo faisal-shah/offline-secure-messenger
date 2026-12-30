@@ -541,6 +541,86 @@
   .channel-bottom .cb.warn { border-color: #efc9c9; background: #fff7f7; }
   .channel-bottom .cb.warn h4 { color: #8f1d1d; }
 
+
+  /* ---- Hardware security / target architecture page ---- */
+  .hw-page .pad { padding: 0.34in 0.48in 0.4in 0.48in; }
+  .hw-page h2 { font-size: 21pt; margin-bottom: 5px; }
+  .hw-page .lead { font-size: 9.8pt; line-height: 1.4; max-width: 7.45in; margin-bottom: 6px; }
+  .hw-ingress { display: flex; align-items: center; gap: 8px; margin: 8px 0 5px 0; font-size: 7.5pt; color: #6b2a2a; }
+  .hw-ingress .tag { font-size: 6.2pt; font-weight: 800; letter-spacing: .07em; color: #fff; background: #c24141; border-radius: 999px; padding: 2.5px 7px; }
+  .hw-ingress .in-arrow { color: #b45309; font-weight: 800; white-space: nowrap; }
+  .hw-ingress .no-list { margin-left: auto; color: #53647a; font-size: 6.9pt; font-weight: 600; white-space: nowrap; }
+  .hw-board { border: 1.5px solid #c7d5e6; border-radius: 15px; background: linear-gradient(180deg, #fbfdff 0%, #f4f8fd 100%); padding: 9px 10px 8px 10px; position: relative; box-shadow: 0 6px 16px rgba(15,31,54,.06); }
+  .hw-board-head { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; }
+  .hw-board-title { font-size: 7.2pt; font-weight: 800; letter-spacing: .1em; color: #263b55; }
+  .hw-board-badge { font-size: 6.2pt; font-weight: 800; letter-spacing: .07em; color: #0a6c4d; background: #dff7ec; border: 1px solid #bfe8d6; border-radius: 999px; padding: 2.5px 7px; }
+  .hw-board-right { margin-left: auto; color: #6a7b91; font-size: 6.8pt; font-weight: 600; }
+  .hw-zones { display: grid; grid-template-columns: 1.55fr 0.72in 1.9fr 0.72in 1.55fr; align-items: stretch; }
+  .hw-zone { display: flex; }
+  .hw-chip { flex: 1; height: 100%; border-radius: 12px; padding: 10px 11px 9px 11px; border: 1.5px solid #d6e2ef; background: #fff; display: flex; flex-direction: column; min-width: 0; }
+  .hw-chip.radio { border-color: #efcf91; background: linear-gradient(180deg, #fffdf7, #fff8ea); }
+  .hw-chip.app { border-color: #a8dcc4; background: linear-gradient(180deg, #f8fefb, #effaf5); }
+  .hw-chip.se { border-color: #233958; background: linear-gradient(155deg, #12223a 0%, #0b1527 100%); color: #e8f1fb; box-shadow: 0 7px 15px rgba(8,19,36,.20); }
+  .hw-chip-top { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-bottom: 3px; }
+  .hw-chip-tag { font-size: 5.9pt; font-weight: 800; letter-spacing: .065em; border-radius: 999px; padding: 2.4px 6px; white-space: nowrap; }
+  .hw-chip-tag.amber { color: #875200; background: #ffedcc; }
+  .hw-chip-tag.green { color: #08694c; background: #d6f5e8; }
+  .hw-chip-tag.dark { color: #9ff3d2; background: rgba(54,220,163,.14); border: 1px solid rgba(93,224,180,.28); }
+  .hw-chip-icon { width: 24px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+  .hw-chip-icon.amber { background: #ffedcc; color: #9a6100; }
+  .hw-chip-icon.green { background: #d7f5e8; color: #08795a; }
+  .hw-chip-icon.dark { background: rgba(62,224,171,.15); color: #6ce9be; }
+  .hw-chip h3 { font-size: 12pt; line-height: 1.1; margin: 0 0 2px 0; color: #0f1b33; }
+  .hw-chip.se h3 { color: #fff; }
+  .hw-chip .hw-sub { font-size: 7.2pt; line-height: 1.25; color: #66768c; margin-bottom: 7px; }
+  .hw-chip.se .hw-sub { color: #9fb4d0; }
+  .hw-chip ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+  .hw-chip li { position: relative; padding-left: 10px; font-size: 7.55pt; line-height: 1.28; color: #35465d; margin: 0; }
+  .hw-chip.se li { color: #d3e1f2; }
+  .hw-chip li:before { content: ""; position: absolute; left: 0; top: 3.5px; width: 4px; height: 4px; border-radius: 50%; background: #d89622; }
+  .hw-chip.app li:before { background: #00a86b; }
+  .hw-chip.se li:before { background: #4bd8ad; }
+  .hw-chip-foot { margin-top: auto; padding-top: 6px; }
+  .hw-chip-foot span { display: block; border-radius: 7px; padding: 5px 7px; font-size: 6.7pt; line-height: 1.25; font-weight: 700; }
+  .hw-chip.radio .hw-chip-foot span { background: #fff1d6; color: #7d4a00; border: 1px solid #efd5a3; }
+  .hw-chip.se .hw-chip-foot span { background: rgba(67,220,172,.12); color: #8ff0d1; border: 1px solid rgba(93,224,180,.25); }
+  .hw-link { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 3px; }
+  .hw-link-pill { font-size: 6.6pt; font-weight: 800; letter-spacing: .07em; color: #075c8e; background: #e2f4ff; border: 1px solid #b9def4; border-radius: 999px; padding: 2.5px 7px; white-space: nowrap; }
+  .hw-link-pill.key { color: #0a684c; background: #e3f8ef; border-color: #b7e6d1; }
+  .hw-link-arrows { font-size: 18pt; font-weight: 800; line-height: 1; color: #00a2de; margin: 2px 0 3px 0; }
+  .hw-link-arrows.key { color: #009d65; }
+  .hw-link-title { font-size: 6.4pt; line-height: 1.17; color: #0b5e87; font-weight: 800; letter-spacing: .03em; margin-bottom: 3px; }
+  .hw-link-title.key { color: #086146; }
+  .hw-link-sub { font-size: 5.9pt; line-height: 1.28; color: #52647a; font-weight: 600; }
+  .hw-periph { display: grid; grid-template-columns: 1.15fr 1.1fr 1.35fr 1fr; gap: 6px; margin-top: 9px; padding-top: 9px; border-top: 1px solid #dbe5f0; }
+  .hw-periph .pi { display: flex; align-items: center; gap: 6px; background: rgba(255,255,255,.75); border: 1px solid #dfe8f2; border-radius: 8px; padding: 5px 7px; min-width: 0; }
+  .hw-periph .pi svg { flex: 0 0 auto; color: #49627f; }
+  .hw-periph .pi b { display: block; font-size: 7.2pt; line-height: 1.18; color: #1d304a; }
+  .hw-periph .pi span { display: block; font-size: 6.35pt; line-height: 1.2; color: #63758c; }
+
+  .hw-chain { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+  .hw-chain-step { position: relative; display: flex; gap: 6px; align-items: flex-start; border: 1px solid #dce6f1; border-radius: 10px; background: #fbfdff; padding: 9px 8px 8px 9px; }
+  .hw-chain-step:not(:last-child):after { content: "›"; position: absolute; right: -8px; top: 50%; transform: translateY(-50%); color: #8fb1cf; font-weight: 800; font-size: 12pt; z-index: 2; }
+  .hw-chain-step .cn { flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%; background: #13233c; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 6.8pt; font-weight: 800; margin-top: 1px; }
+  .hw-chain-step b { display: block; font-size: 7.8pt; line-height: 1.2; color: #13233c; margin-bottom: 2px; }
+  .hw-chain-step p { margin: 0; font-size: 7pt; line-height: 1.3; color: #526278; }
+  .hw-chain-caption { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 7.8pt; font-weight: 700; color: #1c3654; }
+  .hw-chain-caption span.line { flex: 1; height: 1px; background: #dfe7f0; }
+  .hw-chain-caption em { font-style: normal; font-weight: 600; color: #6a7b90; font-size: 6.7pt; letter-spacing: 0; }
+  .hw-pillars { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
+  .hw-pillar { display: flex; gap: 9px; border: 1px solid #dfe7f1; border-radius: 11px; background: #fbfdff; padding: 10px 11px; }
+  .hw-pillar .hi { flex: 0 0 auto; width: 29px; height: 29px; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
+  .hw-pillar .hi.blue { background: #e4f5ff; color: #007daf; }
+  .hw-pillar .hi.amber { background: #fff0d8; color: #996000; }
+  .hw-pillar .hi.green { background: #e1f8ee; color: #087a56; }
+  .hw-pillar .hi.navy { background: #e6ecf6; color: #213a5d; }
+  .hw-pillar h4 { font-size: 8.9pt; margin: 0 0 2px 0; color: #12223a; }
+  .hw-pillar p { font-size: 7.65pt; line-height: 1.33; margin: 0; color: #495a70; }
+  .hw-guarantee { margin-top: 10px; border-left: 4px solid #00a86b; background: #effbf5; border-radius: 0 10px 10px 0; padding: 9px 12px; color: #1b4d3d; font-size: 8.1pt; line-height: 1.38; }
+  .hw-guarantee b { color: #0b5f45; }
+  .hw-target-note { margin-top: 5px; font-size: 6.9pt; line-height: 1.3; color: #708095; }
+  .hw-target-note b { color: #44566e; }
+
 </style>
 <!-- 1 COVER -->
 <div class="page cover-page">
@@ -742,6 +822,133 @@
 </div>
 
 
+<!-- HARDWARE SECURITY -->
+<div class="page hw-page">
+  <div class="pad">
+    <div class="kicker">Hardware security · target production architecture</div>
+    <h2>Small, constrained, and hard to attack</h2>
+    <div class="green-rule"></div>
+    <p class="lead">OSM is not a phone. It runs on a microcontroller — a tiny, single-purpose processor with no Android, iOS or Linux, no app store, no browser and no third-party background apps. Less code, fewer peripherals and fewer ways in make the device easier to audit and much harder to compromise.</p>
+
+    <div class="hw-ingress">
+      <span class="tag">UNTRUSTED INPUT</span>
+      <span><b>Host app · internet · nearby attacker</b></span>
+      <span class="in-arrow">→ BLE radio only</span>
+      <span class="no-list">No Wi-Fi · cellular · browser · app store</span>
+    </div>
+
+    <div class="hw-board">
+      <div class="hw-board-head">
+        <span class="hw-board-title">OSM DEVICE · BLOCK DIAGRAM</span>
+        <span class="hw-board-badge">TARGET PRODUCTION HARDWARE</span>
+        <span class="hw-board-right">minimal peripherals · isolated trust zones</span>
+      </div>
+      <div class="hw-zones">
+        <div class="hw-zone">
+          <div class="hw-chip radio">
+            <div class="hw-chip-top">
+              <span class="hw-chip-tag amber">SEPARATE RADIO CHIP</span>
+              <span class="hw-chip-icon amber"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.5 8.5a5 5 0 017 0M5.5 5.5a9.2 9.2 0 0113 0M11.5 11.5a1.8 1.8 0 011 0"/><circle cx="12" cy="16" r="2.2" fill="currentColor" stroke="none"/></svg></span>
+            </div>
+            <h3>Bluetooth MCU</h3>
+            <div class="hw-sub">Dedicated BLE processor</div>
+            <ul>
+              <li>Secure boot + signed radio firmware</li>
+              <li>BLE controller, host and framing only</li>
+              <li>No secret keys, tokens or plaintext</li>
+              <li>No shared memory or direct bus access</li>
+            </ul>
+            <div class="hw-chip-foot"><span>If compromised: a network peer, not a key holder</span></div>
+          </div>
+        </div>
+        <div class="hw-link">
+          <span class="hw-link-pill">UART</span>
+          <div class="hw-link-arrows">⇄</div>
+          <div class="hw-link-title">NARROW<br>FRAMED PIPE</div>
+          <div class="hw-link-sub">fixed buffers<br>length checks<br>replay checks<br>no shared<br>memory or DMA</div>
+        </div>
+        <div class="hw-zone">
+          <div class="hw-chip app">
+            <div class="hw-chip-top">
+              <span class="hw-chip-tag green">APPLICATION MCU · HOST CPU</span>
+              <span class="hw-chip-icon green"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span>
+            </div>
+            <h3>Application MCU</h3>
+            <div class="hw-sub">Runs the OSM application and UI</div>
+            <ul>
+              <li>Secure boot, signed updates and chain of trust</li>
+              <li>Encrypted flash and memory protection</li>
+              <li>Envelope validation, messaging and UI</li>
+              <li>Plaintext only in RAM while unlocked</li>
+            </ul>
+            <div class="hw-chip-foot"><span>Lock: RAM plaintext + UI wiped</span></div>
+          </div>
+        </div>
+        <div class="hw-link">
+          <span class="hw-link-pill key">KEY USE</span>
+          <div class="hw-link-arrows key">⇄</div>
+          <div class="hw-link-title key">PIN-GATED</div>
+          <div class="hw-link-sub">PIN verified<br>inside SE<br>sign / decrypt<br>no key export</div>
+        </div>
+        <div class="hw-zone">
+          <div class="hw-chip se">
+            <div class="hw-chip-top">
+              <span class="hw-chip-tag dark">ISOLATED SECURE ELEMENT</span>
+              <span class="hw-chip-icon dark"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.4 8.6-8 11-4.6-2.4-8-6-8-11V6l8-3z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg></span>
+            </div>
+            <h3>Secure Element</h3>
+            <div class="hw-sub">Root of trust and isolated key vault</div>
+            <ul>
+              <li>Device root, identity and vault keys</li>
+              <li>PIN verified inside; hardware attempt counter</li>
+              <li>Key agreement and signing inside</li>
+              <li>Repeated wrong PINs: keys erased</li>
+            </ul>
+            <div class="hw-chip-foot"><span>Secrets never leave this chip</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="hw-periph">
+        <div class="pi"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M9 18h6"/></svg><div><b>Display + touch</b><span>Randomized PIN keypad</span></div></div>
+        <div class="pi"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg><div><b>Encrypted flash</b><span>Ciphertext only</span></div></div>
+        <div class="pi"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3v5M15 3v5M8 8h8v4a4 4 0 01-8 0V8zM12 16v5"/></svg><div><b>Optional USB-C</b><span>App MCU only · off while locked</span></div></div>
+        <div class="pi"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10v4"/><path d="M6 12h5"/></svg><div><b>Few interfaces</b><span>No Wi-Fi · cellular · GPS</span></div></div>
+      </div>
+    </div>
+
+    <div class="hw-chain-caption">Chain of trust <span class="line"></span><em>each chip verifies itself before trust is extended</em></div>
+    <div class="hw-chain">
+      <div class="hw-chain-step"><span class="cn">1</span><div><b>Secure element anchors</b><p>Immutable root key, PIN verifier and hardware attempt counter start first.</p></div></div>
+      <div class="hw-chain-step"><span class="cn">2</span><div><b>App MCU verifies firmware</b><p>Secure boot, signed updates, anti-rollback, encrypted flash and memory protection.</p></div></div>
+      <div class="hw-chain-step"><span class="cn">3</span><div><b>Radio boots its own code</b><p>Separate signed Bluetooth firmware is secure-booted before the radio runs.</p></div></div>
+      <div class="hw-chain-step"><span class="cn">4</span><div><b>Narrow UART opens last</b><p>Only bounded, validated frames reach the app. Locked or off: BLE and USB input stop.</p></div></div>
+    </div>
+
+    <div class="hw-pillars">
+      <div class="hw-pillar">
+        <div class="hi blue"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z"/><path d="M8 7.5h8M8 11.5h6"/></svg></div>
+        <div><h4>Small enough to audit</h4><p>One purpose-built C application instead of an operating system: no Android, iOS or Linux, no app framework and no third-party background apps. The first-party firmware — every parser and every protocol — is small enough for line-by-line review and static analysis.</p></div>
+      </div>
+      <div class="hw-pillar">
+        <div class="hi amber"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="4"/><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></div>
+        <div><h4>Few ways in</h4><p>Over the air, only Bluetooth exists. A separate radio processor reaches the app through one narrow, bounded UART — no shared memory or direct memory access, and far easier to harden than radio inside the app processor. USB is optional and goes only to the app MCU; Bluetooth alone is enough.</p></div>
+      </div>
+      <div class="hw-pillar">
+        <div class="hi green"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/></svg></div>
+        <div><h4>Keys sealed in the secure element</h4><p>Long-term keys never sit in app flash or RAM. Decryption, signing and PIN checks happen inside the secure element; a locked flash dump or app-MCU exploit yields ciphertext, not keys. Reading messages requires defeating the secure element itself.</p></div>
+      </div>
+      <div class="hw-pillar">
+        <div class="hi navy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></svg></div>
+        <div><h4>Locked or off means sealed</h4><p>Boot starts at the lock screen; locking wipes plaintext from RAM and stops BLE and USB input. PIN digits reshuffle every time the keypad opens so fingerprint smudges reveal nothing. After the attempt limit, the secure element erases the keys — recovery needs a specialized physical penetration and reverse-engineering lab, not a cable.</p></div>
+      </div>
+    </div>
+
+    <div class="hw-guarantee"><b>Security guarantee while locked or powered off:</b> no plaintext, private key or offline way to guess the PIN is exposed through flash, USB or Bluetooth. Recovering messages with physical possession requires defeating the secure element — the practical ceiling for consumer-device protection — not just extracting the application MCU. The guarantee ends while the device is unlocked.</div>
+    <div class="hw-target-note"><b>Target production architecture.</b> Current development boards use the single-chip ES3C35P reference platform; the secure element and separate Bluetooth MCU are planned target hardware, subject to component selection, implementation and independent validation.</div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">04</span></div>
+  </div>
+</div>
+
 <!-- STORY 1: ADD CONTACT (ALICE -> BOB) -->
 <div class="page story-page">
   <div class="pad">
@@ -758,7 +965,7 @@
       <div class="story-row"><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_sig_recv_key_from_alice.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">5</span>Open Alice’s Signal message → select the ciphertext → <b>Copy</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_comp_send_key_bob.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">6</span>Companion <b>Send</b> tab → paste → tap <b>Send to device</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_bob_assign_key.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">7</span>Bob’s OSM opens <b>Assign Key</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_bob_kex.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">8</span>Create New Contact → type <b>Alice</b> → Complete Exchange</div></div></div>
     </div>
     <div class="callout blue" style="margin-top:7px;"><b>Why both directions?</b> Bob’s OSM now holds Alice’s public key and has queued Bob’s own <span class="mono">OSM:KEY:</span> envelope for Alice. The next page sends that key back so both contacts become <b>Established</b>. Signal only carried a public-key envelope — no private key, no message plaintext.</div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">04</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">05</span></div>
   </div>
 </div>
 
@@ -778,7 +985,7 @@
       <div class="story-row"><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_sig_recv_key_from_bob.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">5</span>Open Bob’s Signal message → select the ciphertext → <b>Copy</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_comp_send_key_alice.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">6</span>Companion <b>Send</b> tab → paste → tap <b>Send to device</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_alice_assign_key.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">7</span>Alice’s OSM opens <b>Assign Key</b> → tap <b>Bob</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_alice_contacts.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">8</span>Alice’s Contacts: Bob · <b>Established</b></div></div></div>
     </div>
     <div class="callout" style="margin-top:7px;"><b>Contact established on both sides.</b> Both OSM devices now hold each other’s public key and keep their own private key. From here on, every message is encrypted end-to-end on one OSM and decrypted only on the other.</div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">05</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">06</span></div>
   </div>
 </div>
 
@@ -798,7 +1005,7 @@
       <div class="story-row"><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_sig_recv_msg_from_alice.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">5</span>Open Alice’s Signal message → select the ciphertext → <b>Copy</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_comp_send_msg_bob.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">6</span>Companion <b>Send</b> tab → paste → tap <b>Send to device</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_bob_inbox.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">7</span>Bob’s OSM receives it → unread in <b>Inbox</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_bob_received.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">8</span>Open Alice → plaintext appears only on Bob’s OSM</div></div></div>
     </div>
     <div class="callout amber" style="margin-top:7px;"><b>Any text field works.</b> The string copied out of Companion is just ciphertext; the next page shows the exact same envelope sent through <b>Signal, email or SMS</b> — and copied back into the Companion App with <b>Send to device</b>.</div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">06</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">07</span></div>
   </div>
 </div>
 
@@ -818,7 +1025,7 @@
       <div class="story-row"><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_gmail_recv_reply.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">5</span>Open Bob’s email → select the ciphertext → <b>Copy</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone"><div class="body"><div class="screen"><img src="guide-assets/phone_comp_send_msg_alice.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">6</span>Companion <b>Send</b> tab → paste → tap <b>Send to device</b></div></div><div class="story-arrow">→</div><div class="story-step"><div class="story-visual"><div class="phone osm"><div class="body"><div class="screen"><img src="guide-assets/story_alice_final.png" alt=""></div></div></div></div><div class="cap"><span class="story-num">7</span>Alice’s OSM decrypts Bob’s reply live in the conversation</div></div></div>
     </div>
     <div class="callout" style="margin-top:7px;"><b>The whole system in one loop.</b> OSM encrypts and decrypts; the Companion App moves envelopes; Signal, email, SMS or any text channel carries the ciphertext. Neither side ever sends plaintext or a private key off its own OSM device.</div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">07</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">08</span></div>
   </div>
 </div>
 
@@ -851,7 +1058,7 @@
       <div class="cb"><h4>2 · Only ciphertext crosses</h4><p>Email providers, Signal, SMS carriers and the network only ever see the encrypted envelope. They cannot read message plaintext or recover private keys.</p></div>
       <div class="cb warn"><h4>3 · Channel + host are hostile</h4><p>Assume the internet-connected host is fully compromised, including clipboard malware, <b>screen mirroring, screen recording and screenshots</b>. It sees ciphertext, recipient labels and metadata — never plaintext.</p></div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">08</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">09</span></div>
   </div>
 </div>
 
@@ -907,7 +1114,7 @@
       plaintext, private keys or the PIN. Its local state holds only host identity, paired-device
       metadata, ciphertext queues and the last diagnostics snapshot.
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">09</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">10</span></div>
   </div>
 </div>
 
@@ -957,7 +1164,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">10</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">11</span></div>
   </div>
 </div>
 
@@ -1024,7 +1231,7 @@
       the normal Companion connection and central scanner within the 4-connection budget.
       Locking stops the radio completely, so a locked device cannot be found or prompted.
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">11</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">12</span></div>
   </div>
 </div>
 
@@ -1102,7 +1309,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">12</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">13</span></div>
   </div>
 </div>
 
@@ -1177,7 +1384,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">13</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">14</span></div>
   </div>
 </div>
 
@@ -1229,7 +1436,7 @@
         </ul>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">14</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">15</span></div>
   </div>
 </div>
 
@@ -1291,7 +1498,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">15</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">16</span></div>
   </div>
 </div>
 
@@ -1363,7 +1570,7 @@
         <div style="font-size:8pt; color:#6a778b; margin-top:2px;">Device + static Companion App · built from live simulator and Companion captures</div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">16</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">17</span></div>
   </div>
 </div>
 

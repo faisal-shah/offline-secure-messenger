@@ -29,10 +29,13 @@ and web-app captures with annotated architecture slides and voice-over.
 
 ## Product guide
 
-**[Offline Secure Messenger — Product Guide (PDF, 16 pages)](docs/OSM-Product-Guide.pdf)**
+**[Offline Secure Messenger — Product Guide (PDF, 17 pages)](docs/OSM-Product-Guide.pdf)**
 is a visual feature guide for the device and its offline Companion App, opening
-with a conceptual architecture diagram and the hostile-host threat model (fully
-compromised internet-connected host, including screen mirroring and screenshots).
+with a conceptual architecture diagram, the hostile-host threat model (fully
+compromised internet-connected host, including screen mirroring and screenshots)
+and the target production hardware security architecture: a constrained,
+auditable MCU, an isolated secure element for keys and PIN attempts, a separate
+secure-booted Bluetooth MCU linked over a narrow UART, and the chain of trust.
 It then walks through adding a contact and exchanging encrypted messages from
 both Alice's and Bob's sides with realistic phone-screen captures, including
 copy-pasting Companion envelopes through Signal, Gmail and SMS. It also covers
