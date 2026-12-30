@@ -29,14 +29,16 @@ and web-app captures with annotated architecture slides and voice-over.
 
 ## Product guide
 
-**[Offline Secure Messenger — Product Guide (PDF, 15 pages)](docs/OSM-Product-Guide.pdf)**
+**[Offline Secure Messenger — Product Guide (PDF, 16 pages)](docs/OSM-Product-Guide.pdf)**
 is a visual feature guide for the device and its offline Companion App, opening
-with a four-page Alice ↔ Bob walkthrough of adding a contact and exchanging
-encrypted messages by copy-pasting Companion envelopes through Signal, email or
-SMS. It also covers the launcher and applet navigation, the hostile-host threat
-model (screen mirroring/screenshots included), Nearby BLE contact exchange, the
-on-device vault apps, lock/recovery behavior, the Companion PWA shell, signed
-updates and hardware. Rebuild it from
+with a conceptual architecture diagram and the hostile-host threat model (fully
+compromised internet-connected host, including screen mirroring and screenshots).
+It then walks through adding a contact and exchanging encrypted messages from
+both Alice's and Bob's sides with realistic phone-screen captures, including
+copy-pasting Companion envelopes through Signal, Gmail and SMS. It also covers
+the launcher and applet navigation, Nearby BLE contact exchange, the on-device
+vault apps, lock/recovery behavior, the Companion PWA shell, signed updates and
+hardware. Rebuild it from
 [`docs/product-guide.html`](docs/product-guide.html) with
 `python3 tools/ci/build_product_guide.py`.
 
