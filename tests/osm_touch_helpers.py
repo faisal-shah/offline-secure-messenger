@@ -862,6 +862,30 @@ def unlock_via_ui(o, pin=PIN_SETUP, open_contacts=True):
                    desc="contacts after home tile")
 
 
+def go_home(o, timeout=4.0):
+    """Navigate back to the Home launcher via visible applet Back buttons."""
+    for _ in range(6):
+        st = o.ui_state()
+        if st.get("screen") == "HOME":
+            return
+        assert st.get("modals") == "0", st
+        r = o.find("back_btn", name_only=True)
+        assert r, f"no back button on {st.get('screen')}: {st}"
+        old = st.get("screen")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") != old,
+                   timeout=timeout, desc=f"back from {old}")
+    assert o.ui_state().get("screen") == "HOME", o.ui_state()
+
+
+def open_settings_app(o):
+    """Return to Home and open the Settings applet (Device & Hosts)."""
+    go_home(o)
+    o.tap_obj("home_app_settings")
+    o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
+               desc="Settings applet")
+
+
 def start_ready(name="Alice", work_dir=None, port=None, auto_pair=True,
                 open_contacts=True):
     """Launch a fresh OSM and go through the touch Setup wizard + PIN setup."""

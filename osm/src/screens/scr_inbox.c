@@ -4,6 +4,7 @@
  */
 #include "scr_inbox.h"
 #include "scr_conversation.h"
+#include "scr_home.h"
 #include "ui_common.h"
 #include "../app.h"
 #include "../data/contacts.h"
@@ -15,6 +16,14 @@
 static lv_obj_t *status_bar;
 static lv_obj_t *tab_bar;
 static lv_obj_t *list_cont;
+
+static void inbox_back_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_keyboard_hide();
+    app_navigate_to(SCR_HOME);
+    scr_home_refresh();
+}
 
 static void convo_tap_cb(lv_event_t *e)
 {
@@ -47,7 +56,8 @@ void scr_inbox_create(void)
     ui_set_name(scr, "screen_inbox");
 
     status_bar = ui_status_bar_create(scr);
-    ui_header_create(scr, "Inbox");
+    lv_obj_t *header = ui_header_create(scr, "Inbox");
+    ui_back_button_create(header, inbox_back_cb);
 
     list_cont = lv_obj_create(scr);
     lv_obj_set_size(list_cont, DEVICE_HOR_RES, DEVICE_VER_RES - UI_STATUS_H - UI_HEADER_H - UI_TAB_H);

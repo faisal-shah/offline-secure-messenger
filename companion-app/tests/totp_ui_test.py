@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from osm_touch_helpers import (  # noqa: E402
-    free_port, start_ready, unlock_via_ui,
+    free_port, open_settings_app, start_ready, unlock_via_ui,
 )
 from totp_test_helpers import totp_state  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
@@ -327,7 +327,8 @@ def main():
             print("PASS: locked-device unreachable, unlock reconnect and ACK")
 
             # Confirm the provisioned entries actually appear on the device UI.
-            sim.tap_obj("settings_btn")
+            open_settings_app(sim)
+            sim.tap_obj("hosts_tab_device")
             sim.tap_obj_scroll("totp_btn")
             assert sim.ui_state()["screen"] == "TOTP"
             names = sim.cmd("CMD:TEXT:totp_entry_name:1")

@@ -255,7 +255,7 @@ def test_hardware_nearby_responder_over_ble():
                     timeout=5.0, desc="Contacts screen")
         rect = ui.find_rect("nearby_btn")
         assert rect is not None
-        assert ui.text("nearby_btn") == "Nearby"
+        assert ui.text("nearby_btn") == "\uf1eb Nearby"
 
         # 1) Request -> on-device prompt -> approve -> established contact.
         peer_priv = nacl.bindings.randombytes(32)

@@ -12,7 +12,7 @@
 #include "scr_contacts.h"
 #include "scr_key_exchange.h"
 #include "scr_conversation.h"
-#include "scr_hosts.h"
+#include "scr_home.h"
 #include "scr_nearby.h"
 #include "ui_common.h"
 #include "../app.h"
@@ -28,7 +28,6 @@ static lv_obj_t *list_cont;
 static lv_obj_t *name_modal;
 static lv_obj_t *name_ta;
 static lv_obj_t *add_btn_hdr;
-static lv_obj_t *settings_btn_hdr;
 static lv_obj_t *ok_btn_dialog;
 static lv_obj_t *name_error_lbl;
 
@@ -98,10 +97,12 @@ static void add_contact_confirm_cb(lv_event_t *e)
     scr_key_exchange_refresh();
 }
 
-static void settings_open_cb(lv_event_t *e)
+static void contacts_back_cb(lv_event_t *e)
 {
     (void)e;
-    scr_hosts_open(SCR_CONTACTS);
+    ui_keyboard_hide();
+    app_navigate_to(SCR_HOME);
+    scr_home_refresh();
 }
 
 static void nearby_open_cb(lv_event_t *e)
@@ -393,24 +394,32 @@ void scr_contacts_create(void)
     status_bar = ui_status_bar_create(scr);
 
     lv_obj_t *header = ui_header_create(scr, "Contacts");
+    ui_back_button_create(header, contacts_back_cb);
     lv_obj_t *header_title = lv_obj_get_child(header, 0);
-    if (header_title) lv_obj_align(header_title, LV_ALIGN_LEFT_MID, 14, 0);
+    if (header_title) lv_obj_align(header_title, LV_ALIGN_LEFT_MID, 56, 0);
 
     add_btn_hdr = ui_icon_button_create(header, LV_SYMBOL_PLUS, 44, 44,
                                         UI_COL_GREEN, add_contact_cb, NULL,
                                         "add_contact_btn");
     lv_obj_align(add_btn_hdr, LV_ALIGN_RIGHT_MID, -8, 0);
 
-    settings_btn_hdr = ui_icon_button_create(header, LV_SYMBOL_SETTINGS, 44, 44,
-                                             UI_COL_CARD, settings_open_cb, NULL,
-                                             "settings_btn");
-    lv_obj_align(settings_btn_hdr, LV_ALIGN_RIGHT_MID, -56, 0);
-
-    lv_obj_t *nearby_btn = ui_button_create(header, "Nearby", 64, 44,
-                                            UI_COL_PRIMARY, nearby_open_cb,
-                                            NULL);
+    lv_obj_t *nearby_btn = lv_button_create(header);
+    lv_obj_set_size(nearby_btn, 88, 44);
+    lv_obj_align(nearby_btn, LV_ALIGN_RIGHT_MID, -56, 0);
+    lv_obj_set_style_bg_color(nearby_btn, lv_color_hex(UI_COL_CARD), 0);
+    lv_obj_set_style_bg_opa(nearby_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(nearby_btn, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_border_width(nearby_btn, 1, 0);
+    lv_obj_set_style_radius(nearby_btn, 22, 0);
+    lv_obj_set_style_shadow_width(nearby_btn, 0, 0);
+    lv_obj_set_style_pad_all(nearby_btn, 0, 0);
+    lv_obj_add_event_cb(nearby_btn, nearby_open_cb, LV_EVENT_CLICKED, NULL);
     ui_set_name(nearby_btn, "nearby_btn");
-    lv_obj_align(nearby_btn, LV_ALIGN_RIGHT_MID, -104, 0);
+    lv_obj_t *nearby_lbl = lv_label_create(nearby_btn);
+    lv_label_set_text(nearby_lbl, LV_SYMBOL_WIFI " Nearby");
+    lv_obj_set_style_text_color(nearby_lbl, lv_color_hex(UI_COL_PRIMARY), 0);
+    lv_obj_set_style_text_font(nearby_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_center(nearby_lbl);
 
     list_cont = lv_obj_create(scr);
     lv_obj_set_size(list_cont, DEVICE_HOR_RES,
@@ -657,7 +666,6 @@ void scr_contacts_destroy(void)
     name_modal = NULL;
     name_ta = NULL;
     add_btn_hdr = NULL;
-    settings_btn_hdr = NULL;
     ok_btn_dialog = NULL;
     name_error_lbl = NULL;
     rename_modal = NULL;

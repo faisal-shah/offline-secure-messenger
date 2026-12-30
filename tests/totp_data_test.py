@@ -14,7 +14,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osm_touch_helpers import (  # noqa: E402
-    OsmProc, TcpClient, complete_pin_setup, start_ready, unlock_via_ui,
+    OsmProc, TcpClient, complete_pin_setup, open_settings_app, start_ready,
+    unlock_via_ui,
 )
 from totp_test_helpers import (  # noqa: E402
     TOTP_RFC_SHA256, assert_totp_text_matches, open_authenticator,
@@ -152,14 +153,7 @@ def test_totp_authenticator_erased_by_factory_erase():
         assert totp_state(o)["entries"] == 1
 
         # Leave whatever screen, open Device & Hosts -> Settings -> Erase all.
-        screen = o.ui_state()["screen"]
-        if screen == "CONTACTS":
-            o.tap_obj("settings_btn")
-        else:
-            # Navigate back to Contacts through the standard UI when needed.
-            while o.ui_state()["screen"] != "CONTACTS":
-                o.tap_obj("back_btn")
-            o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
         o.tap_obj("hosts_tab_settings")
         o.tap_obj_scroll("erase_device_btn")

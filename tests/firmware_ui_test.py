@@ -227,7 +227,12 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert client.lock_state()["contacts"] == 0
 
         # Lock now; wrong PIN shows progress + error that clears on typing.
-        client.tap_obj("settings_btn")
+        client.tap_obj("back_btn")
+        client.wait_for(lambda: client.ui_state()["screen"] == "HOME",
+                        timeout=5.0, desc="HOME from Contacts")
+        client.tap_obj("home_app_settings")
+        client.wait_for(lambda: client.ui_state()["screen"] == "HOSTS",
+                        timeout=5.0, desc="Settings applet")
         assert client.ui_state()["screen"] == "HOSTS"
         client.tap_obj("hosts_tab_settings")
         client.tap_obj("lock_now_btn")
@@ -267,7 +272,12 @@ def test_fresh_setup_pin_busy_contacts_and_unlock():
         assert busy["last_ms"] > 2000, busy
 
         # Leave the board locked for manual testing with PIN 123456.
-        client.tap_obj("settings_btn")
+        client.tap_obj("back_btn")
+        client.wait_for(lambda: client.ui_state()["screen"] == "HOME",
+                        timeout=5.0, desc="HOME from Contacts")
+        client.tap_obj("home_app_settings")
+        client.wait_for(lambda: client.ui_state()["screen"] == "HOSTS",
+                        timeout=5.0, desc="Settings applet")
         client.tap_obj("hosts_tab_settings")
         client.tap_obj("lock_now_btn")
         assert client.ui_state()["screen"] == "LOCK"

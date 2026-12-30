@@ -68,7 +68,18 @@ def test_home_launcher_tiles_swipe_and_lock():
         time.sleep(0.15)
         assert o.ui_state()["screen"] == "HOME"
 
-        # Contacts tile and bottom-edge gesture.
+        # Contacts applet: Back button returns Home, no settings gear remains,
+        # and the Nearby pill is present in the header.
+        o.tap_obj("home_app_contacts")
+        _wait_screen(o, "CONTACTS")
+        assert o.find("back_btn", name_only=True)
+        assert o.find("settings_btn", name_only=True) is None
+        assert o.text("nearby_btn") == "\uf1eb Nearby"
+        o.screenshot("home_01b_contacts")
+        o.tap_obj("back_btn")
+        _wait_screen(o, "HOME")
+
+        # Contacts tile again and bottom-edge gesture checks.
         o.tap_obj("home_app_contacts")
         _wait_screen(o, "CONTACTS")
         o.swipe(160, 300, 160, 80, steps=8)  # starts mid-screen
@@ -79,7 +90,11 @@ def test_home_launcher_tiles_swipe_and_lock():
         assert o.ui_state()["screen"] == "CONTACTS"
         swipe_home(o)
 
-        # Chats tile -> Inbox.
+        # Chats tile -> Inbox; its Back button returns Home too.
+        o.tap_obj("home_app_chats")
+        _wait_screen(o, "INBOX")
+        o.tap_obj("back_btn")
+        _wait_screen(o, "HOME")
         o.tap_obj("home_app_chats")
         _wait_screen(o, "INBOX")
         swipe_home(o)
@@ -150,16 +165,17 @@ def test_home_launcher_tiles_swipe_and_lock():
         _wait_screen(o, "HOME")
         o.screenshot("home_03_after_unlock")
 
-        # Settings button path from Contacts still opens Passwords and
-        # returns to Device & Hosts (from there Back returns Contacts).
-        o.tap_obj("home_app_contacts")
-        _wait_screen(o, "CONTACTS")
-        o.tap_obj("settings_btn")
+        # Settings applet path opens Passwords and Back returns to Device &
+        # Hosts; Back from Hosts returns Home.
+        o.tap_obj("home_app_settings")
         _wait_screen(o, "HOSTS")
+        o.tap_obj("hosts_tab_device")
         o.tap_obj_scroll("password_manager_btn")
         _wait_screen(o, "PASSWORDS")
         o.tap_obj("back_btn")
         _wait_screen(o, "HOSTS")
+        o.tap_obj("back_btn")
+        _wait_screen(o, "HOME")
     finally:
         if o:
             o.cleanup()

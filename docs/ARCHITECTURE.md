@@ -788,10 +788,14 @@ flowchart LR
 **Contacts**, **Settings**, **Date & Time**, **Passwords**, **Authenticator**,
 **Security Key** and **Lock**. A global bottom-edge swipe-up gesture returns to
 Home from any app screen; it is suppressed while the on-screen keyboard, a
-modal, the wake overlay or a busy/update/FIDO prompt is open. Date & Time,
-Passwords, Authenticator and Security Key also have Back buttons to Home.
-`Device & Hosts` opens on **Settings** from the Home tile, on **Device** from
-the Contacts gear icon and on **Hosts** from the status-bar host indicator.
+modal, the wake overlay or a busy/update/FIDO prompt is open. Every applet root
+screen (Chats/Inbox, Contacts, Settings/Device & Hosts, Date & Time,
+Passwords, Authenticator and Security Key) has a header Back button to Home,
+while sub-screens return to their parent applet. Contacts and Inbox keep their
+bottom Contacts | Inbox tabs. `Device & Hosts` opens on **Settings** from the
+Home tile and on **Hosts** from the status-bar host indicator; the Contacts
+header has Back, the outlined **Nearby** pill and `+` (no legacy settings
+gear).
 Its **Device** tab includes the device card, **CAPACITY** card (eight store
 counts plus warnings/guidance), Diagnostics, Outbox and microSD rows and
 shortcuts; **Diagnostics** adds the Capacity card and the configured

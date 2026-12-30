@@ -122,12 +122,13 @@ def test_nearby_initiator_scan_exchange_back_and_cancel():
         assert o.ui_state()["screen"] == "CONTACTS"
         nearby = o.find("nearby_btn", name_only=True)
         add = o.find("add_contact_btn", name_only=True)
-        settings = o.find("settings_btn", name_only=True)
-        assert nearby and add and settings
-        assert o.text("nearby_btn") == "Nearby"
+        back = o.find("back_btn", name_only=True)
+        assert nearby and add and back
+        assert o.find("settings_btn", name_only=True) is None
+        assert o.text("nearby_btn") == "\uf1eb Nearby"
         assert len({(nearby["cx"], nearby["cy"]),
                     (add["cx"], add["cy"]),
-                    (settings["cx"], settings["cy"])}) == 3
+                    (back["cx"], back["cy"])}) == 3
 
         # Opening Nearby starts a scan; Back cancels it.
         open_nearby(o)

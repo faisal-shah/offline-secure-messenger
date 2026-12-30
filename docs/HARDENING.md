@@ -588,8 +588,8 @@ measurements.
   same tree (tooling 25 in 5.7 s, Node 47, bridge 7, builtin 100 + 33
   screenshots, storage 20, firmware_update 14, fuzz 5, FIDO2 29, E2E 20,
   webui 23.5 s, authsite 3). Dev firmware builds at 1,700,752 B (`0x19f390`,
-  ~18.9% free per 2 MB slot; touch state-latching fix builds at 1,701,152 B /
-  `0x19f520`) and QEMU at 943,408 B (`0xe6530`, ~10.0% free in
+  ~18.9% free per 2 MB slot; touch/UI fix builds at 1,701,360 B /
+  `0x19f5f0`) and QEMU at 943,408 B (`0xe6530`, ~10.0% free in
   its 1 MB slot) with QEMU **128/128** checks across 3 boots
   (`RESULT:PASS pass=128 fail=0`) and GCC `-fanalyzer` 0 findings over
   **68** simulator + **26** firmware first-party sources. On a second ES3C35P

@@ -39,8 +39,8 @@ from osm_touch_helpers import (  # noqa: E402
     BINARY, CHAR_UUID_RX, SCREEN_W, UI_KB_TOP, OsmProc, TcpClient, b64url_decode,
     b64url_encode,
     complete_pin_setup, encrypt_from_peer, establish_pair_via_ui, free_port,
-    make_peer_keys, osm_pubkey, pair_host_via_ui, start_ready, swipe_home,
-    unlock_via_ui,
+    make_peer_keys, open_settings_app, osm_pubkey, pair_host_via_ui,
+    start_ready, swipe_home, unlock_via_ui,
 )
 
 APP_VERSION = open(os.path.join(os.path.dirname(os.path.dirname(
@@ -1089,7 +1089,8 @@ def test_diagnostics_battery_voltage_and_missing_state():
     try:
         o = start_ready("Alice", work_dir=work, auto_pair=False)
         assert o.text("status_battery") == "67%"
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
+        o.tap_obj("hosts_tab_device")
         o.tap_obj("diag_btn")
         assert o.ui_state()["screen"] == "DIAG"
         # 67% maps through the shared Li-ion curve to 3930 mV.
@@ -1107,7 +1108,8 @@ def test_diagnostics_battery_voltage_and_missing_state():
         work = tempfile.mkdtemp(prefix="osm_ui_batt_none_")
         o = start_ready("Alice", work_dir=work, auto_pair=False)
         assert o.find("status_battery", name_only=True) is None
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
+        o.tap_obj("hosts_tab_device")
         o.tap_obj("diag_btn")
         assert o.text("diag_battery") == "Battery: not detected"
         assert "GPIO8 ADC" in o.text("diag_battery_note")
@@ -1123,7 +1125,8 @@ def test_diagnostics_battery_voltage_and_missing_state():
         work = tempfile.mkdtemp(prefix="osm_ui_batt_low_")
         o = start_ready("Alice", work_dir=work, auto_pair=False)
         assert o.text("status_battery") == "10%"
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
+        o.tap_obj("hosts_tab_device")
         o.tap_obj("diag_btn")
         assert o.text("diag_battery") == "Battery: 10%  3.50 V"
         note = o.text("diag_battery_note")
@@ -1166,8 +1169,9 @@ def test_sd_card_menu_format_eject_and_no_card_fallback():
         with open(junk, "w") as f:
             f.write("junk")
 
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
+        o.tap_obj("hosts_tab_device")
         assert o.find("sd_btn", name_only=True)
         assert "Mounted" in (o.text("sd_btn_status") or "")
         assert "free" in (o.text("sd_btn_status") or "").lower()
@@ -1252,7 +1256,8 @@ def test_sd_card_menu_format_eject_and_no_card_fallback():
         unlock_via_ui(o2)
         assert any(m["text"] == "internal-after-eject"
                    for m in o2.state()["messages"])
-        o2.tap_obj("settings_btn")
+        open_settings_app(o2)
+        o2.tap_obj("hosts_tab_device")
         o2.tap_obj("sd_btn")
         assert o2.ui_state()["screen"] == "SD"
         assert "Not mounted" in (o2.text("sd_state") or "")
@@ -1291,8 +1296,9 @@ def test_outbox_screen_details_and_drop():
                    desc="outbox badge shows 3 queued")
 
         # Device tab row shows the live count and opens the queue screen.
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
+        o.tap_obj("hosts_tab_device")
         assert o.text("outbox_btn_count") == "3 queued"
         o.screenshot("outbox_01_device_entry")
         o.tap_obj("outbox_btn")
@@ -1386,7 +1392,7 @@ def test_erase_all_device_data_release_flow():
         assert os.path.isfile(root_file)
         root_before = open(root_file, "rb").read()
 
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         o.tap_obj("hosts_tab_settings")
         assert o.find("erase_device_btn", name_only=True)
         o.screenshot("erase_01_settings")
@@ -1899,10 +1905,13 @@ def test_device_identity_settings_diagnostics():
         assert info["name"] == "Alice" and info["host_count"] == 0
         assert o.text("status_host") == SYM_BLUETOOTH
         assert o.find("status_host_slash", name_only=True)
-        assert o.text("settings_btn") == "\uf013"
+        assert o.find("back_btn", name_only=True)
+        assert o.find("nearby_btn", name_only=True)
+        assert o.find("settings_btn", name_only=True) is None
 
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
+        o.tap_obj("hosts_tab_device")
         assert info["id"] in o.text("device_id_value")
         assert APP_VERSION in o.text("device_version_value")
         assert o.text("device_version_value").split("(build ", 1)[1].rstrip(")") in o.cmd("CMD:DIAG")[0]
@@ -1953,7 +1962,7 @@ def test_device_identity_settings_diagnostics():
         o.tap_obj("back_btn")
         assert o.ui_state()["screen"] == "HOSTS"
         o.tap_obj("back_btn")
-        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.ui_state()["screen"] == "HOME"
 
         # Device ID and user-set name survive restart
         o.stop()
@@ -1965,7 +1974,8 @@ def test_device_identity_settings_diagnostics():
         assert o2.device_info()["id"] == info["id"]
         assert o2.device_info()["name"] == "Living Room"
         assert o2.find("status_title", name_only=True) is None
-        o2.tap_obj("settings_btn")
+        open_settings_app(o2)
+        o2.tap_obj("hosts_tab_device")
         assert o2.text("device_name_value") == "Living Room"
     finally:
         if o:
@@ -2000,7 +2010,7 @@ def test_pairing_multi_host_routing_and_unpair():
         assert len(st["hosts"]) == 1 and st["hosts"][0]["connected"]
         assert st["hosts"][0]["active"] and st["active_host"] == ca1.host_id
 
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
         o.tap_obj("hosts_tab_hosts")
         assert o.text(f"host_name:{ca1.host_id}") == "Laptop"
@@ -2045,7 +2055,7 @@ def test_pairing_multi_host_routing_and_unpair():
         assert o.state()["active_host"] == ca1.host_id
         assert o.text("status_host") == host_label("Laptop")
         o.tap_obj("back_btn")
-        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.ui_state()["screen"] == "HOME"
         o.cmd("CMD:SEND:Bob:via laptop")
         got1 = ca1.poll_until(
             lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms), timeout=3)
@@ -2055,7 +2065,7 @@ def test_pairing_multi_host_routing_and_unpair():
         o.wait_for(lambda: o.state()["outbox"] == 0, desc="laptop ACK clears outbox")
 
         # Denying a third host leaves the paired list unchanged
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         o.tap_obj("hosts_tab_hosts")
         ca3 = TcpClient(o.port, "Tablet")
         assert ca3.connect(pair=False)
@@ -2183,10 +2193,8 @@ def test_lock_ui_auto_lock_locked_receive_and_pin_retry():
         o.screenshot("lock_00_before_lock")
 
         # Device & Hosts: Settings tab auto-lock cycle and Lock now
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
-        assert o.find("lock_now_btn") is None
-        o.tap_obj("hosts_tab_settings")
         assert o.find("lock_now_btn")
         assert "5 min" in (o.text("auto_lock_btn") or "")
         o.tap_obj("auto_lock_btn")
@@ -2303,7 +2311,7 @@ def test_screen_power_dim_off_and_touch_wake(monkeypatch):
         time.sleep(0.85)
         assert o.diag()["screen"] == "dim"
         # Touch while dimmed wakes and still activates the widget.
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
         assert o.diag()["screen"] == "on"
 
@@ -2318,7 +2326,7 @@ def test_screen_power_dim_off_and_touch_wake(monkeypatch):
         assert o.ui_state()["screen"] == "HOSTS"
         # The next touch works normally.
         o.tap_obj("back_btn")
-        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.ui_state()["screen"] == "HOME"
 
         # Incoming pairing request wakes an off screen and displays prompt.
         time.sleep(1.65)
@@ -2389,10 +2397,9 @@ def test_brightness_slider_bounds_and_persistence():
         assert d["brightness"] == 65 and d["screen"] == "on", d
         assert d["screen_level"] == 65, d
 
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         assert o.ui_state()["screen"] == "HOSTS"
-        assert o.find("brightness_slider") is None
-        o.tap_obj("hosts_tab_settings")
+        assert o.find("brightness_slider")
         assert o.text("brightness_value") == "65%"
 
         # Live drag preview updates the label and applied brightness before release.
@@ -2436,7 +2443,7 @@ def test_brightness_slider_bounds_and_persistence():
         unlock_via_ui(o2)
         d = o2.diag()
         assert d["brightness"] == saved and d["screen_level"] == saved, d
-        o2.tap_obj("settings_btn")
+        open_settings_app(o2)
         o2.tap_obj("hosts_tab_settings")
         assert o2.text("brightness_value") == f"{saved}%"
         r = o2.find("brightness_slider", name_only=True)
@@ -2458,7 +2465,7 @@ def test_screen_power_dim_scales_with_brightness(monkeypatch):
     o = None
     try:
         o = start_ready("Alice", work_dir=work)
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         o.tap_obj("hosts_tab_settings")
         assert o.diag()["screen"] == "on"
         _drag_slider(o, 65, 20, steps=8)
@@ -2570,12 +2577,15 @@ def test_tap_requires_release_on_same_widget_and_swipes_do_not_activate():
     try:
         o = start_ready("Alice", work_dir=work, auto_pair=False)
         assert o.ui_state()["screen"] == "CONTACTS"
-        settings = o.find("settings_btn", name_only=True)
+        nearby_btn = o.find("nearby_btn", name_only=True)
         add_btn = o.find("add_contact_btn", name_only=True)
-        assert settings and add_btn
+        back_btn = o.find("back_btn", name_only=True)
+        assert nearby_btn and add_btn and back_btn
 
         # A long swipe starting on a header button must not activate it.
-        o.swipe(settings["cx"], settings["cy"], 20, 460, steps=10)
+        o.swipe(back_btn["cx"], back_btn["cy"], 20, 460, steps=10)
+        assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
+        o.swipe(nearby_btn["cx"], nearby_btn["cy"], 20, 460, steps=10)
         assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
         o.swipe(add_btn["cx"], add_btn["cy"], 20, 460, steps=10)
         assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
@@ -2583,29 +2593,25 @@ def test_tap_requires_release_on_same_widget_and_swipes_do_not_activate():
 
         # Dragging from one button onto another releases on a different
         # widget; neither press nor release may activate a button.
-        o.touch_down(settings["cx"], settings["cy"])
+        o.touch_down(nearby_btn["cx"], nearby_btn["cy"])
         o.touch_move(add_btn["cx"], add_btn["cy"])
         o.touch_up()
         assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
         assert o.ui_state()["modals"] == "0"
 
         # Moving far away and back to the press point is still a drag.
-        o.touch_down(settings["cx"], settings["cy"])
+        o.touch_down(nearby_btn["cx"], nearby_btn["cy"])
         o.touch_move(20, 460)
-        o.touch_move(settings["cx"], settings["cy"])
+        o.touch_move(nearby_btn["cx"], nearby_btn["cy"])
         o.touch_up()
         assert o.ui_state()["screen"] == "CONTACTS", o.ui_state()
 
         # Small finger jitter within the tap slop still clicks the button.
-        o.touch_down(settings["cx"], settings["cy"])
-        o.touch_move(settings["cx"] + 4, settings["cy"] + 4)
+        o.touch_down(add_btn["cx"], add_btn["cy"])
+        o.touch_move(add_btn["cx"] + 4, add_btn["cy"] + 4)
         o.touch_up()
-        o.wait_for(lambda: o.ui_state()["screen"] == "HOSTS", desc="jitter tap")
-        o.tap_obj("back_btn")
-        o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
-                   desc="back after tap guard")
-        o.tap_obj("add_contact_btn")
-        assert o.ui_state()["modals"] == "1"
+        o.wait_for(lambda: o.ui_state()["modals"] == "1",
+                   desc="jitter tap opens add modal")
         o.tap_obj("modal_cancel_btn")
         assert o.ui_state()["modals"] == "0"
     finally:
@@ -3527,9 +3533,10 @@ def test_storage_failure_rollbacks_in_device_ui():
                    desc="contact deleted after retry")
         o.screenshot("store_fail_01_contact_retry")
 
-        o.tap_obj("settings_btn")
+        open_settings_app(o)
         o.wait_for(lambda: o.ui_state().get("screen") == "HOSTS",
                    desc="HOSTS")
+        o.tap_obj("hosts_tab_device")
         # Device rename failure keeps the modal/input and old name.
         o.tap_obj("device_name_btn")
         o.open_textarea("device_name_input")

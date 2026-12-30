@@ -4,6 +4,8 @@ This guide covers day-to-day use of the Offline Secure Messenger (OSM): the
 touchscreen device (or desktop simulator), the browser Companion App, signed
 firmware updates, locking and theft-resistance behavior, and troubleshooting.
 
+For the visual feature tour see the [OSM Product Guide](OSM-Product-Guide.pdf).
+
 For developer setup, protocol internals and hardware build details see
 [`DEVELOPMENT.md`](DEVELOPMENT.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
 [`../README.md`](../README.md) and
@@ -120,21 +122,27 @@ on Chats. Tapping a
 tile opens that app. Settings opens **Device & Hosts** on its Settings tab;
 Chats opens **Inbox**; Lock immediately locks the device.
 
-**Return to Home from any app:** swipe **up starting at the bottom edge**
-(bottom 28 px of the 320x480 screen, at least 80 px of mostly vertical travel).
-Swipes that start higher on the screen, move too little, or start on the
-on-screen keyboard, a modal, the wake overlay or a busy/update/FIDO prompt do
-not navigate. Date & Time, Passwords, Authenticator and Security Key also have
-a header Back button that returns directly to Home. Contacts and Inbox keep
-their bottom **Contacts | Inbox** tabs.
+**Return to Home:** every applet root screen (Chats/Inbox, Contacts,
+Settings/Device & Hosts, Date & Time, Passwords, Authenticator and Security
+Key) has a header **Back** arrow that returns directly to Home. Sub-screens
+inside an applet (Conversation, Key Exchange, Nearby Devices, Diagnostics,
+microSD Card, Outbox, Password/Authenticator entries) have their own Back
+arrow that returns to the parent applet. A global shortcut also works from
+anywhere: swipe **up starting at the bottom edge** (bottom 28 px of the
+320x480 screen, at least 80 px of mostly vertical travel). Swipes that start
+higher on the screen, move too little, or start on the on-screen keyboard, a
+modal, the wake overlay or a busy/update/FIDO prompt do not navigate.
 
-- **Contacts**: `+` adds a contact, the gear opens **Device & Hosts** (Device
-  tab), tap a contact to open its conversation/key exchange, long-press
-  renames, and swipe right shows an inline delete confirmation. If storage
-  cannot persist the deletion, the contact stays (or is restored) and a
-  `Delete failed` dialog explains that nothing was removed.
+- **Contacts**: the header has Back, the **Nearby** pill (Wi-Fi icon, opens
+  nearby device-to-device contact exchange) and green `+` (adds a contact).
+  Tap a contact to open its conversation/key exchange, long-press renames, and
+  swipe right shows an inline delete confirmation. If storage cannot persist
+  the deletion, the contact stays (or is restored) and a `Delete failed`
+  dialog explains that nothing was removed.
 - **Inbox**: lists conversations with unread badges and latest message time;
   opening a conversation clears its unread count (and the Home Chats badge).
+  Contacts and Inbox also keep their bottom **Contacts | Inbox** tabs for
+  switching between the two communication applets.
 - **Status bar** (top, 32 px):
   - Left: unread message count, queued **Outbox** envelopes (tap to open
     **Outbox**), pending key assignments (tap to open **Assign Key**), a
@@ -256,8 +264,8 @@ copying. Both devices keep their existing contacts and identity; a paired
 Companion connection may remain connected during the exchange.
 
 1. On both devices, unlock with the PIN and stay within a few metres.
-2. On one device, open **Contacts** and tap the blue **Nearby** button in the
-   header (between the gear and `+`). **Nearby Devices** starts a 30-second
+2. On one device, open **Contacts** and tap the outlined **Nearby** pill
+   (Wi-Fi icon) next to `+` in the header. **Nearby Devices** starts a 30-second
    scan (`Searching for nearby OSM devices...`). Only unlocked OSM devices
    advertising the OSM service appear; a device that is locked, in a firmware
    update, or has Bluetooth occupied by four connections is not reachable.
@@ -424,10 +432,10 @@ Important behavior:
 
 ## 6. Device & Hosts screen
 
-Open it from the Home **Settings** tile (lands on **Settings**), the Contacts
-gear icon (lands on **Device**) or by tapping the status bar host indicator
-(lands on **Hosts**). The header has Back (returning to where you came from,
-including Home) and three tabs: **Device**, **Settings**, **Hosts**.
+Open it from the Home **Settings** tile (lands on **Settings**) or by tapping
+the status bar host indicator (lands on **Hosts**). The header has Back
+(returning to Home when opened from the Settings tile) and three tabs:
+**Device**, **Settings**, **Hosts**.
 
 ### Device tab
 

@@ -26,6 +26,16 @@ ciphertext copy/paste, microSD mirror, device-root key storage, diagnostics
 and the verification suite. The walkthrough mixes live simulator
 and web-app captures with annotated architecture slides and voice-over.
 
+## Product guide
+
+**[Offline Secure Messenger — Product Guide (PDF, 11 pages)](docs/OSM-Product-Guide.pdf)**
+is a visual feature guide for the device and its offline Companion App: launcher
+and applet navigation, encrypted messaging, Nearby BLE contact exchange, the
+on-device vault apps, lock/recovery behavior, Companion PWA shell, signed
+updates and hardware. Rebuild it from
+[`docs/product-guide.html`](docs/product-guide.html) with
+`python3 tools/ci/build_product_guide.py`.
+
 ## Key capabilities
 
 - **Offline end-to-end encryption:** TweetNaCl X25519 authenticated encryption
@@ -428,8 +438,9 @@ The main screen has two bottom tabs: **Contacts** and **Inbox**.
   Bluetooth glyph (or a slashed glyph when offline/no host), a 12-hour
   `H:MM AM/PM` clock (tap for **Date & Time**) and a compact battery gauge with
   percentage.
-- **Device & Hosts:** open from the Contacts gear (starts on the **Device**
-  tab) or the status-bar host indicator (starts on the **Hosts** tab). The
+- **Device & Hosts:** open from the Home **Settings** tile (starts on the
+  **Settings** tab) or the status-bar host indicator (starts on the **Hosts**
+  tab). The
   **Device** tab renames the device and shows its full ID, firmware/build, a
   **CAPACITY** card (contacts/messages, outbox/legacy locked inbox, pending
   keys/hosts, passwords/authenticator used/total counts with near-full/full
