@@ -588,13 +588,14 @@ measurements.
   same tree (tooling 25 in 5.7 s, Node 47, bridge 7, builtin 100 + 33
   screenshots, storage 20, firmware_update 14, fuzz 5, FIDO2 29, E2E 20,
   webui 23.5 s, authsite 3). Dev firmware builds at 1,700,752 B (`0x19f390`,
-  ~18.9% free per 2 MB slot) and QEMU at 943,408 B (`0xe6530`, ~10.0% free in
+  ~18.9% free per 2 MB slot; touch state-latching fix builds at 1,701,152 B /
+  `0x19f520`) and QEMU at 943,408 B (`0xe6530`, ~10.0% free in
   its 1 MB slot) with QEMU **128/128** checks across 3 boots
   (`RESULT:PASS pass=128 fail=0`) and GCC `-fanalyzer` 0 findings over
   **68** simulator + **26** firmware first-party sources. On a second ES3C35P
-  dev board (serial `CC:68:C7:8D:06:38`, device OSM-0638, current dev build
-  `05a4f55-dirty`, fresh Setup PIN `123456`), the gated hardware tests
-  passed: `tests/firmware_nearby_test.py`
+  dev board (serial `CC:68:C7:8D:06:38`, device OSM-0638, fresh Setup PIN
+  `123456`), the gated hardware tests passed on `05a4f55-dirty`:
+  `tests/firmware_nearby_test.py`
   (`OSM_HARDWARE_NEARBY_TEST=1 OSM_BLE_NAME=OSM-0638 OSM_PORT=/dev/ttyACM0`)
   1/1 in 91.52 s (real `0xFE10`/`0xFE11` responder: status-only
   PENDING/denials, prompt/approve, six-digit code, `EXISTS` duplicate,
@@ -606,7 +607,14 @@ measurements.
   locked BLE stop/disconnect; SD-chip assertion conditional for a cardless
   board). Cross-connection slot coexistence and the initiator central path
   remain two-adapter/two-board manual checks; the battery-experiment board
-  was untouched (UART only). Locally signed production firmware compiles with
+  was untouched (UART only). Physical touch on the same bench board also
+  exposed repeated key clicks in the event-driven ST7123 path: LVGL event
+  mode resumes its read timer while pressed, and reads between touch reports
+  were treated as releases. `osm_board_touch.c` now latches the last report
+  unless `With Coord` is set (with a 100 ms stale fallback), and the rebuilt
+  dev firmware (`7699db1-dirty` plus the fix, 1,701,152 B / `0x19f520`) was
+  verified on the bench lock screen with single-tap, hold, and backspace
+  checks. Locally signed production firmware compiles with
   NimBLE central/observer/GATT-client roles at 1,445,888 B (`0x161000`;
   1,441,792 B / `0x160000` unsigned + 4 KiB signature, 651,264 B / `0x9f000`
   ~31.1% free; not flashed, no eFuses burned; `.osmfw` 1,446,144 B).

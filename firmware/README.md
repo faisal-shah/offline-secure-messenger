@@ -96,7 +96,12 @@ board display API also exposes `osm_board_display_set_power()` (`DISPOFF` then
 SLPIN on off to stop the ST77922 DC/DC, oscillator and scan; SLPOUT wait then
 DISPON on wake, GRAM retained and caller redraws). `osm_board_touch.c` uses
 `esp_lcd_touch_st7123` on shared I2C driven by the INT GPIO47 interrupt
-(event-driven reads). For screen-off it can put the controller in Power Down
+(event-driven reads). Normal-mode reads latch the last report and only accept
+coordinates when the ST7123 `With Coord` bit is set; because LVGL event mode
+resumes its read timer while pressed for long-press/repeat timing, reads
+between touch reports replay the latched state instead of synthesizing a
+release (a 100 ms stale-report fallback still releases if no final report
+arrives). For screen-off it can put the controller in Power Down
 with Smart Wake Up (`0xF1` bit 7, `0x02` bit 1); INT is always armed as an
 ESP32-S3 GPIO light-sleep wake source while the display is off, and a tap
 gesture invokes `app_screen_wake()` through the touch read path. When Smart

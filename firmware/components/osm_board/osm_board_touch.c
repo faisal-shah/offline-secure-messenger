@@ -18,6 +18,7 @@
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdio.h>
@@ -38,6 +39,8 @@ static const char *TAG = "osm_touch";
 #define TOUCH_CTRL_RESET       0x01
 #define TOUCH_CTRL_POWER_DOWN  0x02
 #define TOUCH_MISC_SMART_WAKE  0x80
+#define TOUCH_WITH_COORD_BIT   0x08
+#define TOUCH_REPORT_STALE_US  100000
 
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
@@ -46,6 +49,10 @@ static void (*s_wake_cb)(void);
 static uint8_t s_max_touches = 5;
 static bool s_smart_wake_supported;
 static bool s_low_power;
+static uint8_t s_cached_points;
+static esp_lcd_touch_point_data_t
+    s_cached_coords[CONFIG_ESP_LCD_TOUCH_MAX_POINTS];
+static int64_t s_last_report_us;
 
 static esp_err_t touch_read_reg(uint16_t reg, uint8_t *data, size_t len)
 {
@@ -67,37 +74,103 @@ static size_t touch_report_len(void)
 }
 
 /* Clear the latched report/INT by reading through the last supported point. */
+static void touch_cache_clear(void)
+{
+    portENTER_CRITICAL(&s_tp->data.lock);
+    s_cached_points = 0;
+    s_last_report_us = 0;
+    s_tp->data.points = 0;
+    portEXIT_CRITICAL(&s_tp->data.lock);
+}
+
+static void touch_cache_store(esp_lcd_touch_handle_t tp)
+{
+    portENTER_CRITICAL(&tp->data.lock);
+    uint8_t n = tp->data.points;
+    if (n > CONFIG_ESP_LCD_TOUCH_MAX_POINTS)
+        n = CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
+    s_cached_points = n;
+    if (n > 0)
+        memcpy(s_cached_coords, tp->data.coords,
+               sizeof(s_cached_coords[0]) * n);
+    s_last_report_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&tp->data.lock);
+}
+
+static void touch_cache_load(esp_lcd_touch_handle_t tp)
+{
+    portENTER_CRITICAL(&tp->data.lock);
+    uint8_t n = s_cached_points;
+    if (n > CONFIG_ESP_LCD_TOUCH_MAX_POINTS)
+        n = CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
+    tp->data.points = n;
+    if (n > 0)
+        memcpy(tp->data.coords, s_cached_coords,
+               sizeof(s_cached_coords[0]) * n);
+    portEXIT_CRITICAL(&tp->data.lock);
+}
+
+/* Clear the latched report/INT by reading through the last supported point. */
 static void touch_clear_report(void)
 {
     uint8_t buf[TOUCH_REPORT_LEN];
     size_t len = touch_report_len();
     if (len > sizeof(buf)) len = sizeof(buf);
     (void)touch_read_reg(TOUCH_REPORT_REG, buf, len);
+    if (s_tp) touch_cache_clear();
 }
 
 static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
 {
-    if (!s_low_power) {
-        if (!s_orig_read_data) return ESP_ERR_INVALID_STATE;
-        return s_orig_read_data(tp);
+    if (s_low_power) {
+        /* Smart-wake mode: With Coord is never set, so read the report page
+         * directly and use the Gesture byte to distinguish a tap wake from a
+         * spurious interrupt. Reading through the coordinate table clears INT
+         * and the Gesture register. */
+        uint8_t buf[TOUCH_REPORT_LEN];
+        size_t len = touch_report_len();
+        if (len > sizeof(buf)) len = sizeof(buf);
+        esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, buf, len);
+        if (err != ESP_OK) return err;
+
+        portENTER_CRITICAL(&tp->data.lock);
+        tp->data.points = 0;
+        s_cached_points = 0;
+        s_last_report_us = 0;
+        portEXIT_CRITICAL(&tp->data.lock);
+
+        uint8_t gesture = buf[TOUCH_GESTURE_OFFSET];
+        if (gesture != 0 && gesture != 0xFF && s_wake_cb) s_wake_cb();
+        return ESP_OK;
+    }
+    if (!s_orig_read_data) return ESP_ERR_INVALID_STATE;
+
+    /* The ST7123 only populates coordinates when With Coord is set for a new
+     * report. LVGL event mode resumes its read timer while pressed for long
+     * press/repeat timing, so read_cb can run between touch reports. Report
+     * the last latched state for those reads instead of synthesizing a
+     * release, which would turn one held key into repeated clicks. */
+    uint8_t adv = 0;
+    esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, &adv, 1);
+    if (err != ESP_OK) return err;
+    if (adv & TOUCH_WITH_COORD_BIT) {
+        err = s_orig_read_data(tp);
+        if (err != ESP_OK) return err;
+        touch_cache_store(tp);
+        return ESP_OK;
     }
 
-    /* Smart-wake mode: With Coord is never set, so read the report page
-     * directly and use the Gesture byte to distinguish a tap wake from a
-     * spurious interrupt. Reading through the coordinate table clears INT
-     * and the Gesture register. */
-    uint8_t buf[TOUCH_REPORT_LEN];
-    size_t len = touch_report_len();
-    if (len > sizeof(buf)) len = sizeof(buf);
-    esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, buf, len);
-    if (err != ESP_OK) return err;
-
-    portENTER_CRITICAL(&tp->data.lock);
-    tp->data.points = 0;
-    portEXIT_CRITICAL(&tp->data.lock);
-
-    uint8_t gesture = buf[TOUCH_GESTURE_OFFSET];
-    if (gesture != 0 && gesture != 0xFF && s_wake_cb) s_wake_cb();
+    int64_t now = esp_timer_get_time();
+    if (s_cached_points > 0 && s_last_report_us > 0 &&
+        now - s_last_report_us >= TOUCH_REPORT_STALE_US) {
+        portENTER_CRITICAL(&tp->data.lock);
+        s_cached_points = 0;
+        s_last_report_us = 0;
+        tp->data.points = 0;
+        portEXIT_CRITICAL(&tp->data.lock);
+        return ESP_OK;
+    }
+    touch_cache_load(tp);
     return ESP_OK;
 }
 
@@ -137,6 +210,7 @@ bool osm_board_touch_set_low_power(bool enable)
         if (s_low_power) return true;
 
         touch_clear_report();
+        s_last_report_us = 0;
 
         uint8_t misc = 0;
         if (touch_read_reg(TOUCH_MISC_CTRL_REG, &misc, 1) != ESP_OK)
@@ -255,6 +329,8 @@ lv_indev_t *osm_board_touch_init(lv_display_t *disp, i2c_master_bus_handle_t bus
 
     s_tp = tp;
     s_io = io;
+    s_cached_points = 0;
+    s_last_report_us = 0;
     (void)gpio_set_pull_mode(OSM_TOUCH_INT, GPIO_PULLUP_ONLY);
 
     uint8_t max_touches = 0;
