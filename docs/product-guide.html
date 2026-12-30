@@ -244,6 +244,192 @@
     background: #eef3f9; border: 1px solid #d5e0ec;
     font-family: "Noto Sans Mono", monospace; font-size: 8.2pt; color: #26344a;
   }
+
+  /* ---- Live walkthrough storyboards ---- */
+  .story-page .pad { padding: 0.38in 0.45in 0.4in 0.45in; }
+  .story-page h2 { font-size: 21pt; margin-bottom: 6px; }
+  .story-page .lead { font-size: 10.2pt; line-height: 1.42; margin-bottom: 8px; }
+  .lane {
+    border: 1px solid #dfe7f1; border-radius: 15px; padding: 11px 13px 12px 13px;
+    margin-top: 10px; overflow: hidden;
+  }
+  .lane.alice { border-color: #bfe4fb; background: linear-gradient(180deg, #f5fbff, #eff8ff); }
+  .lane.bob { border-color: #bfeedd; background: linear-gradient(180deg, #f5fdf9, #effbf5); }
+  .lane.neutral { border-color: #dfe7f1; background: #fbfdff; }
+  .lane-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .lane-badge {
+    width: 20px; height: 20px; border-radius: 50%; color: #fff; font-weight: 700;
+    font-size: 9pt; display: flex; align-items: center; justify-content: center;
+    flex: 0 0 auto;
+  }
+  .lane-badge.k { background: #e14b5a; }
+  .lane-head h3 { margin: 0; font-size: 11.5pt; }
+  .lane-sub { color: #687a90; font-size: 8.5pt; margin-left: 2px; }
+  .story-row { display: flex; align-items: flex-start; justify-content: center; gap: 4px; }
+  .story-step { min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .story-step.dev { flex: 0 0 1.26in; width: 1.26in; }
+  .story-step.wide { flex: 1 1 0; max-width: 2.2in; }
+  .story-step .device-frame { width: 1.26in; padding: 5px; border-radius: 20px; }
+  .story-step .device-frame img { border-radius: 15px; }
+  .story-step .device-frame.big { width: 1.42in; }
+  .story-step .device-frame.big img { border-radius: 16px; }
+  .story-step .cap {
+    font-size: 7.8pt; line-height: 1.3; color: #4e5f76; margin-top: 6px;
+    max-width: 2.2in;
+  }
+  .story-step .cap b { color: #1a2940; }
+  .story-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 14px; height: 14px; border-radius: 50%; background: #0f1b33;
+    color: #fff; font-size: 6.9pt; font-weight: 700; margin-right: 2px;
+    vertical-align: 1px;
+  }
+  .story-arrow {
+    flex: 0 0 auto; color: #00a8e8; font-size: 15pt; font-weight: 700;
+    align-self: flex-start; margin-top: 0.56in; line-height: 1;
+  }
+  .mock {
+    width: 100%; border-radius: 10px; border: 1px solid #cfdbe9; overflow: hidden;
+    background: #0d1628; color: #dce8f7; box-shadow: 0 7px 16px rgba(15,31,54,.14);
+    text-align: left; font-family: "Noto Sans", sans-serif;
+  }
+  .mock .m-head {
+    display: flex; align-items: center; gap: 5px; padding: 4px 6px;
+    background: #131f35; border-bottom: 1px solid #20314d;
+  }
+  .mock .m-head b { display: block; font-size: 6.8pt; color: #fff; }
+  .mock .m-head small { display: block; font-size: 5.3pt; color: #8ea2bc; }
+  .m-shield {
+    width: 15px; height: 15px; border-radius: 4px; background: #0f3460;
+    color: #00b0ff; font-size: 7.2pt; display: flex; align-items: center;
+    justify-content: center; font-weight: 700;
+  }
+  .m-tabs {
+    display: flex; gap: 2px; padding: 3px 5px; background: #111c30;
+    font-size: 5.6pt; color: #9db0c8;
+  }
+  .m-tab { padding: 2.5px 5px; border-radius: 4px; }
+  .m-tab.active { background: #00a8e8; color: #fff; font-weight: 600; }
+  .m-body { background: #101b30; padding: 5px; }
+  .m-body.flush { padding: 0; }
+  .m-card {
+    background: #16243e; border: 1px solid #263b5b; border-radius: 6px;
+    padding: 5px 6px 6px 6px;
+  }
+  .pill-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px; }
+  .recipient {
+    font-size: 6.4pt; color: #8cc9ff; background: #163654; border-radius: 999px;
+    padding: 2px 6px; font-weight: 600;
+  }
+  .kind { font-size: 5.3pt; color: #84a0be; letter-spacing: .05em; }
+  .cipher {
+    font-family: "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+    font-size: 5.15pt; line-height: 1.27; color: #d6e4f4; background: #081120;
+    border: 1px solid #1d2f4a; border-radius: 4px; padding: 4px 5px;
+    word-break: break-all;
+  }
+  .btn-row { display: flex; justify-content: flex-end; gap: 4px; margin-top: 4px; }
+  .mbtn {
+    font-size: 5.9pt; padding: 3px 7px; border-radius: 4px; background: #1b2b46;
+    color: #b9c9dc; border: 1px solid #2a3d5b; white-space: nowrap;
+  }
+  .mbtn.primary { background: #00a8e8; color: #fff; border-color: #00a8e8; font-weight: 600; }
+  .m-note { font-size: 6.1pt; color: #9cb0c9; padding: 4px 7px 5px 7px; background: #0d1628; line-height: 1.35; }
+  .m-send-label { font-size: 6.3pt; color: #c9d8ea; font-weight: 600; padding: 6px 7px 4px 7px; }
+  .m-textarea {
+    margin: 0 6px; background: #081120; border: 1px solid #00a8e8; border-radius: 5px;
+    padding: 5px 6px; font-family: "Noto Sans Mono", monospace; font-size: 5.25pt;
+    line-height: 1.3; color: #fff; word-break: break-all; min-height: .6in;
+  }
+  .m-sendrow { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 6px 7px 6px 7px; }
+  .m-hint { font-size: 5.4pt; color: #8fa4bd; line-height: 1.28; }
+  .signal { background: #17212b; color: #e9eef5; border-color: #2a3948; }
+  .sig-head {
+    display: flex; align-items: center; gap: 5px; padding: 4px 6px;
+    background: #1e2b38; border-bottom: 1px solid #273747;
+  }
+  .sig-avatar {
+    width: 13px; height: 13px; border-radius: 50%; background: #3a76f0;
+    color: #fff; font-size: 5.5pt; font-weight: 700; display: flex;
+    align-items: center; justify-content: center; flex: 0 0 auto;
+  }
+  .sig-head b { font-size: 6.8pt; display: block; }
+  .sig-head small { font-size: 5.2pt; color: #92a6bb; display: block; }
+  .sig-body { padding: 6px 7px 7px 7px; display: flex; flex-direction: column; gap: 4px; min-height: .82in; }
+  .sig-bubble { max-width: 94%; border-radius: 7px; padding: 4px 5px; font-size: 5pt; line-height: 1.25; }
+  .sig-bubble.out { align-self: flex-end; background: #2b5278; border-bottom-right-radius: 2px; }
+  .sig-bubble.in { align-self: flex-start; background: #182533; border: 1px solid #283847; border-bottom-left-radius: 2px; }
+  .sig-bubble .msg-text { font-size: 6.2pt; }
+  .sig-cipher {
+    font-family: "Noto Sans Mono", monospace; font-size: 4.95pt; line-height: 1.24;
+    word-break: break-all; padding: 2.5px 3px; border-radius: 3px;
+    background: rgba(0,0,0,.24); margin-top: 2px;
+  }
+  .sig-tag { font-size: 4.7pt; color: #c6d7ea; text-transform: uppercase; letter-spacing: .04em; }
+  .sig-meta { font-size: 4.6pt; color: #acc1d8; text-align: right; margin-top: 1px; }
+  .sig-cursor { font-size: 5.2pt; color: #a7bdd4; padding: 1px 2px 0 2px; }
+  .sig-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 3px 6px; background: #1e2b38; border-top: 1px solid #273747;
+    font-size: 5pt; color: #8297ad;
+  }
+  .sig-pill { background: #3a76f0; color: #fff; border-radius: 999px; padding: 1.5px 6px; font-size: 5pt; font-weight: 600; }
+  .email-mock { background: #fff; color: #243043; border-color: #d7e0eb; }
+  .email-mock .em-head { background: #f2f6fb; border-bottom: 1px solid #e1e8f1; padding: 5px 7px; font-size: 5.5pt; line-height: 1.32; }
+  .email-mock .em-subject { font-weight: 700; color: #172033; font-size: 6.2pt; }
+  .email-mock .em-body { padding: 6px 7px; font-size: 5.5pt; color: #536277; }
+  .email-mock .em-cipher {
+    background: #f5f8fc; border: 1px solid #e1e8f1; border-radius: 4px; padding: 3px 4px;
+    font-family: "Noto Sans Mono", monospace; font-size: 5pt; color: #26344a;
+    word-break: break-all; line-height: 1.24; margin-top: 3px;
+  }
+  .email-mock .em-foot { display: flex; justify-content: space-between; align-items: center; padding: 0 7px 6px 7px; font-size: 5.2pt; color: #6c7c91; }
+  .email-mock .em-btn { background: #00a8e8; color: #fff; border-radius: 4px; padding: 2px 6px; font-weight: 600; }
+  .sms-mock { background: #eef2f7; color: #172033; border-color: #d5deea; }
+  .sms-mock .sms-head { background: #f9fbfe; padding: 5px 7px; font-size: 5.8pt; font-weight: 700; color: #243043; border-bottom: 1px solid #e1e8f1; }
+  .sms-mock .sms-body { padding: 6px; }
+  .sms-bubble { background: #d9f7c8; border: 1px solid #b7e7a0; border-radius: 8px; padding: 5px 6px; font-size: 5.4pt; color: #1b3a12; line-height: 1.28; }
+  .sms-bubble .sms-cipher { font-family: "Noto Sans Mono", monospace; font-size: 4.9pt; word-break: break-all; margin-top: 3px; }
+  .channel-row { display: flex; gap: 12px; align-items: stretch; margin-top: 13px; }
+  .channel-item { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .channel-item .mock { flex: 1; }
+  .channel-item .cap { font-size: 7.6pt; color: #52637a; margin-top: 4px; line-height: 1.32; text-align: center; }
+  .channel-note { flex: 1.15; border: 1px solid #f0dfb8; background: #fffaf0; border-radius: 12px; padding: 9px 11px; }
+  .channel-note h4 { margin: 0 0 4px 0; color: #6f4b08; font-size: 10pt; }
+  .channel-note p { margin: 0; font-size: 8.5pt; line-height: 1.4; color: #664f25; }
+  .final-lane { display: flex; align-items: center; gap: 20px; }
+  .final-copy { flex: 1; min-width: 0; }
+  .final-copy h3 { margin: 0 0 5px 0; color: #0e6d4e; font-size: 13.5pt; }
+  .final-copy p { margin: 0; font-size: 9.6pt; line-height: 1.4; }
+  .final-lane .story-step.dev .device-frame { width: 1.38in; }
+
+  /* ---- Threat model page ---- */
+  .tm-page .lead { font-size: 9.4pt; line-height: 1.38; margin-bottom: 5px; }
+  .tm-hero {
+    border: 1px solid #f0c9c9; background: #fff5f5; border-radius: 12px;
+    padding: 8px 11px; margin-top: 6px; color: #6f1c1c;
+    font-size: 8.6pt; line-height: 1.36;
+  }
+  .tm-hero b { color: #8f1414; }
+  .tm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+  .tm-col { border-radius: 12px; padding: 9px 11px; border: 1px solid #dfe7f1; }
+  .tm-col.host { background: #fff8f8; border-color: #efcccc; }
+  .tm-col.device { background: #f2fbf7; border-color: #c7ecd9; }
+  .tm-col h3 { font-size: 10pt; margin-bottom: 4px; }
+  .tm-col.host h3 { color: #8f1d1d; }
+  .tm-col.device h3 { color: #0b6b4e; }
+  .tm-col ul { margin: 2px 0 0 0; padding-left: 14px; }
+  .tm-col li { font-size: 7.55pt; line-height: 1.28; margin-bottom: 2.5px; }
+  .tm-col.host li::marker { color: #d94b4b; }
+  .tm-col.device li::marker { color: #00a86b; }
+  .tm-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .tm-strip .tm-mini { border: 1px solid #dfe7f1; border-radius: 10px; background: #fbfdff; padding: 6px 8px; }
+  .tm-strip h4 { margin: 0 0 2px 0; font-size: 8pt; color: #0f1b33; }
+  .tm-strip p { margin: 0; font-size: 7.1pt; line-height: 1.3; color: #45546b; }
+  .tm-rule { margin-top: 8px; border-left: 4px solid #d94b4b; background: #fff6f6; padding: 6px 10px; border-radius: 0 8px 8px 0; font-size: 7.9pt; line-height: 1.32; color: #6c2020; }
+  .tm-rule b { color: #8f1414; }
+  .tm-safe { margin-top: 6px; border-left: 4px solid #00a86b; background: #f0fbf6; padding: 6px 10px; border-radius: 0 8px 8px 0; font-size: 7.9pt; line-height: 1.32; color: #1c4c3c; }
+
 </style>
 </head>
 <body>
@@ -256,7 +442,7 @@
     <div class="accent-line"></div>
     <div class="subtitle">
       Everything the handheld and its offline Companion App can do —
-      encrypted, self-contained, and under your control.
+      including a start-to-finish Alice ↔ Bob walkthrough.
     </div>
     <div class="hero">
       <div class="device-wrap">
@@ -281,6 +467,323 @@
       <strong>ESP32-S3 · 320×480 touch · BLE + USB composite · static web Companion App</strong><br>
       Built from live simulator and Companion-App captures · OSM 0.7.0 · no cloud, no account, no internet on the device
     </div>
+  </div>
+</div>
+
+
+<!-- STORY 1: ADD CONTACT (ALICE -> BOB) -->
+<div class="page story-page">
+  <div class="pad">
+    <div class="kicker">Live walkthrough · Alice ↔ Bob</div>
+    <h2>Add a contact (1 of 2): Alice sends her key</h2>
+    <div class="green-rule"></div>
+    <p class="lead">Both people have finished Setup, chosen a PIN, and paired their own Companion App. Alice wants to message Bob. First they exchange <b>public keys</b>: nothing secret leaves the OSM device — only an <span class="mono">OSM:KEY:</span> envelope travels through the channel.</p>
+
+    <div class="lane alice">
+      <div class="lane-head"><span class="lane-badge" style="background:#00a8e8;">A</span><h3>Alice's side</h3><span class="lane-sub">OSM device → Companion App → Signal to Bob</span></div>
+      <div class="story-row">
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_alice_add.png" alt=""></div><div class="cap"><span class='story-num'>1</span>Contacts → tap <b>+</b> → type <b>Bob</b> → tap ✓</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_alice_kex.png" alt=""></div><div class="cap"><span class='story-num'>2</span>Key Exchange queues Alice's public key</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab active">Queue 1</span><span class="m-tab">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body">
+    <div class="m-card">
+      <div class="pill-row"><span class="recipient">For Bob</span><span class="kind">KEY EXCHANGE</span></div>
+      <div class="cipher">OSM:KEY:Qm9i:8hZoqozpuRYPzEsZrj3trLIo+kxHuihnlg0xGCN3Sng=</div>
+      <div class="btn-row"><span class="mbtn">Remove</span><span class="mbtn primary">Copy</span></div>
+    </div>
+  </div>
+  <div class="m-note">Tap <b>Copy</b> — the clipboard now holds the public-key envelope.</div>
+</div><div class="cap"><span class="story-num">3</span>Companion App → Queue → <b>Copy</b> the <span class="mono">OSM:KEY:</span> envelope</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock signal">
+  <div class="sig-head"><span class="sig-avatar">B</span><div><b>Bob</b><small>Signal · message</small></div></div>
+  <div class="sig-body">
+    <div class="sig-bubble out"><span class="sig-tag">You · pasted from Companion</span><div class="sig-cipher">OSM:KEY:Qm9i:8hZoqozpuRYPzEsZrj3trLIo+kxHuihnlg0xGCN3Sng=</div><div class="sig-meta">Delivered</div></div>
+  </div>
+  <div class="sig-bar"><span>Signal message</span><span class="sig-pill">Send</span></div>
+</div><div class="cap"><span class="story-num">4</span>Paste into <b>Signal</b> to Bob and tap Send</div></div>
+      </div>
+    </div>
+
+    <div class="lane bob">
+      <div class="lane-head"><span class="lane-badge">B</span><h3>Bob's side</h3><span class="lane-sub">Signal from Alice → Companion App → OSM device</span></div>
+      <div class="story-row">
+        <div class="story-step wide"><div class="mock signal">
+  <div class="sig-head"><span class="sig-avatar" style="background:#00a86b;">A</span><div><b>Alice</b><small>Signal · message</small></div></div>
+  <div class="sig-body">
+    <div class="sig-bubble in"><span class="sig-tag">From Alice · Signal</span><div class="sig-cipher">OSM:KEY:Qm9i:8hZoqozpuRYPzEsZrj3trLIo+kxHuihnlg0xGCN3Sng=</div></div>
+    <div class="sig-cursor">Select the envelope → Copy</div>
+  </div>
+  <div class="sig-bar"><span>Select & copy</span><span class="sig-pill">Copy</span></div>
+</div><div class="cap"><span class="story-num">5</span>Bob opens Alice's Signal message, selects the <span class="mono">OSM:KEY:</span> text and copies it</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab">Queue</span><span class="m-tab active">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body flush">
+    <div class="m-send-label">Send to device</div>
+    <div class="m-textarea">OSM:KEY:Qm9i:8hZoqozpuRYPzEsZrj3trLIo+kxHuihnlg0xGCN3Sng=</div>
+    <div class="m-sendrow"><span class="m-hint">Paste envelope or ciphertext</span><span class="mbtn primary">Send to device</span></div>
+  </div>
+  <div class="m-note">Pasted from clipboard → tap <b>Send to device</b>.</div>
+</div><div class="cap"><span class="story-num">6</span>Companion App → <b>Send</b> tab → Paste → tap <b>Send to device</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_assign_key.png" alt=""></div><div class="cap"><span class='story-num'>7</span>Bob's OSM receives Alice's key → <b>Assign Key</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_kex.png" alt=""></div><div class="cap"><span class='story-num'>8</span>Create New Contact → type <b>Alice</b> → <b>Complete Exchange</b></div></div>
+      </div>
+    </div>
+
+    <div class="callout blue" style="margin-top:7px;"><b>Why both directions?</b> Bob's OSM now holds Alice's public key and has queued Bob's own <span class="mono">OSM:KEY:</span> envelope for Alice. The next page sends that key back so both contacts become <b>Established</b>. Signal only carried a public-key envelope — no private key, no message plaintext.</div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">02</span></div>
+  </div>
+</div>
+
+
+<!-- STORY 2: ADD CONTACT (BOB -> ALICE) -->
+<div class="page story-page">
+  <div class="pad">
+    <div class="kicker">Live walkthrough · Alice ↔ Bob</div>
+    <h2>Add a contact (2 of 2): Bob's key comes back</h2>
+    <div class="green-rule"></div>
+    <p class="lead">Bob's OSM shows the secure channel is waiting for his key to return. His Companion App queues an <span class="mono">OSM:KEY:</span> envelope addressed to Alice. Bob copies it, sends it back through Signal, and Alice pastes it into her Companion App — the same copy → paste → Send pattern in reverse.</p>
+
+    <div class="lane bob">
+      <div class="lane-head"><span class="lane-badge">B</span><h3>Bob's side</h3><span class="lane-sub">OSM device → Companion App → Signal to Alice</span></div>
+      <div class="story-row">
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_kex_done.png" alt=""></div><div class="cap"><span class='story-num'>1</span>Bob sees <b>Secure Channel Established</b> and his key is queued</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab active">Queue 1</span><span class="m-tab">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body">
+    <div class="m-card">
+      <div class="pill-row"><span class="recipient">For Alice</span><span class="kind">KEY EXCHANGE</span></div>
+      <div class="cipher">OSM:KEY:QWxpY2U:kFBBOCsOP7rJaIZeXmoYwUTmA7ccx4cfokDPvHL863I=</div>
+      <div class="btn-row"><span class="mbtn">Remove</span><span class="mbtn primary">Copy</span></div>
+    </div>
+  </div>
+  <div class="m-note">Tap <b>Copy</b> on the <b>For Alice</b> key envelope.</div>
+</div><div class="cap"><span class="story-num">2</span>Companion App receives Bob's key addressed to Alice → <b>Copy</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock signal">
+  <div class="sig-head"><span class="sig-avatar">A</span><div><b>Alice</b><small>Signal · message</small></div></div>
+  <div class="sig-body">
+    <div class="sig-bubble out"><span class="sig-tag">You · pasted from Companion</span><div class="sig-cipher">OSM:KEY:QWxpY2U:kFBBOCsOP7rJaIZeXmoYwUTmA7ccx4cfokDPvHL863I=</div><div class="sig-meta">Delivered</div></div>
+  </div>
+  <div class="sig-bar"><span>Signal message</span><span class="sig-pill">Send</span></div>
+</div><div class="cap"><span class="story-num">3</span>Bob pastes it into <b>Signal</b> to Alice and taps Send</div></div>
+      </div>
+    </div>
+
+    <div class="lane alice">
+      <div class="lane-head"><span class="lane-badge" style="background:#00a8e8;">A</span><h3>Alice's side</h3><span class="lane-sub">Signal from Bob → Companion App → OSM device</span></div>
+      <div class="story-row">
+        <div class="story-step wide"><div class="mock signal">
+  <div class="sig-head"><span class="sig-avatar" style="background:#00a86b;">B</span><div><b>Bob</b><small>Signal · message</small></div></div>
+  <div class="sig-body">
+    <div class="sig-bubble in"><span class="sig-tag">From Bob · Signal</span><div class="sig-cipher">OSM:KEY:QWxpY2U:kFBBOCsOP7rJaIZeXmoYwUTmA7ccx4cfokDPvHL863I=</div></div>
+    <div class="sig-cursor">Select the envelope → Copy</div>
+  </div>
+  <div class="sig-bar"><span>Select & copy</span><span class="sig-pill">Copy</span></div>
+</div><div class="cap"><span class="story-num">4</span>Alice opens Bob's Signal message, selects the <span class="mono">OSM:KEY:</span> text and copies it</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab">Queue</span><span class="m-tab active">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body flush">
+    <div class="m-send-label">Send to device</div>
+    <div class="m-textarea">OSM:KEY:QWxpY2U:kFBBOCsOP7rJaIZeXmoYwUTmA7ccx4cfokDPvHL863I=</div>
+    <div class="m-sendrow"><span class="m-hint">Paste envelope or ciphertext</span><span class="mbtn primary">Send to device</span></div>
+  </div>
+  <div class="m-note">Pasted from clipboard → tap <b>Send to device</b>.</div>
+</div><div class="cap"><span class="story-num">5</span>Companion App → <b>Send</b> tab → Paste → tap <b>Send to device</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_alice_assign_key.png" alt=""></div><div class="cap"><span class='story-num'>6</span>Alice's OSM opens <b>Assign Key</b> → tap <b>Bob</b></div></div>
+      </div>
+    </div>
+
+    <div class="lane neutral final-lane">
+      <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_alice_contacts.png" alt=""></div><div class="cap"><b>Alice's Contacts</b><br>Bob · Established</div></div>
+      <div class="final-copy">
+        <h3>Done — contact established on both sides</h3>
+        <p>Bob's OSM saved Alice's key; Alice's OSM saved Bob's key. Both contact rows now show <b>Established</b>. From here on, every message is encrypted end-to-end on one OSM and decrypted only on the other.</p>
+        <div class="pill-list" style="margin-top:6px;">
+          <span class="pill">One public-key exchange in each direction</span>
+          <span class="pill green">Both devices keep their own private key</span>
+          <span class="pill amber">The channel only carries envelopes</span>
+        </div>
+      </div>
+      <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_contacts.png" alt=""></div><div class="cap"><b>Bob's Contacts</b><br>Alice · Established</div></div>
+    </div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">03</span></div>
+  </div>
+</div>
+
+
+<!-- STORY 3: SEND MESSAGE ALICE -> BOB -->
+<div class="page story-page">
+  <div class="pad">
+    <div class="kicker">Live walkthrough · Alice → Bob</div>
+    <h2>Send a message (1 of 2): Alice → Bob</h2>
+    <div class="green-rule"></div>
+    <p class="lead">Alice opens Bob's chat on her OSM, types a message and taps Send. Her Companion App receives a new <span class="mono">OSM:MSG:</span> envelope addressed to Bob. She copies it out of the Companion App, pastes it into a Signal message to Bob, and sends it over the internet.</p>
+
+    <div class="lane alice">
+      <div class="lane-head"><span class="lane-badge" style="background:#00a8e8;">A</span><h3>Alice's side</h3><span class="lane-sub">OSM device → Companion App → paste into Signal</span></div>
+      <div class="story-row">
+        <div class="story-step dev" style="flex-basis:1.28in; width:1.28in;"><div class="device-frame big"><img src="guide-assets/story_alice_compose.png" alt=""></div><div class="cap"><span class="story-num">1</span>Alice types <b>“Meet at the library at 5?”</b> and taps <b>Send</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab active">Queue 1</span><span class="m-tab">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body">
+    <div class="m-card">
+      <div class="pill-row"><span class="recipient">For Bob</span><span class="kind">MESSAGE</span></div>
+      <div class="cipher">OSM:MSG:Qm9i:YKjC54GRdsHbsq2/rDKbwYQltE1Oo2M14GJAWa4EeILhBxPx6+WPhD40Lr6KKzKGNOKNyxzilOSstMD//tK5UqE=</div>
+      <div class="btn-row"><span class="mbtn">Remove</span><span class="mbtn primary">Copy</span></div>
+    </div>
+  </div>
+  <div class="m-note">Tap <b>Copy</b> — the clipboard holds an encrypted message envelope.</div>
+</div><div class="cap"><span class="story-num">2</span>Companion App → <b>Queue</b> → new <b>For Bob</b> message → tap <b>Copy</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock signal">
+  <div class="sig-head"><span class="sig-avatar">B</span><div><b>Bob</b><small>Signal · message</small></div></div>
+  <div class="sig-body">
+    <div class="sig-bubble out"><span class="sig-tag">You · pasted from Companion</span><div class="sig-cipher">OSM:MSG:Qm9i:YKjC54GRdsHbsq2/rDKbwYQltE1Oo2M14GJAWa4EeILhBxPx6+WPhD40Lr6KKzKGNOKNyxzilOSstMD//tK5UqE=</div><div class="sig-meta">Delivered</div></div>
+  </div>
+  <div class="sig-bar"><span>Signal message</span><span class="sig-pill">Send</span></div>
+</div><div class="cap"><span class="story-num">3</span>Paste into <b>Signal</b> to Bob and tap Send</div></div>
+      </div>
+    </div>
+
+    <div class="lane bob">
+      <div class="lane-head"><span class="lane-badge">B</span><h3>Bob's side</h3><span class="lane-sub">Signal from Alice → paste into Companion App → Send to device</span></div>
+      <div class="story-row">
+        <div class="story-step wide"><div class="mock signal">
+  <div class="sig-head"><span class="sig-avatar" style="background:#00a86b;">A</span><div><b>Alice</b><small>Signal · message</small></div></div>
+  <div class="sig-body">
+    <div class="sig-bubble in"><span class="sig-tag">From Alice · Signal</span><div class="sig-cipher">OSM:MSG:Qm9i:YKjC54GRdsHbsq2/rDKbwYQltE1Oo2M14GJAWa4EeILhBxPx6+WPhD40Lr6KKzKGNOKNyxzilOSstMD//tK5UqE=</div></div>
+    <div class="sig-cursor">Select the envelope → Copy</div>
+  </div>
+  <div class="sig-bar"><span>Select & copy</span><span class="sig-pill">Copy</span></div>
+</div><div class="cap"><span class="story-num">4</span>Bob opens Alice's Signal message, selects the <span class="mono">OSM:MSG:</span> text and copies it</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab">Queue</span><span class="m-tab active">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body flush">
+    <div class="m-send-label">Send to device</div>
+    <div class="m-textarea">OSM:MSG:Qm9i:YKjC54GRdsHbsq2/rDKbwYQltE1Oo2M14GJAWa4EeILhBxPx6+WPhD40Lr6KKzKGNOKNyxzilOSstMD//tK5UqE=</div>
+    <div class="m-sendrow"><span class="m-hint">Paste envelope or ciphertext</span><span class="mbtn primary">Send to device</span></div>
+  </div>
+  <div class="m-note">Pasted from Signal → tap <b>Send to device</b>.</div>
+</div><div class="cap"><span class="story-num">5</span>Companion App → <b>Send</b> tab → Paste → tap <b>Send to device</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_inbox.png" alt=""></div><div class="cap"><span class='story-num'>6</span>Bob's OSM receives it → unread in <b>Inbox</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_received.png" alt=""></div><div class="cap"><span class='story-num'>7</span>Open Alice → plaintext appears on Bob's OSM</div></div>
+      </div>
+    </div>
+
+    <div class="channel-row">
+      <div class="channel-item"><div class="mock email-mock">
+  <div class="em-head">To: bob@example.com<div class="em-subject">Subject: OSM message</div></div>
+  <div class="em-body">Same envelope in email:<div class="em-cipher">OSM:MSG:Qm9i:YKjC54GRdsHbsq2/rDKbwYQltE1Oo2M14GJAWa4EeILhBxPx6+WPhD40Lr6KKzKGNOKNyxzilOSstMD//tK5UqE=</div></div>
+  <div class="em-foot"><span>From: Alice</span><span class="em-btn">Send</span></div>
+</div><div class="cap"><b>Email</b> works too — paste the same text</div></div>
+      <div class="channel-item"><div class="mock sms-mock">
+  <div class="sms-head">SMS · Bob · +1 555 0142</div>
+  <div class="sms-body"><div class="sms-bubble">Paste &amp; send:<div class="sms-cipher">OSM:MSG:Qm9i:YKjC54GRdsHbsq2/rDKbwYQltE1Oo2M14GJAWa4EeILhBxPx6+WPhD40Lr6KKzKGNOKNyxzilOSstMD//tK5UqE=</div></div></div>
+  <div class="m-note" style="background:#eef2f7;color:#5f6f84;">Long envelopes may arrive in several SMS parts; paste them back together.</div>
+</div><div class="cap"><b>SMS</b> works too — same envelope, same decrypt</div></div>
+      <div class="channel-note">
+        <h4>Signal, email or SMS — anything that carries text</h4>
+        <p>The clipboard text is an encrypted envelope, not a message. Signal, email and SMS all deliver the same string; Bob pastes it into the Companion App, clicks <b>Send to device</b>, and only his OSM decrypts it.<br><br><b>Host still sees the envelope</b> (and the recipient label “For Bob”) — that is expected and covered on the threat-model page.</p>
+      </div>
+    </div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">04</span></div>
+  </div>
+</div>
+
+
+<!-- STORY 4: REPLY BOB -> ALICE -->
+<div class="page story-page">
+  <div class="pad">
+    <div class="kicker">Live walkthrough · Bob → Alice</div>
+    <h2>Reply (2 of 2): Bob → Alice</h2>
+    <div class="green-rule"></div>
+    <p class="lead">Bob reads Alice's message on his OSM and types a reply. The reverse trip is identical — this time Bob pastes his <span class="mono">OSM:MSG:</span> envelope into an <b>email</b> to Alice, showing that any channel works.</p>
+
+    <div class="lane bob">
+      <div class="lane-head"><span class="lane-badge">B</span><h3>Bob's side</h3><span class="lane-sub">OSM device → Companion App → paste into email</span></div>
+      <div class="story-row">
+        <div class="story-step dev" style="flex-basis:1.28in; width:1.28in;"><div class="device-frame big"><img src="guide-assets/story_bob_compose.png" alt=""></div><div class="cap"><span class="story-num">1</span>Bob types <b>“Sounds good - I'll bring the keys.”</b> and taps <b>Send</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab active">Queue 1</span><span class="m-tab">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body">
+    <div class="m-card">
+      <div class="pill-row"><span class="recipient">For Alice</span><span class="kind">MESSAGE</span></div>
+      <div class="cipher">OSM:MSG:QWxpY2U:unET7PA1yE9wx6kKcsLmQRabOQs6I9lHDAal2O8ngDRB2Eh8pf1fLja3CmWYWf1xrKIYU/KJ8dYh1nJn7Vfv/0GOCfVRzmliuDM=</div>
+      <div class="btn-row"><span class="mbtn">Remove</span><span class="mbtn primary">Copy</span></div>
+    </div>
+  </div>
+  <div class="m-note">Tap <b>Copy</b> — the reply envelope is addressed to Alice.</div>
+</div><div class="cap"><span class="story-num">2</span>Companion App → <b>Queue</b> → <b>For Alice</b> message → tap <b>Copy</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock email-mock">
+  <div class="em-head">To: alice@example.com<div class="em-subject">Subject: Re: tonight</div></div>
+  <div class="em-body">Pasted reply envelope:<div class="em-cipher">OSM:MSG:QWxpY2U:unET7PA1yE9wx6kKcsLmQRabOQs6I9lHDAal2O8ngDRB2Eh8pf1fLja3CmWYWf1xrKIYU/KJ8dYh1nJn7Vfv/0GOCfVRzmliuDM=</div></div>
+  <div class="em-foot"><span>From: Bob</span><span class="em-btn">Send</span></div>
+</div><div class="cap"><span class="story-num">3</span>Paste into <b>Email</b> to Alice and tap Send</div></div>
+      </div>
+    </div>
+
+    <div class="lane alice">
+      <div class="lane-head"><span class="lane-badge" style="background:#00a8e8;">A</span><h3>Alice's side</h3><span class="lane-sub">Email from Bob → Companion App → OSM device</span></div>
+      <div class="story-row">
+        <div class="story-step wide"><div class="mock email-mock">
+  <div class="em-head">From: bob@example.com<div class="em-subject">Subject: Re: tonight</div></div>
+  <div class="em-body">Bob's reply: select the envelope and copy it.<div class="em-cipher">OSM:MSG:QWxpY2U:unET7PA1yE9wx6kKcsLmQRabOQs6I9lHDAal2O8ngDRB2Eh8pf1fLja3CmWYWf1xrKIYU/KJ8dYh1nJn7Vfv/0GOCfVRzmliuDM=</div></div>
+  <div class="em-foot"><span>Inbox · Email</span><span class="em-btn">Copy</span></div>
+</div><div class="cap"><span class="story-num">4</span>Alice opens Bob's email, copies the <span class="mono">OSM:MSG:</span> text</div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step wide"><div class="mock comp">
+  <div class="m-head"><span class="m-shield">O</span><span><b>OSM Companion</b><small>Desk Browser · Connected</small></span></div>
+  <div class="m-tabs"><span class="m-tab">Queue</span><span class="m-tab active">Send</span><span class="m-tab">Authenticator</span><span class="m-tab">Device</span></div>
+  <div class="m-body flush">
+    <div class="m-send-label">Send to device</div>
+    <div class="m-textarea">OSM:MSG:QWxpY2U:unET7PA1yE9wx6kKcsLmQRabOQs6I9lHDAal2O8ngDRB2Eh8pf1fLja3CmWYWf1xrKIYU/KJ8dYh1nJn7Vfv/0GOCfVRzmliuDM=</div>
+    <div class="m-sendrow"><span class="m-hint">Paste envelope or ciphertext</span><span class="mbtn primary">Send to device</span></div>
+  </div>
+  <div class="m-note">Pasted from email → tap <b>Send to device</b>.</div>
+</div><div class="cap"><span class="story-num">5</span>Companion App → <b>Send</b> tab → Paste → tap <b>Send to device</b></div></div>
+        <div class="story-arrow">→</div>
+        <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_alice_final.png" alt=""></div><div class="cap"><span class='story-num'>6</span>Alice's OSM decrypts Bob's reply live in the conversation</div></div>
+      </div>
+    </div>
+
+    <div class="lane neutral final-lane">
+      <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_alice_final.png" alt=""></div><div class="cap"><b>Alice's conversation</b><br>sent + received plaintext locally</div></div>
+      <div class="final-copy">
+        <h3>The whole system in one loop</h3>
+        <p><b>OSM encrypts and decrypts.</b> The Companion App copies and pastes envelopes. Signal, email, SMS or any text channel carries the ciphertext. Neither side ever sends plaintext or a private key off its own OSM device.</p>
+        <div class="pill-list" style="margin-top:7px;">
+          <span class="pill">1 · Encrypt on Alice's OSM</span>
+          <span class="pill green">2 · Copy → channel → paste → Send</span>
+          <span class="pill">3 · Decrypt on Bob's OSM</span>
+          <span class="pill green">4 · Reply follows the same loop</span>
+        </div>
+      </div>
+      <div class="story-step dev"><div class="device-frame"><img src="guide-assets/story_bob_sent.png" alt=""></div><div class="cap"><b>Bob's conversation</b><br>received + replied locally</div></div>
+    </div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">05</span></div>
   </div>
 </div>
 
@@ -336,7 +839,7 @@
       plaintext, private keys or the PIN. Its local state holds only host identity, paired-device
       metadata, ciphertext queues and the last diagnostics snapshot.
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">02</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">06</span></div>
   </div>
 </div>
 
@@ -385,7 +888,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">03</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">07</span></div>
   </div>
 </div>
 
@@ -452,7 +955,7 @@
       8 pending keys and 8 paired hosts — with near-full/full guidance on the screens
       where limits matter.
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">04</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">08</span></div>
   </div>
 </div>
 
@@ -518,7 +1021,7 @@
       the normal Companion connection and central scanner within the 4-connection budget.
       Locking stops the radio completely, so a locked device cannot be found or prompted.
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">05</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">09</span></div>
   </div>
 </div>
 
@@ -595,7 +1098,68 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">06</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">10</span></div>
+  </div>
+</div>
+
+
+<!-- THREAT MODEL -->
+<div class="page tm-page">
+  <div class="pad">
+    <div class="kicker">Security model</div>
+    <h2>Threat model: the internet-connected host is hostile</h2>
+    <div class="green-rule"></div>
+    <p class="lead">The Companion App runs on a phone or computer that goes online. Assume that host device is <b>fully compromised</b>: malware, remote-access tools, keyloggers, clipboard monitors, notification scrapers, <b>screen mirroring and screen recording, and screenshots</b>. If it is on the host's screen or clipboard, assume the attacker can see it.</p>
+
+    <div class="tm-hero">
+      <b>Core assumption:</b> the host is an untrusted, internet-connected pipe — not part of the trusted computing base. It may see, record or alter everything that appears on its screen, in its clipboard, in browser storage, or in transit between the Companion App and the OSM device. Message plaintext, private keys, the PIN and vault-stored secrets never leave the dedicated OSM device.
+    </div>
+
+    <div class="tm-grid">
+      <div class="tm-col host">
+        <h3>What the compromised host can see</h3>
+        <ul>
+          <li><b>Everything displayed by the Companion App:</b> ciphertext envelopes (<span class="mono">OSM:MSG:</span> / <span class="mono">OSM:KEY:</span>), recipient labels such as “For Bob”, queue status, device name/ID, firmware version and diagnostics (battery, heap, microSD, uptime).</li>
+          <li><b>Screen mirroring &amp; screenshots:</b> remote-desktop tools, screen recorders and screenshot malware capture the visible queue, pasted envelopes, pairing screens and any window on the host.</li>
+          <li><b>Clipboard contents:</b> every envelope copied from the Companion App or pasted into it; the host can read, log or swap it.</li>
+          <li><b>Host token and browser state:</b> <span class="mono">localStorage</span> holds the paired host token, per-device records, queues and diagnostics, so a compromised host can act as this browser host while the OSM is unlocked.</li>
+          <li><b>TOTP provisioning input:</b> any <span class="mono">otpauth://</span> URI, Base32 secret or QR code you paste into the Companion's Authenticator tab is visible to the compromised host before it is encrypted and sent. Encryption protects transit, not a hostile input screen.</li>
+          <li><b>Metadata:</b> timing, envelope sizes, recipient names, connection state, and which contacts/messages you are handling.</li>
+          <li><b>Integrity attacks:</b> the host can drop, delay, replay or corrupt envelopes; authentication rejects tampered tokens, duplicate ciphertexts are ignored, and pairing/FIDO/firmware prompts require approval on the OSM screen.</li>
+        </ul>
+      </div>
+      <div class="tm-col device">
+        <h3>What stays on the OSM device</h3>
+        <ul>
+          <li><b>Message plaintext and history:</b> created, encrypted, decrypted and stored only on the OSM; the host only ever gets ciphertext envelopes.</li>
+          <li><b>Private keys and identity:</b> the X25519 private key and contact keys live in the PIN-locked vault; only public keys are shared via <span class="mono">OSM:KEY:</span>.</li>
+          <li><b>Vault secrets:</b> Password Manager entries, TOTP secrets/codes, FIDO2 credentials and signature counters are encrypted at rest and wiped from RAM when locked.</li>
+          <li><b>PIN and device root:</b> the PIN is entered only on the OSM touchscreen; the vault key is wrapped under a PBKDF2-derived key and bound to the device root secret (eFuse in production).</li>
+          <li><b>Locked state:</b> locking stops BLE and OSM USB transports, unmounts microSD, mutes HID/FIDO and wipes vault keys from RAM; a locked device is unreachable and cannot be paired, updated or queried by the host.</li>
+          <li><b>Firmware integrity:</b> updates require on-device approval, Ed25519 signature verification and A/B slot rollback protection; production builds add Secure Boot v2, flash encryption and anti-rollback.</li>
+          <li><b>Screen boundary:</b> the OSM touchscreen is a separate physical display; the host cannot read it through the Companion App. Anything you choose to type into the host or show on a mirrored host screen is outside this boundary.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="tm-strip">
+      <div class="tm-mini">
+        <h4>Screen mirroring &amp; screenshots</h4>
+        <p>Assume every pixel shown on the host is recorded. Seeing ciphertext is expected; never paste a private key, PIN or recovery secret into a host app. Treat TOTP QR provisioning on a compromised host as exposed to that host.</p>
+      </div>
+      <div class="tm-mini">
+        <h4>Why ciphertext is safe to paste</h4>
+        <p>The envelope is authenticated encryption. Without the contact's private key — which never leaves the other OSM — a compromised host, Signal, email provider or ISP cannot recover the message.</p>
+      </div>
+      <div class="tm-mini">
+        <h4>Best practice</h4>
+        <p>Keep the OSM locked when not in use; approve pairing/Nearby/FIDO prompts only when expected; use <b>Nearby</b> BLE exchange when you want to avoid a host entirely; verify the safety code in person.</p>
+      </div>
+    </div>
+
+    <div class="tm-rule"><b>Residual risk to accept:</b> a compromised host still learns who you talk to (recipient labels), when, message sizes, and the ciphertext itself; it can deny service by dropping envelopes; and anything you deliberately display or type on the host — including TOTP QR/URI secrets during Companion provisioning — is visible to it. Keep secrets that must not touch the host on the OSM device only.</div>
+    <div class="tm-safe"><b>What is guaranteed:</b> the host, the transport app (Signal/email/SMS) and the network never receive message plaintext, private keys, vault contents or the PIN from the OSM device.</div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">11</span></div>
   </div>
 </div>
 
@@ -668,7 +1232,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">07</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">12</span></div>
   </div>
 </div>
 
@@ -678,10 +1242,11 @@
     <div class="kicker">The browser side</div>
     <h2>Companion App: the offline shell</h2>
     <div class="green-rule"></div>
-    <p class="lead">
-      A static, installable web app with no build step and no server of its own.
-      It talks to the device over Web Bluetooth or Web Serial, or through the local
-      simulator bridge — and it only ever handles ciphertext, metadata and diagnostics.
+    <p class="lead" style="font-size:9.6pt;">
+      A static, installable web app with no build step or server of its own. It talks
+      to the device over Web Bluetooth, Web Serial or the local simulator bridge and
+      only handles ciphertext, metadata and diagnostics. Treat this host as <b>fully
+      compromised</b>, including screen mirroring and screenshots.
     </p>
 
     <div class="browser-shot" style="margin-top:16px;">
@@ -718,7 +1283,7 @@
         </ul>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">08</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">13</span></div>
   </div>
 </div>
 
@@ -779,54 +1344,7 @@
         </div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">09</span></div>
-  </div>
-</div>
-
-<!-- 10 QUICK START -->
-<div class="page">
-  <div class="pad">
-    <div class="kicker">Getting started</div>
-    <h2>From box to first message</h2>
-    <div class="green-rule"></div>
-    <p class="lead">
-      Five steps cover the whole system: create the vault, pair the browser,
-      exchange keys, message, and lock when you are done.
-    </p>
-
-    <div class="two-col" style="margin-top:18px;">
-      <div>
-        <div class="number-step"><div class="num">1</div><div><h4>Create the vault</h4><p>On first boot tap <b>Generate Keypair</b>, then <b>Continue</b>. Choose a 6–12 digit PIN on the scrambled keypad and confirm it. The device derives the vault key, shows progress and opens Home.</p></div></div>
-        <div class="number-step"><div class="num">2</div><div><h4>Pair the Companion App</h4><p>Open the Companion (GitHub Pages or local simulator), choose <b>Pair device</b> for BLE or <b>Pair USB</b> for Web Serial, then approve the host on the OSM screen. Reconnects authenticate with a challenge and HMAC.</p></div></div>
-        <div class="number-step"><div class="num">3</div><div><h4>Add a contact</h4><p>In <b>Contacts</b>, tap <span class="mono">+</span> and name the person, or tap the <b>Nearby</b> pill to add someone in person over BLE. A pending contact queues your public key.</p></div></div>
-        <div class="number-step"><div class="num">4</div><div><h4>Exchange keys</h4><p>Send the queued <span class="mono">OSM:KEY:</span> envelope through your channel. When the peer's key arrives, <b>Assign Key</b> turns the contact into <b>Established</b>.</p></div></div>
-        <div class="number-step"><div class="num">5</div><div><h4>Message &amp; lock</h4><p>Open the contact, type a message and send. Copy the ciphertext from the Companion queue into any channel. Lock from Home or the status bar when finished.</p></div></div>
-      </div>
-      <div>
-        <div class="shot wide" style="text-align:left; margin-bottom:14px;">
-          <div class="device-frame" style="width:1.8in;"><img src="guide-assets/guide_device.png" alt="Device & Hosts"></div>
-          <div class="caption"><b>Device &amp; Hosts</b> · rename, capacity, diagnostics, microSD, lock and erase.</div>
-        </div>
-        <div class="panel amber">
-          <h4>Good to know</h4>
-          <ul class="checklist small">
-            <li><b>Tap only on release:</b> buttons activate when the finger lifts on the same control within ~12 px; scrolling from a button will not press it.</li>
-            <li><b>No charger status:</b> battery telemetry is voltage-only; below 15% updates and normal erase are blocked.</li>
-            <li><b>microSD is a mirror, not a backup:</b> it holds an encrypted history copy, never identity or host records; formatting erases the card.</li>
-            <li><b>No account recovery:</b> the PIN cannot be recovered. A lost PIN requires a full device erase.</li>
-            <li><b>Browser compatibility:</b> Chrome or Edge for BLE/USB; any Chromium browser for the local simulator bridge.</li>
-          </ul>
-        </div>
-      </div>
-    </div>
-
-    <div class="stat-strip">
-      <div class="stat"><div class="v">32 × 256</div><div class="l">contacts × messages</div></div>
-      <div class="stat"><div class="v">8 × 8</div><div class="l">paired hosts × pending keys</div></div>
-      <div class="stat"><div class="v">16 + 16 + 16</div><div class="l">passwords · TOTP · FIDO credentials</div></div>
-      <div class="stat"><div class="v">6–12 digits</div><div class="l">device PIN · scrambled keypad</div></div>
-    </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">10</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">14</span></div>
   </div>
 </div>
 
@@ -879,9 +1397,12 @@
     <div class="panel" style="margin-top:16px;">
       <h3>Security model in one sentence</h3>
       <p class="small" style="margin:0;">
-        The OSM device is a hardware-rooted encrypted vault; the Companion App, the
-        transport channel and the computer are treated as untrusted pipes that carry
-        ciphertext, pairing metadata, clock sync and diagnostics — never plaintext.
+        The OSM device is a hardware-rooted encrypted vault. The internet-connected
+        host running the Companion App is assumed <b>fully compromised</b> — including
+        malware, keyloggers, clipboard monitoring, screen mirroring, screen recording and
+        screenshots. It sees only ciphertext envelopes, recipient labels, queue metadata,
+        diagnostics and anything you paste into it (such as TOTP provisioning input); it
+        never receives message plaintext, private keys, vault secrets or the PIN.
         Production provisioning adds Secure Boot v2, flash encryption in release mode,
         an eFuse HMAC_UP device root, debug/download lockdown and anti-rollback; dev
         boards use an NVS random root and burn no eFuses.
@@ -894,7 +1415,7 @@
         <div style="font-size:8pt; color:#6a778b; margin-top:2px;">Device + static Companion App · built from live simulator and Companion captures</div>
       </div>
     </div>
-    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">11</span></div>
+    <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">15</span></div>
   </div>
 </div>
 

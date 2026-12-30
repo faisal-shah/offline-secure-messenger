@@ -8,9 +8,10 @@ vault. The Companion App moves ciphertext envelopes between the device and
 whatever channel you use (Signal, SMS, email, paper, and so on), and syncs the
 clock and diagnostics.
 
-The browser, phone or computer is treated as a compromised communications
-pipe: it sees ciphertext envelopes, pairing metadata, clock requests and
-diagnostic snapshots, never plaintext. The OSM device does not require an
+The browser, phone or computer is treated as a fully compromised
+communications pipe — including clipboard monitoring, malware and screen
+mirroring/screenshots: it sees ciphertext envelopes, pairing metadata, clock
+requests, diagnostics and anything pasted into it, never message plaintext. The OSM device does not require an
 internet connection; it connects to the Companion App over Bluetooth Low
 Energy (BLE), over the USB-OTG composite CDC-ACM interface (Web Serial), or,
 for the desktop simulator, a localhost bridge. The same USB composite also
@@ -28,10 +29,13 @@ and web-app captures with annotated architecture slides and voice-over.
 
 ## Product guide
 
-**[Offline Secure Messenger — Product Guide (PDF, 11 pages)](docs/OSM-Product-Guide.pdf)**
-is a visual feature guide for the device and its offline Companion App: launcher
-and applet navigation, encrypted messaging, Nearby BLE contact exchange, the
-on-device vault apps, lock/recovery behavior, Companion PWA shell, signed
+**[Offline Secure Messenger — Product Guide (PDF, 15 pages)](docs/OSM-Product-Guide.pdf)**
+is a visual feature guide for the device and its offline Companion App, opening
+with a four-page Alice ↔ Bob walkthrough of adding a contact and exchanging
+encrypted messages by copy-pasting Companion envelopes through Signal, email or
+SMS. It also covers the launcher and applet navigation, the hostile-host threat
+model (screen mirroring/screenshots included), Nearby BLE contact exchange, the
+on-device vault apps, lock/recovery behavior, the Companion PWA shell, signed
 updates and hardware. Rebuild it from
 [`docs/product-guide.html`](docs/product-guide.html) with
 `python3 tools/ci/build_product_guide.py`.

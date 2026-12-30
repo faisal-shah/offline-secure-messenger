@@ -19,6 +19,14 @@ App only moves ciphertext through its queue and clipboard.
 
 Plaintext never leaves the OSM device. To reach someone:
 
+Plaintext never leaves the OSM device. The phone or computer running the
+Companion App is assumed **fully compromised** — including malware, clipboard
+monitoring, screen mirroring, screen recording and screenshots — so treat
+everything shown on or pasted into that host as visible to an adversary. It only
+ever receives ciphertext envelopes, recipient labels, diagnostics and any
+TOTP provisioning input you paste into it.
+
+
 1. Your OSM encrypts a message into an `OSM:MSG:` ciphertext envelope.
 2. The Companion App queues the envelope for you to copy.
 3. You send that ciphertext through any channel (Signal, SMS, email, paper,
