@@ -853,12 +853,12 @@
             <h3>Bluetooth MCU</h3>
             <div class="hw-sub">Dedicated BLE processor</div>
             <ul>
-              <li>Secure boot + signed radio firmware</li>
               <li>BLE controller, host and framing only</li>
               <li>No secret keys, tokens or plaintext</li>
+              <li>Carries ciphertext and metadata only</li>
               <li>No shared memory or direct bus access</li>
             </ul>
-            <div class="hw-chip-foot"><span>If compromised: a network peer, not a key holder</span></div>
+            <div class="hw-chip-foot"><span>Assume compromised: a network peer, not a key holder</span></div>
           </div>
         </div>
         <div class="hw-link">
@@ -916,11 +916,11 @@
       </div>
     </div>
 
-    <div class="hw-chain-caption">Chain of trust <span class="line"></span><em>each chip verifies itself before trust is extended</em></div>
+    <div class="hw-chain-caption">Chain of trust <span class="line"></span><em>trust anchors in hardware; the radio is never trusted</em></div>
     <div class="hw-chain">
       <div class="hw-chain-step"><span class="cn">1</span><div><b>Secure element anchors</b><p>Immutable root key, PIN verifier and hardware attempt counter start first.</p></div></div>
       <div class="hw-chain-step"><span class="cn">2</span><div><b>App MCU verifies firmware</b><p>Secure boot, signed updates, anti-rollback, encrypted flash and memory protection.</p></div></div>
-      <div class="hw-chain-step"><span class="cn">3</span><div><b>Radio boots its own code</b><p>Separate signed Bluetooth firmware is secure-booted before the radio runs.</p></div></div>
+      <div class="hw-chain-step"><span class="cn">3</span><div><b>Radio stays untrusted</b><p>Assume its firmware or BLE stack is compromised: it still cannot read app or SE memory or hold keys.</p></div></div>
       <div class="hw-chain-step"><span class="cn">4</span><div><b>Narrow UART opens last</b><p>Only bounded, validated frames reach the app. Locked or off: BLE and USB input stop.</p></div></div>
     </div>
 
@@ -931,7 +931,7 @@
       </div>
       <div class="hw-pillar">
         <div class="hi amber"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="4"/><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></div>
-        <div><h4>Few ways in</h4><p>Over the air, only Bluetooth exists. A separate radio processor reaches the app through one narrow, bounded UART — no shared memory or direct memory access, and far easier to harden than radio inside the app processor. USB is optional and goes only to the app MCU; Bluetooth alone is enough.</p></div>
+        <div><h4>Untrusted radio, narrow pipe</h4><p>Assume the radio chip is compromised. One narrow UART is its only path to the app — no shared memory or DMA, easier to harden than a built-in radio. It cannot reprogram the app or reach the secure element. A man-in-the-middle can drop or relay traffic, not decrypt it; verify keys out of band. USB is optional; BLE alone is enough.</p></div>
       </div>
       <div class="hw-pillar">
         <div class="hi green"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/></svg></div>
@@ -943,8 +943,8 @@
       </div>
     </div>
 
-    <div class="hw-guarantee"><b>Security guarantee while locked or powered off:</b> no plaintext, private key or offline way to guess the PIN is exposed through flash, USB or Bluetooth. Recovering messages with physical possession requires defeating the secure element — the practical ceiling for consumer-device protection — not just extracting the application MCU. The guarantee ends while the device is unlocked.</div>
-    <div class="hw-target-note"><b>Target production architecture.</b> Current development boards use the single-chip ES3C35P reference platform; the secure element and separate Bluetooth MCU are planned target hardware, subject to component selection, implementation and independent validation.</div>
+    <div class="hw-guarantee"><b>Security guarantee while locked or powered off:</b> no plaintext, private key or offline way to guess the PIN is exposed through flash, USB or Bluetooth. Recovering messages with physical access requires defeating the secure element — the practical ceiling for consumer-device protection — not just extracting the application MCU. The guarantee ends while the device is unlocked.</div>
+    <div class="hw-target-note"><b>Target production architecture.</b> Current development boards use the single-chip ES3C35P reference platform; the secure element and separate Bluetooth chip are planned target hardware pending selection and validation. The radio is treated as compromisable even if its module offers secure boot.</div>
     <div class="footer"><span class="brand">OFFLINE SECURE MESSENGER</span><span>Product Guide · 0.7.0</span><span class="page-num">04</span></div>
   </div>
 </div>
