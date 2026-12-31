@@ -17,9 +17,12 @@ Plugable USBC-HUB7BC VIA Labs hubs (2109:2817 / 2109:0817) documented in
 docs/DEVELOPMENT.md and a battery-free board (or one whose 3.3 V rail drops
 when USB VBUS is removed). The helper toggles PORT_POWER on both the USB2 and
 USB3 controllers of the physical port; the board's rail capacitors need ~6 s
-off for a full power-on reset.
+off for a full power-on reset. With multiple OSM boards attached, pass
+OSM_BOARD_SERIAL (or OSM_SERIAL) or OSM_PORT to select the target board; a
+single-board bench auto-selects.
 
-    OSM_HARDWARE_POWER_FAULT_TEST=1 \\
+    OSM_HARDWARE_POWER_FAULT_TEST=1 \
+        OSM_BOARD_SERIAL=CC:68:C7:8D:F3:BC OSM_BLE_NAME=OSM-F3BC \\
         uv run --with pytest --with pyserial --with pynacl \\
                --with cryptography --with pillow --with bleak --with pyusb \\
                --no-project pytest tests/hardware_power_fault_test.py -q -s
@@ -50,10 +53,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tools"))
 
-from osm_dev.hw_ui import FirmwareUi, RemoteDebugUi  # noqa: E402
-from osm_dev.usb_power import (  # noqa: E402
-    find_hub_port, find_tty_for_usb, wait_for_tty,
+from osm_dev.hw_ui import (  # noqa: E402
+    FirmwareUi, RemoteDebugUi, scan_osm_ttys, usb_info_for_tty,
 )
+from osm_dev.usb_power import find_hub_port  # noqa: E402
 from usb_cdc_client import UsbCdcClient  # noqa: E402
 from osm_touch_helpers import TcpClient  # noqa: E402
 from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
@@ -95,12 +98,112 @@ def _diag(ui) -> dict:
     return json.loads(raw.split("CMD:DIAG:", 1)[1])
 
 
+_TARGET_SERIAL: str | None = None
+_TARGET_INFO: dict | None = None
+
+
+def _target_info() -> dict:
+    """Resolve the one board this suite may power-cycle and drive.
+
+    With two OSM boards on the bench hub, pass OSM_BOARD_SERIAL (or
+    OSM_SERIAL) or OSM_PORT=/dev/ttyACM1 so the test never touches the other
+    board. With a single board attached, auto-selection still works. The
+    captured sysfs devpath stays stable across USJ/composite serial changes
+    and hub power cycles, so it identifies the target in both modes.
+    """
+    global _TARGET_SERIAL, _TARGET_INFO
+    if _TARGET_INFO is not None:
+        return _TARGET_INFO
+    serial = (os.environ.get("OSM_BOARD_SERIAL")
+              or os.environ.get("OSM_SERIAL"))
+    info = None
+    if not serial:
+        port = os.environ.get("OSM_PORT")
+        if port:
+            info = usb_info_for_tty(port)
+            assert info and info.get("vid") == USB_VID, (
+                f"OSM_PORT={port} is not an OSM USB console: {info!r}")
+            serial = info.get("serial") or ""
+        else:
+            infos = scan_osm_ttys()
+            if len(infos) != 1:
+                raise AssertionError(
+                    "multiple OSM boards attached; set OSM_BOARD_SERIAL or "
+                    "OSM_PORT to select the target: "
+                    f"{[(i['tty'], i.get('serial')) for i in infos]}")
+            info = infos[0]
+            serial = info.get("serial") or ""
+    else:
+        want = serial.upper()
+        matches = [i for i in scan_osm_ttys()
+                   if (i.get("serial") or "").upper() == want]
+        if matches:
+            info = matches[0]
+        # Else assume the board is currently in composite mode; match by
+        # device ID serial (OSM-<MAC>) if it was initially USJ serial.
+    assert serial, "target OSM board has no USB serial descriptor"
+    _TARGET_SERIAL = serial
+    _TARGET_INFO = dict(info or {"serial": serial, "devpath": ""})
+    return _TARGET_INFO
+
+
+def _target_serial() -> str:
+    return _target_info()["serial"]
+
+
+def _target_ttys(pid: int) -> list[str]:
+    target = _target_info()
+    want = _target_serial().upper()
+    want_devpath = target.get("devpath") or ""
+    out = []
+    for info in scan_osm_ttys():
+        if info.get("pid") != pid:
+            continue
+        same_dev = bool(want_devpath) and info.get("devpath") == want_devpath
+        same_serial = (info.get("serial") or "").upper() == want
+        if not (same_dev or same_serial):
+            continue
+        out.append(info["tty"])
+    return out
+
+
+def _target_tty(pid: int) -> str | None:
+    ttys = _target_ttys(pid)
+    return ttys[0] if ttys else None
+
+
+def _wait_target_tty(pid: int, timeout: float = 20.0) -> str:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        tty = _target_tty(pid)
+        if tty:
+            return tty
+        time.sleep(0.1)
+    raise AssertionError(
+        f"target board serial {_target_serial()} pid {pid:04x} tty not found")
+
+
+_TARGET_HUB = None
+
+
+def _target_hub():
+    global _TARGET_HUB
+    if _TARGET_HUB is not None:
+        return _TARGET_HUB
+    target = _target_info()
+    devpath = target.get("devpath") or ""
+    if devpath:
+        _TARGET_HUB = find_hub_port(devpath=devpath)
+    else:
+        _TARGET_HUB = find_hub_port(serial=_target_serial())
+    return _TARGET_HUB
+
+
 def _open_usj_ui(timeout: float = 25.0, max_uptime: int | None = None):
     deadline = time.time() + timeout
     last: Exception | None = None
     while time.time() < deadline:
-        tty = find_tty_for_usb(USB_VID, USJ_PID)
-        if tty:
+        for tty in _target_ttys(USJ_PID):
             ui = None
             try:
                 ui = FirmwareUi(tty)
@@ -109,8 +212,6 @@ def _open_usj_ui(timeout: float = 25.0, max_uptime: int | None = None):
                     d = _diag(ui)
                     if d["uptime"] > max_uptime:
                         ui.close()
-                        ui = None
-                        time.sleep(0.2)
                         continue
                 return ui
             except Exception as exc:  # noqa: BLE001 - retry while enumerating
@@ -118,13 +219,14 @@ def _open_usj_ui(timeout: float = 25.0, max_uptime: int | None = None):
                 if ui:
                     ui.close()
         time.sleep(0.3)
-    raise AssertionError(f"USJ debug console not ready: {last!r}")
+    raise AssertionError(
+        f"USJ debug console not ready for serial {_target_serial()}: {last!r}")
 
 
 def _ensure_usj() -> FirmwareUi:
     """Return a USJ console UI, power-cycling out of composite mode if needed."""
-    if find_tty_for_usb(USB_VID, COMPOSITE_PID) is not None:
-        hub = find_hub_port()
+    if _target_tty(COMPOSITE_PID) is not None:
+        hub = _target_hub()
         hub.cycle(off_seconds=6.0)
         return _open_usj_ui(timeout=25.0, max_uptime=25)
     return _open_usj_ui(timeout=20.0)
@@ -176,7 +278,7 @@ def _ble_proxy():
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [sys.executable, str(PROXY), "--port", str(port),
-         "--name", "OSM-F3BC"],
+         "--name", os.environ.get("OSM_BLE_NAME", "OSM-F3BC")],
         cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, text=True)
     try:
         deadline = time.time() + 20.0
@@ -274,7 +376,7 @@ def _composite_session():
         assert resp.startswith("CMD:OK:usb_otg_armed:300"), resp
     finally:
         usj.close()
-    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    port = _wait_target_tty(COMPOSITE_PID, timeout=20.0)
     time.sleep(0.5)
     ca = UsbCdcClient(port, "Power Fault Composite")
     assert ca.open(), ca.last_error
@@ -297,7 +399,7 @@ def _composite_session():
 
 
 def _power_cycle() -> None:
-    hub = find_hub_port()
+    hub = _target_hub()
     hub.power_off()
     time.sleep(6.0)
     hub.power_on()
@@ -344,12 +446,12 @@ def test_one_shot_timeout_recovers_to_usj():
         assert resp.startswith("CMD:OK:usb_otg_armed:30"), resp
     finally:
         ui.close()
-    wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    _wait_target_tty(COMPOSITE_PID, timeout=20.0)
     composite_seen = time.time()
     # Do not open the composite tty: any CDC activity would reset the timer.
     deadline = composite_seen + 50.0
     while time.time() < deadline:
-        if find_tty_for_usb(USB_VID, USJ_PID) is not None:
+        if _target_tty(USJ_PID) is not None:
             break
         time.sleep(0.1)
     else:
@@ -374,7 +476,7 @@ def test_cold_power_cycle_from_composite_recovers_to_usj():
     resp = ui.cmd("CMD:USB_OTG:300")
     assert resp.startswith("CMD:OK:usb_otg_armed:300"), resp
     ui.close()
-    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    port = _wait_target_tty(COMPOSITE_PID, timeout=20.0)
     time.sleep(0.5)
     ca = UsbCdcClient(port, "Power Cycle Check")
     assert ca.open(), ca.last_error
@@ -383,7 +485,7 @@ def test_cold_power_cycle_from_composite_recovers_to_usj():
     assert "active=1" in dbg.cmd("CMD:USB_STATE")
     ca.disconnect()
 
-    hub = find_hub_port()
+    hub = _target_hub()
     hub.cycle(off_seconds=6.0)
     ui = _open_usj_ui(timeout=25.0, max_uptime=25)
     try:
@@ -415,7 +517,7 @@ def test_power_cut_mid_ble_ota_preserves_running_slot():
                              max_frame=info["max_frame"],
                              window=info["window"], wait_final=False)
             assert ui.find_rect("update_card") is not None
-            hub = find_hub_port()
+            hub = _target_hub()
             hub.power_off()
             time.sleep(6.0)
             hub.power_on()
@@ -449,7 +551,7 @@ def test_power_cut_mid_composite_ota_preserves_slot():
         assert resp.startswith("CMD:OK:usb_otg_armed:300"), resp
     finally:
         ui.close()
-    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=20.0)
+    port = _wait_target_tty(COMPOSITE_PID, timeout=20.0)
     time.sleep(0.5)
     ca = UsbCdcClient(port, "Composite PowerCut")
     assert ca.open(), ca.last_error
@@ -475,7 +577,7 @@ def test_power_cut_mid_composite_ota_preserves_slot():
                          max_frame=info["max_frame"],
                          window=info["window"], wait_final=False)
         assert ui.find_rect("update_card") is not None
-        hub = find_hub_port()
+        hub = _target_hub()
         hub.power_off()
         time.sleep(6.0)
         hub.power_on()
@@ -508,7 +610,7 @@ def test_power_cut_during_pairing_prompt_creates_no_host():
             ca.pair_request()
             ui.wait_for(lambda: ui.find_rect("pair_approve_btn") is not None,
                         timeout=8.0, desc="pair prompt")
-            hub = find_hub_port()
+            hub = _target_hub()
             hub.power_off()
             time.sleep(6.0)
             hub.power_on()
@@ -551,7 +653,7 @@ def test_totp_entry_survives_sudden_power_loss():
             assert len(new_ids) == 1
             entry_id = new_ids[0]
             assert ui.text(f"totp_entry_name:{entry_id}") == "PowerCut TOTP"
-            hub = find_hub_port()
+            hub = _target_hub()
             hub.power_off()
             time.sleep(6.0)
             hub.power_on()

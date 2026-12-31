@@ -495,7 +495,8 @@ uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status \
 # With two OSM boards attached, status/off/on/cycle without a target errors
 # instead of guessing. With one board attached, auto-detection still works.
 uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py cycle
-OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_PORT=/dev/ttyACM1 uv run --with pytest --with pyserial \
+OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_BOARD_SERIAL=CC:68:C7:8D:F3:BC \
+    OSM_BLE_NAME=OSM-F3BC uv run --with pytest --with pyserial \
     --with pynacl --with cryptography --with pillow --with bleak --with pyusb \
     --no-project pytest tests/hardware_power_fault_test.py -q -s
 # Also cut power during the in-app factory erase and PIN vault creation
