@@ -741,6 +741,25 @@ OSM_HARDWARE_NEARBY_TEST=1 OSM_PORT=/dev/ttyACM0 \
     pytest tests/firmware_nearby_test.py -v
 ```
 
+Two-board Nearby hardware test (`tests/firmware_nearby_dual_test.py`, gated by
+`OSM_HARDWARE_NEARBY_DUAL_TEST=1`) drives both real boards over their
+USB-Serial/JTAG consoles: board A's NimBLE central initiates against board B's
+real `0xFE10`/`0xFE11` GATT responder, covering real scan/connect/request,
+on-device Deny, Approve with matching six-digit codes on both screens, contact
+commit/status, duplicate `EXISTS` without a prompt, and hub power-cycle tests
+(responder power cut while its prompt is pending plus both-board persistence
+after a successful exchange):
+```bash
+OSM_HARDWARE_NEARBY_DUAL_TEST=1 \
+OSM_SERIAL_A=CC:68:C7:8D:F3:BC OSM_SERIAL_B=CC:68:C7:8D:06:38 \
+    uv run --with pytest --with pyserial --with pyusb --no-project \
+    pytest tests/firmware_nearby_dual_test.py -v
+```
+Both boards must be battery-free/USB-powered on the switchable hub for real
+power cuts; pass `OSM_PORT_A`/`OSM_PORT_B` instead of serials if desired.
+`usb_power.py list` shows attached boards, ttys, serials and hub ports, and
+`--tty`/`--serial`/`--devpath` selects a target when two boards are attached.
+
 The console reports textarea contents (including PIN entry) and widget state
 over USB and is intended only for development boards; dev builds also leave
 JTAG and the NVS device root available. Production config disables it and
