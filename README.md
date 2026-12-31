@@ -750,9 +750,13 @@ coverage), `tests/firmware_webapp_test.py` (`OSM_HARDWARE_WEBAPP_TEST=1`),
 `tests/usb_composite_hardware_test.py` (`OSM_HARDWARE_USB_TEST=1`),
 `tests/firmware_nearby_test.py` (`OSM_HARDWARE_NEARBY_TEST=1`; real BLE
 nearby responder prompt/exchange/duplicate/deny/lock checks against the
-board's 0xFE10/0xFE11 service), `tests/hardware_power_fault_test.py`
+board's 0xFE10/0xFE11 service), `tests/firmware_nearby_dual_test.py`
+(`OSM_HARDWARE_NEARBY_DUAL_TEST=1`; two-board real central/responder
+exchange, cross-connection slots and hub power-cycle persistence),
+`tests/hardware_power_fault_test.py`
 (`OSM_HARDWARE_POWER_FAULT_TEST=1` with
-the hub udev rule, plus destructive `OSM_HARDWARE_POWER_FAULT_ERASE=1`),
+the hub udev rule, plus destructive `OSM_HARDWARE_POWER_FAULT_ERASE=1`; the
+battery-free 0.7.0 bench rerun passed 9/9 with the destructive test skipped),
 `tests/auth_site_hardware_test.py` (`OSM_HARDWARE_AUTH_SITE_TEST=1`) and
 `tests/firmware_recovery_test.py` (`OSM_HARDWARE_RECOVERY_TEST=1` and
 destructive `OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for

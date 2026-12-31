@@ -310,9 +310,11 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   unique test contact names, status-only rejection parsing, `EXISTS`
   duplicate handling, terminal-slot reuse on the same connection, requester
   disconnect prompt cancellation, pending-slot ATT busy handling, and
-  created-only cleanup. BlueZ shares one LE link per device path, so
-  simultaneous cross-connection slot coexistence and the hardware
-  initiator/central path remain two-adapter/two-board bench work.
+  created-only cleanup. The gated two-board test
+  `tests/firmware_nearby_dual_test.py` drives board A's real NimBLE central
+  against board B's real GATT responder over BLE, and uses the host BlueZ
+  adapter as a second simultaneous central to verify cross-connection response
+  slots coexist independently.
 
 ## 4. Residual reliability gaps
 
@@ -527,6 +529,30 @@ characterized), temperature was not logged, the cell chemistry/capacity is not
 identified, and production locked/no-BLE runtime and active-radio workloads
 still need a coulomb-counter or power-profiler measurement.
 
+- **Current-tree two-board Nearby and battery-free power-fault validation
+  (0.7.0 dev build `b1d9ba4-dirty`, 1,701,360 B; both boards USB-only on hub
+  `1-1.3` ports 3 and 1, battery removed from board F3:BC):**
+  - `tests/firmware_nearby_dual_test.py` passed **3/3 in 109.64 s** after both
+    boards were on the current dev app: board A central/board B responder
+    real BLE scan/connect, Deny, Approve with matching six-digit codes and
+    ESTABLISHED contacts on both sides, duplicate `EXISTS` without prompt,
+    responder hub power cut while its prompt was pending, contacts surviving
+    cold hub power cycles of both boards, and host BlueZ + board A holding
+    simultaneous connections to board B with independent per-connection OK
+    responses. Leaves both boards locked with only test contacts removed.
+  - `tests/firmware_nearby_test.py` passed **1/1 in 86.05 s** on board B
+    (serial `CC:68:C7:8D:06:38`, BLE name `OSM-0638`) after flashing the
+    current 0.7.0 dev app over USB at `0x20000` (it previously ran the 0.6.2
+    `7699db1-dirty` build).
+  - `tests/hardware_power_fault_test.py` passed **9/9 in 365.35 s** (the
+    destructive `OSM_HARDWARE_POWER_FAULT_ERASE=1` test skipped) on the
+    battery-free board A while board B remained attached on another hub port,
+    using serial/devpath target selection: one-shot timeout recovery, cold
+    composite power cycle, mid-BLE and mid-USB OTA cuts, post-transfer
+    verify/commit cut, post-commit boot of the new slot, pairing-prompt loss,
+    TOTP persistence and PIN cooldown persistence. Board A ended locked with
+    PIN `123456`, no hosts/contacts/TOTP entries, `fw_slot=ota_1` (same 0.7.0
+    dev image installed by the OTA cuts).
 - **0.6.2 release snapshot validation (dev build `d1701f8-dirty`, 1,648,592 B /
   `0x1927d0`, no eFuses burned, production never flashed):** all simulator,
   QEMU and gated hardware suites below passed. FIDO2 suite `tests/fido2_test.py`
@@ -800,8 +826,7 @@ still need a coulomb-counter or power-profiler measurement.
   status/current and charge characterization (ES3C35P has no charger signal;
   the 30 h battery-only UART suite measured locked/off light-sleep duty,
   brightness currents and voltage drift in §5.1); coulomb-counter validation
-  of production locked/off and active-radio runtime; battery-free bench
-  power-cut rerun on the current tree; physical GPIO47 touch wake from
+  of production locked/off and active-radio runtime; physical GPIO47 touch wake from
   light sleep (wake harness uses synthetic touch; low-power state handoff is
   asserted); QEMU locked/receive tests inject through app callbacks rather
   than exercising transport TX/ACK frames end-to-end; firmware ASan/UBSan and

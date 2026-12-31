@@ -1087,9 +1087,12 @@ remaining:
    rejection parsing, established duplicate `EXISTS` without prompt,
    terminal-slot reuse on the same connection, pending-slot ATT busy,
    requester disconnect prompt cancellation, locked unreachable, created-only
-   cleanup; BlueZ shares one LE link per device path so cross-connection slot
-   coexistence and the two-board central path remain manual bench checks)
-   and `CMD:PEER_STATE` reports initiator/prompt state on the console.
+   cleanup) and `CMD:PEER_STATE` reports initiator/prompt state on the console.
+   `OSM_HARDWARE_NEARBY_DUAL_TEST=1 pytest tests/firmware_nearby_dual_test.py`
+   drives two real boards (board A central to board B responder, deny/approve
+   with matching codes, EXISTS, responder power cut mid-prompt, contact
+   persistence across cold power cycles and host BlueZ + board A simultaneous
+   cross-connection response slots).
 3. On Device & Hosts (tabs: Device / Settings / Hosts): rename device and
    inspect Diagnostics/Outbox/microSD rows on Device, pair a second host,
    select active host on Hosts, verify the status bar shows the active host
