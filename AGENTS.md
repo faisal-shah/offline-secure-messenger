@@ -267,6 +267,14 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   exits, 0 aborted, ~61.0 s sleep/~61.0 s expected (~100% duty, max ~911 ms),
   battery 64%/3910 mV → 62%/3898 mV over ~68 s (dev ~2 entries/s from debug
   serial task's independent 1 s sleep; production compiles debug UI out).
+  Battery-only UART suite (Dec 2026): clean 24.1 h locked/no-BLE phase-4 run
+  (290 samples, boot 2026-12-30T13:48:51Z) gave −2.24 ± 0.03 mV/h (3828/3836 →
+  3782 mV), 88,739 sleep entries / 86,524 s asleep over 86,770 s = 99.72% sleep
+  duty (~1.02 wakes/s), Ecker2015 upper-bound ~5.9 mA vs display-curve ~3.4 mA
+  (1000 mAh assumed; instrumented UART-console build); screen-on + BLE phases
+  gave 17.6 / 106.0 / 125.1 mA at 10 / 65 / 100% brightness (PWM 1 / 42.25 /
+  100%), i.e. +15.8 / +104.2 / +123.3 mA over the off+BLE baseline; full
+  table/equation in `docs/HARDENING.md` §5.1.
 - **Direct nearby BLE contact exchange (implemented):** `osm/src/peer.c/.h` +
   `scr_nearby.c/.h` + firmware `main/peer_ble_nimble.c/.h` let two unlocked
   devices add each other as `ESTABLISHED` contacts with no Companion App/USB.
@@ -1168,7 +1176,10 @@ old session). Desktop simulator tests set `OSM_AUTO_PAIR=1` (or
   60 s: 127 light-sleep entries/exits, 0 aborted, ~61.0 s sleep/~61.0 s
   expected (~100% duty, max sleep ~911 ms), battery 64%/3910 mV → 62%/3898 mV
   over ~68 s (dev ~2/s due to debug serial task's independent 1 s sleep;
-  production compiles debug UI out). Locking stops BLE/SD entirely.
+  production compiles debug UI out). The 30 h UART suite measured 99.72%
+  locked/no-BLE sleep duty, −2.24 ± 0.03 mV/h locked/no-BLE drift and screen-on
+  currents at 10/65/100% brightness (17.6/106.0/125.1 mA, Ecker2015/1000 mAh);
+  see `docs/HARDENING.md` §5.1. Locking stops BLE/SD entirely.
 - True deep sleep is not used during normal operation: RTC deep-sleep wake only
   works on GPIO0-21, while touch INT is GPIO47 (non-RTC, used as a light-sleep
   GPIO wake source via Smart Wake); deep sleep would reset-on-wake and break

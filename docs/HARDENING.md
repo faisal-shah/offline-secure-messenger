@@ -354,8 +354,10 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   over ~60 s the PM counters recorded 127 light-sleep entries/exits, 0 aborted
   entries, ~61.0 s sleep / ~61.0 s expected (100% duty, max sleep ~911 ms)
   and battery telemetry changed only from 64% / 3910 mV to 62% / 3898 mV over
-  ~68 s boot-to-boot uptime with reset reason USB (no reboot). Full multi-day
-  discharge/charge characterization remains a bench gap.
+  ~68 s boot-to-boot uptime with reset reason USB (no reboot). A 30 h
+  battery-only UART suite then measured locked screen-off light-sleep duty,
+  brightness currents and voltage drift (see §5.1); charger status/current
+  sense and charge characterization remain unavailable on the ES3C35P.
 - **Locked-state reachability and SD power:** locking quiesces app state
   before `transport_stop()` so disconnect callbacks cannot create prompts or
   wake the screen; BLE NimBLE is stopped/deinitialized (no advertising,
@@ -418,6 +420,112 @@ Validation is layered; commands write isolated logs/screenshots under
 snapshots of the validated 0.6.2 working tree (dev build `d1701f8-dirty`,
 1,648,592 B / `0x1927d0`; signed production `0x151000`), not current-tree
 measurements.
+
+### 5.1 Battery power characterization (UART suite, Dec 2026)
+
+A battery-only measurement suite ran on the ES3C35P bench board (BLE address
+`CC:68:C7:8D:F3:BE`) with **no USB/VBUS attached**. A temporary bench firmware
+(not part of the product tree) kept the locked screen-off state, optionally
+emitted the non-connectable 2 s BLE battery beacon, forced screen on at fixed
+brightness, and appended 20-byte samples every 5 min to LittleFS
+(`power_suite.log`). The external 3.3 V UART0 adapter (TX GPIO43 / RX GPIO44 /
+GND, 115200 8N1) only carried the measurement console and never supplied VBUS.
+Host BLE CSV rows for phases 0–3 and the internal log agree on all 72 unique
+samples. Phase 4 (`locked_off_noble`, screen off, NimBLE never initialized)
+contributed 290 clean entries over 24.103 h from the recovery boot
+`2026-12-30T13:48:51Z`; final status confirmed `phase=4/4`, `screen=off`,
+`ble_cfg=0`, `adv=0`, `locked=1`, `usb=0`, `elapsed_s=86980` (≥ 86400),
+`log_entries=422`, `err=-`. The 60 earlier phase-4 entries from the mid-run
+panic/safe-mode/reboot investigation (reset reasons 3/4 and uptime resets) are
+excluded from all fits. All 422 entries were dumped over UART in 24-entry
+chunks; the raw dump and analysis CSV/JSON are in the bench artifacts
+(`/tmp/opencode/power_suite_*`).
+
+Fits are ordinary least squares (OLS) over time; **steady** drops the first
+5-min sample after each load step to exclude the immediate IR sag. Currents
+use the Ecker2015 NCO/graphite OCV curve and an assumed **1000 mAh** cell
+(absolute mA scale linearly with cell capacity); the firmware display curve is
+shown only as a cross-check because it is not an electrochemical OCV and
+produces a non-monotonic phase-3 value. PWM duty is
+`(brightness_percent / 100)^2` from `osm_board_display.c`.
+
+| Locked state, no host | Window | V start → end | Slope (mV/h) | Ecker2015 mA @1000 mAh | Display-curve mA | Sleep duty |
+|---|---:|---:|---:|---:|---:|---:|
+| 0: Screen off + 2 s BLE beacon | 1.835 h steady (n=23) | 4040 → 4036 mV | −1.71 ± 0.98 | 1.8 | 2.6 | 92.4% (1.95 wakes/s) |
+| 1: Screen on 10% (PWM 1.00%) + BLE | 1.334 h steady (n=17) | 4024 → 3998 mV | −18.12 ± 1.35 | 17.6 | 27.2 | 0% (screen stays awake) |
+| 2: Screen on 65% (PWM 42.25%) + BLE | 1.334 h steady (n=17) | 3970 → 3862 mV | −80.92 ± 1.36 | 106.0 | 121.4 | 0% |
+| 3: Screen on 100% (PWM 100%) + BLE | 0.834 h steady (n=11) | 3840 → 3798 mV | −49.08 ± 1.41 | 125.1 | 73.6 | 0% |
+| 4: Screen off, BLE off (instrumented) | 24.019 h steady (n=289) | 3836 → 3782 mV | −2.24 ± 0.03 | 5.9 (upper bound) | 3.4 | 99.76% (1.02 wakes/s) |
+
+All-sample phase-4 fit (n=290, including boot): 3828 → 3782 mV,
+−2.23 ± 0.03 mV/h, RMSE 3.15 mV, Ecker SOC 57.6% → 44.9%, overall sleep duty
+99.72% (88,739 entries, 86,524 s asleep of 86,770 s). Window slopes 0–6 h,
+6–12 h, 12–18 h and 18–24 h were −1.54, −2.14, −2.16 and −3.19 mV/h; the slow
+start reflects voltage relaxation/hysteresis and the flat 3.8 V OCV region,
+not a constant-current estimate. Earlier probe-v1 reference measurement
+(locked, screen off, 2 s BLE beacon, 24 h before the suite) over its steady
+6 h+ window gave 4078 → 4040 mV, −2.13 ± 0.02 mV/h (Ecker 1.85 mA, display
+curve 2.10 mA). The 2 mV ADC step, cell-specific OCV uncertainty, relaxation
+and the instrumented UART console dominate the ≤6 mA region: phase-4's Ecker
+current (5.9 mA) exceeds phase-0's off+BLE current (1.8 mA), which cannot be a
+physical BLE delta. Treat phase-4 as a conservative locked/no-BLE upper bound
+rather than a precise production current; the BLE beacon increment is not
+resolvable below roughly 4 mA from voltage slope alone. A coulomb counter is
+required to tighten locked-state production runtime.
+
+**Display contribution** (increment over the screen-off + BLE baseline,
+Ecker2015 model):
+
+| Brightness | PWM duty | Total current (+BLE) | Screen/display increment |
+|---:|---:|---:|---:|
+| 10% | 1.00% | 17.6 mA | +15.8 mA |
+| 65% | 42.25% | 106.0 mA | +104.2 mA |
+| 100% | 100.00% | 125.1 mA | +123.3 mA |
+
+A three-point linear fit of display increment versus duty is
+`I_display_inc ≈ 31.6 + 103.8 × duty` mA (R² 0.81), but residuals at
+10/65/100% are −16.8/+28.8/−12.0 mA, so PWM duty is not a reliable linear
+predictor across the whole range; the exact three-point quadratic
+`12.9 + 293.5×d − 183.1×d²` is interpolation only. Use the measured table (or
+piecewise interpolation between its points). Measured takeaway: 10% brightness
+cuts screen-on current about 6× versus 65% and about 7× versus 100%; 65% to
+100% adds only about 18% in this model. Any active messaging/radio transfer
+workload adds current beyond these idle/lock-screen states and was not
+measured by this suite.
+
+**Runtime calculator.** For a cell of capacity `C_mAh` and states with
+average currents `I_i` occupied for fractions `f_i` (Σ f_i = 1):
+
+```
+I_avg(mA)  = Σ f_i × I_i
+Runtime_h  = C_mAh × (SOC_start − SOC_low) / I_avg
+Full → 15% = 0.85 × C_mAh / I_avg
+1 h/day at brightness b + 23 h locked/off:
+  I_avg = (I_screen(b)×1 + I_locked×23) / 24
+```
+
+For `C = 1000 mAh`, the measured/modeled states (usable 850 mAh to the 15%
+warning/gating threshold) give:
+
+| State | I_avg (mA) | Runtime full → 15% |
+|---|---:|---:|
+| Screen on 10% + BLE | 17.6 | 48.4 h (2.0 days) |
+| Screen on 65% + BLE | 106.0 | 8.0 h |
+| Screen on 100% + BLE | 125.1 | 6.8 h |
+| Locked/off, no BLE, phase-4 conservative upper bound | 5.9 | 144 h (6.0 days) |
+| Locked/off, no BLE, display-curve cross-check | 3.4 | 252 h (10.5 days) |
+| Locked/off, 2 s BLE beacon (phase 0 Ecker) | 1.8 | 482 h (20.1 days; low-load OCV caveat above) |
+| 1 h/day at 10% + 23 h locked/off (conservative 5.9 mA) | 6.38 | 5.6 days |
+| 1 h/day at 65% + 23 h locked/off (conservative 5.9 mA) | 10.06 | 3.5 days |
+
+Currents above are per 1000 mAh; multiply by `C_actual / 1000` when using a
+different cell capacity, or scale the measured current values accordingly.
+SOC-derived runtime from an OCV curve is independent of assumed capacity when
+the same capacity is used for both current and charge. Remaining gaps:
+charger status/current is not wired on ES3C35P (charging behavior cannot be
+characterized), temperature was not logged, the cell chemistry/capacity is not
+identified, and production locked/no-BLE runtime and active-radio workloads
+still need a coulomb-counter or power-profiler measurement.
 
 - **0.6.2 release snapshot validation (dev build `d1701f8-dirty`, 1,648,592 B /
   `0x1927d0`, no eFuses burned, production never flashed):** all simulator,
@@ -578,8 +686,9 @@ measurements.
     observed the device running normally on battery after unplugging USB.
     Battery-only locked screen-off light-sleep duty and voltage drift were
     measured separately (127 entries, ~100% sleep duty, 64%/3910 mV to
-    62%/3898 mV over ~68 s); multi-day discharge/charge characterization
-    remains open.
+    62%/3898 mV over ~68 s), and the 30 h UART suite measured brightness
+    currents and 24.1 h locked/no-BLE drain (see §5.1); charger
+    status/current and charge characterization remain unavailable.
 - **Direct nearby BLE exchange and hardware verification validation (current
   tree):** simulator/UI coverage in `tests/ui_nearby_test.py` passed 11/11 in
   21.55 s within the **73-test** touch suite (`73 passed in 207.14 s`,
@@ -687,9 +796,11 @@ measurements.
   encryption provisioning and production hardware sample acceptance;
   production-key package installation and DLE/2M hardware timings; forced-
   rollback hardware fixture and production-provisioned downgrade refusal;
-  exhaustive power-cut injection at every save/format point; multi-day
-  battery-only discharge/charge characterization (locked screen-off 60 s
-  light-sleep duty and voltage drift measured only); battery-free bench
+  exhaustive power-cut injection at every save/format point; charger
+  status/current and charge characterization (ES3C35P has no charger signal;
+  the 30 h battery-only UART suite measured locked/off light-sleep duty,
+  brightness currents and voltage drift in §5.1); coulomb-counter validation
+  of production locked/off and active-radio runtime; battery-free bench
   power-cut rerun on the current tree; physical GPIO47 touch wake from
   light sleep (wake harness uses synthetic touch; low-power state handoff is
   asserted); QEMU locked/receive tests inject through app callbacks rather

@@ -1116,8 +1116,10 @@ remaining:
    owner briefly unplugged USB and observed the device continuing to run
    normally on battery (no charging indicator); battery-only locked screen-off
    60 s light-sleep duty was measured at ~100% (127 entries, max sleep ~911 ms)
-   with battery telemetry drifting 64%/3910 mV to 62%/3898 mV over ~68 s,
-   while multi-day discharge/charge characterization remains open.
+   with battery telemetry drifting 64%/3910 mV to 62%/3898 mV over ~68 s. The
+   later 30 h battery-only UART suite measured screen brightness currents and
+   24.1 h locked/no-BLE drain (`docs/HARDENING.md` §5.1); charger status/current
+   and charge characterization remain unavailable on the ES3C35P.
    `OSM_BATTERY_PERCENT=10` in the simulator exercises the low-battery note,
    OTA approval/mid-transfer refusal and erase refusal; on hardware that
    requires a depleted cell/bench supply. `tests/firmware_recovery_test.py`

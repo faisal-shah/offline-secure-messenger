@@ -808,7 +808,12 @@ stream+verify/install 21.24 s, 76.0 KB/s), signed BLE OTA 1/1 in 684.09 s
 (transfers 278.9 s and 278.5 s with locked-boot unlock/reconnect after each
 reset). Battery-only locked screen-off 60 s measured 127 light-sleep entries/
 exits, ~100% sleep duty (max ~911 ms), battery 64%/3910 mV to 62%/3898 mV over
-~68 s. Full power-fault hub cuts require a battery-free board; with the bench
+~68 s. A later 30 h battery-only UART suite measured 99.72% locked/no-BLE
+sleep duty, 24.1 h locked/no-BLE drift of −2.24 ± 0.03 mV/h, and screen-on
+currents of 17.6 / 106.0 / 125.1 mA at 10% / 65% / 100% brightness (Ecker2015
+OCV estimate, 1000 mAh assumption; see [`docs/HARDENING.md`](docs/HARDENING.md)
+§5.1 for assumptions and the runtime calculator). Full power-fault hub cuts
+require a battery-free board; with the bench
 battery attached, VBUS cuts only re-enumerate USB, so the historical 10/10
 power-fault snapshot was not rerun. The local password/TOTP/WebAuthn test site
 is described in [`docs/AUTH_TEST_SITE.md`](docs/AUTH_TEST_SITE.md).
