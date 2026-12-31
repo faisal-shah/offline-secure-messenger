@@ -1282,3 +1282,53 @@ def test_hw_ui_usb_tty_scanning_and_dynamic_candidates(tmp_path):
             raise AssertionError("composite-only host must not be used as USJ console")
     finally:
         monkeypatch.undo()
+
+
+def test_usb_power_dual_board_target_selection(monkeypatch):
+    from osm_dev import usb_power
+
+    fake_devices = [
+        {"devpath": "1-1.3.1", "vid": 0x303A, "pid": 0x1001,
+         "serial": "CC:68:C7:8D:06:38", "ttys": ["/dev/ttyACM0"],
+         "hub_path": "1-1.3", "port": 1},
+        {"devpath": "1-1.3.3", "vid": 0x303A, "pid": 0x1001,
+         "serial": "CC:68:C7:8D:F3:BC", "ttys": ["/dev/ttyACM1"],
+         "hub_path": "1-1.3", "port": 3},
+    ]
+    monkeypatch.setattr(usb_power, "list_osm_devices",
+                        lambda: [dict(d) for d in fake_devices])
+    monkeypatch.setattr(usb_power, "_usb_devpath_for_tty",
+                        lambda tty: {"/dev/ttyACM0": "1-1.3.1",
+                                     "/dev/ttyACM1": "1-1.3.3"}[tty])
+    monkeypatch.setattr(usb_power, "_osm_usb_info",
+                        lambda dp: next((d for d in fake_devices
+                                         if d["devpath"] == dp), None))
+
+    with pytest.raises(RuntimeError, match="multiple OSM boards"):
+        usb_power.resolve_osm_devpath()
+    assert usb_power.resolve_osm_devpath(tty="/dev/ttyACM1") == "1-1.3.3"
+    assert usb_power.resolve_osm_devpath(
+        serial="CC:68:C7:8D:06:38") == "1-1.3.1"
+    # Case-insensitive USB serial matching.
+    assert usb_power.resolve_osm_devpath(
+        serial="cc:68:c7:8d:f3:bc") == "1-1.3.3"
+    assert usb_power.resolve_osm_devpath(devpath="1-1.3.3") == "1-1.3.3"
+    with pytest.raises(RuntimeError, match="not attached at USB devpath"):
+        usb_power.resolve_osm_devpath(devpath="1-1.3.2")
+    with pytest.raises(RuntimeError, match="only one"):
+        usb_power.resolve_osm_devpath(tty="/dev/ttyACM1",
+                                      devpath="1-1.3.3")
+
+    calls = []
+    monkeypatch.setattr(usb_power, "find_hub_port_for_devpath",
+                        lambda dp: calls.append(dp) or f"port:{dp}")
+    assert usb_power.find_hub_port(tty="/dev/ttyACM1") == "port:1-1.3.3"
+    assert usb_power.find_hub_port(serial="CC:68:C7:8D:06:38") == "port:1-1.3.1"
+    # Explicit hub/port also targets a powered-off port while both boards are
+    # otherwise attached, and validates selectors when both are supplied.
+    assert usb_power.find_hub_port("1-1.3", 3) == "port:1-1.3.3"
+    assert usb_power.find_hub_port("1-1.3", 3, tty="/dev/ttyACM1") == "port:1-1.3.3"
+    with pytest.raises(RuntimeError, match="not 1-1.3.3"):
+        usb_power.find_hub_port("1-1.3", 3, tty="/dev/ttyACM0")
+    with pytest.raises(RuntimeError, match="must be supplied together"):
+        usb_power.find_hub_port("1-1.3", None)

@@ -483,9 +483,19 @@ sudo udevadm trigger --action=change --subsystem-match=usb
 ```
 
 ```bash
-uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status
+# List every attached OSM board with its tty, USB serial and hub port:
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py list
+# Target one board when two are attached (tty, USB serial or sysfs devpath):
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status --tty /dev/ttyACM1
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py cycle \
+    --serial CC:68:C7:8D:F3:BC
+# Explicit hub/port works while that port is powered off (e.g. 1-1.3 port 3).
+uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status \
+    --hub-path 1-1.3 --port 3
+# With two OSM boards attached, status/off/on/cycle without a target errors
+# instead of guessing. With one board attached, auto-detection still works.
 uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py cycle
-OSM_HARDWARE_POWER_FAULT_TEST=1 uv run --with pytest --with pyserial \
+OSM_HARDWARE_POWER_FAULT_TEST=1 OSM_PORT=/dev/ttyACM1 uv run --with pytest --with pyserial \
     --with pynacl --with cryptography --with pillow --with bleak --with pyusb \
     --no-project pytest tests/hardware_power_fault_test.py -q -s
 # Also cut power during the in-app factory erase and PIN vault creation

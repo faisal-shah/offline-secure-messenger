@@ -18,14 +18,20 @@ a few seconds). The VIA hubs keep the old USB device node in sysfs while the
 port is unpowered and only signal disconnect/reconnect when power returns.
 
 CLI:
-    uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py status
-    ... usb_power.py off
-    ... usb_power.py on [--hub-path 1-1.3 --port 3]
-    ... usb_power.py cycle [--seconds 6]
+    uv run --with pyusb --no-project python3 tools/osm_dev/usb_power.py list
+    ... usb_power.py status [--tty /dev/ttyACM1 | --serial CC:68:C7:8D:F3:BC |
+                             --devpath 1-1.3.3]
+    ... usb_power.py off    [target | --hub-path 1-1.3 --port 3]
+    ... usb_power.py on     [target | --hub-path 1-1.3 --port 3]
+    ... usb_power.py cycle  [target | --hub-path 1-1.3 --port 3] [--seconds 6]
+
+With one OSM board attached, target options are optional. With multiple boards
+attached, pass one of --tty, --serial or --devpath (or an explicit
+--hub-path/--port pair, which also works while that port is powered off).
 
 Library:
     from osm_dev.usb_power import HubPort, find_hub_port, find_tty_for_usb
-    port = find_hub_port()
+    port = find_hub_port(tty="/dev/ttyACM1")
     port.power_off(); port.power_on()
 """
 from __future__ import annotations
@@ -302,36 +308,166 @@ def find_hub_port_for_devpath(devpath: str) -> HubPort:
     return HubPort(primary=primary, companions=companions)
 
 
-def find_osm_devpath() -> str | None:
-    """Return the sysfs USB device path for the attached OSM board."""
-    for path in sorted(glob.glob("/sys/bus/usb/devices/*")):
+def _osm_usb_info(devpath: str) -> dict | None:
+    """Return id/serial for one sysfs USB device path if it is an OSM board."""
+    path = os.path.join("/sys/bus/usb/devices", devpath)
+    try:
+        vid = int(_read(os.path.join(path, "idVendor")), 16)
+        pid = int(_read(os.path.join(path, "idProduct")), 16)
+    except (OSError, ValueError):
+        return None
+    if vid != OSM_VID or pid not in OSM_PIDS:
+        return None
+    return {
+        "devpath": devpath,
+        "vid": vid,
+        "pid": pid,
+        "serial": _read(os.path.join(path, "serial")),
+    }
+
+
+def _usb_devpath_for_tty(tty: str) -> str:
+    """Resolve /dev/ttyACM* to its parent USB sysfs devpath."""
+    if not tty:
+        raise RuntimeError("empty tty path")
+    if not os.path.exists(tty):
+        raise RuntimeError(f"tty not found: {tty}")
+    name = os.path.basename(os.path.realpath(tty))
+    dev_link = os.path.join("/sys/class/tty", name, "device")
+    cur = os.path.realpath(dev_link)
+    if not os.path.exists(cur):
+        raise RuntimeError(f"tty {tty} has no sysfs USB parent ({dev_link})")
+    for _ in range(10):
+        if (os.path.isfile(os.path.join(cur, "idVendor")) and
+                os.path.isfile(os.path.join(cur, "idProduct"))):
+            return os.path.basename(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    raise RuntimeError(f"could not find USB parent for tty {tty}")
+
+
+def _ttys_for_devpath(devpath: str, tty_glob: str = "/dev/ttyACM*") -> list[str]:
+    out = []
+    for tty in sorted(glob.glob(tty_glob)):
         try:
-            vid = int(_read(f"{path}/idVendor"), 16)
-            pid = int(_read(f"{path}/idProduct"), 16)
-        except (OSError, ValueError):
+            if _usb_devpath_for_tty(tty) == devpath:
+                out.append(tty)
+        except RuntimeError:
             continue
-        if vid == OSM_VID and pid in OSM_PIDS:
-            return os.path.basename(path)
-    return None
+    return out
 
 
-def find_hub_port(hub_path: str | None = None, port: int | None = None) -> HubPort:
-    devpath = find_osm_devpath()
-    if devpath:
-        ref = find_hub_port_for_devpath(devpath)
-        if hub_path and ref.hub_path != hub_path:
-            raise RuntimeError(
-                f"board is on hub {ref.hub_path}, not requested {hub_path}")
-        if port is not None and ref.port != port:
-            raise RuntimeError(
-                f"board is on port {ref.port}, not requested {port}")
-        return ref
-    if not hub_path or port is None:
+def list_osm_devices() -> list[dict]:
+    """Return attached OSM USB devices with tty(s) and hub port information."""
+    out = []
+    for path in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        info = _osm_usb_info(os.path.basename(path))
+        if not info:
+            continue
+        info["ttys"] = _ttys_for_devpath(info["devpath"])
+        try:
+            hub = find_hub_port_for_devpath(info["devpath"])
+            info["hub_path"] = hub.hub_path
+            info["port"] = hub.port
+            info["hub"] = hub
+        except RuntimeError as exc:
+            info["hub_error"] = str(exc)
+        out.append(info)
+    return out
+
+
+def resolve_osm_devpath(*, devpath: str | None = None,
+                        tty: str | None = None,
+                        serial: str | None = None) -> str | None:
+    """Return the selected attached OSM board's sysfs devpath, or None if none.
+
+    With no selector, exactly one OSM board must be attached; multiple boards
+    are rejected so callers cannot accidentally power-cycle the wrong board.
+    """
+    selectors = [s for s in (devpath, tty, serial) if s is not None]
+    if len(selectors) > 1:
         raise RuntimeError(
-            "OSM board not attached; pass --hub-path and --port while powered off")
-    primary = _hub_ref(hub_path, port)
-    companions = [_hub_ref(h, port) for h in companion_hub_paths(hub_path)]
-    return HubPort(primary=primary, companions=companions)
+            "specify only one of --tty, --serial or --devpath")
+    if devpath is not None:
+        info = _osm_usb_info(devpath)
+        if info is None:
+            raise RuntimeError(
+                f"OSM board not attached at USB devpath {devpath!r}")
+        return devpath
+    if tty is not None:
+        dp = _usb_devpath_for_tty(tty)
+        info = _osm_usb_info(dp)
+        if info is None:
+            raise RuntimeError(
+                f"{tty} is USB device {dp}, not an OSM board")
+        return dp
+    if serial is not None:
+        want = serial.upper()
+        matches = [d for d in list_osm_devices()
+                   if d["serial"].upper() == want]
+        if not matches:
+            have = ", ".join(d["serial"] or "<none>" for d in
+                             list_osm_devices()) or "none"
+            raise RuntimeError(
+                f"no OSM board with serial {serial!r} (attached: {have})")
+        if len(matches) > 1:
+            raise RuntimeError(
+                f"multiple OSM boards share serial {serial!r}")
+        return matches[0]["devpath"]
+    attached = list_osm_devices()
+    if not attached:
+        return None
+    if len(attached) > 1:
+        listing = ", ".join(
+            f"{d['devpath']}({d['serial'] or '?'})" for d in attached)
+        raise RuntimeError(
+            "multiple OSM boards attached; select one with --tty, --serial "
+            f"or --devpath ({listing})")
+    return attached[0]["devpath"]
+
+
+def find_osm_devpath() -> str | None:
+    """Return the sysfs USB devpath when exactly one OSM board is attached."""
+    return resolve_osm_devpath()
+
+
+def find_hub_port(hub_path: str | None = None, port: int | None = None,
+                  *, tty: str | None = None, serial: str | None = None,
+                  devpath: str | None = None) -> HubPort:
+    """Resolve a target board's hub port.
+
+    Explicit --hub-path/--port can target a powered-off port while other
+    boards remain attached. Otherwise target one board by tty/serial/devpath,
+    or auto-select when exactly one board is attached.
+    """
+    if len([s for s in (tty, serial, devpath) if s is not None]) > 1:
+        raise RuntimeError(
+            "specify only one of --tty, --serial or --devpath")
+    if hub_path is not None or port is not None:
+        if hub_path is None or port is None:
+            raise RuntimeError(
+                "--hub-path and --port must be supplied together")
+        explicit_devpath = f"{hub_path}.{port}"
+        if tty is not None or serial is not None or devpath is not None:
+            selected = resolve_osm_devpath(devpath=devpath, tty=tty,
+                                           serial=serial)
+            if selected is None:
+                raise RuntimeError(
+                    "selected OSM board is not attached; omit --tty/--serial/"
+                    "--devpath to target an explicit powered-off port")
+            if selected != explicit_devpath:
+                raise RuntimeError(
+                    f"selected OSM board is at {selected}, not "
+                    f"{explicit_devpath}")
+        return find_hub_port_for_devpath(explicit_devpath)
+    selected = resolve_osm_devpath(devpath=devpath, tty=tty, serial=serial)
+    if selected is None:
+        raise RuntimeError(
+            "OSM board not attached; pass --hub-path and --port while powered "
+            "off, or select an attached board with --tty/--serial/--devpath")
+    return find_hub_port_for_devpath(selected)
 
 
 def _tty_candidates(vid: int, pid: int) -> list[tuple[int, str]]:
@@ -395,9 +531,31 @@ def wait_for_tty(vid: int, pid: int, timeout: float = 15.0,
         f"not found within {timeout}s")
 
 
+def _format_device(dev: dict, include_status: bool = True) -> str:
+    ttys = ",".join(dev.get("ttys") or []) or "-"
+    serial = dev.get("serial") or "?"
+    base = f"{dev['devpath']} serial={serial} ttys={ttys}"
+    if "hub_error" in dev:
+        return f"{base} hub_error={dev['hub_error']}"
+    base += f" hub={dev['hub_path']} port={dev['port']}"
+    if include_status and "hub" in dev:
+        st = dev["hub"].status_dict()
+        base += (f" powered={int(st['powered'])} "
+                 f"connected={int(st['connected'])} "
+                 f"enabled={int(st['enabled'])}")
+    return base
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["status", "off", "on", "cycle"])
+    parser.add_argument("action",
+                        choices=["list", "status", "off", "on", "cycle"])
+    parser.add_argument("--tty", default=None,
+                        help="target OSM debug tty (e.g. /dev/ttyACM1)")
+    parser.add_argument("--serial", default=None,
+                        help="target OSM USB serial (e.g. CC:68:C7:8D:F3:BC)")
+    parser.add_argument("--devpath", default=None,
+                        help="target OSM sysfs USB devpath (e.g. 1-1.3.3)")
     parser.add_argument("--hub-path", default=None,
                         help="USB2 sysfs hub devpath (e.g. 1-1.3); auto")
     parser.add_argument("--port", type=int, default=None,
@@ -406,7 +564,16 @@ def main(argv=None) -> int:
                         help="power-off duration for cycle (default 6; the "
                              "board's rail capacitors hold power for ~3 s)")
     args = parser.parse_args(argv)
-    port = find_hub_port(args.hub_path, args.port)
+    if args.action == "list":
+        devices = list_osm_devices()
+        if not devices:
+            print("No OSM USB devices attached")
+            return 1
+        for dev in devices:
+            print(_format_device(dev))
+        return 0
+    port = find_hub_port(args.hub_path, args.port, tty=args.tty,
+                         serial=args.serial, devpath=args.devpath)
     if args.action == "status":
         print(f"hub {port.hub_path} port {port.port}: {port.status_dict()}")
         return 0
