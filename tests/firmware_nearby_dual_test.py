@@ -4,6 +4,7 @@
 #     "pytest",
 #     "pyserial",
 #     "pyusb",
+#     "bleak",
 # ]
 # ///
 """Two-board hardware nearby-exchange test and hub power-cycle persistence.
@@ -28,8 +29,12 @@ The tests remove only contacts they create and leave both boards locked.
 """
 from __future__ import annotations
 
+import asyncio
+import base64
 import os
 import re
+import secrets
+import struct
 import sys
 import time
 from pathlib import Path
@@ -129,18 +134,36 @@ class Board:
             self.ui.close()
 
     # --- board state -------------------------------------------------------
+    def _safe_lock_state(self) -> dict:
+        ui = self.ui
+        assert ui is not None
+        try:
+            return ui.lock_state()
+        except TimeoutError:
+            time.sleep(0.25)
+            try:
+                ui._drain(0.2)
+            except Exception:
+                pass
+            ui.buf = b""
+            return ui.lock_state()
+
     def unlock(self, pin: str = PIN) -> None:
         ui = self.ui
         assert ui is not None
         ui.cmd("CMD:POWER:ON")
-        lk = ui.lock_state()
+        lk = self._safe_lock_state()
         assert lk["pin"] == 1, f"{self.role}: no PIN configured"
         if lk["locked"]:
             ui.open_textarea("lock_pin_input")
             ui.type_text(pin)
             ui.tap_obj("unlock_btn", timeout=60.0)
-            ui.wait_for(lambda: ui.lock_state()["locked"] == 0,
-                        timeout=25.0, desc=f"{self.role} unlock")
+            def unlocked():
+                try:
+                    return self._safe_lock_state()["locked"] == 0
+                except TimeoutError:
+                    return False
+            ui.wait_for(unlocked, timeout=25.0, desc=f"{self.role} unlock")
         if ui.ui_state()["screen"] != "HOME":
             ui.swipe(160, 470, 160, 300, steps=10, step_ms=10)
             ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
@@ -174,7 +197,7 @@ class Board:
     # --- UI helpers --------------------------------------------------------
     def contacts(self) -> int:
         assert self.ui is not None
-        return self.ui.lock_state()["contacts"]
+        return self._safe_lock_state()["contacts"]
 
     def open_contacts(self) -> None:
         ui = self.ui
@@ -248,14 +271,15 @@ def _assert_pair(ui_a: Board, ui_b: Board) -> tuple[int, int]:
     return ui_a.device_name, ui_b.device_name
 
 
-def _cleanup_boards(boards: tuple[Board, ...], pin: str = PIN) -> None:
+def _cleanup_boards(boards: tuple[Board, ...], pin: str = PIN,
+                    extra_names: tuple[str, ...] = ()) -> None:
     """Best-effort cleanup for the battery-free bench pair.
 
     These tests require zero pre-existing contacts, so any remaining contact
     matching either board's device name was created by this run; delete those
     and leave both boards locked.
     """
-    names = {b.device_name for b in boards if b.device_name}
+    names = {b.device_name for b in boards if b.device_name} | set(extra_names)
     for b in boards:
         try:
             if b.ui is None:
@@ -483,6 +507,200 @@ def test_dual_board_power_cycle_mid_exchange_and_persistence():
     finally:
         if cleanup_ready:
             _cleanup_boards((a, b))
+        else:
+            for bd in (a, b):
+                bd.lock()
+                bd.close()
+
+
+# --- Cross-connection slot coexistence (real board A central + host BlueZ) ---
+
+PEER_SERVICE_UUID = "0000fe10-0000-1000-8000-00805f9b34fb"
+PEER_CHAR_UUID = "0000fe11-0000-1000-8000-00805f9b34fb"
+WIRE_FMT = "<2sBBBBBB8s32s32s24s"
+
+
+def _pack_request(name: str, device_id: str, pubkey: bytes,
+                  nonce: bytes) -> bytes:
+    nb, ib = name.encode(), device_id.encode("ascii")
+    assert 0 < len(nb) < 32 and 0 < len(ib) < 24
+    return struct.pack(WIRE_FMT, b"OP", 1, 1, 0, len(nb), len(ib), 0,
+                       nonce, pubkey, nb.ljust(32, b"\0"), ib.ljust(24, b"\0"))
+
+
+def _parse_peer_response(data: bytes) -> dict:
+    assert len(data) == 104, len(data)
+    (magic, version, typ, status, nlen, ilen, reserved, nonce, pubkey,
+     name, dev_id) = struct.unpack(WIRE_FMT, data)
+    assert magic == b"OP" and version == 1 and typ == 2 and reserved == 0
+    if status in (0, 8):  # OK / EXISTS carry identity
+        assert 0 < nlen < 32 and 0 < ilen < 24 and any(pubkey)
+        return {"status": status, "nonce": nonce, "pubkey": pubkey,
+                "name": name[:nlen].decode(), "device_id": dev_id[:ilen].decode()}
+    assert nlen == 0 and ilen == 0 and not any(pubkey), (
+        status, nlen, ilen, pubkey.hex())
+    return {"status": status, "nonce": nonce, "pubkey": bytes(32),
+            "name": "", "device_id": ""}
+
+
+class HostCentral:
+    """Host BlueZ central used as a second simultaneous connection to board B."""
+
+    def __init__(self, peer_name: str):
+        self.peer_name = peer_name
+        self.client = None
+        self.char_uuid = None
+
+    async def connect(self, timeout: float = 12.0):
+        from bleak import BleakClient, BleakScanner
+
+        def match(dev, adv):
+            return (dev.name == self.peer_name
+                    or (adv is not None and adv.local_name == self.peer_name))
+        dev = await BleakScanner.find_device_by_filter(match, timeout=timeout)
+        assert dev is not None, f"host BLE scan did not find {self.peer_name}"
+        self.client = BleakClient(dev)
+        await self.client.connect()
+        svc = next(s for s in self.client.services
+                   if s.uuid.lower() == PEER_SERVICE_UUID)
+        ch = next(c for c in svc.characteristics
+                  if c.uuid.lower() == PEER_CHAR_UUID)
+        self.char_uuid = ch.uuid
+
+    async def disconnect(self):
+        if self.client is not None:
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
+
+    async def write(self, payload: bytes):
+        await self.client.write_gatt_char(self.char_uuid, payload,
+                                          response=True)
+
+    async def read_response(self) -> dict:
+        data = bytes(await self.client.read_gatt_char(self.char_uuid))
+        return _parse_peer_response(data)
+
+    async def read_until_final(self, timeout: float = 8.0) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            resp = await self.read_response()
+            if resp["status"] != 7:  # PENDING
+                return resp
+            await asyncio.sleep(0.15)
+        raise AssertionError("host peer response stayed pending")
+
+
+def test_dual_board_cross_connection_slot_coexistence():
+    """Host BlueZ and board A hold simultaneous BLE connections to board B.
+
+    Board B's host connection earns a terminal OK response and stays connected;
+    board A then connects as a second central (B keeps advertising) and gets
+    its own pending/approval flow. The host connection still reads its own
+    terminal identity-bearing response while board A's new request is pending,
+    proving per-connection response slots coexist across two real centrals.
+    """
+    a, b = _open_pair()
+    cleanup_ready = False
+    host_name = f"HostPeer-{secrets.token_hex(3)}"
+    host_id = "OSM-aabbccddeeff"
+    try:
+        name_a, name_b = _assert_pair(a, b)
+        cleanup_ready = True
+        host_pub = secrets.token_bytes(32)
+        board_pub = base64.b64decode(b.pubkey)
+        assert len(board_pub) == 32
+
+        async def flow():
+            host = HostCentral(name_b)
+            await host.connect()
+            try:
+                nonce1 = os.urandom(8)
+                await host.write(_pack_request(
+                    host_name, host_id, host_pub, nonce1))
+                b.wait_prompt(15.0)
+                assert b.ui.text("peer_prompt_name") == host_name
+                assert b.ui.text("peer_prompt_id") == f"ID: {host_id}"
+                b.ui.tap_obj("peer_prompt_approve_btn")
+                b.ui.wait_for(lambda: b.ui.text("peer_prompt_title")
+                              == "Contact Added", timeout=8.0,
+                              desc="B host request added")
+                hint = b.ui.text("peer_prompt_hint")
+                assert f"Saved as {host_name}" in hint, hint
+                resp = await host.read_until_final()
+                assert resp["status"] == 0 and resp["nonce"] == nonce1, resp
+                assert resp["pubkey"] == board_pub, "responder pubkey mismatch"
+                assert resp["name"] == name_b and resp["device_id"] == b.device_id
+                # Terminal result modal dismissed; host connection stays open.
+                b.ui.tap_obj("peer_prompt_approve_btn")
+                b.ui.wait_for(lambda: b.ui.find_rect("peer_prompt_title") is None,
+                              timeout=6.0, desc="B host result dismissed")
+
+                # Board A's real BLE central connects as a second central while
+                # the host link still holds its terminal OK response slot.
+                a.open_nearby()
+                idx = a.wait_candidate(name_b, timeout=20.0)
+                a.ui.tap_obj(f"nearby_row:{idx}")
+                b.wait_prompt(timeout=15.0)
+                assert b.ui.text("peer_prompt_name") == name_a
+                _wait_peer(a.ui, lambda s: s.get("state") == "6",
+                           timeout=8.0, desc="A waiting with host connected")
+
+                # The old host connection still reads its own OK response while
+                # A's different connection has a pending request.
+                still = await host.read_response()
+                assert still["status"] == 0 and still["nonce"] == nonce1, still
+                assert still["pubkey"] == board_pub
+                assert b.ui.text("peer_prompt_title") == "Nearby Contact Request"
+                assert b.ui.text("peer_prompt_name") == name_a
+
+                # Approve board A on B; both sides observe success and code.
+                b.ui.tap_obj("peer_prompt_approve_btn")
+                b.ui.wait_for(lambda: b.ui.text("peer_prompt_title")
+                              == "Contact Added", timeout=8.0,
+                              desc="B board-A contact added")
+                b_hint = b.ui.text("peer_prompt_hint")
+                m_b = re.search(r"Code (\d{3} \d{3})", b_hint)
+                assert m_b and f"Saved as {name_a}" in b_hint, b_hint
+                _wait_peer(a.ui, lambda s: s.get("state") == "7",
+                           timeout=12.0, desc="A success with host connected")
+                a_status = a.ui.text("nearby_status")
+                m_a = re.search(r"Code: (\d{3} \d{3})", a_status)
+                assert m_a and m_a.group(1) == m_b.group(1), (a_status, b_hint)
+                assert f"Added: {name_b}" in a_status
+
+                # Host connection survives and still has its own slot.
+                final_host = await host.read_response()
+                assert final_host["status"] == 0
+                assert final_host["nonce"] == nonce1
+                assert final_host["pubkey"] == board_pub
+
+                b.ui.tap_obj("peer_prompt_approve_btn")
+                b.ui.wait_for(lambda: b.ui.find_rect("peer_prompt_title") is None,
+                              timeout=6.0, desc="B board-A result dismissed")
+                a.ui.tap_obj("nearby_action_btn")
+                a.ui.wait_for(lambda: a.ui.ui_state()["screen"] == "CONTACTS",
+                              timeout=6.0, desc="A contacts after success")
+                assert a.contacts() == 1 and b.contacts() == 2
+
+                # Delete all contacts created in this cross-connection run.
+                a.delete_contact(name_b)
+                b.delete_contact(name_a)
+                b.delete_contact(host_name)
+                a.ui.wait_for(lambda: a.contacts() == 0, timeout=6.0,
+                              desc="A contact deleted")
+                b.ui.wait_for(lambda: b.contacts() == 0, timeout=6.0,
+                              desc="B contacts deleted")
+            finally:
+                await host.disconnect()
+
+        asyncio.run(flow())
+        cleanup_ready = False
+    finally:
+        if cleanup_ready:
+            _cleanup_boards((a, b), extra_names=(host_name,))
         else:
             for bd in (a, b):
                 bd.lock()

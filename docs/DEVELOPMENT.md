@@ -747,14 +747,16 @@ Two-board Nearby hardware test (`tests/firmware_nearby_dual_test.py`, gated by
 USB-Serial/JTAG consoles: board A's NimBLE central initiates against board B's
 real `0xFE10`/`0xFE11` GATT responder, covering real scan/connect/request,
 on-device Deny, Approve with matching six-digit codes on both screens, contact
-commit/status, duplicate `EXISTS` without a prompt, and hub power-cycle tests
+commit/status, duplicate `EXISTS` without a prompt, hub power-cycle tests
 (responder power cut while its prompt is pending plus both-board persistence
-after a successful exchange):
+after a successful exchange), and cross-connection slot coexistence (host
+BlueZ and board A hold simultaneous connections to board B; both per-
+connection responses remain independently readable):
 ```bash
 OSM_HARDWARE_NEARBY_DUAL_TEST=1 \
 OSM_SERIAL_A=CC:68:C7:8D:F3:BC OSM_SERIAL_B=CC:68:C7:8D:06:38 \
-    uv run --with pytest --with pyserial --with pyusb --no-project \
-    pytest tests/firmware_nearby_dual_test.py -v
+    uv run --with pytest --with pyserial --with pyusb --with bleak \
+    --no-project pytest tests/firmware_nearby_dual_test.py -v
 ```
 Both boards must be battery-free/USB-powered on the switchable hub for real
 power cuts; pass `OSM_PORT_A`/`OSM_PORT_B` instead of serials if desired.
