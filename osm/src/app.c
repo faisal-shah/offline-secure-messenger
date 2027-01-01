@@ -109,6 +109,7 @@ static void app_refresh_after_wake(void);
 static void app_screen_poll(uint32_t now);
 static void app_home_swipe_cb(void);
 static bool app_home_gesture_blocked(void);
+static bool app_has_unsaved_draft(void);
 
 /* ---- FIDO2/U2F test-harness transport sinks (desktop simulator) ---- */
 #ifndef OSM_MCU_BUILD
@@ -174,7 +175,8 @@ static void app_fido_ui_show(const char *action, const char *rp,
     /* Keep only one top-layer approval modal: while a host pairing prompt or
      * firmware-update prompt is active, fail the security-key request instead
      * of stacking over it. */
-    if (scr_hosts_pair_prompt_visible() || fw_update_is_active()) {
+    if (scr_hosts_pair_prompt_visible() || fw_update_is_active() ||
+        scr_update_is_active()) {
         (void)fido_user_presence_deny();
         return;
     }
@@ -2010,12 +2012,20 @@ void app_process_locked_inbox(void)
         } else if (strncmp(env, MSG_PREFIX_KEY, strlen(MSG_PREFIX_KEY)) == 0) {
             handled = handle_key_exchange_msg(env + strlen(MSG_PREFIX_KEY));
         }
+        if (g_app.locked || g_app.storage_corrupt) {
+            /* A handler failed closed and wiped the vault. Leave the
+             * persisted inbox untouched so remaining ciphertexts can be
+             * recovered instead of dropping them as unknown senders. */
+            app_log("Lock", "Locked inbox processing halted: vault failed closed");
+            return;
+        }
         if (!handled) {
             if (keep != i)
                 g_app.locked_inbox[keep] = g_app.locked_inbox[i];
             keep++;
         }
     }
+    if (g_app.locked || g_app.storage_corrupt) return;
     if (keep == 0) {
         if (!locked_inbox_clear()) {
             app_log("Lock", "Locked inbox clear failed; locking fail-closed");
@@ -2090,8 +2100,17 @@ lock_result_t app_unlock_device(const char *pin)
         ui_status_bar_refresh_all();
         return LOCK_OK;
     }
+    uint32_t pending_before = g_app.pending_key_count;
     app_process_locked_inbox();
     if (g_app.locked) return LOCK_ERROR;
+    if (g_app.pending_key_count > pending_before &&
+        g_app.current_screen == SCR_LOCK && !app_has_unsaved_draft()) {
+        /* The touch unlock path shows a busy overlay, which prevents the
+         * pending-key handler from navigating mid-unlock; finish by opening
+         * Assign Key now that the vault is ready. */
+        app_navigate_to(SCR_ASSIGN_KEY);
+        scr_assign_key_refresh();
+    }
     ensure_pending_kex_queued();
     app_outbox_flush();
     if (g_app.current_screen != SCR_ASSIGN_KEY) {
@@ -2205,6 +2224,14 @@ static void app_show_pending_key_if_idle(void)
 {
     if (g_app.current_screen == SCR_ASSIGN_KEY) {
         scr_assign_key_refresh();
+        return;
+    }
+    if (g_app.current_screen == SCR_NEARBY || peer_is_busy() ||
+        app_peer_prompt_state() != PEER_PROMPT_NONE) {
+        /* Keep an active nearby exchange, safety-code result, or responder
+         * prompt intact; navigating away would cancel it and wipe the code. */
+        ui_status_bar_refresh_all();
+        app_log("CA->OSM", "Pending key queued while nearby active");
         return;
     }
     if (app_peer_ui_busy() || app_has_unsaved_draft()) {

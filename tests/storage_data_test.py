@@ -1478,6 +1478,56 @@ def test_locked_inbox_partial_trim_save_failure_fails_closed(tmp_path):
             _kill_proc(o2)
 
 
+def test_locked_inbox_handler_failure_halts_and_preserves_remaining_entries(tmp_path):
+    work = tmp_path / "inbox_handler_fail"
+    work.mkdir()
+    o = ca = o2 = o3 = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        ca, peer_sk, _peer_pk = _pair_and_establish(o)
+        dev_pub = _device_pubkey(o)
+        cipher = _encrypt_from_peer("locked entry", dev_pub, peer_sk).decode()
+        raw = (b'[\n  {"env":"OSM:MSG:' + cipher.encode() +
+               b'","host":"host-12345678","ts":1},\n'
+               b'  {"env":"OSM:MSG:LEGACY","host":"host-12345678","ts":2}\n]\n')
+        assert _has(o.cmd(f"CMD:TEST_WRITE:data_locked_inbox.json:{_b64url(raw)}"),
+                    "CMD:OK:test_write")
+        _kill_proc(o)
+        o = None
+        ca.disconnect()
+        ca = None
+
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        assert o2.state().get("inbox") == 2
+        # First entry decrypts and saves, the unread-counter save fails, and
+        # the compensating message save also fails, so the handler fails
+        # closed. Processing must stop immediately instead of dropping the
+        # remaining entries and clearing the on-disk inbox.
+        _arm(o2, "data_contacts.json:write:io")
+        _arm(o2, "data_messages.json:write:io:1:1")
+        res = o2.cmd(f"CMD:UNLOCK:{PIN}")
+        assert _has(res, "CMD:ERR:unlock_failed"), res
+        ls = o2.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1") and _has(ls, "transport=0"), ls
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        assert o2.ui_state().get("screen") == "LOCK"
+        _kill_proc(o2)
+        o2 = None
+
+        o3 = _spawn(str(work), sd=False, auto_unlock=None)
+        assert o3.state().get("inbox") == 2
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            _kill_proc(o)
+        if o2:
+            _kill_proc(o2)
+        if o3:
+            _kill_proc(o3)
+
+
 def test_missing_device_or_hosts_record_on_provisioned_device_fails_closed(tmp_path):
     # Missing data_device.json while lock/vault files exist.
     work = tmp_path / "missing_device"

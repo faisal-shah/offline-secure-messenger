@@ -2771,6 +2771,8 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         assert "Incorrect current FIDO PIN (7 retries left)" in \
             (o.text("fido_pin_error") or "")
         assert ui_fido_state()["pin_retries"] == 7
+        assert "7 PIN retries remaining" in \
+            (o.text("fido_pin_status") or "")
         o.tap_obj("fido_pin_cancel_btn")
         o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="pin cancel")
 
@@ -2820,6 +2822,38 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
                    desc="rows after unlock")
         assert o.text("fido_cred_user:0") == "carol - Carol C"
 
+        # A host-triggered reset whose credential save fails restores the old
+        # store/PIN and refreshes the on-screen error/counts immediately.
+        hid2 = UiHid(o)
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in
+                   o.cmd("CMD:TEST_FAIL_STORAGE:data_fido.dat:write:io"))
+        st, _, _ = hid2.call(0x07, b"", approve=True)
+        assert st == 0x21, hex(st)
+        o.wait_for(lambda: "credential store error" in
+                   (o.text("fido_status") or ""),
+                   desc="host reset failure refreshed FIDO status")
+        assert ui_fido_state()["creds"] == 1
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
+        # A local PIN save failure surfaces storage error in both the modal
+        # and the redrawn screen status while keeping the modal retryable.
+        o.tap_obj_scroll("fido_pin_btn")
+        o.open_textarea("fido_pin_current_input")
+        o.type_text("5678")
+        o.open_textarea("fido_pin_new_input")
+        o.type_text("9999")
+        o.open_textarea("fido_pin_confirm_input")
+        o.type_text("9999")
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in
+                   o.cmd("CMD:TEST_FAIL_STORAGE:data_fido_pin.dat:write:io"))
+        o.tap_obj("fido_pin_save_btn")
+        assert "Could not save FIDO PIN" in (o.text("fido_pin_error") or "")
+        assert "FIDO PIN storage error" in (o.text("fido_pin_status") or "")
+        assert o.ui_state()["modals"] == "1"
+        o.tap_obj("fido_pin_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="pin fail cancel")
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
         # On-device reset requires confirmation and clears credentials + PIN.
         o.tap_obj_scroll("fido_reset_btn")
         assert o.ui_state()["modals"] == "1"
@@ -2828,7 +2862,19 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         o.tap_obj("fido_reset_cancel_btn")
         o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="reset cancel")
         assert ui_fido_state()["creds"] == 1
+        # A failed reset keeps the confirmation modal and error visible, and
+        # refreshes the underlying credential-store error state.
         o.tap_obj_scroll("fido_reset_btn")
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in
+                   o.cmd("CMD:TEST_FAIL_STORAGE:data_fido.dat:write:io"))
+        o.tap_obj("fido_reset_confirm_btn")
+        o.wait_for(lambda: "Could not reset security key" in
+                   (o.text("fido_reset_error") or ""),
+                   desc="reset failure error")
+        assert o.ui_state()["modals"] == "1"
+        assert "credential store error" in (o.text("fido_status") or "")
+        assert ui_fido_state()["creds"] == 1
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
         o.tap_obj("fido_reset_confirm_btn")
         o.wait_for(lambda: o.find("fido_empty", name_only=True),
                    desc="reset cleared credentials")
@@ -3060,6 +3106,94 @@ def test_pairing_and_fido_prompts_are_mutually_exclusive():
                 assert ca3._wait_auth(b"OSM:PAIR_OK2:", 3.0)
             finally:
                 ca3.disconnect()
+        finally:
+            ca.disconnect()
+
+
+def test_fido_prompt_denied_over_firmware_update_result_modal():
+    from osm_touch_helpers import CHAR_UUID_RX, TcpClient
+
+    def widget_present(sim, name):
+        lines = sim.command("CMD:FIND_NAME:" + name,
+                            ("CMD:RECT:", "CMD:ERR:"))
+        return any(l.startswith("CMD:RECT:") for l in lines)
+
+    def tap_widget(sim, name):
+        lines = sim.command("CMD:FIND_NAME:" + name,
+                            ("CMD:RECT:", "CMD:ERR:"))
+        rect = [l for l in lines if l.startswith("CMD:RECT:")]
+        assert rect, (name, lines)
+        cx, cy = map(int, rect[0].split(":")[2:4])
+        out = sim.command(f"CMD:TAP:{cx}:{cy}", ("CMD:OK:", "CMD:ERR:"))
+        assert not any(l.startswith("CMD:ERR:") for l in out), out
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+    )
+
+    img = bytearray(4096)
+    img[0] = 0xE9
+    struct.pack_into("<I", img, 32, 0xABCD5432)
+    img[48:53] = b"0.2.1"
+    img[80:92] = b"osm_firmware"
+    key_text = open(os.path.join(
+        REPO_ROOT, "tools", "osm_dev", "dev_fw_signing_key.hex"),
+        encoding="utf-8").read()
+    seed = bytes.fromhex(next(line.strip() for line in key_text.splitlines()
+                              if line.strip() and not line.startswith("#")))
+    sec = int(open(os.path.join(REPO_ROOT, "SECURITY_VERSION"),
+                   encoding="utf-8").read().strip())
+
+    def field(text):
+        return text.encode("ascii").ljust(32, b"\x00")
+
+    prefix = struct.pack(
+        "<8sIIII32s32s32s64s8s", b"OSMFW1\x00\x00", 1, len(img), sec, 0,
+        field("es3c35p"), field("0.2.1"), field("fido-result"),
+        hashlib.sha512(img).digest(), b"\x00" * 8)
+    digest = hashlib.sha512(prefix + img).digest()
+    sig = Ed25519PrivateKey.from_private_bytes(seed).sign(digest)
+    header = base64.urlsafe_b64encode(prefix + sig).decode().rstrip("=")
+
+    with FidoSim(env_extra={"OSM_OTA_FAIL_BEGIN": "1"}) as sim:
+        host = HidHost(sim)
+        ca = TcpClient(sim.port, "Host")
+        try:
+            assert ca.connect(pair=True), ca.last_error
+            ca.send_message(CHAR_UUID_RX,
+                            b"OSM:FW_BEGIN:" + header.encode())
+            msgs = ca.poll_until(
+                lambda ms: any(d == b"OSM:FW_STATUS:prompt" for _, d in ms),
+                timeout=3.0)
+            assert any(d == b"OSM:FW_STATUS:prompt" for _, d in msgs), msgs
+            deadline = time.time() + 3.0
+            while time.time() < deadline and not widget_present(
+                    sim, "update_install_btn"):
+                time.sleep(0.02)
+            assert widget_present(sim, "update_install_btn")
+            tap_widget(sim, "update_install_btn")
+            msgs = ca.poll_until(
+                lambda ms: any(d.startswith(b"OSM:FW_ERROR:") for _, d in ms),
+                timeout=4.0)
+            assert any(d == b"OSM:FW_ERROR:ota_failed" for _, d in msgs), msgs
+            deadline = time.time() + 3.0
+            while time.time() < deadline and not widget_present(
+                    sim, "update_card"):
+                time.sleep(0.02)
+            assert widget_present(sim, "update_card")
+
+            # The update error/result overlay still owns the top layer. A FIDO
+            # user-presence request must be denied instead of stacking its
+            # prompt over the update result modal.
+            host.send(0x90, bytes([0x01]) + make_credential_req(
+                rp_id="blocked.example", user_id=b"u",
+                user_name="alice"))
+            msg = host.wait(lambda m: m[0] == host.cid and
+                            m[1] in (0x90, 0xBF), timeout=3)
+            assert msg[1] == 0x90 and msg[2] == b"\x27", msg[2].hex()
+            assert not widget_present(sim, "fido_approve_btn")
+            assert widget_present(sim, "update_card")
+            assert sim.state()["pending"] == 0
         finally:
             ca.disconnect()
 

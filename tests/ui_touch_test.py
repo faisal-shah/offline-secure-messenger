@@ -4534,3 +4534,116 @@ def test_assign_key_dismiss_rollback_and_frees_queue_slot():
             ca.disconnect()
         _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_pending_key_in_locked_inbox_opens_assign_key_on_unlock():
+    work = tempfile.mkdtemp(prefix="osm_ui_lock_inbox_key_")
+    o = o2 = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        _, peer_pk = make_peer_keys()
+        peer_b64 = base64.b64encode(peer_pk).decode()
+        raw = ('[\n  {"env":"OSM:KEY:' + peer_b64 +
+               '","host":"host-12345678","ts":1}\n]\n').encode()
+        assert any(l.startswith("CMD:OK:lock") for l in o.cmd("CMD:LOCK"))
+        assert any(l.startswith("CMD:OK:test_write") for l in
+                   o.cmd("CMD:TEST_WRITE:data_locked_inbox.json:" +
+                         b64url_encode(raw)))
+        o.p.kill()
+        o.p.wait()
+        o.stop()
+        o = None
+
+        o2 = OsmProc(name="Alice", work_dir=work, clean=False).start()
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "LOCK",
+                    desc="locked boot with inbox key")
+        assert o2.state()["inbox"] == 1
+        o2.open_textarea("lock_pin_input")
+        o2.type_text("123456")
+        o2.tap_obj("unlock_btn")
+        o2.wait_for(lambda: o2.ui_state().get("screen") == "ASSIGN_KEY",
+                    desc="locked inbox key opens Assign Key after unlock")
+        st = o2.state()
+        assert st["pending_keys"] == [peer_b64], st
+        assert st["inbox"] == 0, st
+        assert o2.find("assign_new_contact_btn", name_only=True) is not None
+    finally:
+        _cleanup(o, o2)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_complete_exchange_saves_contact_before_queueing_and_rolls_back():
+    work = tempfile.mkdtemp(prefix="osm_ui_kex_order_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+        _, peer_pk = make_peer_keys()
+        peer_b64 = base64.b64encode(peer_pk).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer_b64}".encode())
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY" and
+                   o.state()["pending"] == 1, desc="pending key screen")
+        o.tap_obj("assign_new_contact_btn")
+        o.open_textarea("assign_contact_name_input")
+        o.type_text("Ordered")
+        o.tap_obj("assign_create_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "KEY_EXCHANGE",
+                   desc="new contact key exchange")
+        st = o.state()
+        oc = [c for c in st["contacts"] if c["name"] == "Ordered"]
+        assert len(oc) == 1 and oc[0]["status"] == "PENDING_RECEIVED", st
+        assert st["outbox"] == 0, st
+
+        # If saving ESTABLISHED fails, no key envelope may be queued first.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: "Storage error - exchange not saved" in
+                   (o.text("kex_step") or ""),
+                   desc="contact save failure feedback")
+        st = o.state()
+        oc = [c for c in st["contacts"] if c["name"] == "Ordered"]
+        assert oc and oc[0]["status"] == "PENDING_RECEIVED", st
+        assert st["outbox"] == 0, st
+        leaked = [d for _, d in ca.poll(timeout=0.3)
+                  if d.startswith(b"OSM:KEY:")]
+        assert not leaked, leaked
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
+        # If the key envelope save fails after the contact save, the contact
+        # is rolled back to PENDING_RECEIVED instead of staying established.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: "Storage error - key not queued" in
+                   (o.text("kex_step") or ""),
+                   desc="outbox save failure feedback")
+        st = o.state()
+        oc = [c for c in st["contacts"] if c["name"] == "Ordered"]
+        assert oc and oc[0]["status"] == "PENDING_RECEIVED", st
+        assert st["outbox"] == 0, st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
+        # If both the queue save and the contact rollback save fail, the app
+        # fails closed instead of leaving an inconsistent established state.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io:1:1")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   desc="complete exchange rollback failure fails closed")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert any("locked=1" in l for l in ls), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert any("available=1" in l and "storage=1" in l for l in rec), rec
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)

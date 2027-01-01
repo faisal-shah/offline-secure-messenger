@@ -1461,3 +1461,78 @@ def test_nearby_cleanup_failure_is_reported():
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_pending_key_during_nearby_preserves_scan_prompt_and_result_code():
+    work = tempfile.mkdtemp(prefix="osm_ui_nearby_key_")
+    o = ca = None
+    try:
+        o = start_ready("Bob", work_dir=work, auto_pair=True)
+        ca = TcpClient(o.port, "Host")
+        assert ca.connect(pair=True), ca.last_error
+        open_nearby(o)
+        nearby_scan_candidate(o, "ScanPeer", scan_done=False)
+
+        _, k1 = make_peer_keys()
+        k1_pub = b64_pub(k1)
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + k1_pub.encode())
+        o.wait_for(lambda: o.state()["pending_keys"] == [k1_pub],
+                   timeout=4.0, desc="pending key during scan")
+        assert o.ui_state()["screen"] == "NEARBY"
+        st = peer_state(o)
+        assert st["state"] == 1 and st["scanning"] == 1 and st["candidates"] >= 1, st
+        assert o.find("nearby_row:0", name_only=True) is not None
+
+        # Complete the scan and receive a nearby request prompt; an incoming
+        # host key must not escape Nearby or replace the approval prompt.
+        o.cmd("CMD:PEER_SIM_SCAN_DONE")
+        wait_peer(o, lambda s: s["state"] == 2,
+                  desc="scan done after pending key")
+        _, k2 = make_peer_keys()
+        o.cmd(f"CMD:PEER_SIM_REQUEST:PromptPeer:OSM-555566667777:{b64_pub(k2)}")
+        wait_peer(o, lambda s: s["prompt"] == 1, desc="responder prompt")
+        wait_prompt_modal(o, "visible")
+        assert o.text("peer_prompt_name") == "PromptPeer"
+        _, k3 = make_peer_keys()
+        k3_pub = b64_pub(k3)
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + k3_pub.encode())
+        o.wait_for(lambda: o.state()["pending_keys"] == [k1_pub, k3_pub],
+                   timeout=4.0, desc="pending key during prompt")
+        assert o.ui_state()["screen"] == "NEARBY"
+        wait_prompt_modal(o, "visible")
+        assert o.text("peer_prompt_name") == "PromptPeer"
+
+        # Approve and capture the safety code; another incoming key while the
+        # result modal is showing must preserve both the modal and the code.
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 2 and s["prompt_status"] == 0,
+                  desc="prompt approved")
+        hint = o.text("peer_prompt_hint") or ""
+        assert "Saved as PromptPeer" in hint, hint
+        assert re.search(r"Code \d{3} \d{3}", hint), hint
+        _, k4 = make_peer_keys()
+        k4_pub = b64_pub(k4)
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + k4_pub.encode())
+        o.wait_for(lambda: o.state()["pending_keys"] ==
+                   [k1_pub, k3_pub, k4_pub],
+                   timeout=4.0, desc="pending key during result modal")
+        assert o.ui_state()["screen"] == "NEARBY"
+        assert o.text("peer_prompt_hint") == hint
+        st = peer_state(o)
+        assert st["prompt"] == 2 and st["prompt_status"] == 0, st
+        wait_prompt_modal(o, "visible")
+
+        # Dismissing the result leaves Nearby open with all keys still queued.
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 0, desc="result dismissed")
+        assert o.ui_state()["screen"] == "NEARBY"
+        assert o.state()["pending_keys"] == [k1_pub, k3_pub, k4_pub]
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)

@@ -848,9 +848,15 @@ void fw_update_on_lock(void)
 {
     if (s_fw.state == FW_ST_IDLE) return;
     if (s_fw.state == FW_ST_INSTALLED) {
-        /* The new slot is committed and a reboot is scheduled; hide the
-         * modal but let the timer restart into the verified image. */
         scr_update_hide();
+        if (s_fw.reboot_at_ms != 0) {
+            /* The new slot is committed and a reboot is scheduled; let the
+             * timer restart into the verified image. */
+            return;
+        }
+        /* Reboot already failed (e.g. simulator) and the result was hidden by
+         * locking; clear the session so it cannot wedge screen/erase/update. */
+        clear_session();
         return;
     }
     if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_PREPARING ||
@@ -903,11 +909,16 @@ void fw_update_tick(uint32_t now)
                (int32_t)(now - s_fw.reboot_at_ms) >= 0) {
         s_fw.reboot_at_ms = 0;
         if (!hal_ota_reboot()) {
-            char detail[128];
-            snprintf(detail, sizeof(detail),
-                     "v%s · build %s\nRestart the device to finish.",
-                     s_fw.version, s_fw.build);
-            scr_update_set_installed_detail(detail);
+            if (g_app.locked || !scr_update_is_active()) {
+                clear_session();
+                scr_update_hide();
+            } else {
+                char detail[128];
+                snprintf(detail, sizeof(detail),
+                         "v%s · build %s\nRestart the device to finish.",
+                         s_fw.version, s_fw.build);
+                scr_update_set_installed_detail(detail);
+            }
         }
     }
 }

@@ -263,6 +263,85 @@ def test_fw_update_full_flow_prompt_progress_and_install():
         cleanup(o, ca, work)
 
 
+def test_fw_update_installed_session_clears_after_hidden_reboot_failure():
+    work = tempfile.mkdtemp(prefix="osm_fw_hidden_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1", build="lockhide")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="hidden-lock ready"))
+        send_stream_image(ca, pending, image, info["max_frame"],
+                          info["window"])
+        poll_until(ca, pending,
+                   lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+                   timeout=10.0, desc="hidden-lock installed")
+        # Lock before the scheduled reboot so the result modal is hidden and
+        # the simulator's failed reboot happens while locked. The installed
+        # session must be cleared, not left wedging updates/screen-awake.
+        assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+        time.sleep(1.9)
+        assert "CMD:OK:unlock" in o.cmd("CMD:UNLOCK:123456")
+        assert o.ui_state()["screen"] == "HOME"
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+        ca = TcpClient(o.port, "Laptop2")
+        assert ca.connect(pair=True, timeout=5), ca.last_error
+        pending.clear()
+        blob2, _image2, _ = make_package(version="0.2.2", build="afterlock")
+        start_update_prompt(ca, pending, blob2)
+        assert o.find("update_card") is not None
+
+        # Complete the update while unlocked, let the simulator reboot fail
+        # (modal remains with a manual restart hint), then lock: the installed
+        # session must clear immediately instead of blocking the next update.
+        o.tap_obj("update_install_btn")
+        info2 = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="second ready"))
+        send_stream_image(ca, pending, _image2, info2["max_frame"],
+                          info2["window"])
+        poll_until(ca, pending,
+                   lambda d: d.startswith(b"OSM:FW_INSTALLED:"),
+                   timeout=10.0, desc="second installed")
+        # Let the scheduled reboot attempt fail while still unlocked; the
+        # result modal remains visible awaiting lock/hide.
+        time.sleep(1.8)
+        assert o.find("update_card") is not None
+        assert "CMD:OK:lock" in o.cmd("CMD:LOCK")
+        assert "CMD:OK:unlock" in o.cmd("CMD:UNLOCK:123456")
+        try:
+            ca.disconnect()
+        except Exception:
+            pass
+        ca = TcpClient(o.port, "Laptop3")
+        assert ca.connect(pair=True, timeout=5), ca.last_error
+        pending.clear()
+        blob3, _image3, _ = make_package(version="0.2.3", build="afterlock2")
+        start_update_prompt(ca, pending, blob3)
+        assert o.find("update_card") is not None
+        ca.send_message(CHAR_UUID_RX, b"OSM:FW_ABORT")
+        poll_until(ca, pending,
+                   lambda d: d.startswith(b"OSM:FW_DENIED:cancelled"),
+                   desc="third update cancelled")
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+        o and o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def test_fw_update_stream_pipelines_within_window_and_isolates_clients():
     work = tempfile.mkdtemp(prefix="osm_fw_pipe_")
     o = ca = ca2 = None

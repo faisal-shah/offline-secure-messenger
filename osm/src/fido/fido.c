@@ -190,6 +190,7 @@ static uint8_t reset_all_state(void)
         s_unlocked = false;
         s_storage_error = true;
     }
+    notify_ui_refresh();
     return FIDO_CTAP2_ERR_PROCESSING;
 }
 

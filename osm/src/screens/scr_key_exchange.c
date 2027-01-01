@@ -78,15 +78,35 @@ static void action_cb(lv_event_t *e)
         }
         break;
     case CONTACT_PENDING_RECEIVED:
-        /* Send our pubkey; peer's key is already in c->public_key */
+        /* Persist the established transition first, then queue/send our
+         * pubkey; if the outbox save fails, roll the contact back. */
         {
             char our_b64[CRYPTO_PUBKEY_B64_SIZE];
             crypto_pubkey_to_b64(g_app.identity.pubkey,
                                  our_b64, sizeof(our_b64));
             action_error_clear();
-            ui_busy_show("Sending public key...");
+            ui_busy_show("Saving key exchange...");
+            c->status = CONTACT_ESTABLISHED;
+            if (!contacts_save()) {
+                c->status = CONTACT_PENDING_RECEIVED;
+                app_log("KeyExchange", "Could not persist key exchange state");
+                ui_busy_hide();
+                action_error_set(c->id, c->status,
+                    "Storage error - exchange not saved",
+                    "Could not save the contact state. Try again.");
+                scr_key_exchange_refresh();
+                return;
+            }
             if (!app_send_key_exchange(c->name, our_b64)) {
+                c->status = CONTACT_PENDING_RECEIVED;
+                bool rolled_back = contacts_save();
                 app_log("KeyExchange", "Could not queue public key");
+                if (!rolled_back) {
+                    app_vault_fail_closed(
+                        "Key exchange rollback failed; locking fail-closed");
+                    ui_busy_hide();
+                    return;
+                }
                 ui_busy_hide();
                 action_error_set(c->id, c->status,
                     "Storage error - key not queued",
@@ -97,17 +117,6 @@ static void action_cb(lv_event_t *e)
             char ctx[128];
             snprintf(ctx, sizeof(ctx), "DH Key -> %s", c->name);
             app_log(ctx, our_b64);
-            c->status = CONTACT_ESTABLISHED;
-            if (!contacts_save()) {
-                c->status = CONTACT_PENDING_RECEIVED;
-                app_log("KeyExchange", "Could not persist key exchange state");
-                ui_busy_hide();
-                action_error_set(c->id, c->status,
-                    "Storage error - exchange not saved",
-                    "The key was queued, but the contact state could not be saved. Try again.");
-                scr_key_exchange_refresh();
-                return;
-            }
             ui_busy_hide();
             scr_key_exchange_refresh();
         }

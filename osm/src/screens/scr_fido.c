@@ -198,6 +198,7 @@ static void reset_confirm_cb(lv_event_t *e)
     }
     if (reset_error_lbl)
         lv_label_set_text(reset_error_lbl, "Could not reset security key");
+    scr_fido_refresh();
 }
 
 /* ---- FIDO PIN modal ---- */
@@ -217,6 +218,7 @@ static void pin_cancel_cb(lv_event_t *e)
     if (pin_error_lbl) lv_label_set_text(pin_error_lbl, "");
     ui_keyboard_hide();
     ui_modal_close(pin_modal);
+    scr_fido_refresh();
 }
 
 static const char *pin_result_message(fido_pin_result_t res, bool change)
@@ -281,6 +283,7 @@ static void pin_save_cb(lv_event_t *e)
         if (pin_error_lbl)
             lv_label_set_text(pin_error_lbl,
                               pin_result_message(res, s_pin_change_mode));
+        scr_fido_refresh();
         return;
     }
     ta_clear(pin_current_input);
