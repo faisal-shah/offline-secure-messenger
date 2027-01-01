@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Offline Secure Messenger: brief</title>
+<style>
+@page { size: 8.5in 11in; margin: 0; }
+:root { --ink:#15181b; --mid:#5d646b; --rule:#c9cdd1; --grey:#dfe2e4; --hot:#ff6a1a; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font: 400 12.5pt/1.42 "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; }
+.page { width: 8.5in; height: 11in; padding: .6in .6in .55in; overflow: hidden; break-after: page; display: flex; flex-direction: column; }
+.page:last-of-type { break-after: auto; }
+h1 { font: 700 34.8pt/1.06 "IBM Plex Sans Condensed"; letter-spacing: -.012em; }
+h2 { font: 700 27pt/1.1 "IBM Plex Sans Condensed"; letter-spacing: -.008em; }
+h3 { font: 700 17pt/1.2 "IBM Plex Sans Condensed"; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font-family: "IBM Plex Sans"; fill: var(--ink); }
+svg .m { font-family: "IBM Plex Mono"; }
+svg .c { font-family: "IBM Plex Sans Condensed"; font-weight: 700; }
+svg .b { font-weight: 600; }
+a { color: inherit; text-decoration-thickness: .6pt; text-underline-offset: 2pt; }
+.two { display: grid; grid-template-columns: 1fr 1fr; }
+.by { font-size: 10pt; color: var(--mid); margin-top: .06in; }
+.limits h4 { font: 700 13pt/1.2 "IBM Plex Sans Condensed"; padding-bottom: .05in; }
+.limits b { font-weight: 600; }
+.limits p { padding: .04in 0; border-top: .7pt solid var(--rule); font-size: 10.8pt; line-height: 1.27; }
+table { width: 100%; border-collapse: collapse; font-size: 10.8pt; line-height: 1.27; }
+td { padding: .035in .15in .045in 0; border-top: .7pt solid var(--rule); vertical-align: top; }
+td:first-child { font-weight: 600; width: 1.3in; }
+.wide td:first-child { width: 2.1in; }
+sup { font-size: .68em; line-height: 0; font-weight: 600; }
+.refs { margin-top: auto; padding-top: .09in; display: flex; gap: .35in; font-size: 7.4pt; line-height: 1.3; }
+</style>
+</head>
+<body>
+
+<section class="page">
+  <h1>Assume the phone is compromised.<br>Then use it anyway.</h1>
+  <svg id="hero" viewBox="0 0 1460 1352" style="margin-top:.24in" role="img" aria-label="The same conversation on two screens. The phone shows only ciphertext. The handheld beside it shows the words."></svg>
+  <div class="two" style="gap:.9in;margin-top:auto">
+    <div>
+      <p>“They’re looking at your screen, and if you can see it, they can see it. So why do you care that you’re scrambling it when you send it?”</p>
+      <p class="by"><a href="https://www.youtube.com/watch?v=sRqkUKovHFA&amp;t=6596s">Rep. Thomas Massie, talking about Signal</a></p>
+    </div>
+    <p>Offline Secure Messenger (OSM) is a separate pocket device with its own screen and keyboard. You read and write on it, and it encrypts every message before your phone sees it. The phone just passes the ciphertext along, in any messaging app.</p>
+  </div>
+</section>
+
+<section class="page">
+  <h2>Your phone only gets ciphertext.<br>A stolen, locked device gives up nothing more.</h2>
+  <svg id="boards" viewBox="0 0 1460 1384" style="margin-top:.3in" role="img" aria-label="The device's circuit board in two states. Unlocked, cleartext and keys exist in the application processor, touchscreen and secure element, and the phone and radio chip hold ciphertext. Locked, every part is assumed compromised except the small secure element."></svg>
+  <div style="display:grid;grid-template-columns:3.3in 3.47in;justify-content:space-between;margin-top:.15in">
+    <p>Bluetooth runs on its own chip. Someone who hacks it over the air finds your messages only as ciphertext, because their cleartext and keys are on other chips.</p>
+    <p>Once locked, the keys exist only in the secure element, a chip built to resist physical attack.<sup>1</sup> It counts wrong PINs itself and permanently locks the keys after too many. With a limit of five, a thief has a 1&nbsp;in&nbsp;200,000 chance of guessing a random six-digit PIN.</p>
+  </div>
+  <div class="refs"><p><b>1</b>&ensp;Germany’s BSI, <a href="https://commoncriteriaportal.org/nfs/ccpfiles/files/epfiles/1136V5a_pdf.pdf">EAL6+ certification of the chip’s hardware</a>, 2026</p></div>
+</section>
+
+<section class="page">
+  <h2 style="font-size:24pt">The first hardware design</h2>
+  <div style="display:grid;grid-template-columns:3.85in 1fr;column-gap:.45in;margin-top:.05in">
+    <svg id="p63" viewBox="0 0 1460 742" style="width:3.85in" role="img" aria-label="The circuit board and an exploded view of the device. The application processor, secure element and touchscreen are orange. The radio is grey."></svg>
+    <div style="font-size:11pt;line-height:1.36;align-self:end">
+      <p>The orange parts are the only ones that handle message cleartext or keys.</p>
+      <p style="margin-top:.1in">The device measures 54&nbsp;×&nbsp;75&nbsp;×&nbsp;6.3&nbsp;mm.</p>
+      <p style="margin-top:.1in">It hasn’t been built yet. All the design files are in the repository.</p>
+    </div>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:.12in"><h2 style="font-size:19pt">Risks that remain, even with OSM</h2><span style="font-size:10.4pt">The <a href="https://github.com/faisal-shah/offline-secure-messenger/blob/master/docs/OSM-Brief-Appendix.pdf">appendix</a> analyzes attacks in detail.</span></div>
+  <div class="two limits" style="column-gap:.5in;margin-top:.07in">
+    <h4>In the hardware</h4><h4>In the way messages are sent</h4>
+    <p><b>A well-equipped lab could break the secure element</b> by decapping it, then using laser fault injection<sup>2</sup> or microprobing.<sup>3</sup> Both have worked on similar chips.</p>
+    <p><b>Your messaging app’s operator still sees metadata:</b> who you write to, when, and roughly how much.</p>
+    <p><b>In theory, a hacked radio chip could take over the main processor</b> and read whatever is unlocked. That takes an exploitable bug in the code handling UART data. None is known.</p>
+    <p><b>Trading keys over the internet risks a man-in-the-middle attack.</b> Trading them in person, device to device, prevents it.</p>
+    <p><b>A supply chain attack could hide a backdoor</b> in the main processor or secure element (<a href="https://github.com/faisal-shah/offline-secure-messenger/blob/master/docs/OSM-Brief-Appendix.pdf">appendix</a>).</p>
+    <p><b>There is no forward secrecy yet.</b> Stealing the long-term key also exposes old messages.</p>
+  </div>
+
+  <h2 style="margin-top:.1in;font-size:19pt">OSM also handles logins, which it can’t protect as fully</h2>
+  <p style="margin-top:.05in;font-size:11pt;line-height:1.3">Stored login secrets are locked away like message keys. But a login has to end on a phone or computer, and if that is hacked, the attacker can use the account while you’re logged in.</p>
+  <table class="wide" style="margin-top:.07in">
+    <tr><td>Security key (FIDO2/U2F)</td><td>Resists phishing. The private key never leaves OSM.</td></tr>
+    <tr><td>One-time codes (TOTP)</td><td>Can be phished. A fake website can use the code until it expires.</td></tr>
+    <tr><td>Password manager</td><td>OSM types the password over USB or Bluetooth. The computer sees it.</td></tr>
+  </table>
+
+  <h2 style="margin-top:.12in;font-size:19pt">Earlier projects that keep messages on separate hardware</h2>
+  <table style="margin-top:.07in">
+    <tr><td><a href="https://github.com/maqp/tfc">Tinfoil Chat</a></td><td>Three computers per person, wired so data flows only one way between them.</td></tr>
+    <tr><td><a href="https://qryptr.com">qryptr</a></td><td>A handheld with no radio. Messages move to and from the phone as QR codes.</td></tr>
+    <tr><td><a href="https://betrusted.io">Precursor</a></td><td>A handheld with an open processor design that owners can inspect.</td></tr>
+  </table>
+
+  <div style="margin-top:auto;border-top:1.4pt solid var(--ink);padding-top:.1in">
+    <h3>The goal is to build this on the most secure hardware a consumer device can have today, then hand it to people who will try to break it.</h3>
+    <p style="margin-top:.05in;font-size:11pt;line-height:1.32">Messaging and logins already work on a development board. Its firmware and encryption are a first proposal and can be improved after devices ship. The hardware can’t be, so it has to be right first.</p>
+    <p style="margin-top:.03in;font-size:11pt">Faisal Shah &nbsp; <a href="https://github.com/faisal-shah/offline-secure-messenger">github.com/faisal-shah/offline-secure-messenger</a></p>
+  </div>
+  <div class="refs"><p><b>2</b>&ensp;Ledger Donjon, <a href="https://donjon.ledger.com/blog/bypassing-tangem-card-security-with-laser-attack/">laser attack on Tangem wallet cards</a>, 2026</p><p><b>3</b>&ensp;Christopher Tarnovsky, <a href="https://www.theregister.com/2010/02/17/infineon_tpm_crack/">reported in The Register</a>, 2010</p></div>
+</section>
+
+<script src="brief-board.js"></script>
+<script>
+/* ---- Page 1: one conversation, two screens ---- */
+(() => {
+  const DW=600, DH=1150, Y=60, B=22, PX=0, HX=1460/1.1-600;
+  const SX=B, SY=B, SW=DW-2*B, SH=DH-2*B, rowY=[104,292,480], rowH=164, compY=672, compH=150, keyY=846;
+  const keys=["qwertyuiop","asdfghjkl","zxcvbnm"];
+  const device=(x,hot)=>{
+    const sx=x+SX, sy=Y+SY;
+    let o=R(x,Y,DW,DH,INK,hot?34:64)+R(sx,sy,SW,SH,hot?W:GREY,hot?14:44);
+    o+=T(x+DW/2,sy+58,"Ana",34,"b",MA)+P(`M${sx} ${sy+84} H${sx+SW}`,hot?RULE:"#c3c8cc",2);
+    THREAD.slice(0,3).forEach((m,i)=>{
+      const mine=m.to!=="Ana"?false:true, y=sy+rowY[i];
+      if(hot){
+        const lines=m.text.length>26?split(m.text):[m.text], fs=34, w=Math.max(...lines.map(l=>l.length))*17.4+48, h=lines.length*44+36;
+        const bx=mine?sx+SW-22-w:sx+22, by=y+(rowH-h)/2;
+        o+=R(bx,by,w,h,mine?HOT:"#ffd2b8",22)+lines.map((l,j)=>T(bx+24,by+50+j*44,l,fs)).join("");
+      } else {
+        const n=32, ls=[]; for(let k=0;k<m.env.length;k+=n) ls.push(m.env.slice(k,k+n));
+        const w=n*13.2+36, h=ls.length*30+30, bx=mine?sx+SW-22-w:sx+22, by=y+(rowH-h)/2;
+        o+=R(bx,by,w,h,W,18)+ls.map((l,j)=>T(bx+18,by+36+j*30,l,22,"m")).join("");
+      }
+    });
+    // compose field
+    const d=THREAD[3], cy=sy+compY;
+    o+=R(sx+22,cy,SW-44,compH,W,hot?16:28,`stroke="${hot?INK:"#aab0b5"}" stroke-width="2.5"`);
+    if(hot) o+=T(sx+46,cy+88,d.text,34)+R(sx+46+d.text.length*16.6,cy+56,4,42,HOT);
+    else { const n=36; for(let k=0,j=0;k<d.env.length;k+=n,j++) o+=T(sx+42,cy+50+j*32,d.env.slice(k,k+n),22,"m"); }
+    // keyboard
+    const kw=46,kg=7.6,kh=54;
+    keys.forEach((r,ri)=>{const tw=r.length*kw+(r.length-1)*kg, x0=x+(DW-tw)/2; [...r].forEach((c,ci)=>{const kx=x0+ci*(kw+kg), ky=sy+keyY+ri*(kh+9); o+=R(kx,ky,kw,kh,hot?INK:"#cdd2d6",7)+(hot?T(kx+kw/2,ky+37,c,27,"",MA+" "+fill(W)):"");});});
+    o+=R(x+DW/2-130,sy+keyY+3*(kh+9),260,kh-6,hot?INK:"#cdd2d6",7);
+    return o;
+  };
+  const split=t=>{const q=t.search(/[.?] /), k=q>t.length*0.4&&q<t.length*0.7?q+1:t.lastIndexOf(" ",Math.ceil(t.length*0.62)); return [t.slice(0,k),t.slice(k+1)];};
+  let o=device(PX,false)+device(HX,true);
+  o+=T(PX+DW/2,34,"Your phone",32,"c",MA)+T(HX+DW/2,34,"Offline Secure Messenger",32,"c",MA);
+  // bluetooth link at the compose row: the draft leaves the handheld as ciphertext
+  const ly=Y+SY+compY+compH/2;
+  o+=P(`M${HX-16} ${ly} H${PX+DW+22}`,INK,5)+`<path d="M${PX+DW+12} ${ly} l24 -12 v24 Z" fill="${INK}"/>`+T((PX+DW+HX)/2,ly-22,"Bluetooth",27,"c",MA);
+  document.getElementById("hero").innerHTML=`<g transform="scale(1.1)">${o}</g>`;
+})();
+
+/* ---- Page 2: the board, unlocked and locked ---- */
+(() => {
+  const ct=THREAD[2].env.split(":")[3], K=1.07, LX=0, RX=1460/K-650;
+  let o="";
+  // phone edge above the unlocked board
+  o+=`<path d="M${LX+60} 78 H${LX+BW-60} V176 A40 40 0 0 1 ${LX+BW-100} 216 H${LX+100} A40 40 0 0 1 ${LX+60} 176 Z" fill="${GREY}" stroke="${INK}" stroke-width="5"/>`+R(LX+54,70,BW-108,12,W);
+  o+=T(LX+96,130,"Phone",31,"b")+T(LX+96,172,ct.slice(0,30),24,"m");
+  for(const r of [26,48,70]) o+=P(`M${LX+229-r} ${BY-14} A${r} ${r} 0 0 1 ${LX+229+r} ${BY-14}`,INK,5);
+  o+=T(LX+322,BY-34,"Bluetooth",28,"c");
+  o+=T(LX,34,"Unlocked and in use",38,"c")+T(RX,34,"Locked or switched off",38,"c");
+  // key to the two fills, above the locked board
+  o+=R(RX,108,40,40,HOT)+T(RX+58,138,"Holds message cleartext or keys",30)+R(RX,168,40,40,GREY)+T(RX+58,198,"Assume an attacker controls it",30);
+  o+=board(LX,false)+board(RX,true);
+  document.getElementById("boards").innerHTML=`<g transform="scale(${K})">${o}</g>`;
+})();
+
+/* ---- Page 3: the real board, pictures from tools/ci/brief_hardware.py ---- */
+(() => {
+  const X=0, Y=52, W0=640, H0=W0*1766/1680, k=W0/889, px=v=>X+v*k, py=v=>Y+v*k;
+  const two=(x,y,a,b,at="")=>T(x,y,a,25,"b",at)+T(x,y+30,b,23,"",at);
+  let o=`<image href="brief-p63-board.webp" x="${X}" y="${Y}" width="${W0}" height="${H0}"/>`;
+  o+=`<image href="brief-p63-inside.webp" x="762" y="38" width="698" height="${698*1634/1663}"/>`;
+  o+=two(px(30),py(110),"Radio","CC2340R5");
+  o+=T(px(402),py(205),"Application",25,"b")+two(px(402),py(205)+30,"processor","ESP32-P4X");
+  o+=T(px(382),Y-4,"Radio switch",23,"",MA)+T(px(810),Y-4,"Power switch",23,"",MA);
+  o+=T(px(444),py(686),"Touchscreen",25,"b",MA);
+  o+=P(`M${px(617)} ${py(572)} V${py(634)} H${px(570)} V${py(806)} H${px(548)}`,W,9)+P(`M${px(617)} ${py(572)} V${py(634)} H${px(570)} V${py(806)} H${px(548)}`,HOT,4);
+  o+=two(px(538),py(800),"Secure element","SE050E2",'text-anchor="end"');
+  document.getElementById("p63").innerHTML=o;
+})();
+</script>
+</body>
+</html>

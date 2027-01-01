@@ -27,6 +27,24 @@ ciphertext copy/paste, microSD mirror, device-root key storage, diagnostics
 and the verification suite. The walkthrough mixes live simulator
 and web-app captures with annotated architecture slides and voice-over.
 
+## Brief
+
+**[Offline Secure Messenger: brief (PDF, 3 pages)](docs/OSM-Brief.pdf)**
+introduces the concept and the P63 hardware design to security
+practitioners. The
+**[appendix (PDF, 6 pages)](docs/OSM-Brief-Appendix.pdf)** compares the
+development platform with the planned prototype, lists demonstrated and
+theoretical attacks on the planned design (in use from a distance, locked,
+powered off, and through the supply chain), and states what the hardware has to get right. Both share the drawings in
+[`docs/brief-board.js`](docs/brief-board.js). The P63 pictures come from the 3D
+assembly viewer. Rebuild everything with:
+
+```bash
+uv run tools/ci/brief_hardware.py
+python3 tools/ci/build_product_guide.py --html docs/brief.html --out docs/OSM-Brief.pdf
+python3 tools/ci/build_product_guide.py --html docs/brief-appendix.html --out docs/OSM-Brief-Appendix.pdf
+```
+
 ## Product guide
 
 **[Offline Secure Messenger — Product Guide (PDF, 17 pages)](docs/OSM-Product-Guide.pdf)**
