@@ -53,6 +53,7 @@ See [mechanical assembly](../mechanical/README.md) for both jigs, installation o
 - The [load cases](outputs/load-cases.csv) are estimates. At SYS 3.7 V the low-luminance and white-screen examples draw about 190 mA and 619 mA. The coincident high-load example reaches 1.86 A at SYS 3.0 V. A notional 120 mAh is used only for runtime arithmetic. Check startup, impedance, voltage sag, transient duration, protection cutoff and temperatures. Restrict the load or revise hardware if tests exceed limits.
 - SW1 grounds U3 enable when off. The [TPS63021](https://www.ti.com/lit/ds/symlink/tps63021.pdf) supplies 3.3 V to the Core including VBAT. SYS can keep U5 and charging live. D2 indicates awake state and D3 indicates active charging. A dark LED alone cannot prove a full pack. GPIO23 enables the BAT/11 divider for GPIO20. Allow at least 5 ms to settle, calibrate and measure gate-off leakage. Terminal voltage alone does not establish presence or precise charge percentage.
 - GPIO29 enables U10, U14 and U15 together. U6 has a separate I²C pair on GPIO30/31. Power, pull-ups and enable follow the security rail. U5, U7 and touch share GPIO21/22 with pull-ups on the touch domain. Check their bus power before accessing the RTC. Keep GPIO8 low until the haptic driver is needed.
+- U6 is an [SE050E2](https://www.nxp.com/docs/en/application-note/AN12436.pdf) running IoT applet 7.2. Run its bus at 1 MHz or below, because clock stretching is off. Create the Curve25519 curve once with `CreateECCurve` before using it, and pass peer public keys as transient objects to avoid a flash write per operation. See [NXP's migration note](https://www.nxp.com/docs/en/application-note/AN13014.pdf). Replace the published default SCP03 keys with unique keys on every unit and make Platform SCP mandatory.
 - Wake inputs are GPIO2 touch, GPIO3 SW3, GPIO4 RTC, GPIO5 radio and GPIO10 valid external input. For button sleep remove bias, OLED and unnecessary loads. For gesture sleep retain TP_RUN on GPIO12 and the required touch reset level on GPIO13. Verify polarity, held wake requests, reset behavior, rail isolation and current on real hardware.
 - GPIO11 controls U16 upstream of SW2. The off position of SW2 cuts and discharges radio power. Host TX GPIO6 reaches U4 DIO20. Host RX GPIO7 receives DIO4 at U4.23. Reserve DIO4 for TX and use the internal LF clock. Confirm radio wake through Q4, packet-rate limits, supply droop and RF with the display installed.
 - J2 pads 1–6 are 3V3 reference, UART RX, UART TX, GND, EN and BOOT. J6 pads 1–5 are radio voltage reference, SWDIO, SWCLK, GND and reset. Use references for sensing. Avoid back-powering either domain. Keep UART straps free of external drive during reset. [Full pad map](outputs/pinout.csv) · [Core assignments](outputs/core-pins.csv).
@@ -70,12 +71,12 @@ F1-B has a 0.13 mm web with two 3.65 mm long, 0.20 mm finished ends at 0.30 mm p
 
 | Group | USD |
 |---|---:|
-| JLCPCB including domestic freight and conditional motor work | 156.70 |
+| JLCPCB including domestic freight and conditional motor work | 156.71 |
 | Local electronics and stated delivery | 55.54 |
 | Two displays and one custom flex lot | 142.00 |
 | Two protected packs and delivery | 62.00 |
 | Window, insulation and bonding | 24.00 |
 | USB cables and four probes for one head | 15.12 |
-| **Total estimate** | **455.36** |
+| **Total estimate** | **455.37** |
 
 The [cost lines](outputs/pair-cost.csv) and [33-code table](outputs/SMT/cost.csv) use prototype allowances. The 19 Basic and 3 Promotional codes carry zero feeder cost under the assumed Economic terms. The 11 Extended codes contribute $33.77. They provide secure key storage, regulation, OLED bias, haptics, charging, isolated power domains, translation and shielded inductors. Check [current terms](https://jlcpcb.com/help/article/pcb-assembly-price), stock, minimums, inspection and rotations before accepting a quote. Replace the $9.09 manual motor allowance with actual parts and delivery if doing that operation locally. Printing, fixture stock, labor, some shipping, tax, duty and rework are outside the estimate.

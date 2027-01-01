@@ -809,7 +809,7 @@
 				)
 			)
 		)
-		(property "Value" "SE050C1HQ1/Z01SCZ"
+		(property "Value" "SE050E2HQ1/Z01Z3Z"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -842,7 +842,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2650415"
+		(property "LCSC" "C5190917"
 			(at 0 0 0)
 			(layer "F.SilkS")
 			(hide yes)

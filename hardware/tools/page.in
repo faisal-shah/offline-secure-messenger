@@ -18,7 +18,7 @@
 <section id="electronics"><div class="eyebrow">01 / Electronics</div><h2>Inside the carrier</h2>
 <p class="lead">The four-layer carrier is 49.8 mm square and 1.00 mm thick. Cutouts accept the Core shield, the radio, the haptic motor and the display cable. The protected cell occupies a separate bay.</p>
 <div class="cols">
-<article><h3>Application</h3><p><strong>U1 · Waveshare 36097</strong><br>ESP32-P4 Core with 32 MB flash and 32 MB PSRAM. Local storage is on U1. Use J2 for serial service, enable and boot.</p><p><b>U6 · SE050C</b><br>Dedicated I²C bus and switched rail. Security depends on provisioning and verified firmware.</p></article>
+<article><h3>Application</h3><p><strong>U1 · Waveshare 36097</strong><br>ESP32-P4 Core with 32 MB flash and 32 MB PSRAM. Local storage is on U1. Use J2 for serial service, enable and boot.</p><p><b>U6 · SE050E2</b><br>Dedicated I²C bus and switched rail. Security depends on provisioning and verified firmware.</p></article>
 <article><h3>Radio and power</h3><p><b>U4 · RF-BM-2340A1</b><br>CC2340R5 on the UART. SW2 cuts radio power. Use J6 for radio programming.</p><p><b>U2 · BQ24072</b><br>Protected single cell with a 10 kΩ NTC. SW1 disables the main regulator. The clock and charger can remain live.</p></article>
 <article><h3>Display and feedback</h3><p><b>Startek KD033XGOIN02</b><br>768 × 1024, two-lane MIPI DSI. F1-B has two 39-contact ends with local identification straps.</p><p><b>U7 · DRV2605L</b><br>Floating output to the wired lid actuator M1. D2 shows awake state and D3 charging. SW3 is the wake key.</p></article>
 </div>

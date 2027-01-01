@@ -3302,7 +3302,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "SE050C1HQ1/Z01SCZ"
+		(property "Value" "SE050E2HQ1/Z01Z3Z"
 			(at -25.4 12.7 0)
 			(show_name no)
 			(do_not_autoplace no)

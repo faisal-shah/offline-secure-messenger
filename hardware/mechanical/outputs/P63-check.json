@@ -1257,7 +1257,7 @@
       4.06,
       4.85
     ],
-    "U6 - SE050C1HQ1/Z01SCZ": [
+    "U6 - SE050E2HQ1/Z01Z3Z": [
       33.1,
       26.48,
       3.75,
@@ -1602,8 +1602,8 @@
       4.46
     ]
   },
-  "sha256": "2cdf7f0675af5d9fe2de003cf76aee301cbc69fb23f9633f5b7a6c2ed3bd3f90",
-  "board_sha256": "96168cf6b495b05bfec3c90dda675a4386283d67155267231394d63065d4adc7",
+  "sha256": "b21d87cc83a1df3ea67c6f04845543e7663873ac34823ae2d04f94412f00c503",
+  "board_sha256": "d235c1bfb1b48c5d5f5cad955af8dd0e095822e1d0d9d07b8b24ab35f2757cdd",
   "flex_sha256": "84d9050fd4cde933870458b0e09ebd1e1fa5d6af7a9e32be32198f3d9b67a81e",
   "valid_reimport": true,
   "board_components": 141,

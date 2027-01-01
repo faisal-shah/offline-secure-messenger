@@ -1,6 +1,6 @@
 # Offline Secure Messenger · P63 hardware
 
-P63 is a **54.10 × 74.50 × 6.30 mm** pocket messenger with a 3.25″ touch AMOLED. An ESP32-P4 Core runs the application, a CC2340R5 module handles Bluetooth LE, and an SE050C has a dedicated I²C bus. Two slide switches control main power and the radio independently.
+P63 is a **54.10 × 74.50 × 6.30 mm** pocket messenger with a 3.25″ touch AMOLED. An ESP32-P4 Core runs the application, a CC2340R5 module handles Bluetooth LE, and an SE050E2 has a dedicated I²C bus. Two slide switches control main power and the radio independently.
 
 <p align="center">
   <img src="mechanical/preview/P63front.webp" height="310" alt="Front with illustrative keyboard">
@@ -29,6 +29,6 @@ Open [index.html](index.html) locally after downloading or cloning the repositor
 
 The carrier is a four-layer 49.80 × 49.80 × 1.00 mm board with 134 top-side SMT placements. Seven board parts and one wired haptic actuator need local operations unless the assembler accepts the actuator leads separately. F1-B is a second, custom polyimide fabrication job. Power and USB device data use a removable keyed four-probe head. The battery is a protected, three-lead 1S pack. Its 48.50 × 17.00 × 3.00 mm envelope includes protection, insulation and growth.
 
-The [two-device planning estimate](electronics/outputs/pair-cost.csv) is **$455.36** with one shared probe head and a conditional allowance for the actuator. The estimate excludes printing, jig stock, labor, tax, import charges, some freight and any respin. Supplier acceptance and pricing are unconfirmed.
+The [two-device planning estimate](electronics/outputs/pair-cost.csv) is **$455.37** with one shared probe head and a conditional allowance for the actuator. The estimate excludes printing, jig stock, labor, tax, import charges, some freight and any respin. Supplier acceptance and pricing are unconfirmed.
 
 The entire design lives under `hardware/`. Open both KiCad projects with their adjacent libraries in place. The STEP archive uses ordinary ZIP compression and contains the complete assembly. No external design repository, Git LFS, submodule checkout or firmware build is needed for hardware review.

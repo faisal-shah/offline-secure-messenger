@@ -517,6 +517,48 @@ Control/data constraints:
 | Supply chain / firmware trust | Offline/HSM signing, reproducible builds, per-component anti-rollback, owner-provisioned option, optional attestation, audited key injection | Factory-provisioned units still trust vendor roots; compromised signing key/operator; attestation privacy/centralization. Verify key ceremony, build verification, batch manifest |
 | Availability and UX | Explicit backup/PIN/lockout/radio-power decisions; multi-component power-loss-safe updates; rollback | No backup by default means loss is permanent; SE lockout could brick data; multi-component update complexity; BLE throughput/battery. Resolve in open decisions and HIL tests |
 
+### 5.5 Selected secure element: NXP SE050E2
+
+The P63 board uses the SE050E2HQ1/Z01Z3Z, which runs NXP's IoT applet 7.2.
+Statements marked † come from documents for the older applet 3.x and must be
+confirmed on an SE050E2 before the firmware relies on them.
+
+| Topic | What the chip does | What OSM has to do |
+|---|---|---|
+| PIN limit | A `UserID` object holds 4–16 bytes and a limit of 1–255 tries. The default is unlimited.† The counter is written before each check.† At the limit the chip locks the object and does not erase the keys† | Set a non-zero limit at creation. After a lockout, order deletion of the key objects |
+| PIN object identity | Keys are bound to the PIN object's identifier. If that object is deleted, a new one with a known PIN can take its identifier and open the keys† | Allow deletion only from a session opened with the correct PIN. Never list an identifier in a key policy that does not exist yet |
+| PIN change | A `UserID` value cannot be updated† | Gate a random AES authentication key behind the PIN and bind the long-term keys to that AES key. To change the PIN, store the AES key under a new PIN object, then delete the old one. Make each step safe against power loss |
+| Bus protection | `UserID` sessions send the PIN in the clear. The default Platform SCP03 keys are published by NXP | Set unique SCP03 keys on every unit and make Platform SCP mandatory. Limit retries: 60 failed SCP03 handshakes can block the chip permanently† |
+| Messages | X25519 is supported. XSalsa20-Poly1305 is not. AES-GCM is | With the current cipher, each message's shared secret leaves the chip while OSM is unlocked. Moving to AES-GCM could keep it inside |
+| Logins | P-256 signing and HMAC-SHA1/256 are supported | FIDO private keys and TOTP secrets can be used inside the chip and never released |
+| Proof of origin | Each chip ships with its own attestation key, which the customer cannot erase, and a certificate for it that chains to NXP (AN12436, table 8). The certificate can be erased | Check the certificate and a fresh signature during assembly, before changing any keys. This catches a counterfeit, not a genuine chip that was altered |
+| Tamper protection | The chip hardware (NXP N7121) has an active shield, light, voltage, temperature and frequency sensors, and encrypted memories ([security target](https://www.commoncriteriaportal.org/files/epfiles/1136V3b_pdf.pdf), 2022). The sensors can react only while the chip is powered | Treat this as raising the cost of an attack, not preventing it. In 2026 a [laser through the back of an opened EAL6+ chip](https://donjon.ledger.com/blog/bypassing-tangem-card-security-with-laser-attack/) from another maker bypassed a wallet card's password check |
+| Applet fixes | NXP offers field updates of the applet on the SE051, not the SE050E | Treat an applet flaw as permanent |
+| Certification | Common Criteria EAL6+ covers the hardware and operating system. It does not cover the IoT applet, which counts the PIN tries | Ask NXP which certificate covers the SE050E platform build, and test the PIN limit independently |
+
+Sources: NXP [AN12436](https://www.nxp.com/docs/en/application-note/AN12436.pdf)
+(configurations), [AN13014](https://www.nxp.com/docs/en/application-note/AN13014.pdf)
+(SE050 to SE050E changes), [AN12413](https://www.nxp.com/docs/en/application-note/AN12413.pdf)
+(applet 3.x commands), AN12514 (applet 3.x user guidelines), the
+[SE050 data sheet](https://www.nxp.com/docs/en/data-sheet/SE050-DATASHEET.pdf)
+and the [FIPS 140-2 security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp3840.pdf).
+
+Bench tests before the first board order:
+
+1. Use up the PIN limit, then try the correct PIN. It must fail.
+2. Cut power during a wrong try. The try must still count.
+3. After a lockout, try to delete, overwrite and recreate the PIN object and to
+   read or use the keys. Everything except deleting the keys must fail.
+
+### 5.6 Secure boot on the ESP32-P4X
+
+Use the RSA-3072 scheme of Secure Boot v2. The ROM accepts some invalid ECDSA
+signatures on every ESP32-P4 up to chip revision v3.2, and there is no software
+fix ([Espressif AR2026-006](https://documentation.espressif.com/AR2026-006_Security_Advisory_Concerning_ECDSA_Secure_Boot_Issue_in_ESP32-H2_ESP32-C5_ESP32-C61_ESP32-P4_EN.html),
+July 2026). RSA secure boot is not affected. Fault injection has bypassed secure
+boot on the ESP32 and on the ESP32-C3 and C6, so the locked-device guarantee
+must hold even if an attacker can run modified firmware.
+
 ## 6. Staged roadmap
 
 Stages are gated; do not advance on a proposal without exit evidence. Costs are
@@ -544,7 +586,7 @@ by earlier stages. No stage claims success until its gate evidence exists.
 | Decision | Options | Security and UX/availability impact | Suggested default / trigger |
 |---|---|---|---|
 | Backup / seed recovery | (1) No export (current); (2) SE-mediated passphrase-encrypted backup with explicit physical confirmation; (3) seed-phrase-style identity backup | No export preserves theft resistance but makes device loss/PIN loss permanent; backup enables recovery but adds a portable theft/coercion target and requires strong passphrase KDF, replay/attempt limits, and never silent cloud/card copies | Default (1) until availability requirement is explicit; if (2), bind to SE, require physical approval and passphrase, document threat model; microSD remains not a backup |
-| PIN policy and lockout | Numeric 6–12 digits vs minimum 8/10–12 vs alphanumeric passphrase; PBKDF2 iteration budget/unlock latency; timed lockout vs wipe-on-attempt; duress PIN | Longer PIN/passphrase raises offline cost but slows touch entry/unlock; wipe-on-attempt resists guessing but enables irreversible DoS; duress currently non-goal and needs separate design | Raise minimum to 8 digits now (recommend 10–12 for high value), benchmark iterations to a documented latency budget, use SE hardware attempt counter in stage c; keep no-wipe/no-duress unless product explicitly accepts consequences |
+| PIN policy and lockout | Numeric 6–12 digits vs minimum 8/10–12 vs alphanumeric passphrase; PBKDF2 iteration budget/unlock latency; timed lockout vs wipe-on-attempt; duress PIN | Longer PIN/passphrase raises offline cost but slows touch entry/unlock; wipe-on-attempt resists guessing but enables irreversible DoS; duress currently non-goal and needs separate design | Raise minimum to 8 digits now (recommend 10–12 for high value), benchmark iterations to a documented latency budget, use SE hardware attempt counter in stage c. Production decision: the SE permanently locks its keys after a fixed number of wrong PINs (limit to be set), and the firmware then orders the SE to delete them, accepting that anyone holding the device can trigger this. See [5.5](#55-selected-secure-element-nxp-se050e2) for the rules this places on the PIN object. Development firmware uses the timed cooldown and does not wipe. No duress PIN |
 | BLE bonding and companion compatibility | Bonded LE SC links + protocol v2 challenge auth (implemented); validate Chrome/Edge/Android/Windows/macOS pairing agents; native companion app fallback | Bonding/challenge auth protects tokens/metadata and prevents passive impersonation/replay; OS pairing UX/agent requirements vary across Android/desktop and Web Bluetooth; Just Works initial-pairing MITM remains | Validate bonded HOGP/FIDO/OSM GATT on target OS/browser pairs; add native companion or passkey UX if Web Bluetooth/OS pairing requirements are too restrictive |
 | Radio module update model | App-MCU-mediated signed radio updates with separate key/anti-rollback and physical approval; optional radio secure boot/debug lock only as hardening, never assumed; recovery path for bricked radio | Required so a compromised radio cannot install firmware from RF; adds a signing domain, staging/rollback logic and update-time UX; recovery may require service fixture | Adopt MCU-mediated, signed, anti-rollback radio updates in stage d; containment must hold even if the radio firmware is compromised; no radio self-update, no update while locked, physical approval required |
 | Secure element provisioning, attestation and ownership | Factory-provisioned with vendor root + attestation; owner-provisioned/open edition with owner keys; both; attestation to companion or offline verification only | Factory mode is convenient but trusts vendor supply chain/firmware; owner mode gives full control with setup complexity; attestation enables firmware/device verification but adds CA/privacy/centralization choices | Capability-based SE selection; offer owner-provisioned/open edition; keep factory mode explicit about vendor trust; attestation optional and verifiable offline if possible |
