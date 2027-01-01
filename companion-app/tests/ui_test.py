@@ -276,6 +276,52 @@ def main():
             screenshot(page, "web_01_initial.png")
             print("PASS: initial page, bridge detection")
 
+            # Overlapping bridge discovery responses must not let an older
+            # response overwrite a newer device list.
+            page.evaluate("""() => {
+              window.__origBridgeFetch = window.fetch.bind(window);
+              window.__bridgeCalls = 0;
+              window.__bridgeSecondDone = false;
+              window.__bridgeGate = new Promise((resolve) => {
+                window.__releaseStaleBridge = resolve;
+              });
+              window.fetch = (url, opts) => {
+                const u = String(url);
+                if (u.endsWith('/api/devices')) {
+                  const call = ++window.__bridgeCalls;
+                  if (call === 1) {
+                    return window.__bridgeGate.then(() =>
+                      new Response(JSON.stringify({ devices: [] }), {
+                        status: 200,
+                        headers: { 'Content-Type': 'application/json' },
+                      }));
+                  }
+                  return window.__origBridgeFetch(url, opts).then((res) => {
+                    if (call >= 2) window.__bridgeSecondDone = true;
+                    return res;
+                  });
+                }
+                return window.__origBridgeFetch(url, opts);
+              };
+            }""")
+            page.wait_for_function("window.__bridgeCalls >= 1", timeout=4000)
+            page.wait_for_function(
+                "window.__bridgeSecondDone === true", timeout=4000)
+            assert page.locator("#sim-panel:not(.hidden)").count() == 1
+            page.evaluate("window.__releaseStaleBridge()")
+            page.wait_for_timeout(250)
+            assert page.locator("#sim-panel:not(.hidden)").count() == 1
+            assert_eq(page.locator(".sim-row").count(), 2)
+            page.evaluate("""() => {
+              window.fetch = window.__origBridgeFetch;
+              delete window.__origBridgeFetch;
+              delete window.__bridgeCalls;
+              delete window.__bridgeSecondDone;
+              delete window.__bridgeGate;
+              delete window.__releaseStaleBridge;
+            }""")
+            print("PASS: stale bridge refresh ignored")
+
             # Pair simulator A through device UI approval
             page.locator(f".sim-row:has-text(':{port_a}') button").click()
             page.wait_for_selector(".modal-overlay .spinner", timeout=3000)
@@ -932,6 +978,51 @@ def main():
             page.wait_for_selector(".queue-card:has-text('For Bob')", timeout=2000)
             assert "For Carol" not in page.locator("#queue-list").inner_text()
             page.locator(".device-item", has_text="Bob").click()
+
+            # A failed local save while switching devices must keep the
+            # current device selected and preserve its in-progress drafts.
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill("OSM:MSG:keep-bob-draft")
+            page.locator("#tab-totp").click()
+            page.locator("#totp-input").fill(
+                "otpauth://totp/Keep:bob?secret=JBSWY3DPEHPK3PXP")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            page.evaluate("""() => {
+              window.__origSetItemDevice = Storage.prototype.setItem;
+              Storage.prototype.setItem = function(k, v) {
+                if (String(k) === 'osm.companion.v1') {
+                  const e = new Error('QuotaExceededError');
+                  e.name = 'QuotaExceededError';
+                  throw e;
+                }
+                return window.__origSetItemDevice.call(this, k, v);
+              };
+            }""")
+            page.locator(".device-item", has_text="Living Room").click()
+            page.wait_for_function(
+                "document.getElementById('toast').textContent.includes('Could not save local data')",
+                timeout=2000)
+            assert_eq(page.locator("#dev-name").inner_text(), "Bob")
+            assert page.locator(".device-item.selected", has_text="Bob").count() == 1
+            assert page.locator("#tab-totp").get_attribute("aria-selected") == "true"
+            assert_eq(page.locator("#paste-input").input_value(),
+                      "OSM:MSG:keep-bob-draft")
+            assert_eq(page.locator("#totp-input").input_value(),
+                      "otpauth://totp/Keep:bob?secret=JBSWY3DPEHPK3PXP")
+            assert page.locator("#totp-preview:not(.hidden)").count() == 1
+            page.locator(".sim-row:has-text('Living Room') button").click()
+            assert_eq(page.locator("#dev-name").inner_text(), "Bob")
+            assert page.locator("#totp-preview:not(.hidden)").count() == 1
+            page.evaluate("""() => {
+              Storage.prototype.setItem = window.__origSetItemDevice;
+              delete window.__origSetItemDevice;
+            }""")
+            page.evaluate("""() => {
+              const t = document.getElementById('toast');
+              t.textContent = '';
+              t.classList.add('hidden');
+            }""")
+            print("PASS: failed device switch preserves selection and drafts")
 
             # Switching devices (sidebar or simulator panel) clears the
             # previous device's paste draft and TOTP provisioning preview.

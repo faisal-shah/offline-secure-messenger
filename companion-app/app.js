@@ -376,8 +376,10 @@ function deviceStatus(dev) {
 
 /* ---- Bridge discovery ---- */
 const bridge = { available: false, devices: [], checked: false };
+let bridgeRefreshSeq = 0;
 
 async function refreshBridge() {
+  const seq = ++bridgeRefreshSeq;
   let nextAvailable = false;
   let nextDevices = [];
   try {
@@ -391,6 +393,7 @@ async function refreshBridge() {
     nextAvailable = false;
     nextDevices = [];
   }
+  if (seq !== bridgeRefreshSeq) return;
   const changed = nextAvailable !== bridge.available ||
     JSON.stringify(nextDevices) !== JSON.stringify(bridge.devices);
   bridge.available = nextAvailable;
@@ -2724,6 +2727,32 @@ function renderHostChip() {
   el.hostAvatar.textContent = first.toUpperCase();
 }
 
+function selectDevice(id, { queueAlways = false } = {}) {
+  if (!findDevice(id)) return false;
+  const changed = selectedDeviceId !== id;
+  if (!changed) {
+    if (queueAlways) activeTab = "queue";
+    renderAll();
+    return true;
+  }
+  const prevSelected = selectedDeviceId;
+  const prevStateSelected = state.selectedDeviceId;
+  const prevTab = activeTab;
+  selectedDeviceId = id;
+  state.selectedDeviceId = id;
+  activeTab = "queue";
+  if (!saveState()) {
+    selectedDeviceId = prevSelected;
+    state.selectedDeviceId = prevStateSelected;
+    activeTab = prevTab;
+    renderAll();
+    return false;
+  }
+  clearDeviceDrafts();
+  renderAll();
+  return true;
+}
+
 function renderSidebarDevices() {
   el.deviceList.replaceChildren();
   if (state.devices.length === 0) {
@@ -2808,12 +2837,7 @@ function renderSimPanel() {
         kind: rec ? "" : "primary",
         onClick: async () => {
           if (rec) {
-            const changed = selectedDeviceId !== rec.id;
-            selectedDeviceId = rec.id;
-            activeTab = "queue";
-            if (changed) clearDeviceDrafts();
-            saveState();
-            renderAll();
+            if (!selectDevice(rec.id, { queueAlways: true })) return;
             if (deviceStatus(rec) === "connected") return;
             if (rec.paired) await connectDevice(rec);
             else await repairDevice(rec);
@@ -3283,16 +3307,7 @@ el.tabs.addEventListener("click", (e) => {
 el.deviceList.addEventListener("click", (e) => {
   const item = e.target.closest(".device-item");
   if (!item) return;
-  const id = item.dataset.deviceId;
-  if (!findDevice(id)) return;
-  const changed = selectedDeviceId !== id;
-  selectedDeviceId = id;
-  if (changed) {
-    activeTab = "queue";
-    clearDeviceDrafts();
-  }
-  saveState();
-  renderAll();
+  selectDevice(item.dataset.deviceId);
 });
 el.devConnectBtn.addEventListener("click", async () => {
   const dev = currentDevice();
