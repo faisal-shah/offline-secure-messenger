@@ -233,14 +233,16 @@ uint32_t secure_storage_chunk_count(size_t len)
 /* ---- Backend helpers ---- */
 static struct lfs *lfs(void) { return hal_storage_get(); }
 
+static bool sd_backup_path(const char *full, char *out, size_t out_len)
+{
+    int n = snprintf(out, out_len, "%s.bak", full);
+    return n > 0 && (size_t)n < out_len;
+}
+
 static void sd_remove_backup(const char *full)
 {
-    size_t n = strlen(full) + 5;
-    char *bak = malloc(n);
-    if (!bak) return;
-    snprintf(bak, n, "%s.bak", full);
-    remove(bak);
-    free(bak);
+    char bak[272];
+    if (sd_backup_path(full, bak, sizeof(bak))) remove(bak);
 }
 
 static bool sd_commit_file(const char *full_tmp, const char *full)
@@ -253,13 +255,11 @@ static bool sd_commit_file(const char *full_tmp, const char *full)
         sd_remove_backup(full);
         return true;
     }
-    size_t n = strlen(full) + 5;
-    char *bak = malloc(n);
-    if (!bak) {
+    char bak[272];
+    if (!sd_backup_path(full, bak, sizeof(bak))) {
         remove(full_tmp);
         return false;
     }
-    snprintf(bak, n, "%s.bak", full);
     remove(bak);
     bool ok = false;
     if (rename(full, bak) == 0) {
@@ -267,11 +267,11 @@ static bool sd_commit_file(const char *full_tmp, const char *full)
             remove(bak);
             ok = true;
         } else {
-            (void)rename(bak, full);
+            if (rename(bak, full) != 0)
+                hal_log("SD", "Could not restore mirror backup");
         }
     }
     if (!ok) remove(full_tmp);
-    free(bak);
     return ok;
 }
 
@@ -376,6 +376,11 @@ bool secure_storage_sd_exists(const char *name)
     char full[256];
     if (!sd_path(name, full, sizeof(full))) return false;
     FILE *f = fopen(full, "rb");
+    if (!f) {
+        char bak[272];
+        if (!sd_backup_path(full, bak, sizeof(bak))) return false;
+        f = fopen(bak, "rb");
+    }
     if (!f) return false;
     fclose(f);
     return true;
@@ -668,6 +673,11 @@ static secure_storage_reader_t *reader_open_common(bool on_sd, sec_tier_t tier,
         char full[256];
         if (!sd_path(name, full, sizeof(full))) { reader_free(r); return NULL; }
         r->fp = fopen(full, "rb");
+        if (!r->fp) {
+            char bak[272];
+            if (sd_backup_path(full, bak, sizeof(bak)))
+                r->fp = fopen(bak, "rb");
+        }
         if (!r->fp) { reader_free(r); return NULL; }
         if (fread(header, 1, sizeof(header), r->fp) != sizeof(header) ||
             fseek(r->fp, 0, SEEK_END) != 0) { reader_free(r); return NULL; }

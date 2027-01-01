@@ -2780,6 +2780,36 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
                 pass
         shutil.rmtree(work, ignore_errors=True)
 
+def test_failed_first_fido_save_does_not_brick_vault():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        req = make_credential_req(rp_id="first.example", user_id=b"u1",
+                                  user_name="alice")
+        lines = sim.command("CMD:TEST_FAIL_STORAGE:data_fido.dat:write:io",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        status, _, _ = ctap2_call(host, sim, 0x01, req, action="approve")
+        assert status == 0x21, hex(status)
+        assert sim.state()["creds"] == 0
+
+        # Lock/unlock must recover to a normal empty FIDO store, not fail
+        # closed into recovery because a counter entry survived without its
+        # credential file.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 1 and st["creds"] == 0, st
+        lines = sim.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+        assert any("available=0" in l and "storage=0" in l for l in lines), lines
+
+        # A later first credential save works normally.
+        host = HidHost(sim)
+        auth, _ = make_credential(host, sim, rp_id="first.example",
+                                  user_id=b"u1", user_name="alice")
+        assert auth["flags"] == 0x41
+        assert sim.state()["creds"] == 1
+
+
 def test_fido_prompt_held_approve_cannot_authorize_replacement_request():
     with FidoSim() as sim:
         host = HidHost(sim)

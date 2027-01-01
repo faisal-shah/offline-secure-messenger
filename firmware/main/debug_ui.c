@@ -753,12 +753,18 @@ static bool handle_command(char *cmd)
             reply("CMD:OK:lock");
         }
     } else if (strcmp(cmd, "UNPAIR_ALL") == 0) {
+        bool ok = true;
         while (g_app.host_count > 0) {
             char host_id[HOST_ID_LEN];
             snprintf(host_id, sizeof(host_id), "%s", g_app.hosts[0].host_id);
-            app_unpair_host(host_id);
+            if (!app_unpair_host(host_id) ||
+                (g_app.host_count > 0 &&
+                 strcmp(g_app.hosts[0].host_id, host_id) == 0)) {
+                ok = false;
+                break;
+            }
         }
-        reply("CMD:OK:unpair_all");
+        reply(ok ? "CMD:OK:unpair_all" : "CMD:ERR:unpair_all_failed");
     } else if (strcmp(cmd, "STATE") == 0) {
         uint64_t sd_total = 0, sd_free = 0;
         if (hal_sd_is_mounted())

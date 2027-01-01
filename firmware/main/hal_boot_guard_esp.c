@@ -64,10 +64,14 @@ bool hal_boot_guard_begin(void)
         next = stored < BOOT_GUARD_MAX ? stored + 1u : stored;
         if (next == 0) next = 1;
     }
+    bool stored_ok = true;
     if (have_nvs && next != stored)
-        (void)guard_store_count(next);
+        stored_ok = guard_store_count(next);
 
-    s_state.count = next;
+    if (next == 0 && !stored_ok)
+        s_state.count = stored; /* healthy boot clear failed: retry via mark_stable */
+    else
+        s_state.count = next;
     s_state.safe_mode = abnormal && next >= s_state.threshold;
     return s_state.safe_mode;
 }

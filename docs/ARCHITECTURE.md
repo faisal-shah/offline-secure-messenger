@@ -204,10 +204,14 @@ RP-restricted `cm` tokens; command `0x0A` only, with `0x41` returning
 shared FIDO core
 before transport responses are returned. `data_fido.dat` uses the current
 `OSMFIDO 2` header with a mandatory separate counter file once credentials
-exist (missing or corrupt files fail closed; any other header, including the
-old `OSMFIDO 1` prototype store, is rejected without migration and requires
-erasing/re-provisioning internal data); a Reset clears the PIN first and then
-saves the credential store. See `FIDO2_TOKEN_EXPLORATION.md`.
+exist (missing or corrupt files fail closed; a missing credential file with a
+populated counter overlay is partial corruption, while a header-only/absent
+counter file with no credentials is the valid empty state; any other header,
+including the old `OSMFIDO 1` prototype store, is rejected without migration
+and requires erasing/re-provisioning internal data); the first credential save
+stages a header-only counter marker before credentials so a failed first save
+does not leave orphan counters; a Reset clears the PIN first and then saves
+the credential store. See `FIDO2_TOKEN_EXPLORATION.md`.
 
 **Change PIN:** `app_change_device_pin()` (unlocked, vault ready, PIN configured)
 calls `lock_change_pin()`, which validates the new 6-12 digit PIN, rejects
@@ -236,8 +240,10 @@ never rewritten) instead of accepting or migrating older iteration counts.
 
 **Device-tier settings, clock and capacity:** `data_device.json` carries
 `screen_dim_ms` and `screen_off_ms` alongside `id`, `name`, `active_host` and
-`brightness`. `device_load()` requires every field emitted by `device_save()`
-and validates the device ID/name, brightness 5..100, and both timeouts against
+`brightness`. `device_load()` parses `data_device.json` with the strict flat-object parser
+(requiring exactly the six fields emitted by `device_save()`, rejecting
+duplicates, missing/unknown fields, trailing data and malformed numbers) and
+validates the device ID/name, brightness 5..100, and both timeouts against
 100..86,400,000 ms with `off_ms >= dim_ms`; a missing or invalid field marks
 storage corrupt and fails closed to recovery without backfilling or rewriting
 the file. `device_set_screen_timeouts()` saves atomically and rolls back
@@ -310,7 +316,10 @@ stateDiagram-v2
 ```
 
 Locking calls `fw_update_on_lock()` (aborting an active update with
-`FW_ERROR:locked` before teardown), wipes vault plaintext, keys, contacts,
+`FW_ERROR:locked` before teardown), sends best-effort `OSM:LOCKED` notices to
+authenticated hosts so the companion drops to Offline with unlock guidance
+(including over USB CDC, which stays enumerated while locked), wipes vault
+plaintext, keys, contacts,
 messages, outbox, pending keys and sensitive modal/input state from RAM,
 clears app sessions/outbox sent flags before `transport_stop()` (which
 parks/deletes the NimBLE host task before host/controller deinit and reports
@@ -354,8 +363,12 @@ partition without the marker still fails closed.
 
 **Corrupt vault/lock recovery:** vault loaders return failure on unreadable,
 malformed or tampered files instead of silently showing empty state. A valid
-microSD message mirror can repair corrupt internal history; with no valid
-mirror, `app_load_vault()` fails closed and preserves the files. When
+microSD message mirror can repair corrupt internal history; a FATFS mirror
+commit interrupted after moving the old file to `.bak` is still readable from
+the backup, and the desktop emulated card format removes symlinks without
+following them, fails on incomplete purges, and rejects a non-directory card
+root; with no valid mirror, `app_load_vault()` fails closed and preserves the
+files. When
 `lock_is_corrupt()` or vault/storage load failure leaves the device locked,
 the lock screen hides PIN entry and shows **Erase and recover**
 (`app_recovery_erase()`) after explicit modal confirmation; it performs the
@@ -746,7 +759,12 @@ report storage failures while keeping the entry/host and confirmation modal
 retryable. Dropping a key-exchange envelope leaves the pending contact, which
 re-queues its key on unlock/pairing until assigned. While locked, enqueue is
 disabled, RAM outbox is wiped, and `app_outbox_remove()` refuses; unlocking
-reloads persisted entries.
+reloads persisted entries. An envelope marked sent but not ACKed on a live
+connection is retransmitted after a bounded ACK timeout
+(`OSM_OUTBOX_RETRY_MS` desktop override, default 8 s). Inbound ciphertext
+replay digests canonicalize the base64 spelling first, so alternate base64
+encodings of the same bytes still dedupe; malformed ciphertext is dropped/ACKed
+instead of deferring forever behind pending keys.
 
 ## 6. Device screen map
 

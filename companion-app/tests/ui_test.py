@@ -227,9 +227,18 @@ def main():
     try:
         sim_a = start_ready("Alice", work_dir=sim_a_dir, port=port_a, auto_pair=False)
         os.environ["OSM_SD_DISABLE"] = "1"
+        old_ukey = os.environ.get("OSM_DIAG_UPDATE_KEY")
         try:
+            os.environ["OSM_SD_DISABLE"] = "1"
+            # Model a prod-key device in diagnostics so the UI can verify
+            # cross-profile catalog package blocking on device switch.
+            os.environ["OSM_DIAG_UPDATE_KEY"] = "prod"
             sim_b = start_ready("Bob", work_dir=sim_b_dir, port=port_b, auto_pair=False)
         finally:
+            if old_ukey is None:
+                os.environ.pop("OSM_DIAG_UPDATE_KEY", None)
+            else:
+                os.environ["OSM_DIAG_UPDATE_KEY"] = old_ukey
             if old_sd is None:
                 os.environ.pop("OSM_SD_DISABLE", None)
             else:
@@ -330,6 +339,7 @@ def main():
             sim_a.wait_for(lambda: sim_a.state()["hosts"][0]["name"] == "Desk Browser",
                            desc="host rename on device")
             assert_eq(page.locator("#host-name-chip").inner_text(), "Desk Browser")
+            assert "Desk Browser" in page.locator("#pairing-info").inner_text()
 
             # Device rename is broadcast to the web app
             sim_a.cmd("CMD:SET_NAME:Living Room")
@@ -673,6 +683,11 @@ def main():
             bob_diag = page.locator("#panel-device").inner_text()
             assert "Not mounted" in bob_diag
             assert "Internal encrypted history in use" in bob_diag
+            # The catalog package selected for dev-key Alice must be blocked
+            # on prod-key Bob before transfer (not fail later as bad_signature).
+            assert page.locator("#fw-install-btn").is_disabled()
+            note = page.locator("#fw-note").inner_text()
+            assert 'signed for the "dev" update key' in note and '"prod"' in note, note
             page.locator("#tab-queue").click()
             sim_b.cmd(f"CMD:ADD_CONTACT:Carol:2:{base64.b64encode(peer_pk).decode()}")
             sim_b.cmd("CMD:SEND:Carol:for bob device")
@@ -895,6 +910,13 @@ def main():
             page_usb.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
             screenshot(page_usb, "web_11_usb_ota_installed.png")
             print("PASS: signed firmware update over Web Serial USB CDC")
+            # Locking the device notifies the open USB CDC link explicitly so
+            # the app leaves Connected and shows unlock guidance immediately.
+            assert "CMD:OK:lock" in sim_a.cmd("CMD:LOCK")
+            page_usb.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Offline'",
+                timeout=5000)
+            assert "Unlock it on the device" in page_usb.locator("body").inner_text()
             ctx_usb.close()
 
             # Bound persisted queue/field normalization: legacy preview/lastSeen

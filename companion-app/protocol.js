@@ -370,6 +370,7 @@ export function parseEnvelope(payload) {
       build: parts.slice(1).join(":") || "",
     };
   }
+  if (payload === "OSM:LOCKED") return { type: "locked" };
   if (payload.startsWith("OSM:TOTP_OK:")) {
     const raw = payload.slice("OSM:TOTP_OK:".length);
     if (!/^[0-9]+$/.test(raw)) return { type: "invalid", raw: payload };

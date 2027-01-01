@@ -804,7 +804,17 @@ void fw_update_user_deny(void)
 
 void fw_update_user_dismiss(void)
 {
-    if (s_fw.state == FW_ST_ERROR || s_fw.state == FW_ST_INSTALLED) {
+    if (s_fw.state == FW_ST_INSTALLED) {
+        /* The new slot is already committed; dismissing the result modal
+         * must not cancel the scheduled restart. Finish it now. */
+        scr_update_hide();
+        if (!hal_ota_reboot()) {
+            s_fw.reboot_at_ms = 0;
+            clear_session();
+        }
+        return;
+    }
+    if (s_fw.state == FW_ST_ERROR) {
         clear_session();
         scr_update_hide();
     }

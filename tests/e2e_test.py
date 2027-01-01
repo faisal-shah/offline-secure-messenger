@@ -1218,6 +1218,74 @@ def test_anonymous_kex_pending_dedup_outbound_metadata_and_persistence(tmp_path)
         osm.stop()
 
 
+def test_ciphertext_replay_aliases_and_malformed_message_ack(tmp_path):
+    ctx = setup_single_peer(tmp_path, "replay_alias")
+    osm, ca = ctx["osm"], ctx["ca"]
+    try:
+        pub, sk = ctx["dev_pub"], ctx["peer_sk"]
+        # Find a ciphertext with base64 padding so it has a non-padded alias.
+        text = "Alias replay message"
+        for idx in range(10):
+            candidate = f"{text} {idx}"
+            cipher = encrypt_from_peer(candidate, pub, sk)
+            if cipher.endswith("="):
+                text = candidate
+                break
+        else:
+            raise AssertionError("could not produce padded base64 ciphertext")
+        env = f"OSM:MSG:{cipher}".encode()
+        alias = f"OSM:MSG:{cipher.rstrip('=')}".encode()
+        ca.send_message(CHAR_UUID_RX, env)
+        wait_for_ack(ca, env)
+        ca.send_message(CHAR_UUID_RX, alias)
+        wait_for_ack(ca, alias)
+        st = wait_state(osm, lambda s: any(m["text"] == text
+                                           for m in s["messages"]),
+                        desc="first alias message stored")
+        assert sum(1 for m in st["messages"] if m["text"] == text) == 1
+        time.sleep(0.15)
+        st = parse_state(osm)
+        assert sum(1 for m in st["messages"] if m["text"] == text) == 1
+
+        # Permanently malformed ciphertext must be ACKed/dropped even when a
+        # pending key exists, instead of retrying forever.
+        _, peer_pk = make_peer_keypair()
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + base64.b64encode(peer_pk))
+        wait_state(osm, lambda s: len(s["pending_keys"]) == 1,
+                   desc="pending key present")
+        malformed = b"OSM:MSG:!!!"
+        before = len(parse_state(osm)["messages"])
+        ca.send_message(CHAR_UUID_RX, malformed)
+        wait_for_ack(ca, malformed)
+        time.sleep(0.1)
+        assert len(parse_state(osm)["messages"]) == before
+    finally:
+        cleanup_ctx(ctx)
+
+
+def test_outbox_retries_unacked_envelope_while_connection_stays_up(tmp_path):
+    ctx = setup_single_peer(tmp_path, "outbox_retry",
+                            env_overrides={"OSM_OUTBOX_RETRY_MS": "250"})
+    osm, ca = ctx["osm"], ctx["ca"]
+    try:
+        ca.auto_ack = False
+        contact = ctx["contact"]
+        send_from_osm(osm, contact, "retry while connected")
+        seen = []
+        deadline = time.time() + 3.0
+        while time.time() < deadline and len(seen) < 2:
+            for _, data in ca.poll(timeout=0.1):
+                if data.startswith(b"OSM:MSG:"):
+                    seen.append(data)
+        assert len(seen) >= 2, seen
+        assert seen[0] == seen[1], (seen[0][:80], seen[1][:80])
+        ca.send_ack(ca.compute_msg_id(seen[0]))
+        wait_state(osm, lambda s: s["outbox"] == 0,
+                   desc="ACK clears retried outbox entry")
+    finally:
+        cleanup_ctx(ctx)
+
+
 def test_full_kex_bidirectional_encrypted_messaging_and_replay(tmp_path):
     alice = bob = None
     ca_a = ca_b = None

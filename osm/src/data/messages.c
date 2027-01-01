@@ -23,12 +23,24 @@ static bool s_last_mirror_ok;
 void messages_ciphertext_digest(const char *ciphertext, uint8_t out[16])
 {
     uint8_t digest[64];
+    uint8_t raw[CRYPTO_MAX_CIPHER_RAW_SIZE];
+    char canonical[((CRYPTO_MAX_CIPHER_RAW_SIZE + 2) / 3) * 4 + 1];
+    const char *hash_input = ciphertext ? ciphertext : "";
+    size_t raw_len = 0;
+    if (ciphertext && ciphertext[0] &&
+        crypto_b64_decode(ciphertext, raw, sizeof(raw), &raw_len) &&
+        raw_len > 0 &&
+        crypto_b64_encode(raw, raw_len, canonical, sizeof(canonical)) > 0) {
+        hash_input = canonical;
+    }
     crypto_sha512_ctx_t ctx;
     crypto_sha512_init(&ctx);
-    if (ciphertext) crypto_sha512_update(&ctx, ciphertext, strlen(ciphertext));
+    crypto_sha512_update(&ctx, hash_input, strlen(hash_input));
     crypto_sha512_final(&ctx, digest);
     memcpy(out, digest, 16);
     crypto_wipe(digest, sizeof(digest));
+    crypto_wipe(raw, sizeof(raw));
+    crypto_wipe(canonical, sizeof(canonical));
 }
 
 void messages_set_ciphertext_hash(message_t *m, const char *ciphertext)
@@ -100,7 +112,7 @@ static bool messages_parse_header(const char *line, size_t len,
     uint64_t rev = 0;
     while (p < end && *p >= '0' && *p <= '9') {
         rev = rev * 10u + (uint64_t)(*p - '0');
-        if (rev > UINT32_MAX) return false;
+        if (rev >= UINT32_MAX) return false;
         p++;
     }
     if (!msg_expect_char(&p, end, ',')) return false;
@@ -129,7 +141,8 @@ static bool messages_parse_record_cb(void *ctx,
     for (size_t i = 0; i < field_count; i++) {
         const json_flat_field_t *f = &fields[i];
         if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
-            if (have_id || !json_flat_to_u32(f, &rec.id) || rec.id == 0)
+            if (have_id || !json_flat_to_u32(f, &rec.id) ||
+                rec.id == 0 || rec.id == UINT32_MAX)
                 return false;
             have_id = true;
         } else if (f->key_len == 3 && memcmp(f->key, "cid", 3) == 0) {
@@ -478,7 +491,12 @@ static bool messages_save_impl(bool write_sd)
 {
     if (!secure_storage_vault_ready()) return false;
     uint32_t rev = g_app.message_revision + 1;
-    if (rev == 0) rev = 1;
+    if (rev == 0 || rev == UINT32_MAX) {
+        /* Never wrap the revision: a lower revision could lose to an older SD
+         * mirror on the next boot. */
+        g_app.storage_error = true;
+        return false;
+    }
 
     msg_count_sink_t count = { .total = 0 };
     if (!messages_emit_json(rev, msg_count_write, &count) ||
@@ -557,13 +575,27 @@ message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *pl
     if (!plaintext || strlen(plaintext) >= MAX_TEXT_LEN) return NULL;
     if (g_app.message_count >= MAX_MESSAGES) return NULL;
 
+    uint32_t id = g_app.next_message_id;
+    if (id == 0 || id == UINT32_MAX) id = 1;
+    for (uint32_t tried = 0; tried <= MAX_MESSAGES; tried++) {
+        bool used = false;
+        for (uint32_t i = 0; i < g_app.message_count; i++) {
+            if (g_app.messages[i].id == id) { used = true; break; }
+        }
+        if (!used) break;
+        id++;
+        if (id == 0 || id == UINT32_MAX) id = 1;
+        if (tried == MAX_MESSAGES) return NULL;
+    }
     message_t *m = &g_app.messages[g_app.message_count];
     memset(m, 0, sizeof(*m));
-    m->id = g_app.next_message_id;
+    m->id = id;
     m->contact_id = contact_id;
     m->direction = dir;
     strncpy(m->plaintext, plaintext, MAX_TEXT_LEN - 1);
-    g_app.next_message_id++;
+    g_app.next_message_id = id + 1;
+    if (g_app.next_message_id == 0 || g_app.next_message_id == UINT32_MAX)
+        g_app.next_message_id = 1;
     m->timestamp = hal_time_now();
     g_app.message_count++;
     return m;

@@ -1,5 +1,6 @@
 /* Desktop microSD emulation: ./sdcard directory (or $OSM_SD_ROOT). */
 #include "hal/hal_sd.h"
+#include <errno.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,13 @@ bool hal_sd_mount(void)
         snprintf(s_root, sizeof(s_root), "%s", env_root);
     else
         snprintf(s_root, sizeof(s_root), "./sdcard");
-    mkdir(s_root, 0755);
+    if (mkdir(s_root, 0755) != 0) {
+        struct stat st;
+        if (stat(s_root, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            s_mounted = false;
+            return false;
+        }
+    }
     s_mounted = true;
     return true;
 }
@@ -53,25 +60,36 @@ bool hal_sd_get_usage(uint64_t *total_bytes, uint64_t *free_bytes)
     return true;
 }
 
-static void clear_dir_contents(const char *path)
+static bool clear_dir_contents(const char *path)
 {
     DIR *d = opendir(path);
-    if (!d) return;
+    if (!d) return errno == ENOENT;
+    bool ok = true;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
             continue;
         char full[600];
         if (snprintf(full, sizeof(full), "%s/%s", path, ent->d_name) >=
-            (int)sizeof(full))
+            (int)sizeof(full)) {
+            ok = false;
             continue;
+        }
         struct stat st;
-        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
-            clear_dir_contents(full);
-        unlink(full);
-        rmdir(full);
+        if (lstat(full, &st) != 0) {
+            if (errno != ENOENT) ok = false;
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (!clear_dir_contents(full)) ok = false;
+            if (rmdir(full) != 0 && errno != ENOENT) ok = false;
+        } else {
+            /* Symlinks are removed as links; never follow them. */
+            if (unlink(full) != 0 && errno != ENOENT) ok = false;
+        }
     }
     closedir(d);
+    return ok;
 }
 
 bool hal_sd_format(hal_sd_progress_cb_t cb, void *ctx)
@@ -85,7 +103,10 @@ bool hal_sd_format(hal_sd_progress_cb_t cb, void *ctx)
     else
         snprintf(s_root, sizeof(s_root), "./sdcard");
     if (cb) cb(20, "Erasing card contents...", ctx);
-    clear_dir_contents(s_root);
+    if (!clear_dir_contents(s_root)) {
+        s_mounted = false;
+        return false;
+    }
     usleep(10000);
     if (cb) cb(45, "Creating FAT32 filesystem...", ctx);
     if (mkdir(s_root, 0755) != 0) {

@@ -131,6 +131,39 @@ static void test_unsolicited_conn_update_keeps_policy_retryable(void)
     assert(h == 44 && fast == true);
 }
 
+static void test_unsubscribe_resets_interval_policy(void)
+{
+    ble_session_table_t t;
+    ble_session_init(&t);
+    ble_session_link_t link;
+    memset(&link, 0, sizeof(link));
+    int slot = 0;
+    setup_ready_slot(&t, 12, &slot, &link);
+    uint16_t h = 0;
+    bool fast = false;
+    assert(ble_session_begin_params(&t, slot, &h, &fast));
+    assert(h == 12 && !fast);
+    uint16_t rh = 0;
+    bool rf = false;
+    assert(!ble_session_conn_update(&t, slot, 12, 0, &rh, &rf));
+    ble_session_set_fast(&t, slot, true);
+    assert(ble_session_begin_params(&t, slot, &h, &fast));
+    assert(fast);
+    assert(!ble_session_conn_update(&t, slot, 12, 0, &rh, &rf));
+    assert(t.slots[slot].fast_applied);
+
+    /* Unsubscribe ends the epoch and must not leak the fast policy into the
+     * next subscription session. */
+    ble_session_evt_t disc;
+    assert(ble_session_unsubscribe(&t, slot, 12, &disc));
+    assert(ble_session_set_subscribed(&t, slot, 12, true));
+    assert(ble_session_set_mtu(&t, slot, 12, 203));
+    ble_session_evt_t re;
+    assert(ble_session_ready_connect(&t, slot, &re));
+    assert(ble_session_begin_params(&t, slot, &h, &fast));
+    assert(h == 12 && !fast);
+}
+
 static void test_apply_and_disconnect_validation(void)
 {
     ble_session_table_t t;
@@ -356,6 +389,7 @@ int main(void)
     test_slot_allocation_and_connect_gating();
     test_clear_preserves_generation_uniqueness();
     test_unsolicited_conn_update_keeps_policy_retryable();
+    test_unsubscribe_resets_interval_policy();
     test_apply_and_disconnect_validation();
     test_rx_validation();
     test_interval_policy_and_retries();

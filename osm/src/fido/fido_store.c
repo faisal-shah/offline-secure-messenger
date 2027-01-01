@@ -592,17 +592,29 @@ static bool store_save_credentials_file(void)
     return ok;
 }
 
+static bool store_save_empty_counters(void)
+{
+    if (!secure_storage_vault_ready()) return false;
+    static const char marker[] = COUNTER_MAGIC "\n";
+    return secure_storage_write(SEC_TIER_VAULT, FIDO_COUNTERS_FILE,
+                                marker, sizeof(marker) - 1);
+}
+
 bool fido_store_save(void)
 {
     bool have_counters = secure_storage_exists(SEC_TIER_VAULT,
                                                FIDO_COUNTERS_FILE);
     if (!have_counters) {
-        /* First structural save: create the mandatory counter file before the
-         * credential file so a successful store never exists without it.
-         * Extra counter entries are ignored by load if the credential write
-         * then fails. */
-        if (!fido_store_save_counters()) return false;
-        return store_save_credentials_file();
+        /* First structural save: create the mandatory counter file first as
+         * header-only (valid empty-store state), then credentials, then sync
+         * the real counters. If the credential write fails, the header-only
+         * counter file loads as an empty store instead of partial corruption. */
+        if (!store_save_empty_counters()) return false;
+        if (!store_save_credentials_file()) return false;
+        if (!fido_store_save_counters()) {
+            hal_log("FIDO", "Counter-file sync failed after first credential save");
+        }
+        return true;
     }
     /* Existing counter file: write the credential snapshot first. The
      * credential file carries current sign counts, so load's

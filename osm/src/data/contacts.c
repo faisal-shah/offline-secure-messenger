@@ -51,7 +51,8 @@ static bool contacts_parse_record_cb(void *ctx,
     for (size_t i = 0; i < field_count; i++) {
         const json_flat_field_t *f = &fields[i];
         if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
-            if (have_id || !json_flat_to_u32(f, &rec.id) || rec.id == 0)
+            if (have_id || !json_flat_to_u32(f, &rec.id) ||
+                rec.id == 0 || rec.id == UINT32_MAX)
                 return false;
             have_id = true;
         } else if (f->key_len == 4 && memcmp(f->key, "name", 4) == 0) {
@@ -189,9 +190,25 @@ contact_t *contacts_add(const char *name)
     if (g_app.contact_count >= MAX_CONTACTS) return NULL;
     if (contact_name_in_use(name, 0)) return NULL;
 
+    uint32_t id = g_app.next_contact_id;
+    if (id == 0 || id == UINT32_MAX) id = 1;
+    for (uint32_t tried = 0; tried <= MAX_CONTACTS; tried++) {
+        bool used = false;
+        for (uint32_t i = 0; i < g_app.contact_count; i++) {
+            if (g_app.contacts[i].id == id) { used = true; break; }
+        }
+        if (!used) break;
+        id++;
+        if (id == 0 || id == UINT32_MAX) id = 1;
+        if (tried == MAX_CONTACTS) return NULL;
+    }
     contact_t *c = &g_app.contacts[g_app.contact_count];
     memset(c, 0, sizeof(*c));
-    c->id = g_app.next_contact_id++;
+    c->id = id;
+    g_app.next_contact_id = id + 1;
+    if (g_app.next_contact_id == 0 ||
+        g_app.next_contact_id == UINT32_MAX)
+        g_app.next_contact_id = 1;
     snprintf(c->name, sizeof(c->name), "%s", name);
     c->status = CONTACT_PENDING_SENT;
     c->created_at = hal_time_now();

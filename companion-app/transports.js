@@ -518,6 +518,7 @@ export class WebSerialLink {
     this.decoder = null;
     this._readLoopPromise = null;
     this._shutdownPromise = null;
+    this._openPromise = null;
     this._disconnectNotified = false;
   }
 
@@ -533,14 +534,12 @@ export class WebSerialLink {
     }
     if (this.closed) throw new Error("USB connection was cancelled.");
     try {
-      await this.port.open({ baudRate: 115200 });
+      const opening = this.port.open({ baudRate: 115200 });
+      this._openPromise = opening;
+      await opening;
+      this._openPromise = null;
       this.opened = true;
-      if (this.closed) {
-        /* Cancelled while open() was in flight; shut the freshly opened port. */
-        try { await this.port.close(); } catch { /* ignored */ }
-        this.opened = false;
-        return;
-      }
+      if (this.closed) throw new Error("USB connection was cancelled.");
       if (!this.port.readable || !this.port.writable)
         throw new Error("USB serial streams are unavailable");
       this.decoder = new UsbCdcFrameDecoder({
@@ -553,6 +552,7 @@ export class WebSerialLink {
       this.writer = this.port.writable.getWriter();
       this._readLoopPromise = this._readLoop();
     } catch (err) {
+      this._openPromise = null;
       this.closed = true;
       await this._startShutdown();
       throw err;
@@ -589,7 +589,14 @@ export class WebSerialLink {
   async _startShutdown() {
     if (this._shutdownPromise) return this._shutdownPromise;
     this.closed = true;
+    const opening = this._openPromise;
     const shutdown = (async () => {
+      /* Keep the per-port shutdown barrier until an in-flight open settles
+       * and its port is closed, so a quick reconnect cannot call open() on a
+       * port that is still opening/closing. */
+      if (opening) {
+        try { await opening; } catch { /* open failed/cancelled */ }
+      }
       if (this.reader) {
         try { await this.reader.cancel(); } catch { /* already closed */ }
       }

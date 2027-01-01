@@ -285,3 +285,60 @@ def test_bridge_caps_sessions_and_reports_overflow(http_server, monkeypatch):
     monkeypatch.setattr(mod, "_MAX_SESSIONS", 1)
     status, body = post_json(port, "/api/connect", {"port": 19200})
     assert status == 429 and "too many" in body.decode()
+
+def test_bridge_close_does_not_wait_for_blocked_sender(bridge_module):
+    class BlockingSock:
+        def __init__(self):
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.shutdown_called = False
+            self.close_called = False
+
+        def sendall(self, data):
+            self.started.set()
+            self.release.wait(3.0)
+
+        def shutdown(self, how):
+            self.shutdown_called = True
+
+        def close(self):
+            self.close_called = True
+
+    sess = object.__new__(bridge_module.BridgeSession)
+    sess.id = "blocked-send"
+    sess.port = 19200
+    sess.events = []
+    sess.next_seq = 1
+    sess.closed = False
+    sess.cond = threading.Condition()
+    sess.send_lock = threading.Lock()
+    sess.last_seen = time.monotonic()
+    sock = BlockingSock()
+    sess.sock = sock
+    with bridge_module._sessions_lock:
+        bridge_module._sessions["blocked-send"] = sess
+
+    sender = threading.Thread(target=sess.send_fragment,
+                              args=(b"payload",), daemon=True)
+    sender.start()
+    assert sock.started.wait(1.0), "sender did not block"
+    closed = threading.Event()
+
+    def do_close():
+        sess.close()
+        closed.set()
+
+    closer = threading.Thread(target=do_close, daemon=True)
+    closer.start()
+    assert closed.wait(1.0), "close() deadlocked behind send_lock"
+    assert sock.shutdown_called and sock.close_called
+    assert sess.closed
+    sock.release.set()
+    sender.join(1.0)
+    # A subsequent send must observe the closed state.
+    try:
+        sess.send_fragment(b"after-close")
+        raise AssertionError("send after close unexpectedly succeeded")
+    except OSError as exc:
+        assert "closed" in str(exc).lower()
+

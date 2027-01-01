@@ -144,6 +144,7 @@ typedef struct {
     uint8_t  msg_id[8];  /* SHA-512 first 8 bytes for ACK tracking */
     bool     acked;
     bool     sent;       /* true once sent (reset on host auth/reconnect) */
+    uint32_t sent_ms;    /* monotonic send timestamp for ACK retry */
     char     host_id[HOST_ID_LEN]; /* target paired host; empty = active host */
 } outbox_entry_t;
 

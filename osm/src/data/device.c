@@ -20,52 +20,69 @@
 static bool s_device_file_corrupt;
 static bool s_hosts_file_corrupt;
 
-static bool json_get_string(const char *json, const char *key,
-                            char *out, size_t out_len)
+typedef struct {
+    bool have_id, have_name, have_active;
+    bool have_brightness, have_dim, have_off;
+    char id[DEVICE_ID_LEN];
+    char name[32];
+    char active[HOST_ID_LEN];
+    uint32_t brightness, dim_ms, off_ms;
+} device_parse_t;
+
+static bool device_copy_string(const json_flat_field_t *f, char *out,
+                               size_t cap)
 {
-    if (!json || !key || !out || out_len == 0) return false;
-    char pattern[48];
-    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
-    const char *p = strstr(json, pattern);
-    if (!p) return false;
-    p += strlen(pattern);
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return false;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != '"') return false;
-    p++;
-    size_t i = 0;
-    while (*p && *p != '"') {
-        if (i + 1 >= out_len) return false;
-        out[i++] = *p++;
-    }
-    if (*p != '"') return false;
-    out[i] = '\0';
+    if (!f || !out || cap == 0 || f->type != JSON_FLAT_STRING ||
+        f->value_len >= cap)
+        return false;
+    memcpy(out, f->value, f->value_len);
+    out[f->value_len] = '\0';
     return true;
 }
 
-static bool json_get_u32(const char *json, const char *key, uint32_t *out)
+static bool device_parse_cb(void *ctx, const json_flat_field_t *fields,
+                            size_t field_count)
 {
-    if (!json || !key || !out) return false;
-    char pattern[48];
-    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
-    const char *p = strstr(json, pattern);
-    if (!p) return false;
-    p += strlen(pattern);
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return false;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p < '0' || *p > '9') return false;
-    uint64_t v = 0;
-    while (*p >= '0' && *p <= '9') {
-        v = v * 10u + (uint64_t)(*p - '0');
-        if (v > UINT32_MAX) return false;
-        p++;
+    device_parse_t *p = (device_parse_t *)ctx;
+    if (!p || field_count != 6) return false;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
+            if (p->have_id ||
+                !device_copy_string(f, p->id, sizeof(p->id)))
+                return false;
+            p->have_id = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "name", 4) == 0) {
+            if (p->have_name ||
+                !device_copy_string(f, p->name, sizeof(p->name)))
+                return false;
+            p->have_name = true;
+        } else if (f->key_len == 11 && memcmp(f->key, "active_host", 11) == 0) {
+            if (p->have_active ||
+                !device_copy_string(f, p->active, sizeof(p->active)))
+                return false;
+            p->have_active = true;
+        } else if (f->key_len == 10 && memcmp(f->key, "brightness", 10) == 0) {
+            if (p->have_brightness ||
+                !json_flat_to_u32(f, &p->brightness))
+                return false;
+            p->have_brightness = true;
+        } else if (f->key_len == 13 &&
+                   memcmp(f->key, "screen_dim_ms", 13) == 0) {
+            if (p->have_dim || !json_flat_to_u32(f, &p->dim_ms))
+                return false;
+            p->have_dim = true;
+        } else if (f->key_len == 13 &&
+                   memcmp(f->key, "screen_off_ms", 13) == 0) {
+            if (p->have_off || !json_flat_to_u32(f, &p->off_ms))
+                return false;
+            p->have_off = true;
+        } else {
+            return false;
+        }
     }
-    *out = (uint32_t)v;
-    return true;
+    return p->have_id && p->have_name && p->have_active &&
+           p->have_brightness && p->have_dim && p->have_off;
 }
 
 bool device_valid_name(const char *name, size_t max_len)
@@ -181,27 +198,30 @@ void device_load(const char *override_name)
     char *buf = secure_storage_read(SEC_TIER_DEVICE, DEVICE_FILE, &len);
     if (buf) {
         have_file = true;
-        bool id_ok = json_get_string(buf, "id", saved_id, sizeof(saved_id));
-        bool name_ok = json_get_string(buf, "name", saved_name, sizeof(saved_name));
-        bool active_ok = json_get_string(buf, "active_host", saved_active,
-                                         sizeof(saved_active));
-        bool bright_ok = json_get_u32(buf, "brightness", &saved_brightness);
-        bool dim_ok = json_get_u32(buf, "screen_dim_ms", &saved_dim_ms);
-        bool off_ok = json_get_u32(buf, "screen_off_ms", &saved_off_ms);
-        fields_ok = id_ok && valid_device_id(saved_id) &&
-                    name_ok && device_valid_name(saved_name,
-                                                 sizeof(g_app.device_name) - 1) &&
-                    active_ok &&
-                    (saved_active[0] == '\0' || valid_host_id(saved_active)) &&
-                    bright_ok &&
-                    saved_brightness >= HAL_POWER_BRIGHTNESS_MIN &&
-                    saved_brightness <= HAL_POWER_BRIGHTNESS_MAX &&
-                    dim_ok && off_ok &&
-                    saved_dim_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
-                    saved_dim_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
-                    saved_off_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
-                    saved_off_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
-                    saved_off_ms >= saved_dim_ms;
+        device_parse_t parsed;
+        memset(&parsed, 0, sizeof(parsed));
+        bool parsed_ok = json_flat_parse_object(buf, len,
+                                                device_parse_cb, &parsed);
+        fields_ok = parsed_ok && valid_device_id(parsed.id) &&
+                    device_valid_name(parsed.name,
+                                      sizeof(g_app.device_name) - 1) &&
+                    (parsed.active[0] == '\0' ||
+                     valid_host_id(parsed.active)) &&
+                    parsed.brightness >= HAL_POWER_BRIGHTNESS_MIN &&
+                    parsed.brightness <= HAL_POWER_BRIGHTNESS_MAX &&
+                    parsed.dim_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+                    parsed.dim_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+                    parsed.off_ms >= APP_SCREEN_TIMEOUT_MIN_MS &&
+                    parsed.off_ms <= APP_SCREEN_TIMEOUT_MAX_MS &&
+                    parsed.off_ms >= parsed.dim_ms;
+        if (fields_ok) {
+            snprintf(saved_id, sizeof(saved_id), "%s", parsed.id);
+            snprintf(saved_name, sizeof(saved_name), "%s", parsed.name);
+            snprintf(saved_active, sizeof(saved_active), "%s", parsed.active);
+            saved_brightness = parsed.brightness;
+            saved_dim_ms = parsed.dim_ms;
+            saved_off_ms = parsed.off_ms;
+        }
         secure_storage_free(buf, len);
     }
     if ((exists && !buf) || (have_file && !fields_ok)) {

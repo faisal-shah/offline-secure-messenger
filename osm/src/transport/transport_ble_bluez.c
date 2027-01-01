@@ -351,12 +351,17 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         && strcmp(path, TX_PATH) == 0) {
         g_notifying = true;
         fprintf(stderr, "%s StartNotify — client subscribed\n", TAG);
-        /* Treat as client connect */
+        /* Treat as client connect with a fresh reassembly epoch. */
         if (g_transport) {
-            g_transport->clients[0].state = CLIENT_CONNECTED;
-            g_transport->clients[0].stream_max_frame = 200;
-            g_transport->clients[0].stream_window = 4096;
-            snprintf(g_transport->clients[0].name, 32, "BLE-0");
+            transport_client_t *c = &g_transport->clients[0];
+            c->rx_active = false;
+            c->rx_len = 0;
+            c->rx_expected_len = 0;
+            c->rx_expected_seq = 0;
+            c->state = CLIENT_CONNECTED;
+            c->stream_max_frame = 200;
+            c->stream_window = 4096;
+            snprintf(c->name, sizeof(c->name), "BLE-0");
             if (g_transport->callbacks.on_connect)
                 g_transport->callbacks.on_connect(0);
         }
@@ -370,7 +375,12 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         g_notifying = false;
         fprintf(stderr, "%s StopNotify — client unsubscribed\n", TAG);
         if (g_transport) {
-            g_transport->clients[0].state = CLIENT_DISCONNECTED;
+            transport_client_t *c = &g_transport->clients[0];
+            c->rx_active = false;
+            c->rx_len = 0;
+            c->rx_expected_len = 0;
+            c->rx_expected_seq = 0;
+            c->state = CLIENT_DISCONNECTED;
             if (g_transport->callbacks.on_disconnect)
                 g_transport->callbacks.on_disconnect(0);
         }

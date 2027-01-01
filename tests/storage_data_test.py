@@ -448,6 +448,40 @@ def test_device_file_requires_current_writer_fields(tmp_path):
         finally:
             o2.stop()
 
+    # Malformed JSON that still contains valid key/value substrings must fail
+    # closed too (no substring-scanning acceptance).
+    good = json.dumps(valid).encode()
+    malformed = [
+        ("truncated", good[:-1]),
+        ("trailing_garbage", good + b" junk"),
+        ("leading_garbage", b"junk" + good),
+        ("duplicate_id",
+         b'{"id":"' + valid["id"].encode() + b'","id":"' +
+         valid["id"].encode() + b'","name":"Alice","active_host":"",'
+         b'"brightness":65,"screen_dim_ms":20000,"screen_off_ms":60000}'),
+        ("number_suffix",
+         good.replace(b'"brightness": 65', b'"brightness": 65xyz')),
+        ("string_number",
+         good.replace(b'"brightness": 65', b'"brightness": "65"')),
+    ]
+    for idx, (label, raw) in enumerate(malformed):
+        work = tmp_path / f"malformed_{idx}_{label}"
+        shutil.copytree(base, work)
+        o = OsmProc(name="Alice", work_dir=str(work), clean=False,
+                    auto_pair=True).start()
+        try:
+            assert _has(o.cmd(f"CMD:TEST_WRITE:data_device.json:{_b64url(raw)}"),
+                        "CMD:OK:test_write"), label
+        finally:
+            _kill_proc(o)
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            assert o2.ui_state()["screen"] == "LOCK", label
+            rec = o2.cmd("CMD:RECOVERY_STATE")
+            assert _has(rec, "available=1") and _has(rec, "storage=1"), (label, rec)
+        finally:
+            o2.stop()
+
 
 def test_lock_config_requires_current_kdf_iterations(tmp_path):
     import json
@@ -688,6 +722,14 @@ def test_partial_and_malformed_vault_stores_fail_closed(tmp_path):
         ("identity_missing_colon", "data_identity.json",
          b'{"pubkey" "' + pub_b64.encode() + b'","privkey":"' +
          priv_b64.encode() + b'"}'),
+        ("contacts_id_uint32_max", "data_contacts.json",
+         b'[{"id":4294967295,"name":"A","status":2,"unread":0,"pubkey":""}]'),
+        ("messages_id_uint32_max", "data_messages.json",
+         b'{"rev":1,"messages":[\n'
+         b'  {"id":4294967295,"cid":1,"dir":0,"ts":1,"text":"a"}\n'
+         b']}\n'),
+        ("messages_rev_uint32_max", "data_messages.json",
+         b'{"rev":4294967295,"messages":[\n]}\n'),
     ]
     for label, filename, raw in cases:
         work = tmp_path / label
@@ -707,6 +749,96 @@ def test_partial_and_malformed_vault_stores_fail_closed(tmp_path):
             assert _has(ls, "locked=1") and _has(ls, "pin=1"), (label, ls)
         finally:
             o2.stop()
+
+
+def test_near_max_contact_and_message_ids_wrap_without_corruption(tmp_path):
+    work = tmp_path / "id_wrap"
+    work.mkdir()
+    o = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        contacts_raw = (
+            b'[{"id":4294967294,"name":"Edge","status":2,"unread":0,'
+            b'"pubkey":""}]')
+        messages_raw = (
+            b'{"rev":1,"messages":[\n'
+            b'  {"id":4294967294,"cid":1,"dir":0,"ts":1,"text":"edge"}\n'
+            b']}\n')
+        assert _has(o.cmd(f"CMD:TEST_WRITE_VAULT:data_contacts.json:"
+                          f"{_b64url(contacts_raw)}"), "CMD:OK:test_write_vault")
+        assert _has(o.cmd(f"CMD:TEST_WRITE_VAULT:data_messages.json:"
+                          f"{_b64url(messages_raw)}"), "CMD:OK:test_write_vault")
+        _kill_proc(o)
+        o = None
+
+        o = _spawn(str(work), sd=False, auto_unlock=PIN)
+        assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
+        # Reload vault with near-max IDs (unlock via boot env on restart).
+        _kill_proc(o)
+        o = _spawn(str(work), sd=False, auto_unlock=PIN)
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["Edge"], st
+        assert [m["text"] for m in st["messages"]] == ["edge"], st
+        assert _has(o.cmd("CMD:ADD:Next"), "CMD:OK:add:Next")
+        assert _has(o.cmd("CMD:SEND:Edge:after-wrap"), "CMD:OK:send:Edge:")
+        st = o.state()
+        assert len(st["contacts"]) == 2, st
+        assert any(m["text"] == "after-wrap" for m in st["messages"]), st
+        ids = [m["id"] for m in st["messages"]]
+        assert all(i != 0 and i != 0xFFFFFFFF for i in ids), ids
+    finally:
+        if o:
+            _kill_proc(o)
+    # A restart must accept the stores saved after wrap.
+    o = _spawn(str(work), sd=False, auto_unlock=PIN)
+    try:
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["Edge", "Next"], st
+        assert any(m["text"] == "after-wrap" for m in st["messages"]), st
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=0"), rec
+    finally:
+        _kill_proc(o)
+
+
+def test_sd_mount_rejects_non_directory_root(tmp_path):
+    base = tmp_path / "base"
+    _setup_baseline(base)
+    work = tmp_path / "work"
+    shutil.copytree(base, work)
+    bad = tmp_path / "not_a_card"
+    bad.write_text("regular file")
+    with _env(OSM_SD_ROOT=str(bad)):
+        o = _spawn(str(work), sd=True, auto_unlock=PIN)
+        try:
+            ls = o.cmd("CMD:LOCK_STATE")
+            assert _has(ls, "locked=0") and _has(ls, "sd=0"), ls
+        finally:
+            _kill_proc(o)
+
+
+def test_sd_backup_mirror_recovered_after_interrupted_fatfs_commit(
+        sd_baseline, tmp_path):
+    old_texts = sd_baseline["old_texts"]
+    newer = sd_baseline["newer_text"]
+    work = tmp_path / "sd_bak_recover"
+    _write_work(work, sd_baseline, None)
+    sd_dir = work / "sdcard"
+    sd_dir.mkdir(exist_ok=True)
+    # Interrupted FATFS commit: main file moved to .bak, new file not yet in
+    # place.
+    (sd_dir / "osm_messages.dat.bak").write_bytes(sd_baseline["newer_sd"])
+    o = _spawn(str(work), sd=True, auto_unlock=PIN)
+    try:
+        assert [m["text"] for m in o.state()["messages"]] == old_texts + [newer]
+        # A later save commits main and cleans the stale backup.
+        assert o.state()["contacts"], "fixture contact missing"
+        peer = o.state()["contacts"][0]["name"]
+        assert _has(o.cmd(f"CMD:SEND:{peer}:after-backup"), f"CMD:OK:send:{peer}:")
+        assert (sd_dir / "osm_messages.dat").is_file()
+        assert not (sd_dir / "osm_messages.dat.bak").exists()
+    finally:
+        _kill_proc(o)
 
 
 def test_clock_save_failure_rolls_back_in_memory_time(tmp_path):

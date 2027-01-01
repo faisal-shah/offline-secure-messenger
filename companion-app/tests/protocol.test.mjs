@@ -1029,3 +1029,68 @@ test("old WebBluetoothLink disconnect does not clear the active reconnect", asyn
   firstTx.emit([1, 2]);
   assert.deepEqual(seen2, [[7, 8, 9]], "closed active link receives nothing");
 });
+
+test("WebSerialLink rejects connect cancelled during a pending port.open", async () => {
+  let resolveOpen;
+  let openCalls = 0;
+  let closeCalls = 0;
+  const port = {
+    open() { openCalls++; return new Promise((r) => { resolveOpen = r; }); },
+    async close() { closeCalls++; },
+  };
+  const link = new WebSerialLink(port);
+  const connecting = link.connect();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(openCalls, 1);
+  link.disconnect();
+  let settled = false;
+  connecting.then(() => { settled = true; }, () => { settled = true; });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(settled, false, "connect must stay pending until open settles");
+  resolveOpen();
+  await assert.rejects(connecting, /cancelled/i);
+  assert.equal(closeCalls, 1, "cancelled open must release the port");
+});
+
+test("WebSerialLink quick reconnect waits for cancelled open to close", async () => {
+  let resolveOpen1, resolveOpen2, resolveClose1;
+  let openCalls = 0;
+  let closeCalls = 0;
+  const port = {
+    open() {
+      openCalls++;
+      if (openCalls === 1)
+        return new Promise((r) => { resolveOpen1 = r; });
+      return new Promise((r) => { resolveOpen2 = r; });
+    },
+    close() {
+      closeCalls++;
+      if (closeCalls === 1)
+        return new Promise((r) => { resolveClose1 = r; });
+      return Promise.resolve();
+    },
+  };
+  const link1 = new WebSerialLink(port);
+  const p1 = link1.connect().catch((e) => e);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(openCalls, 1);
+  link1.disconnect();
+  resolveOpen1();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(closeCalls, 1, "port close started for cancelled link");
+  const link2 = new WebSerialLink(port);
+  const p2 = link2.connect().catch((e) => e);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(openCalls, 1, "second open must wait for first close");
+  resolveClose1();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(openCalls, 2, "second open starts only after shutdown barrier");
+  const err1 = await p1;
+  assert.ok(err1 instanceof Error && /cancelled/i.test(err1.message));
+  // Cancel link2 while its open is still pending; let it settle cleanly.
+  link2.disconnect();
+  resolveOpen2();
+  const err2 = await p2;
+  assert.ok(err2 instanceof Error && /cancelled/i.test(err2.message));
+});
+

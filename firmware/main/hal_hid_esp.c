@@ -82,52 +82,64 @@ static bool ascii_to_hid(char c, uint8_t *usage, bool *shift)
     }
 }
 
-static bool backend_ready(void)
+enum {
+    HID_BACKEND_NONE = 0,
+    HID_BACKEND_USB = 1,
+    HID_BACKEND_BLE = 2,
+};
+
+static int select_backend(void)
 {
 #ifndef CONFIG_OSM_QEMU_TEST
-    return usb_hid_ready() || ble_hid_ready();
-#else
-    return false;
+    if (usb_hid_ready()) return HID_BACKEND_USB;
+    if (ble_hid_ready()) return HID_BACKEND_BLE;
 #endif
+    return HID_BACKEND_NONE;
+}
+
+static bool backend_ready(void)
+{
+    return select_backend() != HID_BACKEND_NONE;
 }
 
 static const char *backend_name(void)
 {
-#ifndef CONFIG_OSM_QEMU_TEST
-    if (usb_hid_ready()) return "usb-hid";
-    if (ble_hid_ready()) return "ble-hogp";
-#endif
+    int backend = select_backend();
+    if (backend == HID_BACKEND_USB) return "usb-hid";
+    if (backend == HID_BACKEND_BLE) return "ble-hogp";
     return "none";
 }
 
-static bool backend_send(const uint8_t report[8])
+static bool backend_send_on(int backend, const uint8_t report[8])
 {
 #ifndef CONFIG_OSM_QEMU_TEST
-    if (usb_hid_ready()) return usb_hid_send_report(report);
-    return ble_hid_send_report(report);
+    if (backend == HID_BACKEND_USB) return usb_hid_send_report(report);
+    if (backend == HID_BACKEND_BLE) return ble_hid_send_report(report);
 #else
+    (void)backend;
     (void)report;
-    return false;
 #endif
+    return false;
 }
 
-static bool backend_caps_lock(void)
+static bool backend_caps_lock_on(int backend)
 {
 #ifndef CONFIG_OSM_QEMU_TEST
-    if (usb_hid_ready()) return usb_hid_caps_lock();
-    return ble_hid_caps_lock();
+    if (backend == HID_BACKEND_USB) return usb_hid_caps_lock();
+    if (backend == HID_BACKEND_BLE) return ble_hid_caps_lock();
 #else
-    return false;
+    (void)backend;
 #endif
+    return false;
 }
 
-static bool emit_key(uint8_t modifier, uint8_t usage)
+static bool emit_key_on(int backend, uint8_t modifier, uint8_t usage)
 {
     uint8_t report[8] = { modifier, 0, usage, 0, 0, 0, 0, 0 };
-    if (!backend_send(report)) return false;
+    if (!backend_send_on(backend, report)) return false;
     hal_delay_ms(8);
     memset(report, 0, sizeof(report));
-    if (!backend_send(report)) return false;
+    if (!backend_send_on(backend, report)) return false;
     hal_delay_ms(8);
     return true;
 }
@@ -161,9 +173,13 @@ hal_hid_result_t hal_hid_type_text(const char *text)
         if (!ascii_to_hid(text[i], &usage, &shift))
             return HAL_HID_ERR_UNSUPPORTED;
     }
-    if (!backend_ready()) return HAL_HID_NO_SINK;
+    int backend = select_backend();
+    if (backend == HID_BACKEND_NONE) return HAL_HID_NO_SINK;
 
-    bool caps = backend_caps_lock();
+    /* Pin the operation to one physical host for the whole string; never
+     * complete a password or field on a different transport if USB/BLE
+     * changes mid-typing. */
+    bool caps = backend_caps_lock_on(backend);
     for (size_t i = 0; i < len; i++) {
         uint8_t usage = 0;
         bool shift = false;
@@ -171,9 +187,9 @@ hal_hid_result_t hal_hid_type_text(const char *text)
         /* Caps Lock applies only to alphabetic keys. */
         if ((usage >= 0x04 && usage <= 0x1D)) shift = shift != caps;
         uint8_t modifier = shift ? 0x02 : 0x00; /* Left Shift */
-        if (!emit_key(modifier, usage)) {
+        if (!emit_key_on(backend, modifier, usage)) {
             uint8_t release[8] = {0};
-            (void)backend_send(release);
+            (void)backend_send_on(backend, release);
             return HAL_HID_ERR_IO;
         }
         /* Each key takes ~16 ms; feed/yield periodically so long field values

@@ -573,6 +573,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `OSM_SCREEN_POWER=1` / `OSM_SCREEN_DIM_MS` / `OSM_SCREEN_OFF_MS` | Opt into desktop screen dim/off state machine (persisted `data_device.json` defaults 20 s / 60 s drive normal operation). `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` are in-memory test overrides applied after persisted load (ms 100..86400000, off bumped if below dim; not persisted; desktop has no physical backlight). |
 | `OSM_SIM_HID=0` / `OSM_SIM_HID=1` | Desktop simulator fake HID keyboard sink starts disconnected (`0`, default connected) or connected; runtime test commands `CMD:HID_CONNECT:0|1`, `CMD:HID_STATE`, `CMD:HID_RESET`. |
 | `OSM_FW_PROMPT_TIMEOUT_MS` / `OSM_FW_RECV_TIMEOUT_MS` / `OSM_FW_TRANSFER_TIMEOUT_MS` | Desktop-only update timeout overrides in ms; defaults 120000 / 30000 / 900000. Parser accepts 50..600000 ms (`OSM_FW_TRANSFER_TIMEOUT_MS` values above 600000 are ignored, leaving the 900000 default). |
+| `OSM_OUTBOX_RETRY_MS` | Desktop-only outbox ACK retry timeout in ms (100..60000, default 8000) used when a sent envelope is not ACKed on a live connection. |
+| `OSM_DIAG_UPDATE_KEY` | Desktop-only diagnostics test hook overriding the reported `update_key` label (`dev`, `prod` or `custom`); the firmware trust table is unchanged. |
 | `OSM_PEER_SCAN_MS` / `OSM_PEER_RESPONSE_TIMEOUT_MS` / `OSM_PEER_PROMPT_TIMEOUT_MS` / `OSM_PEER_RESULT_MS` | Desktop-only nearby exchange timeout overrides in ms; defaults 30000 / 36000 / 30000 / 10000 (failure-result auto-dismiss); accepted 100..600000 (out-of-range ignored). |
 | `OSM_OTA_SLOT_SIZE` | Desktop OTA slot byte limit (default 2 MiB; values >=1024 accepted). |
 | `OSM_OTA_FAIL_BEGIN` / `OSM_OTA_FAIL_FINISH` / `OSM_OTA_FAIL_COMMIT` | Desktop OTA HAL failure injection (non-empty, not `0`). |
@@ -786,6 +788,7 @@ and is dispatched as a raw stream frame (up to the transport's advertised
 | `0xFE06` binary frame `[u32 LE offset][raw bytes]` | host → OSM | Firmware image stream (≤ advertised max_frame/window); no base64/text |
 | `OSM:FW_STATUS:<stage>[:<pct>]` / `OSM:FW_READY:2:<max_frame>:<window>:<size>` / `OSM:FW_ACK:<processed>` | OSM → host | Prompt/verifying/installing progress, binary stream caps/window, cumulative durable bytes written+hashed; device detail shows whole-KB received/total (`1367 KB`) |
 | `OSM:FW_INSTALLED:<version>:<build>` / `OSM:FW_DENIED:<reason>` / `OSM:FW_ERROR:<code>` | OSM → host | Installed/reboot, refusal (`locked`,`busy`,`board`,`security`,`size`,`format`,`unsupported`,`user`,`cancelled`), failure (`hash_mismatch`,`bad_signature`,`bad_image`,`bad_frame`,`ota_failed`,`low_battery`,`timeout`,`disconnected`,`aborted`,`locked`,`not_receiving`,`unknown`) |
+| `OSM:LOCKED` | OSM → host | Best-effort notice sent to authenticated hosts immediately before locking/stopping transports; the companion closes the link/offline while retaining queued envelopes |
 | `OSM:TIME:<epoch>:<tz_minutes>` | host → OSM | Clock sync (requires auth) |
 | `OSM:DIAG_REQ` / `OSM:DIAG:<json>` | host ↔ OSM | Diagnostics request / snapshot (requires auth) |
 | `OSM:MSG:<recipient_b64url>:<cipher_b64>` | OSM → host | Message with recipient contact name |

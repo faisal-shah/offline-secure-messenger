@@ -316,6 +316,7 @@ let totpPreview = null;
 const totpSendTokens = new Map();
 let totpQrDecodeSeq = 0;
 const pendingTotp = new Map();
+const totpStatusByDevice = new Map();
 function totpBusy(deviceId) {
   return totpSendTokens.has(deviceId) || pendingTotp.has(deviceId);
 }
@@ -1123,8 +1124,8 @@ function handleConnectionClosed(deviceId, conn) {
     try { conn.close(); } catch { /* already closed */ }
   }
   rejectPendingTotp(deviceId, "Connection lost before the OSM device confirmed the entry.");
-  if (deviceId === selectedDeviceId && activeTab === "totp")
-    setTotpStatus("Connection lost. Unlock the OSM device and reconnect.", true);
+  setTotpStatus("Connection lost. Unlock the OSM device and reconnect.", true,
+                deviceId);
   for (const timer of r.ackTimers?.values() || []) clearTimeout(timer);
   r.ackTimers?.clear();
   r.conn = null;
@@ -1179,6 +1180,12 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
         const what = msg.kind === "key" ? "Key exchange" : "Message";
         showToast(msg.recipient ? `${what} for ${msg.recipient} received.` : `${what} received.`);
       }
+      return true;
+    }
+    case "locked": {
+      handleConnectionClosed(deviceId, conn);
+      showToast("OSM device locked. Unlock it on the device, then reconnect.",
+                "error");
       return true;
     }
     case "device_name": {
@@ -1568,6 +1575,8 @@ function openHostSettings() {
             return;
           }
           renderHostChip();
+          const cur = currentDevice();
+          if (cur) renderDeviceHeader(cur);
           close();
           for (const dev of state.devices) {
             const r = runtime.get(dev.id);
@@ -1688,7 +1697,10 @@ async function useLatestFirmware() {
     if (bytesToHex(digest) !== expectedSha) {
       throw new Error("Downloaded firmware does not match the catalog SHA-256.");
     }
-    await selectFirmwareArrayBuffer(buf, file, seq);
+    const meta = Array.isArray(fwManifestPackages)
+      ? fwManifestPackages.find((p) => p.file === file) || null
+      : null;
+    await selectFirmwareArrayBuffer(buf, file, seq, meta);
   } catch (e) {
     if (seq !== fwSelectSeq) return;
     fwFileError = e?.message || "Could not load latest firmware.";
@@ -1700,7 +1712,7 @@ async function useLatestFirmware() {
   }
 }
 
-async function selectFirmwareArrayBuffer(buffer, name, seq) {
+async function selectFirmwareArrayBuffer(buffer, name, seq, meta = null) {
   try {
     if (!buffer || buffer.byteLength < 256 || buffer.byteLength > 4 * 1024 * 1024) {
       throw new Error("Unsupported firmware file size.");
@@ -1708,6 +1720,11 @@ async function selectFirmwareArrayBuffer(buffer, name, seq) {
     const pkg = await verifyFirmwarePackage(new Uint8Array(buffer));
     if (seq !== fwSelectSeq) return;
     selectedFirmware = { ...pkg, name: name || "update.osmfw" };
+    if (meta) {
+      selectedFirmware.profile = meta.profile;
+      selectedFirmware.key = meta.key;
+      selectedFirmware.release = meta.release;
+    }
     fwFileError = "";
     renderFirmwareCard();
     showToast(`Selected firmware v${pkg.version} for ${pkg.board}. Image hash verified; signature is checked on the device after approval.`);
@@ -1752,6 +1769,10 @@ function renderFirmwareCard() {
       if (diag.locked === 1) blockers.push("Unlock the OSM device before installing.");
       if (diag.board && diag.board !== selectedFirmware.board) {
         blockers.push(`Package is for board ${selectedFirmware.board}, but the device is ${diag.board}.`);
+      }
+      if (selectedFirmware.key && diag.update_key &&
+          selectedFirmware.key !== diag.update_key) {
+        blockers.push(`Package is signed for the "${selectedFirmware.key}" update key, but this device uses "${diag.update_key}".`);
       }
     }
   }
@@ -1886,8 +1907,8 @@ function cancelFirmwareUpdate(update) {
   const abortSent = sendFwAbort(update);
   const deviceId = update.deviceId;
   const conn = update.conn;
-  finishFirmwareModal(update);
   if (abortSent) beginFwAbortDrain(deviceId, conn);
+  finishFirmwareModal(update);
   showToast("Firmware update cancelled.");
 }
 
@@ -2019,7 +2040,8 @@ function installSelectedFirmware() {
   }
   const diag = dev.diag || {};
   if (diag.ota_supported === 0 || diag.locked === 1 ||
-      (diag.board && diag.board !== pkg.board)) {
+      (diag.board && diag.board !== pkg.board) ||
+      (pkg.key && diag.update_key && pkg.key !== diag.update_key)) {
     renderFirmwareCard();
     showToast("Resolve the firmware update requirements first.", "error");
     return;
@@ -2155,9 +2177,17 @@ function totpErrorMessage(code) {
   }
 }
 
-function setTotpStatus(text, isError = false) {
-  el.totpStatus.textContent = text || "";
-  el.totpStatus.style.color = isError ? "var(--red)" : "";
+function setTotpStatus(text, isError = false, deviceId = selectedDeviceId) {
+  const id = deviceId || selectedDeviceId;
+  if (id) {
+    if (text) totpStatusByDevice.set(id, { text: String(text), error: !!isError });
+    else totpStatusByDevice.delete(id);
+  }
+  if (!id || id === selectedDeviceId) {
+    const cur = id ? totpStatusByDevice.get(id) : null;
+    el.totpStatus.textContent = cur?.text || "";
+    el.totpStatus.style.color = cur?.error ? "var(--red)" : "";
+  }
 }
 
 function updateTotpSendButton() {
@@ -2218,6 +2248,11 @@ function refreshTotpPreview() {
 }
 
 function renderTotpPanel() {
+  const cur = selectedDeviceId
+    ? totpStatusByDevice.get(selectedDeviceId)
+    : null;
+  el.totpStatus.textContent = cur?.text || "";
+  el.totpStatus.style.color = cur?.error ? "var(--red)" : "";
   updateTotpSendButton();
 }
 
@@ -2324,7 +2359,6 @@ function handleTotpResponse(deviceId, msg) {
     totpSendTokens.delete(deviceId);
     updateTotpSendButton();
   }
-  const viewThisDevice = selectedDeviceId === deviceId && activeTab === "totp";
   if (msg.type === "totp_ok") {
     if (pending) {
       pending.resolve({ entry: pending.entry, entryId: msg.entryId });
@@ -2337,7 +2371,7 @@ function handleTotpResponse(deviceId, msg) {
   if (pending) {
     pending.reject(new Error(message));
   } else {
-    if (viewThisDevice) setTotpStatus(message, true);
+    setTotpStatus(message, true, deviceId);
     showToast(message, "error");
   }
 }
@@ -2406,17 +2440,16 @@ async function onTotpSendClick() {
   const targetId = dev.id;
   const token = {};
   totpSendTokens.set(targetId, token);
-  setTotpStatus("Encrypting and sending to the OSM device…");
+  setTotpStatus("Encrypting and sending to the OSM device…", false, targetId);
   updateTotpSendButton();
-  const viewThisDevice = () => selectedDeviceId === targetId && activeTab === "totp";
   try {
     const result = await sendTotpProvision(dev, entry);
-    if (viewThisDevice())
-      setTotpStatus(`Saved on device (entry #${result.entryId}).`);
+    setTotpStatus(`Saved on device (entry #${result.entryId}).`, false,
+                  targetId);
     showToast(`Authenticator entry #${result.entryId} saved on ${dev.name}.`);
   } catch (err) {
     const message = err?.message || "Provisioning failed.";
-    if (viewThisDevice()) setTotpStatus(message, true);
+    setTotpStatus(message, true, targetId);
     showToast(`${dev.name}: ${message}`, "error");
   } finally {
     if (totpSendTokens.get(targetId) === token)

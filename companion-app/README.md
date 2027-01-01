@@ -291,6 +291,7 @@ firmware; envelopes and stream frames handled by this app:
 | `0xFE06` binary frame `[u32 LE offset][raw image bytes]` | host → device | Firmware image stream frame (≤ advertised `max_frame`; BLE up to 244 B, USB/TCP 1024 B); bypasses text/base64 |
 | `OSM:FW_ABORT` | host → device | Cancel pending prompt/transfer |
 | `OSM:FW_STATUS:prompt|preparing|verifying|installing:<pct>` | device → host | Update stage/progress (`installing:100` while validating/committing) |
+| `OSM:LOCKED` | device → host | Device locked; host closes the link and shows unlock guidance, keeping queued envelopes |
 | `OSM:TOTP_OK:<entry_id>` | device → host | Authenticator entry stored (or idempotent duplicate) |
 | `OSM:TOTP_ERR:<code>` | device → host | Provisioning rejected (`unauth`, `locked`, `bad_crypto`, `invalid`, `full`, `storage`) |
 | `OSM:FW_READY:2:<max_frame>:<window>:<image_size>` | device → host | Prompt approved; binary stream caps and receive window |

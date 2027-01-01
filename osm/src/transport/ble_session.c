@@ -144,8 +144,14 @@ bool ble_session_unsubscribe(ble_session_table_t *table, int slot,
     if (was_active) {
         /* Subscriptions restart a new session epoch on the same ACL link so
          * already-queued connect/RX events for the previous epoch cannot be
-         * applied after a resubscribe. */
+         * applied after a resubscribe. Per-epoch link policy resets too so a
+         * fast firmware-transfer interval never leaks into the next epoch. */
         s->generation = next_generation(table);
+        s->fast_desired = false;
+        s->fast_applied = false;
+        s->params_initialized = false;
+        s->params_requested = false;
+        s->params_fast = false;
     }
     return notify;
 }

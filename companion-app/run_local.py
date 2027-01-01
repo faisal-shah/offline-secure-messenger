@@ -131,17 +131,19 @@ class BridgeSession:
             return pending, self.closed, overflow
 
     def close(self, mark_closed=True):
-        with self.send_lock:
+        with self.cond:
             already = self.closed
             self.closed = True
-            try:
-                self.sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                self.sock.close()
-            except OSError:
-                pass
+        # Never block on send_lock: a sendall() stuck on a stalled peer holds
+        # it. Shutting the socket down from here unblocks that writer.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
         if mark_closed and not already:
             with self.cond:
                 self.cond.notify_all()

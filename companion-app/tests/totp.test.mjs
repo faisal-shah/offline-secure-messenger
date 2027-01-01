@@ -216,6 +216,7 @@ test("raw Base32 input defaults, optional metadata and limits", () => {
 });
 
 test("protocol parses TOTP ACK/error envelopes safely", () => {
+  assert.deepEqual(parseEnvelope("OSM:LOCKED"), { type: "locked" });
   assert.deepEqual(parseEnvelope("OSM:TOTP_OK:3"),
     { type: "totp_ok", entryId: 3 });
   assert.deepEqual(parseEnvelope("OSM:TOTP_ERR:locked"),

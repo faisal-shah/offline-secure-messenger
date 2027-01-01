@@ -4021,3 +4021,102 @@ def test_pairing_and_update_prompts_ignore_held_presses_across_requests():
         _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)
 
+def test_sd_format_never_follows_symlinks_and_reports_failures():
+    work = tempfile.mkdtemp(prefix="osm_ui_sd_symlink_")
+    old_disable = os.environ.pop("OSM_SD_DISABLE", None)
+    old_root = os.environ.get("OSM_SD_ROOT")
+    o = None
+    ro_dir = None
+    try:
+        dev = os.path.join(work, "dev")
+        os.makedirs(dev, exist_ok=True)
+        card = os.path.join(work, "card")
+        victim = os.path.join(work, "victim")
+        os.makedirs(card)
+        os.makedirs(victim)
+        keep = os.path.join(victim, "keep.txt")
+        with open(keep, "w") as f:
+            f.write("do not delete")
+        os.symlink("../victim", os.path.join(card, "escape"))
+        os.symlink(".", os.path.join(card, "self"))
+        os.environ["OSM_SD_ROOT"] = card
+
+        o = start_ready("Alice", work_dir=dev)
+        open_settings_app(o)
+        o.tap_obj("hosts_tab_device")
+        o.tap_obj("sd_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "SD", desc="SD screen")
+        assert "Mounted" in (o.text("sd_state") or "")
+        o.tap_obj("sd_format_btn")
+        o.tap_obj("sd_format_confirm_btn")
+        o.wait_for(lambda: "formatted" in (o.text("sd_message") or ""),
+                   desc="format success")
+        assert os.path.exists(keep), "format followed symlink outside card"
+        assert not os.path.lexists(os.path.join(card, "escape"))
+        assert not os.path.lexists(os.path.join(card, "self"))
+
+        if os.geteuid() != 0:
+            # A directory whose contents cannot be removed must fail format
+            # rather than report success with stale files left behind.
+            ro_dir = os.path.join(card, "locked")
+            os.makedirs(ro_dir)
+            stale = os.path.join(ro_dir, "stale.bin")
+            with open(stale, "w") as f:
+                f.write("x")
+            os.chmod(ro_dir, 0o555)
+            o.tap_obj("sd_format_btn")
+            o.tap_obj("sd_format_confirm_btn")
+            o.wait_for(lambda: "failed" in
+                       (o.text("sd_message") or "").lower(),
+                       desc="format failure reported")
+            assert os.path.exists(stale), "failed format removed protected file"
+    finally:
+        if ro_dir and os.path.isdir(ro_dir):
+            os.chmod(ro_dir, 0o755)
+        if old_disable is None:
+            os.environ.pop("OSM_SD_DISABLE", None)
+        else:
+            os.environ["OSM_SD_DISABLE"] = old_disable
+        if old_root is None:
+            os.environ.pop("OSM_SD_ROOT", None)
+        else:
+            os.environ["OSM_SD_ROOT"] = old_root
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+def test_auth_req_clears_orphaned_pairing_prompt():
+    work = tempfile.mkdtemp(prefix="osm_ui_auth_pair_clear_")
+    ca1 = ca2 = None
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        ca1 = TcpClient(o.port, "Laptop")
+        ca2 = TcpClient(o.port, "Phone")
+        assert ca1.connect(pair=False) and ca2.connect(pair=False)
+        ca1.pair_request("Laptop")
+        o.wait_for(lambda: o.text("pair_host_name") == "Laptop" and
+                   o.find("pair_approve_btn", name_only=True) is not None,
+                   desc="Laptop pair prompt")
+        ca2.pair_request("Phone")
+        # The same connection switches from PAIR2 to AUTH_REQ (unknown host):
+        # the stale Laptop prompt must close/advance to the queued Phone one.
+        ca1.send_message(
+            CHAR_UUID_RX,
+            f"OSM:AUTH_REQ:unknown-host-1234:{b64url_encode('Laptop')}".encode())
+        o.wait_for(lambda: o.text("pair_host_name") == "Phone",
+                   desc="prompt advanced to queued Phone request")
+        assert o.find("pair_approve_btn", name_only=True) is not None
+        assert o.state()["hosts"] == []
+        o.tap_obj("pair_approve_btn")
+        assert ca2._wait_auth(b"OSM:PAIR_OK2:", 4.0)
+        assert [h["name"] for h in o.state()["hosts"]] == ["Phone"]
+    finally:
+        for ca in (ca1, ca2):
+            if ca:
+                try:
+                    ca.disconnect()
+                except Exception:
+                    pass
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+

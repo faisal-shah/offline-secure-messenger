@@ -1052,12 +1052,19 @@ static void handle_auth_req(int client_idx, const char *arg)
         app_log("CA->OSM", "Invalid AUTH_REQ host name");
         return;
     }
+    client_session_t *prior = &g_app.client_sessions[client_idx];
+    bool had_pair_prompt = prior->state == CLIENT_SESS_PAIR_PROMPT ||
+                           prior->state == CLIENT_SESS_PAIR_QUEUED;
     paired_host_t *h = hosts_find_by_id(host_id);
     if (!h) {
         char env[HOST_ID_LEN + 32];
         snprintf(env, sizeof(env), "%s%s:unknown", MSG_PREFIX_UNPAIRED, host_id);
         send_envelope_to_client(client_idx, env);
         session_clear(client_idx);
+        if (had_pair_prompt) {
+            app_pairing_show_next();
+            ui_status_bar_refresh_all();
+        }
         app_log("CA->OSM", "AUTH_REQ rejected: unknown host");
         return;
     }
@@ -1084,6 +1091,10 @@ static void handle_auth_req(int client_idx, const char *arg)
     snprintf(env, sizeof(env), "%s%s:%s:%s", MSG_PREFIX_AUTH_CHALLENGE,
              g_app.device_id, h->host_id, nonce);
     send_envelope_to_client(client_idx, env);
+    if (had_pair_prompt) {
+        app_pairing_show_next();
+        ui_status_bar_refresh_all();
+    }
     app_log("CA->OSM", "Issued host authentication challenge");
 }
 
@@ -1815,6 +1826,14 @@ static void app_clear_client_sessions_for_lock(void)
     refresh_kex_ui();
 }
 
+static void app_notify_hosts_locked(void)
+{
+    for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
+        if (g_app.client_sessions[i].state == CLIENT_SESS_AUTHED)
+            send_envelope_to_client(i, "OSM:LOCKED");
+    }
+}
+
 static void app_quiesce_for_lock(void)
 {
     /* Clear app-side sessions first so transport disconnect callbacks cannot
@@ -1848,6 +1867,7 @@ void app_lock_device(void)
 {
     if (g_app.locked || !lock_has_pin()) return;
     fw_update_on_lock();
+    app_notify_hosts_locked();
     app_clear_vault();
     lock_lock();
     g_app.locked = true;
@@ -1871,6 +1891,7 @@ void app_vault_fail_closed(const char *reason)
         if (g_app.locked) return;
     }
     fw_update_on_lock();
+    app_notify_hosts_locked();
     app_clear_vault();
     secure_storage_lock();
     g_app.locked = true;
@@ -2267,7 +2288,12 @@ static bool handle_encrypted_msg(const char *ciphertext)
         }
         secure_zero(plaintext, sizeof(plaintext));
     }
+    bool malformed_ciphertext = !decoded;
     secure_zero(raw, sizeof(raw));
+    if (malformed_ciphertext) {
+        app_log("CA->OSM", "Malformed ciphertext ignored");
+        return true; /* permanently undecodable; drop and ACK */
+    }
     if (g_app.pending_key_count > 0) {
         app_log("CA->OSM", "Could not decrypt yet (pending key assignment)");
         return false; /* retry after the peer key is assigned */
@@ -2351,6 +2377,15 @@ void app_build_diag_json(char *out, size_t out_len)
     memset(&bg, 0, sizeof(bg));
     hal_boot_guard_get(&bg);
 
+    const char *diag_update_key = fw_update_key_type();
+#ifndef OSM_MCU_BUILD
+    const char *env_update_key = getenv("OSM_DIAG_UPDATE_KEY");
+    if (env_update_key &&
+        (strcmp(env_update_key, "dev") == 0 ||
+         strcmp(env_update_key, "prod") == 0 ||
+         strcmp(env_update_key, "custom") == 0))
+        diag_update_key = env_update_key;
+#endif
     int pos = snprintf(out, out_len,
         "{\"fw\":\"%s\",\"build\":\"%s\",\"built\":\"%s\",\"reset\":\"%s\","
         "\"uptime\":%u,\"heap_free\":%u,\"heap_min\":%u,\"heap_total\":%u,"
@@ -2376,7 +2411,7 @@ void app_build_diag_json(char *out, size_t out_len)
         (unsigned)s_screen_dim_ms, (unsigned)s_screen_off_ms,
         app_screen_brightness_setting(), app_screen_brightness_percent(),
         hal_ota_board_id(), hal_ota_supported() ? 1 : 0,
-        hal_ota_running_slot(), fw_update_key_type(),
+        hal_ota_running_slot(), diag_update_key,
         hal_sd_is_mounted() ? 1 : 0,
         (unsigned long long)diag_sd_total, (unsigned long long)diag_sd_free,
         g_app.battery_valid ? 1 : 0, (unsigned)g_app.battery_pct,
@@ -3330,6 +3365,22 @@ bool app_outbox_enqueue(uint16_t char_uuid, const char *data)
     return true;
 }
 
+#define OUTBOX_ACK_RETRY_MS 8000u
+
+static uint32_t outbox_ack_retry_ms(void)
+{
+#ifndef OSM_MCU_BUILD
+    const char *v = getenv("OSM_OUTBOX_RETRY_MS");
+    if (v && v[0]) {
+        char *end = NULL;
+        long n = strtol(v, &end, 10);
+        if (end && !*end && n >= 100 && n <= 60000)
+            return (uint32_t)n;
+    }
+#endif
+    return OUTBOX_ACK_RETRY_MS;
+}
+
 void app_outbox_flush(void)
 {
     if (g_app.outbox_count == 0) return;
@@ -3350,10 +3401,17 @@ void app_outbox_flush(void)
         return;
     }
 
+    uint32_t now = hal_get_ms();
+    uint32_t retry_ms = outbox_ack_retry_ms();
     uint32_t sent = 0;
     for (uint32_t i = 0; i < g_app.outbox_count; i++) {
         outbox_entry_t *e = &g_app.outbox[i];
-        if (e->sent) continue;  /* Already sent, waiting for ACK */
+        if (e->sent) {
+            /* Already sent: resend after a bounded timeout if the ACK was
+             * lost while the same connection stayed up. */
+            if ((uint32_t)(now - e->sent_ms) < retry_ms) continue;
+            e->sent = false;
+        }
         if (!e->host_id[0]) continue;
         int client_idx = client_for_host_id(e->host_id);
         if (client_idx < 0) continue;
@@ -3362,6 +3420,7 @@ void app_outbox_flush(void)
                                    (const uint8_t *)e->data,
                                    strlen(e->data))) {
             e->sent = true;
+            e->sent_ms = now;
             sent++;
         }
     }

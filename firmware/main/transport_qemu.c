@@ -17,6 +17,17 @@ static bool s_tx_active[TRANSPORT_MAX_CLIENTS];
 static char s_tx_last[TRANSPORT_MAX_CLIENTS][TRANSPORT_MAX_MSG_SIZE + 1];
 static bool s_tx_ready[TRANSPORT_MAX_CLIENTS];
 
+static void qemu_tx_reset(int slot)
+{
+    if (slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
+    s_tx_asm_len[slot] = 0;
+    s_tx_expected[slot] = 0;
+    s_tx_seq[slot] = 0;
+    s_tx_active[slot] = false;
+    s_tx_last[slot][0] = '\0';
+    s_tx_ready[slot] = false;
+}
+
 void transport_init(transport_t *t, uint16_t port)
 {
     (void)port;
@@ -24,9 +35,7 @@ void transport_init(transport_t *t, uint16_t port)
     memset(t, 0, sizeof(*t));
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         t->clients[i].state = CLIENT_DISCONNECTED;
-        s_tx_asm_len[i] = 0;
-        s_tx_active[i] = false;
-        s_tx_ready[i] = false;
+        qemu_tx_reset(i);
     }
 }
 
@@ -45,8 +54,7 @@ bool transport_stop(transport_t *t)
         t->clients[i].state = CLIENT_DISCONNECTED;
         t->clients[i].rx_active = false;
         t->clients[i].rx_len = 0;
-        s_tx_active[i] = false;
-        s_tx_asm_len[i] = 0;
+        qemu_tx_reset(i);
     }
     return true;
 }
@@ -80,20 +88,24 @@ bool transport_send_raw(transport_t *t, int client_idx,
     if (flags & FRAG_FLAG_ACK) return true; /* ACK frame: not a message payload */
 
     if (flags & FRAG_FLAG_START) {
+        qemu_tx_reset(client_idx);
         if (plen < 2) return false;
-        s_tx_expected[client_idx] =
-            (size_t)payload[0] | ((size_t)payload[1] << 8);
-        if (s_tx_expected[client_idx] > TRANSPORT_MAX_MSG_SIZE) return false;
+        size_t expected = (size_t)payload[0] | ((size_t)payload[1] << 8);
+        if (expected > TRANSPORT_MAX_MSG_SIZE || seq != 0) return true;
+        s_tx_expected[client_idx] = expected;
         payload += 2;
         plen -= 2;
-        s_tx_asm_len[client_idx] = 0;
         s_tx_seq[client_idx] = 0;
         s_tx_active[client_idx] = true;
     }
-    if (!s_tx_active[client_idx] || seq != s_tx_seq[client_idx])
+    if (!s_tx_active[client_idx] || seq != s_tx_seq[client_idx]) {
+        qemu_tx_reset(client_idx);
         return true; /* drop malformed/out-of-order fragment like a radio stack */
-    if (s_tx_asm_len[client_idx] + plen > s_tx_expected[client_idx])
+    }
+    if (s_tx_asm_len[client_idx] + plen > s_tx_expected[client_idx]) {
+        qemu_tx_reset(client_idx);
         return true;
+    }
     if (plen)
         memcpy(s_tx_asm[client_idx] + s_tx_asm_len[client_idx], payload, plen);
     s_tx_asm_len[client_idx] += plen;
@@ -108,6 +120,8 @@ bool transport_send_raw(transport_t *t, int client_idx,
         }
         s_tx_active[client_idx] = false;
         s_tx_asm_len[client_idx] = 0;
+        s_tx_expected[client_idx] = 0;
+        s_tx_seq[client_idx] = 0;
     }
     return true;
 }
@@ -117,6 +131,7 @@ bool transport_send_raw(transport_t *t, int client_idx,
 void qemu_transport_test_connect(transport_t *t, int slot)
 {
     if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return;
+    qemu_tx_reset(slot);
     t->clients[slot].state = CLIENT_CONNECTED;
     t->clients[slot].stream_max_frame = 1024;
     t->clients[slot].stream_window = 32768;
@@ -136,6 +151,7 @@ void qemu_transport_test_disconnect(transport_t *t, int slot)
     t->clients[slot].state = CLIENT_DISCONNECTED;
     t->clients[slot].rx_active = false;
     t->clients[slot].rx_len = 0;
+    qemu_tx_reset(slot);
 }
 
 void qemu_transport_test_inject(transport_t *t, int slot, const char *envelope)

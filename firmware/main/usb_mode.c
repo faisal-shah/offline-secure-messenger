@@ -162,6 +162,17 @@ bool usb_mode_arm_one_shot(uint32_t seconds)
 
 bool usb_mode_disarm(void)
 {
+    /* Cancel an active in-run one-shot watchdog as well as any pending NVS
+     * flag; the flag was consumed at boot so NVS erase alone is a no-op. */
+    if (s_active && s_one_shot) {
+        if (s_wd_timer) {
+            (void)esp_timer_stop(s_wd_timer);
+            (void)esp_timer_delete(s_wd_timer);
+            s_wd_timer = NULL;
+        }
+        s_one_shot = false;
+        s_timeout_s = 0;
+    }
     nvs_handle_t h;
     if (nvs_open(USB_MODE_NVS_NS, NVS_READWRITE, &h) != ESP_OK)
         return false;
@@ -174,6 +185,7 @@ bool usb_mode_disarm(void)
 
 bool usb_mode_is_armed(void)
 {
+    if (s_active && s_one_shot) return true;
     nvs_handle_t h;
     if (nvs_open(USB_MODE_NVS_NS, NVS_READONLY, &h) != ESP_OK)
         return false;
