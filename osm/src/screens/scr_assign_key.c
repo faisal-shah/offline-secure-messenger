@@ -75,9 +75,19 @@ static void assign_to_contact_cb(lv_event_t *e)
         c->status = old_status;
         if (!contacts_save()) {
             app_log("KeyExchange", "Rollback contact save failed; reloading");
-            (void)contacts_load();
+            if (!contacts_load()) {
+                ui_busy_hide();
+                app_vault_fail_closed(
+                    "Key assignment contact rollback failed; locking fail-closed");
+                return;
+            }
         }
-        (void)app_pending_keys_load();
+        if (!app_pending_keys_load()) {
+            ui_busy_hide();
+            app_vault_fail_closed(
+                "Pending-key rollback failed; locking fail-closed");
+            return;
+        }
         ui_busy_hide();
         scr_assign_key_refresh();
         info_lbl_set_storage_error();
@@ -180,9 +190,23 @@ static void confirm_new_cb(lv_event_t *e)
         contacts_delete(c->id);
         if (!contacts_save()) {
             app_log("KeyExchange", "Rollback contact save failed; reloading");
-            (void)contacts_load();
+            if (!contacts_load()) {
+                ui_busy_hide();
+                lv_label_set_text(new_contact_error_lbl,
+                                  "Storage error - key not assigned");
+                app_vault_fail_closed(
+                    "Key assignment contact rollback failed; locking fail-closed");
+                return;
+            }
         }
-        (void)app_pending_keys_load();
+        if (!app_pending_keys_load()) {
+            ui_busy_hide();
+            lv_label_set_text(new_contact_error_lbl,
+                              "Storage error - key not assigned");
+            app_vault_fail_closed(
+                "Pending-key rollback failed; locking fail-closed");
+            return;
+        }
         g_app.storage_error = true;
         ui_busy_hide();
         lv_label_set_text(new_contact_error_lbl,

@@ -17,6 +17,9 @@ struct ble_gap_event;
 int ble_services_gatt_add(void);
 /* Clear runtime state; called on transport stop/start. */
 void ble_services_reset(void);
+/* NimBLE host reset: clear all connection/owner state and ask the app poll
+ * to cancel any in-progress FIDO BLE request (runs on the NimBLE host task). */
+void ble_services_on_reset(void);
 /* Forward GAP events (connect/disconnect/encrypt/subscribe/repeat pairing). */
 void ble_services_on_gap_event(const struct ble_gap_event *event);
 /* Drain queued FIDO BLE fragments on the app/UI task. Call from transport_poll. */

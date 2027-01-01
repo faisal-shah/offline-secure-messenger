@@ -245,13 +245,16 @@ void ble_session_set_fast(ble_session_table_t *table, int slot, bool enable)
     ble_session_slot_t *s = &table->slots[slot];
     if (s->fast_desired == enable) return;
     s->fast_desired = enable;
-    /* When the desired mode changes while an older-mode request is logically
-     * pending, abandon that logical request so the caller's immediate
-     * request_conn_params() can issue the new mode. The controller rejects a
-     * truly overlapping procedure with EALREADY (clearing the flag again); if
-     * the previous request was a controller no-op that never emits
-     * BLE_GAP_EVENT_CONN_UPDATE, this still lets the new request proceed. */
-    if (s->params_requested && s->params_fast != enable)
+    /* When desired changes to a mode different from the last applied mode
+     * while an older-mode request is pending, abandon that logical request so
+     * request_conn_params() can immediately ask for the new mode (the
+     * controller rejects a truly overlapping procedure with EALREADY, and the
+     * completion event still retries). If desired returns to the already
+     * applied mode while the opposite mode is in flight, keep tracking the
+     * request: its CONN_UPDATE records the actual applied mode and then asks
+     * for a correction back to the desired mode. */
+    if (s->params_requested && s->params_fast != enable &&
+        enable != s->fast_applied)
         s->params_requested = false;
 }
 

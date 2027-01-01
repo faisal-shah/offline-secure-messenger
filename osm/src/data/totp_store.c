@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #define TOTP_STORE_FILE "data_totp.json"
 #define TOTP_STORE_VERSION 1u
@@ -86,6 +87,7 @@ bool totp_save(void)
         return false;
     }
     char secret_b32[TOTP_MAX_SECRET_BYTES * 2 + 8];
+    crypto_wipe(secret_b32, sizeof(secret_b32));
     bool ok = false;
     char *p = buf;
     p += sprintf(p, "{\n  \"version\": %u,\n  \"entries\": [",
@@ -93,7 +95,7 @@ bool totp_save(void)
     for (uint32_t i = 0; i < g_app.totp_count; i++) {
         hal_cooperate();
         totp_entry_t *e = &g_app.totp_entries[i];
-        memset(secret_b32, 0, sizeof(secret_b32));
+        crypto_wipe(secret_b32, sizeof(secret_b32));
         if (!totp_base32_encode(e->secret, e->secret_len, secret_b32,
                                 sizeof(secret_b32))) {
             g_app.storage_error = true;
@@ -220,11 +222,11 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
 
 static bool parse_entry(jp_t *j, totp_entry_t *e)
 {
-    memset(e, 0, sizeof(*e));
+    crypto_wipe(e, sizeof(*e));
     char secret_text[256];
     char alg_text[16];
-    memset(secret_text, 0, sizeof(secret_text));
-    memset(alg_text, 0, sizeof(alg_text));
+    crypto_wipe(secret_text, sizeof(secret_text));
+    crypto_wipe(alg_text, sizeof(alg_text));
     bool ok = false;
     if (!jp_consume(j, '{')) goto done;
     if (!jp_key(j, "id")) goto done;
@@ -392,6 +394,18 @@ totp_entry_t *totp_find_duplicate(const char *issuer, const char *account,
     return NULL;
 }
 
+/* Wipe a destination buffer before replacing a text field so shorter values
+ * never leave the previous suffix in RAM. */
+static void wipe_copy(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return;
+    if (src && (uintptr_t)src >= (uintptr_t)dst &&
+        (uintptr_t)src < (uintptr_t)dst + cap)
+        return;
+    crypto_wipe(dst, cap);
+    snprintf(dst, cap, "%s", src ? src : "");
+}
+
 totp_entry_t *totp_add(const char *title, const char *issuer,
                        const char *account, const uint8_t *secret,
                        size_t secret_len, uint8_t algorithm, uint8_t digits,
@@ -412,11 +426,11 @@ totp_entry_t *totp_add(const char *title, const char *issuer,
     uint32_t id = alloc_entry_id();
     if (id == 0) return NULL;
     totp_entry_t *e = &g_app.totp_entries[g_app.totp_count];
-    memset(e, 0, sizeof(*e));
+    crypto_wipe(e, sizeof(*e));
     e->id = id;
-    snprintf(e->title, sizeof(e->title), "%s", title);
-    snprintf(e->issuer, sizeof(e->issuer), "%s", issuer ? issuer : "");
-    snprintf(e->account, sizeof(e->account), "%s", account ? account : "");
+    wipe_copy(e->title, sizeof(e->title), title);
+    wipe_copy(e->issuer, sizeof(e->issuer), issuer ? issuer : "");
+    wipe_copy(e->account, sizeof(e->account), account ? account : "");
     memcpy(e->secret, secret, secret_len);
     e->secret_len = (uint8_t)secret_len;
     e->algorithm = algorithm;
@@ -438,9 +452,9 @@ bool totp_rename(uint32_t id, const char *title)
     if (strcmp(e->title, title) == 0) return true;
     char backup[TOTP_MAX_TITLE_LEN];
     memcpy(backup, e->title, sizeof(backup));
-    snprintf(e->title, sizeof(e->title), "%s", title);
+    wipe_copy(e->title, sizeof(e->title), title);
     if (!totp_save()) {
-        memcpy(e->title, backup, sizeof(backup));
+        wipe_copy(e->title, sizeof(e->title), backup);
         crypto_wipe(backup, sizeof(backup));
         rollback_after_save_failure();
         return false;

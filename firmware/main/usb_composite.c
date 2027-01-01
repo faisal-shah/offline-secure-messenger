@@ -30,6 +30,7 @@
 #include "esp_system.h"
 #include "app.h"
 #include "debug_ui.h"
+#include "fido/fido.h"
 #include "fido/fido_hid.h"
 #include "transport/transport.h"
 
@@ -128,6 +129,16 @@ static const char *const s_string_ptrs[] = {
 
 /* ---- runtime state ---- */
 
+/* Enough room for the initial CTAPHID report plus every continuation report
+ * of a maximum-length message (57-byte first payload, 59-byte continuations),
+ * so a large PIN/credential request is never silently dropped mid-flight. */
+#define USB_FIDO_QUEUE_LEN 48
+_Static_assert(USB_FIDO_QUEUE_LEN >=
+               1 + (FIDO_MAX_MESSAGE - (FIDO_HID_PACKET_SIZE - 7) +
+                    (FIDO_HID_PACKET_SIZE - 5) - 1) /
+                   (FIDO_HID_PACKET_SIZE - 5),
+               "USB FIDO queue must fit a maximum CTAPHID message");
+
 typedef struct {
     uint8_t data[64];
 } usb_fido_evt_t;
@@ -219,7 +230,7 @@ bool usb_composite_init(void)
     hal_device_uid_bytes(uid);
     snprintf(s_serial, sizeof(s_serial), "OSM-%02X%02X%02X%02X%02X%02X",
              uid[0], uid[1], uid[2], uid[3], uid[4], uid[5]);
-    s_fido_q = xQueueCreate(8, sizeof(usb_fido_evt_t));
+    s_fido_q = xQueueCreate(USB_FIDO_QUEUE_LEN, sizeof(usb_fido_evt_t));
     if (!s_fido_q) return false;
     tinyusb_config_t cfg = TINYUSB_DEFAULT_CONFIG(usb_event_cb, NULL);
     cfg.descriptor.device = &s_device_desc;
@@ -375,7 +386,7 @@ void usb_composite_poll(void)
     }
     if (!mounted || !s_fido_q) return;
     usb_fido_evt_t evt;
-    for (int drained = 0; drained < 8; drained++) {
+    for (int drained = 0; drained < USB_FIDO_QUEUE_LEN; drained++) {
         if (xQueueReceive(s_fido_q, &evt, 0) != pdTRUE) break;
         if (locked) continue;
         fido_hid_on_report(evt.data);
@@ -452,6 +463,15 @@ static void usb_osm_feed(transport_t *t, int slot,
 #if CONFIG_OSM_DEBUG_UI
         /* At a frame boundary, printable ASCII starts a debug line;
          * valid binary protocol frames always start with length 0x00. */
+        if (s_osm_rx_len == 0 &&
+            (s_dbg_len > 0 || s_dbg_overflow) &&
+            !(buf[pos] >= 0x20 && buf[pos] < 0x7f) &&
+            buf[pos] != '\r' && buf[pos] != '\n') {
+            /* A non-printable byte inside an incomplete debug line aborts
+             * the line and starts a binary OSM frame instead of swallowing
+             * it as command text (mirrors the locked debug-only feed). */
+            usb_dbg_reset();
+        }
         if (s_osm_rx_len == 0 &&
             (s_dbg_len > 0 || s_dbg_overflow ||
              (buf[pos] >= 0x20 && buf[pos] < 0x7f))) {

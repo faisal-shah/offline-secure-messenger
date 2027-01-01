@@ -362,6 +362,31 @@ static void test_interval_policy_and_retries(void)
         assert(f);
     }
 
+    /* Returning desired to the already-applied mode while a request for the
+     * other mode is in flight keeps tracking that request: its completion
+     * records the actual fast mode and requests a low-power correction. */
+    {
+        ble_session_table_t t6;
+        ble_session_init(&t6);
+        int s = ble_session_ensure(&t6, 12);
+        uint16_t h = 0;
+        bool f = true;
+        assert(ble_session_begin_params(&t6, s, &h, &f));
+        assert(h == 12 && !f);
+        assert(!ble_session_conn_update(&t6, s, 12, 0, &retry_h, &retry_fast));
+        ble_session_set_fast(&t6, s, true);
+        assert(ble_session_begin_params(&t6, s, &h, &f));
+        assert(h == 12 && f);
+        ble_session_set_fast(&t6, s, false);
+        assert(!ble_session_begin_params(&t6, s, &h, &f));
+        assert(ble_session_conn_update(&t6, s, 12, 0, &retry_h, &retry_fast));
+        assert(retry_h == 12 && !retry_fast);
+        assert(ble_session_begin_params(&t6, s, &h, &f));
+        assert(h == 12 && !f);
+        assert(!ble_session_conn_update(&t6, s, 12, 0, &retry_h, &retry_fast));
+        assert(!t6.slots[s].fast_applied && t6.slots[s].params_initialized);
+    }
+
     /* Unknown handle/slot never mutates another slot. */
     assert(!ble_session_conn_update(&t, s0, 21, 0, &retry_h, &retry_fast));
     assert(!ble_session_begin_params(&t, 9, &handle, &fast));

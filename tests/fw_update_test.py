@@ -483,9 +483,14 @@ def test_fw_update_header_and_policy_rejections():
         ca = TcpClient(o.port, "Laptop")
         assert ca.connect(pair=True, timeout=5)
 
+        # Header secure_version offset is 16 (magic 8 + version 4 + size 4).
+        # The device rejects a lower security version before signature check;
+        # fw_pack itself no longer builds such packages.
+        lower_sec = bytearray(make_package()[0])
+        struct.pack_into("<I", lower_sec, 16, 0)
         cases = [
             (make_package(board="otherboard")[0], b"OSM:FW_DENIED:board"),
-            (make_package(secure_version=0)[0], b"OSM:FW_DENIED:security"),
+            (bytes(lower_sec), b"OSM:FW_DENIED:security"),
         ]
         big_blob = fw.build_package(
             make_image(size=2 * 1024 * 1024 + 1024),

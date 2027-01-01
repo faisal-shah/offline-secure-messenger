@@ -605,7 +605,7 @@ int ble_services_gatt_add(void)
     return rc;
 }
 
-void ble_services_reset(void)
+static void reset_state(bool mark_link_lost)
 {
     taskENTER_CRITICAL(&s_svc_mux);
     memset(s_conns, 0, sizeof(s_conns));
@@ -616,9 +616,19 @@ void ble_services_reset(void)
     s_fido_owner_gen = 0;
     s_fido_owner_busy = false;
     s_fido_enqueue_pending = 0;
-    s_fido_link_lost = false;
+    s_fido_link_lost = mark_link_lost;
     taskEXIT_CRITICAL(&s_svc_mux);
     if (s_fido_q) xQueueReset(s_fido_q);
+}
+
+void ble_services_reset(void)
+{
+    reset_state(false);
+}
+
+void ble_services_on_reset(void)
+{
+    reset_state(true);
 }
 
 void ble_services_on_gap_event(const struct ble_gap_event *event)
@@ -660,10 +670,13 @@ void ble_services_on_gap_event(const struct ble_gap_event *event)
     case BLE_GAP_EVENT_SUBSCRIBE: {
         uint16_t handle = event->subscribe.conn_handle;
         uint16_t attr = event->subscribe.attr_handle;
-        int i = conn_ensure(handle);
+        bool cur = event->subscribe.cur_notify != 0;
+        /* Only a subscribe may allocate a slot. An unsubscribe delivered
+         * after DISCONNECT must not resurrect a stale used entry (which
+         * would pin the app tick or leak connection slots). */
+        int i = cur ? conn_ensure(handle) : conn_index(handle);
         if (i < 0) break;
         conn_refresh_security(i);
-        bool cur = event->subscribe.cur_notify != 0;
         taskENTER_CRITICAL(&s_svc_mux);
         svc_conn_t *c = &s_conns[i];
         if (c->used && c->conn_handle == handle) {

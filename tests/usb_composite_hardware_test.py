@@ -313,6 +313,20 @@ def test_cdc_protocol_v2_pairing_auth_totp_and_debug_mux(composite):
     # The multiplexed debug channel still works on the same connection.
     assert ui.cmd("CMD:PING").startswith("CMD:PONG:")
 
+    # An incomplete debug line followed directly by a binary OSM frame must
+    # abort the debug line instead of swallowing the frame bytes; the frame
+    # still produces its response and the debug mux recovers.
+    payload = b"OSM:DIAG_REQ"
+    frag = (struct.pack("<BH", 0x03, 0) + struct.pack("<H", len(payload)) +
+            payload)
+    frame = struct.pack("!IH", len(frag), CHAR_UUID_RX) + frag
+    ca.sock.sendall(b"CMD:RIN" + frame)
+    msgs = ca.poll_until(
+        lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms),
+        timeout=5.0)
+    assert any(d.startswith(b"OSM:DIAG:") for _, d in msgs), msgs
+    assert ui.cmd("CMD:PING").startswith("CMD:PONG:")
+
 
 @pytest.fixture(scope="module")
 def auth_site_url():
@@ -353,6 +367,13 @@ def test_fido_hid_auth_site_resident_and_u2f_style(composite, auth_site_url):
         apdu = bytes([0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
         cmd, body = fido.exchange(cid, 0x83, apdu)
         assert cmd == 0x83 and body.endswith(b"U2F_V2\x90\x00"), body
+
+        # A multi-report CBOR request (26 reports, well past the old 8-report
+        # USB queue) must be reassembled without dropping packets mid-flight;
+        # GetInfo with a non-empty body returns INVALID_PARAMETER normally.
+        cmd, body = fido.exchange(cid, 0x90, b"\x04" + b"\xff" * 1500,
+                                  timeout=10.0)
+        assert cmd == 0x90 and body == b"\x02", (cmd, body[:8])
 
         b64u = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
 

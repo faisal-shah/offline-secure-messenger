@@ -163,12 +163,13 @@ static uint8_t reset_all_state(void)
     fido_store_clear_ram();
     ga_next_clear();
     cm_clear();
-    /* Clear the PIN first: if the later credential-store reset fails, the
-     * stored credentials remain recoverable with a fresh PIN/reset retry
-     * instead of the reverse (PIN blocked, credentials already gone). */
-    bool pin_ok = fido_pin_reset_and_save();
-    bool cred_ok = pin_ok && fido_store_save();
-    if (pin_ok && cred_ok) {
+    /* Clear credentials before the PIN: if the credential write fails, the
+     * PIN/retry protection remains intact and the reload restores both. If
+     * the later PIN write fails, the old PIN stays in force with empty
+     * credentials, never credentials left usable without a PIN. */
+    bool cred_ok = fido_store_save();
+    bool pin_ok = cred_ok && fido_pin_reset_and_save();
+    if (cred_ok && pin_ok) {
         storage_flag(true);
         return FIDO_CTAP2_OK;
     }
@@ -272,6 +273,11 @@ static uint8_t parse_rp(cbor_reader_t *r, char *rp_id, size_t rp_id_cap,
             const uint8_t *txt = NULL; size_t tlen = 0;
             if (!cbor_read_text(r, &txt, &tlen))
                 return FIDO_CTAP2_ERR_CBOR_UNEXPECTED_TYPE;
+            /* "u2f:<b64url(appIdHash)>" is the store's synthetic namespace
+             * for U2F credentials. A CTAP2 RP ID in that namespace would be
+             * rejected by store load, so refuse it before prompting. */
+            if (tlen >= 4 && memcmp(txt, "u2f:", 4) == 0)
+                return FIDO_CTAP1_ERR_INVALID_PARAMETER;
             if (!text_copy(txt, tlen, rp_id, rp_id_cap, false))
                 return FIDO_CTAP1_ERR_INVALID_PARAMETER;
             *have_id = true;
@@ -1241,6 +1247,8 @@ static void handle_get_assertion(const fido_sink_t *sink,
             const uint8_t *txt = NULL; size_t tlen = 0;
             if (!cbor_read_text(&r, &txt, &tlen))
                 err = FIDO_CTAP2_ERR_CBOR_UNEXPECTED_TYPE;
+            else if (tlen >= 4 && memcmp(txt, "u2f:", 4) == 0)
+                err = FIDO_CTAP1_ERR_INVALID_PARAMETER;
             else if (!text_copy(txt, tlen, rp_id, sizeof(rp_id), false))
                 err = FIDO_CTAP1_ERR_INVALID_PARAMETER;
             else have_rp = true;

@@ -170,6 +170,12 @@ static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 static void app_fido_ui_show(const char *action, const char *rp,
                              const char *account)
 {
+    /* Keep only one top-layer approval modal: while a host pairing prompt is
+     * open, fail the security-key request instead of stacking over it. */
+    if (scr_hosts_pair_prompt_visible()) {
+        (void)fido_user_presence_deny();
+        return;
+    }
     /* FIDO user-presence prompts and nearby-contact approval are mutually
      * exclusive; a security-key prompt takes priority. */
     if (app_peer_prompt_state() == PEER_PROMPT_PENDING)
@@ -520,6 +526,13 @@ static void outbox_reset_for_host(const char *host_id)
     }
 }
 
+static void outbox_reload_or_fail_closed(void)
+{
+    if (app_outbox_load()) return;
+    app_log("Outbox", "Outbox rollback reload failed; locking fail-closed");
+    app_vault_fail_closed("Outbox rollback failed; locking fail-closed");
+}
+
 static void outbox_reassign_removed_host(const char *host_id)
 {
     bool changed = false;
@@ -532,7 +545,7 @@ static void outbox_reassign_removed_host(const char *host_id)
     }
     if (changed && !app_outbox_save()) {
         app_log("Outbox", "Could not persist host-removal routing; reloading");
-        (void)app_outbox_load();
+        outbox_reload_or_fail_closed();
         scr_outbox_refresh_if_active();
     }
 }
@@ -944,6 +957,11 @@ static void handle_pair2_request(int client_idx, const char *arg)
         app_log("CA->OSM", "Pairing denied: nearby exchange active");
         return;
     }
+    if (fido_user_presence_pending() || scr_fido_prompt_visible()) {
+        send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "busy");
+        app_log("CA->OSM", "Pairing denied: FIDO prompt active");
+        return;
+    }
     if (session_is_authed(client_idx)) return;
 
     const char *c1 = strchr(arg, ':');
@@ -1136,10 +1154,12 @@ static void handle_auth_response(int client_idx, const char *arg)
     bool state_ok = sess->state == CLIENT_SESS_AUTH_CHALLENGE &&
                     strcmp(sess->host_id, host_id) == 0 &&
                     strcmp(sess->auth_nonce, nonce) == 0;
+    bool same_host_challenge = sess->state == CLIENT_SESS_AUTH_CHALLENGE &&
+                               strcmp(sess->host_id, host_id) == 0;
     if (!state_ok || (int32_t)(hal_get_ms() - sess->auth_expires_ms) >= 0) {
         char env[HOST_ID_LEN + 32];
         snprintf(env, sizeof(env), "%s%s:%s", MSG_PREFIX_UNPAIRED, host_id,
-                 state_ok ? "expired" : "unknown");
+                 same_host_challenge ? "expired" : "unknown");
         send_envelope_to_client(client_idx, env);
         session_clear(client_idx);
         app_log("CA->OSM", "AUTH_RESPONSE rejected: stale challenge");
@@ -2090,7 +2110,7 @@ static void on_ca_ack(int client_idx,
             memset(&g_app.outbox[g_app.outbox_count], 0,
                    sizeof(outbox_entry_t));
             if (!app_outbox_save()) {
-                (void)app_outbox_load();
+                outbox_reload_or_fail_closed();
                 app_log("Outbox", "ACK removal not persisted; will retry");
                 return;
             }
@@ -3353,7 +3373,7 @@ bool app_outbox_enqueue(uint16_t char_uuid, const char *data)
 
     if (!app_outbox_save()) {
         app_log("Outbox", "Could not persist queued envelope; not sending");
-        (void)app_outbox_load();
+        outbox_reload_or_fail_closed();
         return false;
     }
     app_log("Outbox", "Queued message");
@@ -3397,7 +3417,7 @@ void app_outbox_flush(void)
     }
     if (changed_host && !app_outbox_save()) {
         app_log("Outbox", "Could not persist outbox routing; not sending");
-        (void)app_outbox_load();
+        outbox_reload_or_fail_closed();
         return;
     }
 
@@ -3473,6 +3493,7 @@ void app_transport_poll(void)
     }
 
     fido_tick(now);
+    fido_ble_tick(now);
     scr_fido_prompt_tick();
 
     if (hal_power_screen_supported())
@@ -3812,7 +3833,7 @@ bool app_outbox_remove(const uint8_t msg_id[TRANSPORT_ACK_ID_LEN])
         memset(&g_app.outbox[g_app.outbox_count], 0,
                sizeof(g_app.outbox[g_app.outbox_count]));
         if (!app_outbox_save()) {
-            (void)app_outbox_load();
+            outbox_reload_or_fail_closed();
             app_log("Outbox", "Could not persist envelope removal");
             return false;
         }
@@ -3842,7 +3863,7 @@ bool app_send_key_exchange(const char *recipient_name, const char *pubkey_b64)
             snprintf(e->host_id, sizeof(e->host_id), "%s",
                      g_app.active_host_id);
         if (!app_outbox_save()) {
-            (void)app_outbox_load();
+            outbox_reload_or_fail_closed();
             return false;
         }
         app_outbox_flush();
@@ -3890,7 +3911,7 @@ static bool outbox_delete_kinds_for_recipient(const char *recipient_name,
         memset(&g_app.outbox[i], 0, sizeof(g_app.outbox[i]));
     g_app.outbox_count = write;
     if (!app_outbox_save()) {
-        (void)app_outbox_load();
+        outbox_reload_or_fail_closed();
         return false;
     }
     char logbuf[64];
@@ -4200,7 +4221,9 @@ bool app_nearby_reconcile_contact(const char *saved_name,
             }
         }
         if (pending_changed && !app_pending_keys_save()) {
-            (void)app_pending_keys_load();
+            if (!app_pending_keys_load())
+                app_vault_fail_closed(
+                    "Pending-key cleanup rollback failed; locking fail-closed");
             app_log("Peer", "Pending-key cleanup not persisted");
             ok = false;
         }

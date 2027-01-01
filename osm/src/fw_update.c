@@ -563,8 +563,12 @@ static void pump_received(uint32_t now)
         s_fw.received += (uint32_t)take;
         budget -= (uint32_t)take;
         app_note_activity();
-        update_progress_ui(hal_get_ms(), s_fw.received == s_fw.image_size);
         now = hal_get_ms();
+        /* Draining a queued window is still receive activity: do not let the
+         * receive-inactivity timeout fire while durable writes are keeping
+         * up with already-received bytes. */
+        s_fw.last_activity_ms = now;
+        update_progress_ui(now, s_fw.received == s_fw.image_size);
     }
 
     if (s_fw.state != FW_ST_RECEIVING) return;

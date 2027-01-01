@@ -47,7 +47,7 @@ void messages_set_ciphertext_hash(message_t *m, const char *ciphertext)
 {
     if (!m) return;
     if (!ciphertext || !ciphertext[0]) {
-        memset(m->ct_hash, 0, sizeof(m->ct_hash));
+        crypto_wipe(m->ct_hash, sizeof(m->ct_hash));
         return;
     }
     messages_ciphertext_digest(ciphertext, m->ct_hash);
@@ -57,7 +57,7 @@ void messages_set_ciphertext_digest(message_t *m, const uint8_t digest[16])
 {
     if (!m) return;
     if (!digest) {
-        memset(m->ct_hash, 0, sizeof(m->ct_hash));
+        crypto_wipe(m->ct_hash, sizeof(m->ct_hash));
         return;
     }
     memcpy(m->ct_hash, digest, sizeof(m->ct_hash));
@@ -135,7 +135,8 @@ static bool messages_parse_record_cb(void *ctx,
     msg_record_ctx_t *rctx = (msg_record_ctx_t *)ctx;
     if (!rctx || !rctx->out) return false;
     message_t rec;
-    memset(&rec, 0, sizeof(rec));
+    crypto_wipe(&rec, sizeof(rec));
+    bool ok = false;
     bool have_id = false, have_cid = false, have_dir = false;
     bool have_ts = false, have_text = false, have_ch = false;
     for (size_t i = 0; i < field_count; i++) {
@@ -143,32 +144,32 @@ static bool messages_parse_record_cb(void *ctx,
         if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
             if (have_id || !json_flat_to_u32(f, &rec.id) ||
                 rec.id == 0 || rec.id == UINT32_MAX)
-                return false;
+                goto done;
             have_id = true;
         } else if (f->key_len == 3 && memcmp(f->key, "cid", 3) == 0) {
             if (have_cid || !json_flat_to_u32(f, &rec.contact_id))
-                return false;
+                goto done;
             have_cid = true;
         } else if (f->key_len == 3 && memcmp(f->key, "dir", 3) == 0) {
             uint32_t dir = 0;
             if (have_dir || !json_flat_to_u32(f, &dir) ||
                 (dir != MSG_SENT && dir != MSG_RECEIVED))
-                return false;
+                goto done;
             rec.direction = (msg_direction_t)dir;
             have_dir = true;
         } else if (f->key_len == 2 && memcmp(f->key, "ts", 2) == 0) {
             int64_t ts = 0;
-            if (have_ts || !json_flat_to_i64(f, &ts)) return false;
+            if (have_ts || !json_flat_to_i64(f, &ts)) goto done;
             rec.timestamp = (time_t)ts;
             have_ts = true;
         } else if (f->key_len == 2 && memcmp(f->key, "ch", 2) == 0) {
             if (have_ch || f->type != JSON_FLAT_STRING ||
                 f->value_len != 32)
-                return false;
+                goto done;
             for (size_t k = 0; k < 16; k++) {
                 int hi = hex_nibble(f->value[k * 2]);
                 int lo = hex_nibble(f->value[k * 2 + 1]);
-                if (hi < 0 || lo < 0) return false;
+                if (hi < 0 || lo < 0) goto done;
                 rec.ct_hash[k] = (uint8_t)((hi << 4) | lo);
             }
             have_ch = true;
@@ -176,16 +177,19 @@ static bool messages_parse_record_cb(void *ctx,
             if (have_text ||
                 !json_flat_decode_string(f, rec.plaintext,
                                          sizeof(rec.plaintext), NULL))
-                return false;
+                goto done;
             have_text = true;
         } else {
-            return false;
+            goto done;
         }
     }
     if (!have_id || !have_cid || !have_dir || !have_ts || !have_text)
-        return false;
+        goto done;
     *rctx->out = rec;
-    return true;
+    ok = true;
+done:
+    crypto_wipe(&rec, sizeof(rec));
+    return ok;
 }
 
 static const char *messages_trim_line(const char *line, size_t len,
@@ -257,16 +261,21 @@ static bool messages_parse_stream(secure_storage_line_reader_t *s,
         message_t rec;
         msg_record_ctx_t ctx = { .out = &rec };
         if (!json_flat_parse_object(p, tlen, messages_parse_record_cb, &ctx)) {
+            crypto_wipe(&rec, sizeof(rec));
             ok = false;
             break;
         }
         for (uint32_t i = 0; i < g_app.message_count; i++) {
             if (g_app.messages[i].id == rec.id) { ok = false; break; }
         }
-        if (!ok) break;
+        if (!ok) {
+            crypto_wipe(&rec, sizeof(rec));
+            break;
+        }
         if (rec.id >= g_app.next_message_id)
             g_app.next_message_id = rec.id + 1;
         g_app.messages[g_app.message_count++] = rec;
+        crypto_wipe(&rec, sizeof(rec));
         after_record = true;
         prev_comma = had_comma;
     }
@@ -285,7 +294,7 @@ static bool messages_parse_stream(secure_storage_line_reader_t *s,
 
 static void messages_reset_state(void)
 {
-    memset(g_app.messages, 0, sizeof(g_app.messages));
+    crypto_wipe(g_app.messages, sizeof(g_app.messages));
     g_app.message_count = 0;
     g_app.message_revision = 0;
     g_app.next_message_id = 1;
@@ -559,15 +568,11 @@ bool messages_make_ciphertext(uint32_t contact_id, const char *plaintext,
         return false;
     uint8_t peer_pk[CRYPTO_PUBKEY_BYTES];
     contact_t *c = contacts_find_by_id(contact_id);
-    if (g_app.identity.valid && c && c->public_key[0] != '\0' &&
-        crypto_b64_to_pubkey(c->public_key, peer_pk)) {
-        return crypto_encrypt(plaintext, peer_pk, g_app.identity.privkey,
-                              out_b64, out_b64_len);
-    }
-    static const char placeholder[] = "(unencrypted)";
-    if (out_b64_len < sizeof(placeholder)) return false;
-    memcpy(out_b64, placeholder, sizeof(placeholder));
-    return true;
+    if (!g_app.identity.valid || !c || c->public_key[0] == '\0' ||
+        !crypto_b64_to_pubkey(c->public_key, peer_pk))
+        return false;
+    return crypto_encrypt(plaintext, peer_pk, g_app.identity.privkey,
+                          out_b64, out_b64_len);
 }
 
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext)
@@ -588,7 +593,7 @@ message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *pl
         if (tried == MAX_MESSAGES) return NULL;
     }
     message_t *m = &g_app.messages[g_app.message_count];
-    memset(m, 0, sizeof(*m));
+    crypto_wipe(m, sizeof(*m));
     m->id = id;
     m->contact_id = contact_id;
     m->direction = dir;
@@ -627,7 +632,8 @@ bool messages_delete_by_id(uint32_t id)
                 g_app.messages[j] = g_app.messages[j + 1];
             }
             g_app.message_count--;
-            memset(&g_app.messages[g_app.message_count], 0, sizeof(message_t));
+            crypto_wipe(&g_app.messages[g_app.message_count],
+                        sizeof(message_t));
             return true;
         }
     }
@@ -645,7 +651,7 @@ void messages_delete_for_contact(uint32_t contact_id)
     }
     /* Clear vacated slots */
     for (uint32_t i = dst; i < g_app.message_count; i++) {
-        memset(&g_app.messages[i], 0, sizeof(message_t));
+        crypto_wipe(&g_app.messages[i], sizeof(message_t));
     }
     g_app.message_count = dst;
 }

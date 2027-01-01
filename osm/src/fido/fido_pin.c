@@ -829,6 +829,7 @@ static bool validate_rpid_text(const uint8_t *txt, size_t len)
 {
     if (!txt || len == 0 || len >= FIDO_RP_ID_MAX) return false;
     if (memchr(txt, 0, len)) return false;
+    if (len >= 4 && memcmp(txt, "u2f:", 4) == 0) return false;
     if (!osm_utf8_valid((const char *)txt, len)) return false;
     for (size_t i = 0; i < len; i++) {
         if (txt[i] < 0x20 || txt[i] == 0x7F) return false;
@@ -961,19 +962,15 @@ static uint8_t cp_change_pin(uint8_t proto, const clientpin_req_t *req,
                                  req->pin_hash, req->pin_hash_len,
                                  old_hash, sizeof(old_hash), &plen) &&
                      plen == 16;
-    if (!decrypted) memset(old_hash, 0, sizeof(old_hash));
-    /* Verify old PIN hash (decrements/returns PIN_* on mismatch). */
-    if (decrypted) {
-        status = pin_verify_current_hash(old_hash);
-    } else {
-        /* Force a mismatch without comparing a zeroed hash by using a
-         * guaranteed-different local copy path. */
-        uint8_t wrong[16];
-        memcpy(wrong, s_hash, sizeof(wrong));
-        wrong[0] ^= 0xFF;
-        status = pin_verify_current_hash(wrong);
-        crypto_wipe(wrong, sizeof(wrong));
+    if (!decrypted) {
+        /* Malformed/truncated pinHashEnc never represents a PIN guess and
+         * must not consume a retry or lock out the PIN. */
+        crypto_wipe(old_hash, sizeof(old_hash));
+        crypto_wipe(shared, sizeof(shared));
+        return FIDO_CTAP1_ERR_INVALID_PARAMETER;
     }
+    /* Verify old PIN hash (decrements/returns PIN_* on mismatch). */
+    status = pin_verify_current_hash(old_hash);
     crypto_wipe(old_hash, sizeof(old_hash));
     if (status != FIDO_CTAP2_OK) {
         crypto_wipe(shared, sizeof(shared));
@@ -1064,14 +1061,13 @@ static uint8_t cp_get_token(uint8_t proto, uint64_t sub,
                                  req->pin_hash, req->pin_hash_len,
                                  hash, sizeof(hash), &plen) && plen == 16;
     if (!decrypted) {
-        uint8_t wrong[16];
-        memcpy(wrong, s_hash, sizeof(wrong));
-        wrong[0] ^= 0xFF;
-        status = pin_verify_current_hash(wrong);
-        crypto_wipe(wrong, sizeof(wrong));
-    } else {
-        status = pin_verify_current_hash(hash);
+        /* Malformed/truncated pinHashEnc is not a PIN attempt; reject it
+         * without decrementing retries or registering a mismatch. */
+        crypto_wipe(hash, sizeof(hash));
+        crypto_wipe(shared, sizeof(shared));
+        return FIDO_CTAP1_ERR_INVALID_PARAMETER;
     }
+    status = pin_verify_current_hash(hash);
     crypto_wipe(hash, sizeof(hash));
     if (status != FIDO_CTAP2_OK) {
         crypto_wipe(shared, sizeof(shared));
@@ -1307,6 +1303,10 @@ fido_pin_result_t fido_pin_local_change(const char *current,
     if (!fido_pin_validate((const uint8_t *)new_pin, nlen))
         return FIDO_PIN_RESULT_POLICY;
     size_t clen = current ? strlen(current) : 0;
+    /* A blank/partial current field is an input error, not a wrong PIN
+     * attempt; validate the format before hashing/consuming a retry. */
+    if (!fido_pin_validate((const uint8_t *)current, clen))
+        return FIDO_PIN_RESULT_POLICY;
     uint8_t cur_hash[16];
     if (!pin_hash16((const uint8_t *)current, clen, cur_hash))
         return FIDO_PIN_RESULT_STORAGE;

@@ -85,7 +85,11 @@ void hal_time_tick(void)
     if (!s_time_loaded) return;
     time_t now = hal_time_now();
     if (now >= HAL_TIME_MIN_EPOCH && now - s_last_saved >= CLOCK_PERSIST_SECS) {
-        (void)clock_persist(now);
+        if (!clock_persist(now)) {
+            /* Preserve the 15-minute retry cadence instead of retrying and
+             * logging every 1 s tick while NVS is failing. */
+            s_last_saved = now;
+        }
     }
 }
 

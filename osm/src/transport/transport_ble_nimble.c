@@ -679,6 +679,9 @@ static void on_reset(int reason)
     taskENTER_CRITICAL(&s_slot_mux);
     ble_session_clear(&s_sessions);
     taskEXIT_CRITICAL(&s_slot_mux);
+    /* The host reset dropped every HID/FIDO link and any active FIDO owner;
+     * clear stale connection slots and let the app poll cancel FIDO BLE. */
+    ble_services_on_reset();
     /* The host reset drops all links; let the app poll reconcile/disconnect
      * any accepted app-side client sessions from the session table. */
     __atomic_store_n(&s_state_dirty, true, __ATOMIC_RELEASE);

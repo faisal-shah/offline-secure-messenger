@@ -881,6 +881,31 @@ def test_tcp_framing_boundaries_and_malformed_fragments(tmp_path):
         osm.stop()
 
 
+def test_send_without_valid_peer_key_fails_without_plaintext_enqueue(tmp_path):
+    osm = start_osm(make_work(tmp_path, "nokey"), "OSM-NoKey")
+    try:
+        assert osm.send_cmd("CMD:KEYGEN").startswith("CMD:OK:keygen")
+        # Established contact with an empty public key (possible via a legacy
+        # or imported record) must refuse encryption instead of substituting
+        # an unencrypted placeholder envelope.
+        assert "CMD:OK:add_contact:NoKey" in osm.send_cmd(
+            "CMD:ADD_CONTACT:NoKey:2:")
+        assert "CMD:ERR:send_msg_add_failed" in osm.send_cmd(
+            "CMD:SEND:NoKey:secret")
+        st = parse_state(osm)
+        assert not st["messages"] and st["outbox"] == 0, st
+
+        # The conversation UI shows visible feedback and keeps the draft.
+        out = osm.send_cmd("CMD:UI_COMPOSE:NoKey:keep-draft")
+        assert "CMD:OK:ui_compose:NoKey" in out, out
+        assert osm.send_cmd("CMD:TEXT:conversation_feedback").endswith(
+            "Could not encrypt message")
+        st = parse_state(osm)
+        assert not st["messages"] and st["outbox"] == 0, st
+    finally:
+        osm.stop()
+
+
 def test_input_validation_and_partial_tcp_frames(tmp_path):
     work = make_work(tmp_path, "validation")
     osm = start_osm(work, "OSM-Valid")

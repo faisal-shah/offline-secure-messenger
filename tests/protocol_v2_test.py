@@ -183,6 +183,25 @@ def test_challenge_auth_and_replay_rejection():
             f"OSM:AUTH_RESPONSE:{hid}:{chal3['nonce']}:{late_mac}".encode(),
             (b"OSM:UNPAIRED:",))
         assert b":expired" in d or b":unknown" in d
+
+        # A response with an old/mismatched nonce on a fresh challenge for the
+        # same host reports expired (the companion keeps its pairing token and
+        # retries) rather than unknown (which would wipe the local pairing).
+        rogue.send_message(CHAR_UUID_RX,
+                           f"OSM:AUTH_REQ:{hid}:{b64url_encode('Laptop')}".encode())
+        chal4 = None
+        deadline = time.time() + 3
+        while time.time() < deadline and chal4 is None:
+            for _, d in rogue._poll_new(0.1):
+                if d.startswith(b"OSM:AUTH_CHALLENGE:"):
+                    chal4 = parse_auth_challenge(d.decode())
+        assert chal4 and chal4["nonce"] != chal3["nonce"]
+        stale_mac = compute_auth_mac(tok, hid, did, chal3["nonce"])
+        d = _send_and_wait(
+            rogue,
+            f"OSM:AUTH_RESPONSE:{hid}:{chal3['nonce']}:{stale_mac}".encode(),
+            (b"OSM:UNPAIRED:",))
+        assert b":expired" in d and b":unknown" not in d
     finally:
         for p in (ca, rogue):
             if p:

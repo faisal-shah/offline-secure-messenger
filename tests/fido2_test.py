@@ -1108,6 +1108,26 @@ def test_u2f_version_register_authenticate_and_errors():
 
 # ---- tests: BLE FIDO framing ----
 
+def test_ble_fido_partial_reassembly_times_out_and_recovers():
+    with FidoSim(env_extra={"OSM_FIDO_BLE_RX_TIMEOUT_MS": "120"}) as sim:
+        ble = BleHost(sim)
+        payload = bytes(range(130))
+        frames = ble_fragments(0x81, payload)
+        assert len(frames) >= 2
+        ble.send_raw(frames[0])
+        assert not ble.inbox
+        time.sleep(0.35)  # app poll ticks past the reassembly timeout
+        # A stale continuation is ignored instead of completing the request.
+        ble.send_raw(frames[1])
+        time.sleep(0.1)
+        ble.poll()
+        assert not [m for m in ble.inbox if m[0] == 0x81], ble.inbox
+        # A fresh complete request still works after the timeout reset.
+        ble.send(0x81, b"hello")
+        msg = ble.wait(lambda m: m[0] == 0x81)
+        assert msg[1] == b"hello"
+
+
 def test_ble_fido_framing_ping_msg_pending_cancel_busy():
     with FidoSim() as sim:
         ble = BleHost(sim)
@@ -2690,6 +2710,22 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         assert o.text("fido_cred_user:1") == "bob - Bob B"
         assert o.text("fido_cred_user:2") == "carol - Carol C"
 
+        # A blank/short Current field is a local input error, not a wrong PIN
+        # attempt: reject it without consuming a retry.
+        o.tap_obj_scroll("fido_pin_btn")
+        o.open_textarea("fido_pin_current_input")
+        o.type_text("12")
+        o.open_textarea("fido_pin_new_input")
+        o.type_text("5678")
+        o.open_textarea("fido_pin_confirm_input")
+        o.type_text("5678")
+        o.tap_obj("fido_pin_save_btn")
+        assert "PIN must be 4-63 UTF-8 bytes" in \
+            (o.text("fido_pin_error") or "")
+        assert ui_fido_state()["pin_retries"] == 8
+        o.tap_obj("fido_pin_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="short pin cancel")
+
         # On-device change PIN: wrong current decrements retries, then a
         # correct change updates the PIN and resets retries.
         o.tap_obj_scroll("fido_pin_btn")
@@ -2808,6 +2844,191 @@ def test_failed_first_fido_save_does_not_brick_vault():
                                   user_id=b"u1", user_name="alice")
         assert auth["flags"] == 0x41
         assert sim.state()["creds"] == 1
+
+
+def test_ctap2_reserved_u2f_rp_prefix_rejected_without_store_poisoning():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        # MakeCredential/GetAssertion must not accept the synthetic U2F store
+        # namespace as a CTAP2 RP ID (which store load would reject).
+        status, _, _ = ctap2_call(
+            host, sim, 0x01,
+            make_credential_req(rp_id="u2f:bad", user_id=b"u",
+                                user_name="alice"), action=None)
+        assert status == 0x02, hex(status)
+        assert sim.state()["creds"] == 0
+        status, _, _ = ctap2_call(
+            host, sim, 0x02, get_assertion_req(rp_id="u2f:AAAA"),
+            action=None)
+        assert status == 0x02, hex(status)
+
+        # Near-boundary plain "u2f" is not in the reserved prefix and works.
+        auth, _ = make_credential(host, sim, rp_id="u2f", user_id=b"u",
+                                  user_name="alice")
+        assert auth["flags"] == 0x41
+
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        st, _ = pin.get_token("1234", 0x01, "u2f:bad")
+        assert st == 0x02, hex(st)
+        st, _ = pin.get_token("1234", 0x03, "u2f:")
+        assert st == 0x02, hex(st)
+        st, _ = pin.get_token("1234", 0x03, "u2f")
+        assert st == 0, hex(st)
+
+        # Lock/unlock still loads the vault; stored credential is intact.
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st_sim = sim.state()
+        assert st_sim["unlocked"] == 1 and st_sim["creds"] == 1, st_sim
+
+
+def test_ctap2_reset_storage_failure_preserves_pin_and_credentials():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        make_credential_pin(host, sim, pin, "1234", rp_id="example.com")
+        assert sim.state()["creds"] == 1
+        assert pin.retries() == (8, False)
+
+        lines = sim.command("CMD:TEST_FAIL_STORAGE:data_fido.dat:write:io",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        status, _, _ = ctap2_call(host, sim, 0x07, action="approve")
+        assert status == 0x21, hex(status)
+        sim.command("CMD:TEST_FAIL_STORAGE:CLEAR", ("CMD:OK:", "CMD:ERR:"))
+
+        st = sim.state()
+        assert st["pin_set"] == 1 and st["creds"] == 1, st
+        assert pin.retries() == (8, False)
+        # The old PIN still verifies and works after the failed reset.
+        st_tok, tok = pin.get_token("1234", 0x01, "example.com")
+        assert st_tok == 0 and tok is not None, hex(st_tok)
+        # Retrying Reset succeeds and clears both credentials and PIN.
+        status, _, _ = ctap2_call(host, sim, 0x07, action="approve")
+        assert status == 0, hex(status)
+        st = sim.state()
+        assert st["pin_set"] == 0 and st["creds"] == 0, st
+
+
+def test_clientpin_malformed_hash_does_not_consume_retries():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        pin = ClientPinSession(host, sim, PinProtocolV2())
+        assert pin.set_pin("1234") == 0
+        assert pin.retries() == (8, False)
+
+        # Truncated/malformed pinHashEnc on legacy getPinToken (0x05),
+        # getPinTokenWithPermissions (0x09) and changePIN (0x04).
+        _, ka, _ = pin.key_agreement()
+        st, _ = pin.call({1: 2, 2: 5, 3: ka, 6: b"\0" * 16})
+        assert st == 0x02, hex(st)
+        assert pin.retries() == (8, False)
+        st, _ = pin.call({1: 2, 2: 9, 3: ka, 6: b"\1" * 16,
+                          9: 0x03, 10: "example.com"})
+        assert st == 0x02, hex(st)
+        assert pin.retries() == (8, False)
+
+        _, ka, shared = pin.key_agreement()
+        new_enc = pin.protocol.encrypt(shared, pad_pin("5678"))
+        bad_old = b"\0" * 15
+        auth = pin.protocol.authenticate(shared, new_enc + bad_old)
+        st, _ = pin.call({1: 2, 2: 4, 3: ka, 4: auth, 5: new_enc,
+                          6: bad_old})
+        assert st == 0x02, hex(st)
+        assert pin.retries() == (8, False)
+
+        # A well-formed wrong PIN still decrements retries normally.
+        st, _ = pin.get_token("0000", 0x03, "example.com")
+        assert st == 0x31 and pin.retries() == (7, False)
+
+
+def test_pairing_and_fido_prompts_are_mutually_exclusive():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from osm_touch_helpers import TcpClient
+
+    def widget_present(sim, name):
+        lines = sim.command("CMD:FIND_NAME:" + name,
+                            ("CMD:RECT:", "CMD:ERR:"))
+        return any(l.startswith("CMD:RECT:") for l in lines)
+
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        ca = TcpClient(sim.port, "CA")
+        try:
+            assert sim.command("CMD:AUTO_PAIR:1",
+                               ("CMD:OK:auto_pair:", "CMD:ERR:"))
+            req = make_credential_req(rp_id="fido.example", user_id=b"u",
+                                      user_name="alice")
+            host.send(0x90, bytes([0x01]) + req)
+            assert sim.state()["pending"] == 1
+            assert widget_present(sim, "fido_approve_btn")
+
+            # PAIR2 while a FIDO prompt is active is denied busy and does not
+            # stack a pairing modal.
+            assert ca.connect(pair=False)
+            ca.pair_request()
+            msgs = ca.poll_until(
+                lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:")
+                               for _, d in ms), timeout=2)
+            denied = [d for _, d in msgs if d.startswith(b"OSM:PAIR_DENIED:")]
+            assert denied == [b"OSM:PAIR_DENIED:busy"], msgs
+            assert not widget_present(sim, "pair_approve_btn")
+            assert widget_present(sim, "fido_approve_btn")
+            sim.command("CMD:FIDO_UP:deny",
+                        ("CMD:OK:fido_up:deny", "CMD:ERR:"))
+            host.poll()
+            host.inbox.clear()
+            assert sim.state()["pending"] == 0
+            ca.disconnect()
+
+            # A FIDO request while a pairing prompt is open fails denied
+            # instead of overlaying/obscuring the pairing prompt.
+            assert sim.command("CMD:AUTO_PAIR:0",
+                               ("CMD:OK:auto_pair:0", "CMD:ERR:"))
+            ca2 = TcpClient(sim.port, "CA2")
+            try:
+                assert ca2.connect(pair=False)
+                ca2.pair_request()
+                deadline = time.time() + 3
+                while time.time() < deadline and not widget_present(
+                        sim, "pair_approve_btn"):
+                    time.sleep(0.02)
+                assert widget_present(sim, "pair_approve_btn")
+                assert sim.command("CMD:PAIR_APPROVE",
+                                   ("CMD:OK:pair_approve", "CMD:ERR:"))
+                assert ca2._wait_auth(b"OSM:PAIR_OK2:", 3.0)
+                # Pairing prompt closed. Start a fresh pairing prompt on a
+                # second host now that auto-pair is disabled.
+            finally:
+                ca2.disconnect()
+            ca3 = TcpClient(sim.port, "CA3")
+            try:
+                assert ca3.connect(pair=False)
+                ca3.pair_request()
+                deadline = time.time() + 3
+                while time.time() < deadline and not widget_present(
+                        sim, "pair_approve_btn"):
+                    time.sleep(0.02)
+                assert widget_present(sim, "pair_approve_btn")
+
+                host.send(0x90, bytes([0x01]) + make_credential_req(
+                    rp_id="blocked.example", user_id=b"b",
+                    user_name="bob"))
+                msg = host.wait(lambda m: m[0] == host.cid and
+                                m[1] in (0x90, 0xBF), timeout=3)
+                assert msg[1] == 0x90 and msg[2] == b"\x27", msg[2].hex()
+                assert widget_present(sim, "pair_approve_btn")
+                assert not widget_present(sim, "fido_approve_btn")
+                assert sim.state()["pending"] == 0
+                assert sim.command("CMD:PAIR_APPROVE",
+                                   ("CMD:OK:pair_approve", "CMD:ERR:"))
+                assert ca3._wait_auth(b"OSM:PAIR_OK2:", 3.0)
+            finally:
+                ca3.disconnect()
+        finally:
+            ca.disconnect()
 
 
 def test_fido_prompt_held_approve_cannot_authorize_replacement_request():

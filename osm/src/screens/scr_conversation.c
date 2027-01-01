@@ -169,7 +169,12 @@ static void delete_thread_yes_cb(lv_event_t *e)
     ui_busy_show("Deleting conversation...");
     messages_delete_for_contact(g_app.selected_contact_id);
     bool saved = messages_save();
-    if (!saved) (void)messages_load();
+    if (!saved && !messages_load()) {
+        ui_busy_hide();
+        app_vault_fail_closed(
+            "Conversation rollback failed; locking fail-closed");
+        return;
+    }
     ui_busy_hide();
     scr_conversation_refresh();
     if (!saved) show_feedback("Storage error — conversation not deleted");
@@ -195,7 +200,12 @@ static void delete_msg_yes_cb(lv_event_t *e)
     ui_busy_show("Deleting message...");
     messages_delete_by_id(pending_del_msg_id);
     bool saved = messages_save();
-    if (!saved) (void)messages_load();
+    if (!saved && !messages_load()) {
+        ui_busy_hide();
+        app_vault_fail_closed(
+            "Message rollback failed; locking fail-closed");
+        return;
+    }
     ui_busy_hide();
     scr_conversation_refresh();
     if (!saved) show_feedback("Storage error — message not deleted");

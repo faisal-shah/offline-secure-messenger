@@ -769,7 +769,7 @@ contact-delete/pairing/host-rename/setup rollback and outbox routing
 persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 27 tests
 (including pure `ble_session.c` host tests and release-tool validation), Node
 contains 49 tests (including browser ACK-after-acceptance/rollback and
-old-link cleanup), the `fido2` suite contains 32 tests, and `webui` includes
+old-link cleanup), the `fido2` suite contains 37 tests, and `webui` includes
 the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning

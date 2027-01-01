@@ -2,8 +2,30 @@
 #include "fido.h"
 #include "fido_extram.h"
 #include "../crypto.h"
+#include "../hal/hal_time.h"
 
 #include <string.h>
+#ifndef OSM_MCU_BUILD
+#include <stdlib.h>
+#endif
+
+/* Abandon a partial multi-fragment request that stalls mid-transfer so the
+ * BLE FIDO owner is released instead of blocking other bonded connections. */
+#define FIDO_BLE_RX_TIMEOUT_MS 5000u
+
+static uint32_t rx_timeout_ms(void)
+{
+#ifndef OSM_MCU_BUILD
+    const char *v = getenv("OSM_FIDO_BLE_RX_TIMEOUT_MS");
+    if (v && *v) {
+        char *end = NULL;
+        long ms = strtol(v, &end, 10);
+        if (end && *end == '\0' && ms >= 50 && ms <= 60000)
+            return (uint32_t)ms;
+    }
+#endif
+    return FIDO_BLE_RX_TIMEOUT_MS;
+}
 
 static fido_ble_send_fn s_send;
 static void *s_send_ctx;
@@ -14,6 +36,7 @@ static uint8_t s_rx_cmd;
 static uint16_t s_rx_len;
 static uint16_t s_rx_got;
 static uint8_t s_rx_next_seq;
+static uint32_t s_rx_last_ms;
 static FIDO_EXT_RAM_BSS uint8_t s_rx_buf[FIDO_MAX_MESSAGE];
 
 static struct {
@@ -65,7 +88,15 @@ static void rx_clear(void)
     s_rx_len = 0;
     s_rx_got = 0;
     s_rx_next_seq = 0;
+    s_rx_last_ms = 0;
     crypto_wipe(s_rx_buf, sizeof(s_rx_buf));
+}
+
+void fido_ble_tick(uint32_t now_ms)
+{
+    if (!s_rx_active || !s_rx_last_ms) return;
+    if ((uint32_t)(now_ms - s_rx_last_ms) > rx_timeout_ms())
+        rx_clear();
 }
 
 static void ble_sink_send(void *ctx, const uint8_t *data, size_t len)
@@ -170,11 +201,19 @@ void fido_ble_on_fragment(const uint8_t *frag, size_t len)
         s_rx_len = total;
         s_rx_got = (uint16_t)first;
         s_rx_next_seq = 0;
+        s_rx_last_ms = hal_get_ms();
+        if (!s_rx_last_ms) s_rx_last_ms = 1;
         return;
     }
 
     /* Continuation fragment */
     if (!s_rx_active) return;
+    uint32_t now_ms = hal_get_ms();
+    if (s_rx_last_ms && (uint32_t)(now_ms - s_rx_last_ms) > rx_timeout_ms()) {
+        rx_clear();
+        return;
+    }
+    s_rx_last_ms = now_ms ? now_ms : 1;
     uint8_t seq = frag[0] & 0x7F;
     if (seq != s_rx_next_seq) {
         send_error(FIDO_BLE_ERR_INVALID_SEQ);
