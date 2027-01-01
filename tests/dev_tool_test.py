@@ -1504,7 +1504,7 @@ def test_docs_version_and_validation_snapshot_consistency():
     assert f"`SECURITY_VERSION` (`{security}`)" in root_line, root_line
 
     snapshot_tokens = (
-        "d1701f8-dirty", "1,648,592", "0x1927d0", "1,380,352",
+        "cce3857-dirty", "1,648,592", "0x1927d0", "1,380,352",
         "0x151000", "1,380,608", "934,240", "0xe4160",
     )
     docs = [

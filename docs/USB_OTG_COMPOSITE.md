@@ -147,11 +147,11 @@ provisioning and signed firmware update.
   newline-delimited `CMD:PING` is discarded without executing (one reply for
   the following real command), and unlock restores FIDO HID. Final 0.6.2 results are
   recorded in `HARDENING.md`; the 0.6.2 release snapshot run on the bench dev
-  board (build `d1701f8-dirty`, 1,648,592 B, no eFuses burned, production
+  board (build `cce3857-dirty`, 1,648,592 B, no eFuses burned, production
   never flashed) passed 5/5 in 72.29 s; the 1,648,592 B image streamed over
   `0xFE06` (`max_frame=1024`, `window=32768`) in 20.50 s (21.41 s
   stream+verify/install, 75.1 KB/s), version 0.6.2 build `usb-hardware`;
-  leaves the board in USJ mode. Working-tree rerun (`d1701f8-dirty`,
+  leaves the board in USJ mode. Working-tree rerun (`cce3857-dirty`,
   1,653,616 B) passed 6/6 in 91.65 s; stream 20.32 s, stream+verify/install
   21.24 s (76.0 KB/s), leaving the board in USJ mode. 0.6.2 release snapshot
   power-fault run passed 10/10 in 360.63 s (6:00; 9 tests without the

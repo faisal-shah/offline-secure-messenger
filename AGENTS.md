@@ -134,7 +134,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 
 - **Versions:** `VERSION` = `0.7.6`; `SECURITY_VERSION` = `1` (compiled as
   `OSM_APP_SECURE_VERSION`, update/anti-rollback policy version); the latest
-  recorded 0.6.2 release validation snapshot used dev build `d1701f8-dirty`
+  recorded 0.6.2 release validation snapshot used dev build `cce3857-dirty`
   (historical; re-measure the current source tree). The 0.7.6 tree
   (locked transport/SD cutoff + screen-off power + direct nearby BLE exchange
   + Companion/console hardening) builds dev app 1,720,352 B (`0x1a4020`,
@@ -191,7 +191,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   standard, ASan/UBSan, extended soak, static analysis, QEMU 125/125 and all
   gated hardware suites passed (details below). Recorded 0.6.2 sizes, build
   IDs and timings are snapshots of the validated working tree (dev build
-  `d1701f8-dirty`, 1,648,592 B; signed production build `0x151000`,
+  `cce3857-dirty`, 1,648,592 B; signed production build `0x151000`,
   1,380,352 B), not current-tree measurements. 0.7.6 validation:
   `./dev test standard --no-build` passed all 12 groups (tooling 44 in 6.80 s,
   Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33 screenshots in 4.3 s,
@@ -204,7 +204,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   3 boots (957,456 B / `0xe9c10`, 91,120 B / `0x163f0`, ~8.7% free); GCC
   analyzer 69 simulator + 28 firmware sources, 0 findings; dev firmware
   1,720,352 B / `0x1a4020` (376,800 B / `0x5bfe0` free). Gated hardware
-  validation on the dev firmware build `35f7956` (1,720,352 B, battery-free
+  validation on the dev firmware build `ad8200a` (1,720,352 B, battery-free
   boards on hub `1-1.3`, F3:BC on port 3, 06:38 on port 1) passed features
   3/3 (241.38 s), BLE nearby responder 2/2 (135.67 s, including BLE
   rename/GAP refresh), USB composite 6/6 (93.65 s, including malformed CDC
@@ -212,14 +212,14 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   install 22.24 s, 75.5 KB/s) and the two-board dual nearby tests 3/3
   (121.46 s with `OSM_SERIAL_A=...06:38` and `OSM_SERIAL_B=...F3:BC`),
   leaving both boards locked with PIN `123456`. Earlier 0.7.4 hardware
-  validation on the dev firmware build `363a1ab` (1,719,840 B) passed
+  validation on the dev firmware build `99abc93` (1,719,840 B) passed
   features 3/3 (240.93 s), nearby 2/2 (128.47 s), USB composite 6/6
   (93.64 s) and dual 3/3 (112.60 s).
-  Earlier hardware validation on the clean 0.7.3 dev build `7934ee1` passed
+  Earlier hardware validation on the clean 0.7.3 dev build `5fc8ce1` passed
   features 3/3 (231.66 s), BLE nearby responder 1/1 (90.29 s), USB composite
   6/6 (94.09 s) and the two-board dual nearby 3/3.
   Earlier hardware validation on a second ES3C35P dev board (OSM-0638, build
-  `05a4f55-dirty`, fresh Setup PIN `123456`) passed
+  `964d9dd-dirty`, fresh Setup PIN `123456`) passed
   `tests/firmware_nearby_test.py` 1/1 in 91.52 s and
   `tests/firmware_webapp_test.py` 1/1 in 27.81 s (Companion BLE
   pairing/TOTP/encrypted bidirectional chat/unpair/lock cutoff); the battery
@@ -360,7 +360,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   the gated two-board `tests/firmware_nearby_dual_test.py` drives board A's
   real central against board B's responder plus host BlueZ as a simultaneous
   second central. Current-tree dual-board run on the battery-free bench pair
-  (dev firmware build `35f7956` in 0.7.6 on hub `1-1.3` ports 3 and 1;
+  (dev firmware build `ad8200a` in 0.7.6 on hub `1-1.3` ports 3 and 1;
   battery board F3:BC on port 3, test board 06:38 on port 1):
   `firmware_nearby_dual_test.py` 3/3 passed in 121.46 s (real central
   deny/approve/matching codes/EXISTS, responder power cut mid-prompt and
@@ -368,7 +368,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   board A cross-connection response slots); `firmware_nearby_test.py` 2/2
   passed in 135.67 s on F3:BC, including BLE rename/GAP advertisement
   refresh.
-  The earlier 0.6.2 second-board validation (`05a4f55-dirty`) passed
+  The earlier 0.6.2 second-board validation (`964d9dd-dirty`) passed
   `firmware_nearby_test.py` 1/1 in 91.52 s and `firmware_webapp_test.py` 1/1
   in 27.81 s. Current dev firmware `firmware/build/osm_firmware.bin`
   (1,720,352 B / `0x1a4020`), QEMU (128/128 checks, 957,456 B / `0xe9c10`) and
@@ -432,7 +432,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   hosts/unlocking/resetting to a clean update-engine state, and leaves the
   board unlocked with hosts removed. The bench board currently uses PIN
   `123456` (`OSM_HW_PIN` default). Final 0.6.2 snapshot bench run on build
-  `d1701f8-dirty` (1,648,592 B / `0x1927d0`): the
+  `cce3857-dirty` (1,648,592 B / `0x1927d0`): the
   two-way test passed 1/1 in 701.34 s (11:41), starting on `ota_0` (fw 0.6.2)
   with transfers 277.7 s and 279.9 s (~5.9 KB/s on BLE 4.0), slots
   `ota_0 -> ota_1 -> ota_0`, boot confirmation across an extra reset,
@@ -553,7 +553,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   with PIN `123456`. BLE bench tests on this CSR/BlueZ host use an OS-bonded
   link; full-chip or in-app erase removes the board-side bond, so recreate it
   before BLE hardware tests. Final bench state after the last UI
-  erase/re-provision run on the 0.6.2 dev build (`d1701f8-dirty`, 1,648,592 B,
+  erase/re-provision run on the 0.6.2 dev build (`cce3857-dirty`, 1,648,592 B,
   `app_used=1,648,592`): locked on `LOCK`, PIN `123456`, hosts 0, contacts 0,
   messages 0, identity 0 (locked), corrupt 0, failed 0, cooldown 0, microSD
   mounted, UTC offset `-360` (`UTC-06:00`), battery 94% / 4.15 V, `crash_count=0`, `safe_mode=0`,
@@ -582,7 +582,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   above and in `docs/HARDENING.md`.
   The 0.7.6 dev app size is 1,720,352 B (`0x1a4020`,
   376,800 B / `0x5bfe0`, ~18.0% free in each 2 MB ES3C35P OTA slot).
-  Current bench state after 0.7.6 validation on dev firmware build `35f7956`:
+  Current bench state after 0.7.6 validation on dev firmware build `ad8200a`:
   both boards locked on `LOCK` with PIN `123456`, hosts/contacts/messages 0,
   corrupt 0, failed/cooldown 0, `sd=0`, `transport=0`, USJ mode, slot
   `ota_0`, crash/safe count 0, default 20 s / 60 s timeouts; no eFuses burned
@@ -1082,7 +1082,7 @@ old session). Desktop simulator tests set `OSM_AUTO_PAIR=1` (or
   internal DMA bounce buffer and `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`
   leave 82,711 B (~80.8 KiB) internal heap free, 50,420 B (~49.2 KiB)
   minimum, and 337,091 B heap total on the final 0.6.2 dev build
-  (`d1701f8-dirty`, 1,648,592 B; `app_used` 1,648,592 B on hardware) so
+  (`cce3857-dirty`, 1,648,592 B; `app_used` 1,648,592 B on hardware) so
   runtime remount/format and SD writes work; PSRAM had 7,836,368 B free of
   7,891,292 B. The 0.6.2 release snapshot dev build was 1,648,592 B
   (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4% free in each 2 MB ES3C35P OTA
@@ -2328,7 +2328,7 @@ OSM_HARDWARE_USB_TEST=1 OSM_USB_PORT=/dev/ttyACM0 uv run --with pytest --with py
 (`--name $OSM_BLE_NAME`, default `OSM-F3BC`) and `run_local.py`/Chromium, and
 drives prompts/state via `tools/osm_dev/hw_ui.py`. It starts by removing hosts,
 unlocking if needed, and resetting the board to a clean update-engine state.
-Final run on the 0.6.2 dev build (`d1701f8-dirty`, 1,648,592 B) took 701.34 s
+Final run on the 0.6.2 dev build (`cce3857-dirty`, 1,648,592 B) took 701.34 s
 (11:41) on a BLE 4.0 CSR adapter (277.7 s + 279.9 s full transfers, ~5.8-5.9
 KB/s, plus negative/reset cases); treat only a completed fresh run log showing
 every PASS step as a verified pass. The bench board currently uses PIN
@@ -2818,7 +2818,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   allocations to PSRAM (with `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768` for
   internal/DMA needs); `CONFIG_FATFS_LFN_HEAP=y` enables long filenames for
   `osm_messages.dat`. Final hardware diagnostics on the 0.6.2 dev build
-  (`d1701f8-dirty`, 1,648,592 B; stock ESP-IDF tasks, no extra PSRAM task
+  (`cce3857-dirty`, 1,648,592 B; stock ESP-IDF tasks, no extra PSRAM task
   stacks; stack protection enabled) on the ES3C35P dev board:
   `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B` (~49.2 KiB),
   `heap_total=337,091 B`; `psram_free=7,836,368 B` of `7,891,292 B`;

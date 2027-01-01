@@ -4,7 +4,7 @@ Status: implemented on the shared simulator and ESP32-S3 firmware. Firmware
 HID output uses real BLE HOGP (NimBLE HID service `0x1812`, encrypted/bonded
 links) and/or the USB-OTG composite HID keyboard interface; see
 [`USB_OTG_COMPOSITE.md`](USB_OTG_COMPOSITE.md). The 0.6.2 release snapshot dev
-firmware image (build `d1701f8-dirty`) is 1,648,592 B (`0x1927d0`, `0x6d830` B =
+firmware image (build `cce3857-dirty`) is 1,648,592 B (`0x1927d0`, `0x6d830` B =
 448,560 B / ~21.4% free in each 2 MB ES3C35P OTA slot); recorded 0.6.2 validation
 results are historical release snapshots and appear below.
 
@@ -234,7 +234,7 @@ Feasible in hardware but conflicts with the current developer workflow:
   and 25 firmware sources. Extended 120-iteration soak (5 passed each) ran
   seed `0x5eed` in 17.27 s normal / 18.08 s ASan/UBSan and `0xC0FFEE` in
   17.31 s normal.
-- Firmware builds: final 0.6.2 dev `d1701f8-dirty` **1,648,592 B
+- Firmware builds: final 0.6.2 dev `cce3857-dirty` **1,648,592 B
   (`0x1927d0`)**, `0x6d830` B = 448,560 B / ~21.4% free in each 2 MB ES3C35P OTA
   slot; final QEMU **934,240 B (`0xe4160`)** — 114,336 B (`0x1bea0`, ~10.9%)
   free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in
@@ -245,7 +245,7 @@ Feasible in hardware but conflicts with the current developer workflow:
   `0xaf000` / ~34% free in each 2 MB ES3C35P OTA slot); a `.osmfw` adds the
   256-byte header (1,380,608 B total), and CI publishes production packages
   only when repository update-signing secrets are configured.
-- Physical dev board (final 0.6.2 dev build `d1701f8-dirty`, 1,648,592 B, no
+- Physical dev board (final 0.6.2 dev build `cce3857-dirty`, 1,648,592 B, no
   fuses burned, production never flashed): UI erase/fresh-setup 2/2 in
   53.29 s; feature UI 3/3 in 200.42 s (Password Manager create/edit/delete with
   username/password fields, encrypted persistence across lock/unlock, and

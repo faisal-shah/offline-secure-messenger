@@ -424,8 +424,8 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`. Sizes, build IDs and timings below are
 snapshots of each recorded working tree; the current 0.7.6 figures use dev
-build `35f7956` (1,720,352 B / `0x1a4020`, QEMU 957,456 B / `0xe9c10`).
-Historical 0.6.2 figures use dev build `d1701f8-dirty` (1,648,592 B /
+build `ad8200a` (1,720,352 B / `0x1a4020`, QEMU 957,456 B / `0xe9c10`).
+Historical 0.6.2 figures use dev build `cce3857-dirty` (1,648,592 B /
 `0x1927d0`; signed production `0x151000`).
 
 ### 5.1 Battery power characterization (UART suite, Dec 2026)
@@ -535,7 +535,7 @@ identified, and production locked/no-BLE runtime and active-radio workloads
 still need a coulomb-counter or power-profiler measurement.
 
 - **Current-tree two-board Nearby and battery-free power-fault validation
-  (0.7.0 dev build `b1d9ba4-dirty`, 1,701,360 B; both boards USB-only on hub
+  (0.7.0 dev build `ade3aaa-dirty`, 1,701,360 B; both boards USB-only on hub
   `1-1.3` ports 3 and 1, battery removed from board F3:BC):**
   - `tests/firmware_nearby_dual_test.py` passed **3/3 in 109.64 s** after both
     boards were on the current dev app: board A central/board B responder
@@ -548,7 +548,7 @@ still need a coulomb-counter or power-profiler measurement.
   - `tests/firmware_nearby_test.py` passed **1/1 in 86.05 s** on board B
     (serial `CC:68:C7:8D:06:38`, BLE name `OSM-0638`) after flashing the
     current 0.7.0 dev app over USB at `0x20000` (it previously ran the 0.6.2
-    `7699db1-dirty` build).
+    `fec736b-dirty` build).
   - `tests/hardware_power_fault_test.py` passed **9/9 in 365.35 s** (the
     destructive `OSM_HARDWARE_POWER_FAULT_ERASE=1` test skipped) on the
     battery-free board A while board B remained attached on another hub port,
@@ -569,7 +569,7 @@ still need a coulomb-counter or power-profiler measurement.
   in 15.29 s, FIDO2 41 in 48.19 s); GCC `-fanalyzer` passed 69 simulator + 28
   firmware sources with 0 findings; QEMU fresh-config 128/128 checks across 3
   boots (app 957,456 B / `0xe9c10`, 91,120 B / `0x163f0`, ~8.7% free). Gated
-  hardware validation on dev firmware build `35f7956` (1,720,352 B, boards on
+  hardware validation on dev firmware build `ad8200a` (1,720,352 B, boards on
   hub `1-1.3`, F3:BC on port 3, 06:38 on port 1) passed:
   `tests/firmware_features_test.py` 3/3 in 241.38 s,
   `tests/firmware_nearby_test.py` 2/2 in 135.67 s (including BLE rename/GAP
@@ -594,7 +594,7 @@ still need a coulomb-counter or power-profiler measurement.
   in 15.15 s, FIDO2 40 in 47.33 s); GCC `-fanalyzer` passed 69 simulator + 28
   firmware sources with 0 findings; QEMU fresh-config 128/128 checks across 3
   boots (app 957,200 B / `0xe9b10`, 91,376 B / `0x164f0`, ~8.7% free). Gated
-  hardware validation on the dev firmware build `363a1ab` (same firmware C in
+  hardware validation on the dev firmware build `99abc93` (same firmware C in
   0.7.4; 1,719,840 B, boards on hub `1-1.3`, F3:BC on port 3, 06:38 on port
   1) passed: `tests/firmware_features_test.py` 3/3 in 240.93 s,
   `tests/firmware_nearby_test.py` 2/2 in 128.47 s (including BLE rename/GAP
@@ -614,7 +614,7 @@ still need a coulomb-counter or power-profiler measurement.
   all 12 groups (tooling 42 in 7.2 s, Node 52 in 0.4 s, touch 100 in 241.3 s,
   storage 39, firmware_update 17, fuzz 5, FIDO2 38, E2E 25, webui 31.9 s);
   ASan/UBSan in 370.6 s; static analyzer 0 findings; QEMU 128/128 (956,768 B /
-  `0xe9960`); hardware build `7934ee1` passed features 3/3 (231.66 s), BLE
+  `0xe9960`); hardware build `5fc8ce1` passed features 3/3 (231.66 s), BLE
   nearby responder 1/1 (90.29 s), USB composite 6/6 (94.09 s) and two-board
   dual nearby 3/3.
 - **0.7.2 validation (dev app 1,718,096 B / `0x1a3750`, QEMU 956,784 B /
@@ -628,7 +628,7 @@ still need a coulomb-counter or power-profiler measurement.
   fuzz 5 in 15.07 s, FIDO2 38 in 45.06 s); GCC `-fanalyzer` passed 69
   simulator + 28 firmware sources with 0 findings; QEMU passed 128/128 checks
   across 3 boots. Gated hardware validation on the clean 0.7.2 dev build
-  `31b2c9b` (1,718,096 B, board F3:BC) passed:
+  `6b0bcc1` (1,718,096 B, board F3:BC) passed:
   `tests/firmware_features_test.py` 3/3 in 233.73 s,
   `tests/firmware_nearby_test.py` 1/1 in 89.65 s (an initial attempt on
   06:38 timed out connecting through BlueZ and passed on F3:BC after that
@@ -653,7 +653,7 @@ still need a coulomb-counter or power-profiler measurement.
     final destructive erase/PIN-setup recovery re-provisioned and left board A
     locked with PIN `123456`; both boards ended locked on USJ with no
     contacts/hosts and `corrupt=0`.
-- **0.6.2 release snapshot validation (dev build `d1701f8-dirty`, 1,648,592 B /
+- **0.6.2 release snapshot validation (dev build `cce3857-dirty`, 1,648,592 B /
   `0x1927d0`, no eFuses burned, production never flashed):** all simulator,
   QEMU and gated hardware suites below passed. FIDO2 suite `tests/fido2_test.py`
   contains **29 tests** and passed in the final standard run (`31.89 s`) plus
@@ -730,7 +730,7 @@ still need a coulomb-counter or power-profiler measurement.
   12288-B main test stack in `sdkconfig.qemu.defaults`; delete/regenerate a
   stale `firmware/sdkconfig.qemu` with `--fresh-config` after QEMU default
   changes).
-- **Physical dev board (final 0.6.2 dev build `d1701f8-dirty`, 1,648,592 B,
+- **Physical dev board (final 0.6.2 dev build `cce3857-dirty`, 1,648,592 B,
   stack protection enabled, no eFuses burned, production never flashed):**
   - Signed two-way BLE browser OTA (`OSM_HARDWARE_OTA_TEST=1 ...
     firmware_ota_test.py`) passed 1/1 in **701.34 s (11:41)**, starting on
@@ -797,7 +797,7 @@ still need a coulomb-counter or power-profiler measurement.
     identity 0 (locked), corrupt 0, failed 0, cooldown 0, SD mounted, UTC
     offset `-360` (`UTC-06:00`, local time shown), battery
     94% / 4.15 V, `crash_count=0`, `safe_mode=0`, `screen_dim_ms=20000`,
-    `screen_off_ms=60000`, fw 0.6.2 build `d1701f8-dirty`, slot `ota_0`,
+    `screen_off_ms=60000`, fw 0.6.2 build `cce3857-dirty`, slot `ota_0`,
     reset reason USB; no eFuses burned. Final board-side BLE bond was removed by erase; recreate
     the OS bond before the next BLE test.
   - Final hardware diagnostics: `heap_free=82,711 B` (~80.8 KiB),
@@ -829,7 +829,7 @@ still need a coulomb-counter or power-profiler measurement.
   (`RESULT:PASS pass=128 fail=0`) and GCC `-fanalyzer` 0 findings over
   **68** simulator + **26** firmware first-party sources. On a second ES3C35P
   dev board (serial `CC:68:C7:8D:06:38`, device OSM-0638, fresh Setup PIN
-  `123456`), the gated hardware tests passed on `05a4f55-dirty`:
+  `123456`), the gated hardware tests passed on `964d9dd-dirty`:
   `tests/firmware_nearby_test.py`
   (`OSM_HARDWARE_NEARBY_TEST=1 OSM_BLE_NAME=OSM-0638 OSM_PORT=/dev/ttyACM0`)
   1/1 in 91.52 s (real `0xFE10`/`0xFE11` responder: status-only
@@ -847,7 +847,7 @@ still need a coulomb-counter or power-profiler measurement.
   mode resumes its read timer while pressed, and reads between touch reports
   were treated as releases. `osm_board_touch.c` now latches the last report
   unless `With Coord` is set (with a 100 ms stale fallback), and the rebuilt
-  dev firmware (`7699db1-dirty` plus the fix, 1,701,152 B / `0x19f520`) was
+  dev firmware (`fec736b-dirty` plus the fix, 1,701,152 B / `0x19f520`) was
   verified on the bench lock screen with single-tap, hold, and backspace
   checks. Locally signed production firmware compiles with
   NimBLE central/observer/GATT-client roles at 1,445,888 B (`0x161000`;
@@ -868,7 +868,7 @@ still need a coulomb-counter or power-profiler measurement.
   289.6 s: builtin 100, touch/Home 40 in 146.67 s, 4 critical E2E in 19.46 s,
   firmware_update 14 in 25.48 s, fuzz 5 in 15.10 s, storage 20 in 26.21 s,
   FIDO2 29 in 38.98 s. Hardware on the working-tree dev build
-  (`d1701f8-dirty`, 1,653,616 B, no eFuses burned, production never flashed):
+  (`cce3857-dirty`, 1,653,616 B, no eFuses burned, production never flashed):
   - `firmware_features_test.py`: 3/3 passed in 220.13 s on the locked-state
     build, asserting `LOCK_STATE` `locked=1,sd=0,transport=0` / unlock
     `sd=1,transport=1`, BLE `running=0`, screen-off `CMD:TOUCH_STATE`

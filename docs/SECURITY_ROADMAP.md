@@ -247,7 +247,7 @@ must never hold real data.
     (explicit user eject preserved); legacy `data_locked_inbox.json` entries
     from older firmware are processed only on unlock; logs redact plaintext;
     microSD only holds an encrypted history mirror.
-  - Validation (0.6.2 snapshot dev build `d1701f8-dirty`, 1,648,592 B, no eFuses
+  - Validation (0.6.2 snapshot dev build `cce3857-dirty`, 1,648,592 B, no eFuses
     burned): final standard all 12 groups (tooling 25, Node 47, touch 62, storage 20), ASan/UBSan 287.8 s, extended
     120-iteration soak, GCC analyzer 66 simulator + 25 firmware sources with
     0 findings, QEMU 125/125 checks across three boots in 74.5 s (app

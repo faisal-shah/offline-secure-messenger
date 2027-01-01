@@ -291,7 +291,7 @@ in 15.29 s, FIDO2 41 in 48.19 s); GCC `-fanalyzer` passed 69 simulator + 28
 firmware sources with 0 findings; QEMU fresh-config passed 128/128 checks
 across 3 boots (dev app 1,720,352 B / `0x1a4020`; QEMU app 957,456 B /
 `0xe9c10`, 91,120 B / `0x163f0` ~8.7% free). Hardware validation on the dev
-firmware build `35f7956` passed features 3/3 in 241.38 s, BLE nearby
+firmware build `ad8200a` passed features 3/3 in 241.38 s, BLE nearby
 responder 2/2 in 135.67 s (including BLE rename/GAP refresh), USB composite
 6/6 in 93.65 s (including malformed CDC frame-header resync; USB OTA
 1,720,352 B, `max_frame=1024`, `window=32768`, stream 21.31 s,
@@ -300,9 +300,9 @@ stream+verify/install 22.24 s, 75.5 KB/s) and the two-board dual nearby tests
 leaving both boards locked with PIN `123456`; see HARDENING.md.
 
 Recorded 0.6.2 validation results below are snapshots of the validated
-working tree for dev build `d1701f8-dirty` (1,648,592 B / `0x1927d0`, signed
+working tree for dev build `cce3857-dirty` (1,648,592 B / `0x1927d0`, signed
 production 1,380,352 B / `0x151000`), not current-tree measurements.
-The 0.6.2 validation on the dev build (`d1701f8-dirty`,
+The 0.6.2 validation on the dev build (`cce3857-dirty`,
 1,648,592 B / `0x1927d0`): `./dev test standard --no-build` passed all 12 groups (tooling
 25 in 5.35 s, Node 47 in 0.5 s, bridge 7 in 2.58 s, builtin 100 + 33 screenshots
 in 5.0 s, touch 62 in 194.81 s, storage 20 in 21.97 s, firmware_update 14 in
@@ -332,7 +332,7 @@ passed 11/11 under the ASan/UBSan build (`osm/build-asan`, 23.80 s);
 simulator + **26** firmware first-party sources with 0 findings; the locally
 signed production build compiles with NimBLE roles at 1,445,888 B
 (`0x161000`; not flashed, no eFuses burned). On a second ES3C35P dev board
-(OSM-0638, current dev build `05a4f55-dirty`, fresh Setup PIN `123456`),
+(OSM-0638, current dev build `964d9dd-dirty`, fresh Setup PIN `123456`),
 gated `tests/firmware_nearby_test.py` passed 1/1 in 91.52 s and
 `tests/firmware_webapp_test.py` passed 1/1 in 27.81 s (real BLE nearby
 responder exchange plus Companion BLE pairing/diagnostics/TOTP/encrypted
@@ -718,7 +718,7 @@ mutating commands use an 8 s response timeout so occasional LittleFS/SD card
 write stalls do not fail the harness. If the console does not answer
 `CMD:PING`, rebuild with `./dev firmware build --fresh-config` so the new
 Kconfig symbol is applied. Final 0.6.2 run on the dev board (build
-`d1701f8-dirty`, 1,648,592 B, no fuses burned): 2 passed in 53.29 s; PBKDF2
+`cce3857-dirty`, 1,648,592 B, no fuses burned): 2 passed in 53.29 s; PBKDF2
 known-answer `vectors_ok`/`bench_ok`, 96,000-iteration bench 2,295 ms, hardware
 KDF ~2.3 s, unlock ~3.1 s.
 
@@ -867,7 +867,7 @@ requests a 7.5 ms connection interval and
 LE 2M PHY during the transfer, restores 80-120 ms after failures, and raises
 the absolute transfer budget to 15 minutes (30 s receive inactivity still
 aborts stalls). On the BLE 4.0 CSR adapter used for final 0.6.2 bench tests,
-the 1,648,592 B dev image (`d1701f8-dirty`) started on `ota_0` (fw 0.6.2) and
+the 1,648,592 B dev image (`cce3857-dirty`) started on `ota_0` (fw 0.6.2) and
 completed the two signed transfers in 277.7 s and 279.9 s (~5.9 KB/s; whole
 two-way test 701.34 s / 11:41); a modern DLE/2M adapter should be substantially
 faster. Current-tree locked-state build passed 1/1 in 684.09 s (11:24) (run on the
@@ -1015,7 +1015,7 @@ Secure Boot-signed production image was built locally with a local signing
 key (not flashed, no eFuses burned); a `.osmfw` package adds the 256-byte
 header (1,380,608 B total), and CI publishes production packages only when
 repository update-signing secrets are configured. The current working-tree dev
-image (`d1701f8-dirty`, including locked transport/SD cutoff and screen-off
+image (`cce3857-dirty`, including locked transport/SD cutoff and screen-off
 power work) is 1,653,616 B (`0x193b70`, `0x6c490` B = 443,536 B / ~21.1% free
 in each 2 MB ES3C35P OTA slot); the current QEMU profile app is 934,176 B
 (`0xe4120`, 114,400 B / `0x1bee0`, ~10.9% free in its 1 MB factory slot;

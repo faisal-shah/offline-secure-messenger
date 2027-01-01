@@ -308,7 +308,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   17.27 s normal / 18.08 s ASan/UBSan and `0xC0FFEE` in 17.31 s normal.
 - `tools/ci/static_analysis.py`: final 66 first-party simulator C sources and
   25 firmware C sources, 0 analyzer findings.
-- Firmware builds: final 0.6.2 dev `d1701f8-dirty` **1,648,592 B
+- Firmware builds: final 0.6.2 dev `cce3857-dirty` **1,648,592 B
   (`0x1927d0`)** — `0x6d830` B = 448,560 B / ~21.4% free in each 2 MB ES3C35P
   OTA slot; final QEMU **934,240 B (`0xe4160`)** — 114,336 B (`0x1bea0`,
   ~10.9%) free in its 1 MB factory slot (`CONFIG_COMPILER_OPTIMIZATION_SIZE=y`
@@ -325,7 +325,7 @@ Back from the list returns to Home (or Device & Hosts when opened there).
   plus direct hardware SHA-512 block state resume (one hardware lock per
   128-iteration batch) cut the 96,000-iteration KDF to ~2.3 s and full
   hardware unlock to ~3.1 s.
-- Physical dev board (final 0.6.2 dev build `d1701f8-dirty`, 1,648,592 B, no
+- Physical dev board (final 0.6.2 dev build `cce3857-dirty`, 1,648,592 B, no
   fuses burned, production never flashed): UI erase/fresh-setup 2/2 in
   53.29 s; storage/persistence 1/1 in 18.56 s; feature UI 3/3 in 200.42 s
   (original feature tests + clock/Change PIN/timeouts/capacity and lock

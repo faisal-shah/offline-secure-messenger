@@ -846,7 +846,7 @@ offset, no `TZ` dependency.
 ### Memory
 
 Hardware diagnostics and timings remain snapshots of the validated 0.6.2
-working tree (dev build `d1701f8-dirty`; signed production `0x151000`);
+working tree (dev build `cce3857-dirty`; signed production `0x151000`);
 re-measure locally for the current source tree. Current 0.7.6 build sizes are
 listed below.
 
@@ -871,7 +871,7 @@ listed below.
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` sends its small widget/style/string
   allocations to PSRAM, keeping internal DMA RAM for display buffers, task
   stacks and per-SD-card FatFs/VFS state. Final 0.6.2 hardware diagnostics on
-  the ES3C35P dev board (`d1701f8-dirty`, 1,648,592 B, stack protection
+  the ES3C35P dev board (`cce3857-dirty`, 1,648,592 B, stack protection
   enabled) reported `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B`
   (~49.2 KiB), `heap_total=337,091 B`, with `psram_free=7,836,368 B` of
   `7,891,292 B`; runtime `hal_sd_format()`/remount and SD archive writes were
@@ -1156,7 +1156,7 @@ remaining:
    (attached Li-ion keeps the MCU alive across VBUS cuts), and full
    simulator/ASan results are in `../docs/HARDENING.md`.
    Final 0.6.2 snapshot hardware validation on build
-   `d1701f8-dirty` (1,648,592 B, no eFuses burned, production never flashed):
+   `cce3857-dirty` (1,648,592 B, no eFuses burned, production never flashed):
    UI erase/fresh-setup 2/2 in 53.29 s, features 3/3 in 200.42 s, storage 1/1
    in 18.56 s, web-app E2E 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE
    HOGP HID 1/1 in 29.92 s, USB composite 5/5 in 72.29 s, power-fault 10/10
@@ -1267,7 +1267,7 @@ remaining:
     token-authenticated reconnection. Reboots/boot-locked devices stop BLE
     until the hardware test unlocks over the debug console and reconnects the
     proxy. On a BLE 4.0 adapter the 0.6.2 release snapshot
-    dev image (1,648,592 B, build `d1701f8-dirty`) took 277.7 s and 279.9 s
+    dev image (1,648,592 B, build `cce3857-dirty`) took 277.7 s and 279.9 s
     per transfer (~5.9 KB/s; 701.34 s / 11:41 for the full two-way browser
     test); the device logs `BLE fast
     conn params`, requests

@@ -338,11 +338,11 @@ locally with a local signing key (not flashed, no eFuses burned); a `.osmfw`
 adds the 256-byte header (1,380,608 B total), and CI publishes production
 packages only when repository `OSM_PRODUCTION_SIGNING_KEY`/
 `OSM_FW_SIGNING_KEY` secrets are configured. The 0.6.2 dev-board validation
-passed simulator, QEMU and gated hardware suites on build `d1701f8-dirty`
+passed simulator, QEMU and gated hardware suites on build `cce3857-dirty`
 (1,648,592 B; no eFuses burned; see `HARDENING.md`), while production-unit
 hardware validation remains pending. Sizes/timings below are snapshots of the
 validated working tree, not current-tree measurements: the validated dev image
-(`d1701f8-dirty`) is 1,648,592 B (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4%
+(`cce3857-dirty`) is 1,648,592 B (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4%
 free in each 2 MB ES3C35P OTA slot); re-check size before new features. Production defaults to the USB-OTG composite (`OSM_USB_OTG=y`,
 `OSM_USB_OTG_DEFAULT_ON=y`: CDC-ACM OSM + HID keyboard + FIDO HID), so wired
 updates use Web Serial CDC unless ROM download mode is entered before fuses
@@ -540,7 +540,7 @@ Run these checks on a sample from each production batch (and record results):
   below the `0x10000` partition-table offset; the signed production image is
   1,380,352 B (`0x151000`), leaving 716,800 B (`0xaf000`, ~34%) free in each
   2 MB ES3C35P OTA slot. 0.6.2 hardware diagnostics snapshot on the ES3C35P dev
-  build (`d1701f8-dirty`, 1,648,592 B / `0x1927d0`): `heap_free=82,711 B`,
+  build (`cce3857-dirty`, 1,648,592 B / `0x1927d0`): `heap_free=82,711 B`,
   `heap_min=50,420 B`, `heap_total=337,091 B`, `psram_free=7,836,368 B` of
   `7,891,292 B`, `storage_used=73,728 B` of `2,097,152 B`,
   `app_used=1,648,592 B`. Verify build size before committing a batch.

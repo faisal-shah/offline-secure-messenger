@@ -132,7 +132,7 @@ and the flash driver yields between erase blocks.
 
 ## 5. Hardware validation (dev board; 0.7.6 current-tree and 0.6.2 snapshot)
 
-Current 0.7.6 validation on dev firmware build `35f7956` (`1,720,352 B` /
+Current 0.7.6 validation on dev firmware build `ad8200a` (`1,720,352 B` /
 `0x1a4020`): host standard all 12 groups, ASan/UBSan in 395.8 s, QEMU
 fresh-config 128/128 across 3 boots (app 957,456 B / `0xe9c10`), GCC analyzer
 69 simulator + 28 firmware sources with 0 findings; gated hardware
@@ -146,7 +146,7 @@ burned and production never flashed. Full figures are in `HARDENING.md`.
 
 Sizes and timings in the table below are snapshots of the validated 0.6.2
 working tree, not current-tree measurements. The validation used the dev
-build (`d1701f8-dirty`, 1,648,592 B / `0x1927d0`, `app_used=1,648,592 B` on
+build (`cce3857-dirty`, 1,648,592 B / `0x1927d0`, `app_used=1,648,592 B` on
 hardware); no eFuses were burned and no production provisioning or flashing
 was performed. The earlier locked-transport/screen-off working tree measured
 1,653,616 B (`0x193b70`); current-tree hardware test results, including the
@@ -180,7 +180,7 @@ E2E 20 in 29.5 s, webui 29.3 s, authsite 3 in 4.1 s); `./dev test asan
 --no-build` passed in 289.6 s; QEMU 128/128 checks in 121.1 s; GCC analyzer
 66 simulator + 25 firmware sources, 0 findings.
 
-Hardware signed OTA rerun on the working tree (`d1701f8-dirty`, locked
+Hardware signed OTA rerun on the working tree (`cce3857-dirty`, locked
 transport/SD cutoff): 1/1 passed in 684.09 s (11:24) on the 1,653,760 B
 working-tree image (final 1,653,616 B build smoke-tested with 6 lock/unlock
 cycles), with transfer+install 278.9 s for `ota_1 -> ota_0` and 278.5 s for
@@ -191,7 +191,7 @@ reconnect/unpair. The 0.6.2 snapshot bench state after UI erase/re-provision
 was locked on `LOCK`, PIN `123456`, hosts 0, contacts 0, messages 0,
 identity 0 (locked), corrupt 0, failed 0, cooldown 0, microSD mounted, battery
 94% / 4.15 V, `crash_count=0`, `safe_mode=0`, `screen_dim_ms=20000`,
-`screen_off_ms=60000`, fw 0.6.2 build `d1701f8-dirty`, slot `ota_0`, reset
+`screen_off_ms=60000`, fw 0.6.2 build `cce3857-dirty`, slot `ota_0`, reset
 reason USB; no eFuses burned. On the current build a locked board shows
 microSD unmounted (`sd=0`) and transport stopped (`transport=0`), matching
 the locked-state cutoff. 0.6.2 snapshot hardware diagnostics: `heap_free=82,711 B`,

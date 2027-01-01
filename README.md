@@ -816,7 +816,7 @@ critical E2E in 17.86 s, firmware_update 20 in 36.10 s, fuzz 5 in 15.29 s,
 FIDO2 41 in 48.19 s), GCC `-fanalyzer` over 69 simulator + 28 firmware
 sources with 0 findings, and QEMU fresh-config 128/128 across 3 boots (dev
 app 1,720,352 B / `0x1a4020`; QEMU app 957,456 B / `0xe9c10`). Hardware
-validation on the dev firmware build `35f7956` (1,720,352 B) passed features
+validation on the dev firmware build `ad8200a` (1,720,352 B) passed features
 3/3 in 241.38 s, BLE nearby responder 2/2 in 135.67 s (including BLE
 rename/GAP refresh), USB composite 6/6 in 93.65 s (including malformed CDC
 header resync; USB OTA 1,720,352 B, stream 21.31 s, stream+verify/install
@@ -824,12 +824,12 @@ header resync; USB OTA 1,720,352 B, stream 21.31 s, stream+verify/install
 leaving both boards locked with PIN `123456`; details (including the
 host-BlueZ role setup) are recorded in
 [`docs/HARDENING.md`](docs/HARDENING.md). Earlier 0.7.4 hardware validation
-on the dev firmware build `363a1ab` (1,719,840 B) passed features 3/3 in
+on the dev firmware build `99abc93` (1,719,840 B) passed features 3/3 in
 240.93 s, nearby 2/2 in 128.47 s, USB composite 6/6 in 93.64 s and dual 3/3
 in 112.60 s.
 Recorded 0.6.2 validation results
 below are snapshots of the validated working tree for dev build
-`d1701f8-dirty`
+`cce3857-dirty`
 (1,648,592 B) and signed production `0x151000` (1,380,352 B), not current-tree
 measurements. The 0.6.2 validation passed: standard
 all 12 groups (tooling 25, Node 47, bridge 7, builtin 100 + 33 screenshots,
@@ -840,7 +840,7 @@ fuzz 5, FIDO2 29), extended 120-iteration soak (`0x5eed` 17.27 s normal /
 18.08 s ASan/UBSan, `0xC0FFEE` 17.31 s normal), GCC analyzer 66 simulator + 25
 firmware sources with 0 findings, QEMU 125/125 across 3 boots in 74.5 s (app
 934,240 B / `0xe4160`, 114,336 B / `0x1bea0` ~10.9% free in its 1 MB factory
-slot), and gated hardware suites on the 0.6.2 dev build `d1701f8-dirty`
+slot), and gated hardware suites on the 0.6.2 dev build `cce3857-dirty`
 (1,648,592 B; no eFuses burned, production never flashed): UI erase/fresh-setup
 2/2 in 53.29 s, features 3/3 in 200.42 s, storage 1/1 in 18.56 s, web-app E2E
 1/1 in 45.25 s, auth-site BLE 3/3 in 57.96 s, BLE HOGP HID 1/1 in 29.92 s,
@@ -851,7 +851,7 @@ transfers 277.7 s / 279.9 s, ~5.9 KB/s). Final bench state: locked on
 `UTC-06:00` (local CST), battery 94% / 4.15 V, `crash_count=0`, `safe_mode=0`,
 reset reason USB; full matrix in `docs/HARDENING.md`.
 
-Earlier validation on the locked-state build (`d1701f8-dirty`, 1,653,616 B,
+Earlier validation on the locked-state build (`cce3857-dirty`, 1,653,616 B,
 no eFuses burned, production never flashed): `./dev test standard --no-build`
 passed all 12 groups (tooling 25 in 16.0 s, Node 47 in 0.6 s, bridge 7 in
 2.6 s, builtin 100 + 33 screenshots in 4.9 s, touch 62 in 188.0 s, storage 20
