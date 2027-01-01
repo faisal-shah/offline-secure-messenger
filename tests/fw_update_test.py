@@ -694,6 +694,77 @@ def test_fw_update_prompt_mutually_exclusive_with_nearby_result():
         cleanup(o, ca, work)
 
 
+def test_pairing_denied_over_firmware_update_result_modal():
+    work = tempfile.mkdtemp(prefix="osm_fw_pair_result_")
+    o = ca = ca2 = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        ca = TcpClient(o.port, "HostA")
+        assert ca.connect(pair=False, timeout=5)
+        ca.pair_request(host_name="HostA")
+        deadline = time.time() + 4
+        while time.time() < deadline and not o.find(
+                "pair_approve_btn", name_only=True):
+            time.sleep(0.02)
+        assert o.find("pair_approve_btn", name_only=True)
+        o.tap_obj("pair_approve_btn")
+        assert ca._wait_auth(b"OSM:PAIR_OK2:", 3.0), ca.last_error
+
+        # Produce an update error result modal via a package signed by an
+        # untrusted key (verification fails after the transfer).
+        blob, image, _ = make_package(version="0.2.1",
+                                      seed=bytes(range(32)))
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        info = parse_fw_ready(poll_until(
+            ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+            desc="ready for bad-key package"))
+        send_stream_image(ca, pending, image, info["max_frame"],
+                          info["window"])
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         desc="bad signature result")
+        assert err == b"OSM:FW_ERROR:bad_signature", err
+        assert o.find("update_card") is not None
+        assert (o.text("update_title") or "") == "Update Failed"
+
+        # While the result modal owns the screen, a pairing request must be
+        # denied busy instead of stacking its prompt over the result.
+        ca2 = TcpClient(o.port, "HostB")
+        assert ca2.connect(pair=False, timeout=5)
+        ca2.pair_request(host_name="HostB")
+        denied = poll_until(ca2, pending,
+                            lambda d: d.startswith(b"OSM:PAIR_DENIED:"),
+                            desc="PAIR2 over update result modal")
+        assert denied == b"OSM:PAIR_DENIED:busy", denied
+        assert o.find("update_card") is not None
+        assert o.find("pair_approve_btn", name_only=True) is None
+
+        # Dismissing the result modal releases the pairing path.
+        o.tap_obj("update_close_btn")
+        ca2.pair_request(host_name="HostB")
+        deadline = time.time() + 4
+        while time.time() < deadline and not o.find(
+                "pair_approve_btn", name_only=True):
+            time.sleep(0.02)
+        assert o.find("pair_approve_btn", name_only=True)
+        o.tap_obj("pair_approve_btn")
+        assert ca2._wait_auth(b"OSM:PAIR_OK2:", 3.0), ca2.last_error
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+        if ca2:
+            try:
+                ca2.disconnect()
+            except Exception:
+                pass
+        cleanup(o, None, work)
+
+
 def test_fw_update_rejects_bad_signature_and_tamper():
     work = tempfile.mkdtemp(prefix="osm_fw_bad_")
     o = ca = None

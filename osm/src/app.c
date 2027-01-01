@@ -989,7 +989,7 @@ static void handle_pair2_request(int client_idx, const char *arg)
         app_log("CA->OSM", "Pairing denied: device not provisioned");
         return;
     }
-    if (fw_update_is_active()) {
+    if (fw_update_is_active() || scr_update_is_active()) {
         send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "busy");
         app_log("CA->OSM", "Pairing denied: firmware update in progress");
         return;
