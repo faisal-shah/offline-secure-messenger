@@ -51,6 +51,7 @@
 #include "hal/hal_battery.h"
 #include "hal/hal_power.h"
 #include "hal/hal_hid.h"
+#include "text_util.h"
 #ifdef OSM_MCU_BUILD
 #include "fido_transport_esp.h"
 #endif
@@ -2256,6 +2257,12 @@ static bool handle_encrypted_msg(const char *ciphertext)
             crypto_decrypt_raw(raw, raw_len, peer_pubkey,
                                g_app.identity.privkey,
                                plaintext, sizeof(plaintext))) {
+            if (!osm_utf8_valid(plaintext, strlen(plaintext))) {
+                app_log("CA->OSM", "Decrypted message is not valid UTF-8; ignored");
+                secure_zero(plaintext, sizeof(plaintext));
+                secure_zero(raw, sizeof(raw));
+                return true; /* permanently invalid; drop and ACK */
+            }
             message_t *msg = messages_add(c->id, MSG_RECEIVED, plaintext);
             if (msg) {
                 uint32_t msg_id = msg->id;

@@ -764,7 +764,7 @@ their setup and side effects. The simulator `touch` suite contains 92
 tests (including unified 12-hour clock entry, Change PIN, persisted screen
 timeouts, lock warning/countdown, capacity visibility, storage-failure UI
 rollbacks, Password Manager RF/HID/resume checks and Authenticator resume),
-`storage` contains 26 tests (lock pending-save/clean-unlock skip,
+`storage` contains 31 tests (lock pending-save/clean-unlock skip,
 contact-delete/pairing/host-rename/setup rollback and outbox routing
 persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 27 tests
 (including pure `ble_session.c` host tests and release-tool validation), Node

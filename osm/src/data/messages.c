@@ -9,6 +9,7 @@
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
 #include "../hal/hal_coop.h"
+#include "../text_util.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -174,9 +175,11 @@ static bool messages_parse_record_cb(void *ctx,
             }
             have_ch = true;
         } else if (f->key_len == 4 && memcmp(f->key, "text", 4) == 0) {
+            size_t text_len = 0;
             if (have_text ||
                 !json_flat_decode_string(f, rec.plaintext,
-                                         sizeof(rec.plaintext), NULL))
+                                         sizeof(rec.plaintext), &text_len) ||
+                !osm_utf8_valid(rec.plaintext, text_len))
                 goto done;
             have_text = true;
         } else {
@@ -577,7 +580,11 @@ bool messages_make_ciphertext(uint32_t contact_id, const char *plaintext,
 
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext)
 {
-    if (!plaintext || strlen(plaintext) >= MAX_TEXT_LEN) return NULL;
+    if (!plaintext) return NULL;
+    size_t text_len = strlen(plaintext);
+    if (text_len >= MAX_TEXT_LEN ||
+        !osm_utf8_valid(plaintext, text_len))
+        return NULL;
     if (g_app.message_count >= MAX_MESSAGES) return NULL;
 
     uint32_t id = g_app.next_message_id;
@@ -597,7 +604,7 @@ message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *pl
     m->id = id;
     m->contact_id = contact_id;
     m->direction = dir;
-    strncpy(m->plaintext, plaintext, MAX_TEXT_LEN - 1);
+    memcpy(m->plaintext, plaintext, text_len + 1);
     g_app.next_message_id = id + 1;
     if (g_app.next_message_id == 0 || g_app.next_message_id == UINT32_MAX)
         g_app.next_message_id = 1;

@@ -881,6 +881,50 @@ def test_tcp_framing_boundaries_and_malformed_fragments(tmp_path):
         osm.stop()
 
 
+LOW_ORDER_X25519_POINTS = [
+    bytes(32),
+    bytes([1]) + bytes(31),
+    bytes.fromhex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+    bytes.fromhex("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+    bytes.fromhex("ec" + "ff" * 30 + "7f"),
+    bytes.fromhex("ed" + "ff" * 30 + "7f"),
+    bytes.fromhex("ee" + "ff" * 30 + "7f"),
+]
+
+
+def test_low_order_public_keys_rejected(tmp_path):
+    osm = start_osm(make_work(tmp_path, "loworder"), "OSM-LowOrder")
+    ca = None
+    try:
+        assert osm.send_cmd("CMD:KEYGEN").startswith("CMD:OK:keygen")
+        _, good_pk = make_peer_keypair()
+        good_b64 = base64.b64encode(good_pk).decode()
+        assert "CMD:OK:add_contact:Good" in osm.send_cmd(
+            f"CMD:ADD_CONTACT:Good:2:{good_b64}")
+        for i, key in enumerate(LOW_ORDER_X25519_POINTS):
+            assert len(key) == 32
+            resp = osm.send_cmd(
+                f"CMD:ADD_CONTACT:Low{i}:2:{base64.b64encode(key).decode()}")
+            assert "CMD:ERR:invalid_contact_pubkey" in resp, (
+                i, key.hex(), resp)
+
+        ca = TcpClient(osm.port, "CA-LowOrder")
+        assert ca.connect(), ca.last_error
+        _, pending_pk = make_peer_keypair()
+        pending_b64 = base64.b64encode(pending_pk).decode()
+        low_env = b"OSM:KEY:" + base64.b64encode(LOW_ORDER_X25519_POINTS[2])
+        ca.send_message(CHAR_UUID_RX, low_env)
+        good_env = b"OSM:KEY:" + pending_b64.encode()
+        ca.send_message(CHAR_UUID_RX, good_env)
+        st = wait_state(osm, lambda s: len(s["pending_keys"]) == 1,
+                        desc="only valid pending key queued")
+        assert st["pending_keys"] == [pending_b64], st["pending_keys"]
+    finally:
+        if ca:
+            ca.disconnect()
+        osm.stop()
+
+
 def test_send_without_valid_peer_key_fails_without_plaintext_enqueue(tmp_path):
     osm = start_osm(make_work(tmp_path, "nokey"), "OSM-NoKey")
     try:
@@ -1411,6 +1455,21 @@ def test_full_kex_bidirectional_encrypted_messaging_and_replay(tmp_path):
                           f"OSM:MSG:{ws_cipher}\n\r  ".encode())
         wait_state(bob, lambda s: any(m["text"] == "Whitespace OK" for m in s["messages"]),
                    desc="whitespace-trimmed message")
+
+        # Decrypted plaintext that is not valid UTF-8 is dropped/ACKed and
+        # must not enter history (which would poison the next vault load).
+        bad_utf8 = encrypt_from_peer(b"bad\xff", pub_b, sk_a)
+        ca_b.send_message(CHAR_UUID_RX,
+                          f"OSM:MSG:{bad_utf8}".encode())
+        marker = encrypt_from_peer("after invalid utf8", pub_b, sk_a)
+        ca_b.send_message(CHAR_UUID_RX,
+                          f"OSM:MSG:{marker}".encode())
+        wait_state(bob, lambda s: any(m["text"] == "after invalid utf8"
+                                      for m in s["messages"]),
+                   desc="message after invalid utf8")
+        st_b = parse_state(bob)
+        assert len(st_b["messages"]) == 4, st_b["messages"]
+        assert all("\ufffd" not in m["text"] for m in st_b["messages"])
 
         dup_cipher = encrypt_from_peer("Replay duplicate test", pub_b, sk_a)
         dup_env = f"OSM:MSG:{dup_cipher}".encode()

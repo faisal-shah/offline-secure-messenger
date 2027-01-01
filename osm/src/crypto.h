@@ -69,6 +69,9 @@ bool   crypto_b64url_decode(const char *src,
 bool   crypto_b64url_decode_n(const char *src, size_t src_len,
                             uint8_t *dst, size_t dst_len, size_t *out_len);
 
+/* Reject all-zero and low-order X25519 public keys (zero shared secret). */
+bool crypto_pubkey_valid(const uint8_t pubkey[CRYPTO_PUBKEY_BYTES]);
+
 /* Pubkey ↔ base64 convenience */
 void crypto_pubkey_to_b64(const uint8_t pubkey[CRYPTO_PUBKEY_BYTES],
                           char *out, size_t out_len);

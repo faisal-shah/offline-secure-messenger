@@ -242,10 +242,13 @@ def test_device_firmware_protocol_fuzz():
                                  board="otherboard", seed=DEV_SEED,
                                  secure_version=SEC_VERSION)
         variants.append(b64(other[:fw.HEADER_SIZE]))
-        low = fw.build_package(image, version="0.2.1", build="x",
-                               board="es3c35p", seed=DEV_SEED,
-                               secure_version=0)
-        variants.append(b64(low[:fw.HEADER_SIZE]))
+        # Header secure_version offset is 16 (magic 8 + version 4 + size 4);
+        # the device rejects a lower security version before signature checks.
+        low = bytearray(fw.build_package(
+            image, version="0.2.1", build="x", board="es3c35p",
+            seed=DEV_SEED, secure_version=SEC_VERSION))
+        struct.pack_into("<I", low, 16, 0)
+        variants.append(b64(bytes(low[:fw.HEADER_SIZE])))
 
         for i, header_b64 in enumerate(variants):
             if isinstance(header_b64, bytes):

@@ -111,13 +111,51 @@ void crypto_pubkey_to_b64(const uint8_t pubkey[CRYPTO_PUBKEY_BYTES],
     crypto_b64_encode(pubkey, CRYPTO_PUBKEY_BYTES, out, out_len);
 }
 
+bool crypto_pubkey_valid(const uint8_t pubkey[CRYPTO_PUBKEY_BYTES])
+{
+    if (!pubkey) return false;
+    static const uint8_t scalar[CRYPTO_PRIVKEY_BYTES] = { 0x42 };
+    uint8_t shared[CRYPTO_PUBKEY_BYTES];
+    crypto_scalarmult(shared, scalar, pubkey);
+    uint8_t any = 0;
+    for (size_t i = 0; i < sizeof(shared); i++) any |= shared[i];
+    crypto_wipe(shared, sizeof(shared));
+    return any != 0;
+}
+
 bool crypto_b64_to_pubkey(const char *b64,
                           uint8_t pubkey[CRYPTO_PUBKEY_BYTES])
 {
+    if (!b64 || !pubkey) return false;
     size_t len = 0;
-    if (!crypto_b64_decode(b64, pubkey, CRYPTO_PUBKEY_BYTES, &len))
+    if (!crypto_b64_decode(b64, pubkey, CRYPTO_PUBKEY_BYTES, &len) ||
+        len != CRYPTO_PUBKEY_BYTES ||
+        !crypto_pubkey_valid(pubkey)) {
+        crypto_wipe(pubkey, CRYPTO_PUBKEY_BYTES);
         return false;
-    return len == CRYPTO_PUBKEY_BYTES;
+    }
+    return true;
+}
+
+/* Derive the XSalsa20-Poly1305 box key from a contributory X25519 shared
+ * secret, rejecting low-order peer points whose shared secret is all-zero. */
+static bool x25519_box_key(const uint8_t peer[CRYPTO_PUBKEY_BYTES],
+                           const uint8_t priv[CRYPTO_PRIVKEY_BYTES],
+                           uint8_t key[32])
+{
+    uint8_t shared[CRYPTO_PUBKEY_BYTES];
+    crypto_scalarmult(shared, priv, peer);
+    uint8_t any = 0;
+    for (size_t i = 0; i < sizeof(shared); i++) any |= shared[i];
+    if (!any) {
+        crypto_wipe(shared, sizeof(shared));
+        return false;
+    }
+    static const uint8_t zero[16] = { 0 };
+    static const uint8_t sigma[16] = "expand 32-byte k";
+    crypto_core_hsalsa20(key, zero, shared, sigma);
+    crypto_wipe(shared, sizeof(shared));
+    return true;
 }
 
 /* ---- Key generation ---- */
@@ -153,8 +191,16 @@ bool crypto_encrypt(const char *plaintext,
     uint8_t nonce[CRYPTO_NONCE_BYTES];
     randombytes(nonce, CRYPTO_NONCE_BYTES);
 
-    /* Encrypt */
-    if (crypto_box(c, m, padded_len, nonce, peer_pubkey, my_privkey) != 0) {
+    /* Encrypt with a checked contributory shared secret. */
+    uint8_t key[32];
+    if (!x25519_box_key(peer_pubkey, my_privkey, key)) {
+        crypto_wipe(m, padded_len);
+        crypto_wipe(c, padded_len);
+        return false;
+    }
+    int rc = crypto_box_afternm(c, m, padded_len, nonce, key);
+    crypto_wipe(key, sizeof(key));
+    if (rc != 0) {
         crypto_wipe(m, padded_len);
         crypto_wipe(c, padded_len);
         return false;
@@ -207,8 +253,17 @@ bool crypto_decrypt_raw(const uint8_t *raw, size_t raw_len,
     memset(c, 0, crypto_box_BOXZEROBYTES);
     memcpy(c + crypto_box_BOXZEROBYTES, raw + CRYPTO_NONCE_BYTES, ct_payload);
 
-    /* Decrypt and authenticate */
-    if (crypto_box_open(m, c, padded_len, nonce, peer_pubkey, my_privkey) != 0) {
+    /* Decrypt and authenticate with a checked contributory shared secret. */
+    uint8_t key[32];
+    if (!x25519_box_key(peer_pubkey, my_privkey, key)) {
+        crypto_wipe(c, padded_len);
+        crypto_wipe(m, padded_len);
+        crypto_wipe(plaintext, pt_len);
+        return false;
+    }
+    int rc = crypto_box_open_afternm(m, c, padded_len, nonce, key);
+    crypto_wipe(key, sizeof(key));
+    if (rc != 0) {
         crypto_wipe(c, padded_len);
         crypto_wipe(m, padded_len);
         crypto_wipe(plaintext, pt_len);

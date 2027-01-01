@@ -707,6 +707,10 @@ def test_partial_and_malformed_vault_stores_fail_closed(tmp_path):
          b'[{"id":1,"name":"Bad\xff","status":2,"unread":0,"pubkey":""}]'),
         ("messages_missing_fields", "data_messages.json",
          b'{"rev":1,"messages":[\n  {"id":1}\n]}\n'),
+        ("messages_bad_utf8", "data_messages.json",
+         b'{"rev":1,"messages":[\n'
+         b'  {"id":1,"cid":1,"dir":0,"ts":1,"text":"bad\xff"}\n'
+         b']}\n'),
         ("messages_duplicate_id", "data_messages.json",
          b'{"rev":1,"messages":[\n'
          b'  {"id":1, "cid":1, "dir":0, "ts":1, "text":"a"},\n'

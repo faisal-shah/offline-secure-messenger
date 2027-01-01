@@ -257,7 +257,9 @@ Rules and edge cases:
    the Companion App queue and your chosen channel. Paste their key envelope
    into the Companion App **Send** box.
 5. When the device receives an unknown peer key, **Assign Key** opens (or use
-   the status-bar pending-keys badge, which shows the pending count). The
+   the status-bar pending-keys badge, which shows the pending count). Keys
+   that are malformed or do not yield a valid Curve25519 shared secret are
+   rejected before queueing/assignment. The
    Assign Key header badge shows `N/8 keys`; assign the key to the pending
    contact, create a new contact from it, or tap **Dismiss Key** to drop it
    without assigning (freeing a queue slot). An assigned contact becomes

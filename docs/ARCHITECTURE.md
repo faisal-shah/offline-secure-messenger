@@ -928,7 +928,11 @@ snapshot and is not copied into Cache Storage; clearing browser data requires
 re-pairing locally but leaves the device host record until removed on-device.
 The web app verifies `.osmfw` catalog SHA-256 and package structure/image hash
 before upload, but the OSM device is the authoritative verifier for image
-hash, Ed25519 signature, descriptor and flash/rollback state. Browser test
+hash, Ed25519 signature, descriptor and flash/rollback state. X25519 public
+keys are validated for a nonzero shared secret (rejecting low-order points)
+when contacts/pending keys/wire identities are loaded and again before box
+encryption/decryption; message history loads and stores require valid UTF-8,
+and invalid decrypted inbound plaintext is dropped/ACKed without persistence. Browser test
 `companion-app/tests/pwa_test.py` (also `pwa-webui` in `./dev test webui`)
 verifies the manifest link/three icon purposes, delays a shell request to
 confirm cache fallback after the timeout, reloads offline from cache,

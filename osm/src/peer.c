@@ -118,9 +118,7 @@ static bool peer_id_valid(const char *id)
 
 static bool peer_pubkey_valid(const uint8_t key[CRYPTO_PUBKEY_BYTES])
 {
-    uint8_t any = 0;
-    for (int i = 0; i < CRYPTO_PUBKEY_BYTES; i++) any |= key[i];
-    return any != 0;
+    return crypto_pubkey_valid(key);
 }
 
 static bool peer_is_own_identity(const char *id,
