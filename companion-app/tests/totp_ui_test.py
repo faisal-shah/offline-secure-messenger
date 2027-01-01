@@ -282,6 +282,16 @@ def main():
             assert page.locator("#totp-preview-name").inner_text() == old_name
             assert page.locator("#totp-preview").is_visible()
 
+            # 5b2) A decoded QR with invalid TOTP content also leaves the
+            # existing valid input/preview untouched and reports why.
+            page.locator("#totp-qr-input").set_input_files(
+                str(FIXTURES / "totp_qr_invalid_hotp.png"))
+            wait_text(page, "#totp-qr-status", "Existing input was left unchanged")
+            assert "HOTP is not supported" in page.locator("#totp-qr-status").inner_text()
+            assert page.locator("#totp-input").input_value() == old_input
+            assert page.locator("#totp-preview-name").inner_text() == old_name
+            assert page.locator("#totp-preview").is_visible()
+
             # 5c) Rapid back-to-back QR selections: the last started decode
             # wins; an earlier slow decode cannot overwrite the newer preview.
             page.locator("#totp-input").fill("")
@@ -398,11 +408,31 @@ def main():
                 page.wait_for_function(
                     "document.querySelector('#totp-send-btn').textContent"
                     ".includes('Sending')", timeout=5000)
+                for sel in (
+                    "#totp-input", "#totp-name-input", "#totp-issuer-input",
+                    "#totp-account-input", "#totp-algorithm-select",
+                    "#totp-digits-select", "#totp-period-input",
+                    "#totp-qr-input",
+                ):
+                    assert page.locator(sel).is_disabled(), sel
+                assert page.locator("#totp-drop").get_attribute(
+                    "aria-disabled") == "true"
                 time.sleep(0.25)
                 page.locator("#dev-connect-btn").click()
                 page.wait_for_function(
                     "document.getElementById('dev-state').textContent"
                     " === 'Offline'", timeout=5000)
+                page.wait_for_function(
+                    "!document.getElementById('totp-input').disabled",
+                    timeout=3000)
+                for sel in (
+                    "#totp-input", "#totp-name-input", "#totp-issuer-input",
+                    "#totp-account-input", "#totp-algorithm-select",
+                    "#totp-digits-select", "#totp-period-input",
+                ):
+                    assert not page.locator(sel).is_disabled(), sel
+                assert page.locator("#totp-drop").get_attribute(
+                    "aria-disabled") == "false"
                 time.sleep(0.25)
                 assert page.locator("#totp-status").inner_text() == ""
                 assert "Connection lost" not in \

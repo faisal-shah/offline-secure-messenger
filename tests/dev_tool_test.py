@@ -1284,6 +1284,63 @@ def test_usb_mode_port_option_after_subcommand(monkeypatch):
     assert seen[-1] == ("/dev/ttyTZ", 60)
 
 
+def test_hw_ui_retries_read_only_query_after_dropped_response(monkeypatch):
+    from osm_dev import hw_ui
+
+    ui = object.__new__(hw_ui.FirmwareUi)
+    ui.fd = -1
+    ui.buf = b""
+    ui.raw_log = bytearray()
+    sent = []
+    replies = iter([TimeoutError("dropped"), "CMD:UI:screen=HOSTS,modals=0\n"])
+    monkeypatch.setattr(hw_ui, "_is_read_only_command",
+                        hw_ui._is_read_only_command)
+    monkeypatch.setattr(hw_ui.time, "sleep", lambda _s: None)
+
+    def fake_drain(_duration):
+        ui.buf = b"partial"
+
+    def fake_send(line):
+        sent.append(line)
+
+    calls = {"read": 0}
+
+    def fake_read(_timeout):
+        calls["read"] += 1
+        value = next(replies)
+        if isinstance(value, Exception):
+            raise value
+        return value.rstrip("\n")
+
+    monkeypatch.setattr(ui, "_drain", fake_drain)
+    monkeypatch.setattr(ui, "_send", fake_send)
+    monkeypatch.setattr(ui, "_read_response", fake_read)
+    assert ui.cmd("CMD:UI_STATE") == "CMD:UI:screen=HOSTS,modals=0"
+    assert sent == ["CMD:UI_STATE", "CMD:UI_STATE"]
+    assert calls["read"] == 2
+    assert ui.buf == b""
+
+    # Side-effecting commands must never be replayed after a timeout.
+    ui2 = object.__new__(hw_ui.FirmwareUi)
+    ui2.fd = -1
+    ui2.buf = b""
+    ui2.raw_log = bytearray()
+    sent2 = []
+
+    def fake_send2(line):
+        sent2.append(line)
+
+    def fail_read(_timeout):
+        raise TimeoutError("dropped")
+
+    monkeypatch.setattr(ui2, "_drain", lambda _d: None)
+    monkeypatch.setattr(ui2, "_send", fake_send2)
+    monkeypatch.setattr(ui2, "_read_response", fail_read)
+    with pytest.raises(TimeoutError):
+        ui2.cmd("CMD:TAP_OBJ:unlock_btn")
+    assert sent2 == ["CMD:TAP_OBJ:unlock_btn"]
+
+
 def test_wait_for_console_identity_never_falls_back_to_other_board(monkeypatch):
     from osm_dev import hw_ui
 

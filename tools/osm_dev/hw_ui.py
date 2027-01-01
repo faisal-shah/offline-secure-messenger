@@ -228,6 +228,26 @@ def wait_for_console(port_hint: str | None = None,
         + describe_ports())
 
 
+_READ_ONLY_COMMANDS = frozenset({
+    "CMD:PING", "CMD:UI_STATE", "CMD:STATE", "CMD:DIAG", "CMD:LOCK_STATE",
+    "CMD:POWER", "CMD:BUSY", "CMD:TIME", "CMD:BATTERY", "CMD:SD",
+    "CMD:TOUCH_STATE", "CMD:BLE_STATE", "CMD:FW_STATE", "CMD:PEER_STATE",
+    "CMD:USB_STATE", "CMD:FIDO_STATE", "CMD:PM_STATE", "CMD:TOTP_STATE",
+    "CMD:HID_STATE", "CMD:RECOVERY_STATE", "CMD:PBKDF2_KAT",
+    "CMD:PM:STATS", "CMD:PM:RAW", "CMD:LP:STATS", "CMD:LP:RESULT",
+})
+_READ_ONLY_PREFIXES = (
+    "CMD:TEXT:", "CMD:FIND:", "CMD:FIND_SUB:", "CMD:FIND_NAME:",
+    "CMD:KEYPOS:",
+)
+
+
+def _is_read_only_command(line: str) -> bool:
+    return line in _READ_ONLY_COMMANDS or (
+        line.startswith(_READ_ONLY_PREFIXES) and
+        len(line) > line.find(":") + 1)
+
+
 class FirmwareUi:
     """Serial client for the firmware debug touch console."""
 
@@ -346,9 +366,27 @@ class FirmwareUi:
         )
 
     def cmd(self, line: str, timeout: float = 8.0) -> str:
-        self.buf = b""
-        self._send(line)
-        return self._read_response(timeout)
+        attempts = 3 if _is_read_only_command(line) else 1
+        last_exc: TimeoutError | None = None
+        for attempt in range(attempts):
+            self.buf = b""
+            self._send(line)
+            try:
+                return self._read_response(timeout)
+            except TimeoutError as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise
+                # The ESP32-S3 USB-Serial/JTAG console can silently drop a
+                # response (no-connection window / TX FIFO timeout) while the
+                # read-only query itself is safe to repeat. Clear any partial
+                # bytes before retrying the query.
+                self.buf = b""
+                self._drain(0.02)
+                self.buf = b""
+                time.sleep(0.05)
+        assert last_exc is not None
+        raise last_exc
 
     def wait_ready(self, timeout: float = 10.0) -> str:
         """Wait for the debug console to answer CMD:PING."""

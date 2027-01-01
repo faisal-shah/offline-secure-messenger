@@ -60,11 +60,12 @@ class SiteHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, status, body, ctype="application/octet-stream"):
+    def _send(self, status, body, ctype="application/octet-stream",
+              cache_control="no-store"):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -123,13 +124,15 @@ class SiteHandler(BaseHTTPRequestHandler):
             return
         body = full.read_bytes()
         ctype = MIME_TYPES.get(full.suffix.lower(), "application/octet-stream")
+        cache_control = (self.server.shell_cache_control
+                         if rel in SHELL_PATHS else "no-store")
         if path in getattr(self.server, "body_stall_paths", ()):
             # Send valid headers and a partial body, then stall: probes that
             # the service-worker timeout covers response body delivery too.
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache_control)
             self.end_headers()
             try:
                 self.wfile.write(body[:10])
@@ -139,7 +142,7 @@ class SiteHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
-        self._send(200, body, ctype)
+        self._send(200, body, ctype, cache_control)
 
 
 def build_firmware_fixture():
@@ -214,6 +217,9 @@ def main():
         server.delay_paths = {}
         server.status_paths = {}
         server.body_stall_paths = set()
+        # Shell assets are served cacheable so the runtime network-first
+        # service-worker fetch must bypass the HTTP cache (cache: no-store).
+        server.shell_cache_control = "public, max-age=3600"
         server.firmware_manifest = json.dumps(manifest).encode()
         server.firmware_files = firmware_files
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -455,6 +461,33 @@ def main():
             assert page.title() == "OSM Companion"
             server.status_paths.clear()
             print("PASS: HTTP error shell responses fall back to cache")
+
+            # 5d) Runtime shell fetches bypass the HTTP cache even when the
+            # server marks assets cacheable. Without cache: no-store the
+            # service worker could re-cache a stale HTTP-cached stylesheet
+            # and never reach the network.
+            styles_file = site / "styles.css"
+            styles_file.write_text(styles_orig + "\n/* no-store-probe */\n",
+                                   encoding="utf-8")
+            before_styles = request_count(server, "/styles.css")
+            try:
+                fresh_css = page.evaluate(
+                    "() => fetch('./styles.css').then((r) => r.text())")
+                assert "no-store-probe" in fresh_css, "stale HTTP-cached CSS served"
+                assert request_count(server, "/styles.css") > before_styles
+                cached_css = page.evaluate("""async (name) => {
+                  const cache = await caches.open(name);
+                  const res = await cache.match(
+                    new URL('./styles.css', location.href).href);
+                  return res ? await res.text() : '';
+                }""", cache_name)
+                assert "no-store-probe" in cached_css
+            finally:
+                styles_file.write_text(styles_orig, encoding="utf-8")
+            restored_css = page.evaluate(
+                "() => fetch('./styles.css', { cache: 'no-store' }).then((r) => r.text())")
+            assert restored_css == styles_orig
+            print("PASS: runtime shell fetch bypasses HTTP cache")
 
             # 6) Update shell + bump service worker version; old cache must be
             #    deleted and the offline shell must serve the new content.

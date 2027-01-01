@@ -487,6 +487,69 @@ def main():
             page.locator("#paste-input").fill("")
             print("PASS: paste/send validation and delivery ACK")
 
+            # A draft edited while a send is in flight must be preserved, and
+            # a rapid double click must enqueue only one envelope.
+            ct_hold = encrypt_from_peer("draft race old", peer_sk, osm_pub)
+            ct_new = encrypt_from_peer("draft race new", peer_sk, osm_pub)
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill(ct_hold)
+            page.evaluate("""() => {
+              window.__origFetchSend = window.fetch.bind(window);
+              let held = false;
+              window.__releaseSend = null;
+              window.fetch = (url, opts) => {
+                const u = String(url);
+                if (!held && u.includes('/api/session/') && u.endsWith('/send')) {
+                  held = true;
+                  return new Promise((resolve) => {
+                    window.__releaseSend = () =>
+                      resolve(window.__origFetchSend(url, opts));
+                  });
+                }
+                return window.__origFetchSend(url, opts);
+              };
+            }""")
+            page.evaluate("""() => {
+              const b = document.getElementById('send-btn');
+              b.click();
+              b.click();
+            }""")
+            page.wait_for_function(
+                "typeof window.__releaseSend === 'function'", timeout=4000)
+            assert page.locator("#send-btn").is_disabled()
+            queued_now = page.evaluate(
+                "(() => { const s = JSON.parse(localStorage.getItem("
+                "'osm.companion.v1')); const d = s.devices.find("
+                "(x) => x.id === s.selectedDeviceId); return d.toDevice.map("
+                "(x) => x.envelope); })()")
+            assert_eq(
+                len([e for e in queued_now if e == f"OSM:MSG:{ct_hold}"]), 1)
+            page.locator("#paste-input").fill(ct_new)
+            page.evaluate("window.__releaseSend()")
+            sim_a.wait_for(
+                lambda: any(m["text"] == "draft race old"
+                            for m in sim_a.state()["messages"]),
+                desc="in-flight draft-envelope delivered")
+            page.wait_for_function(
+                "!document.getElementById('send-btn').disabled", timeout=4000)
+            assert_eq(page.locator("#paste-input").input_value(), ct_new)
+            page.locator("#send-btn").click()
+            sim_a.wait_for(
+                lambda: any(m["text"] == "draft race new"
+                            for m in sim_a.state()["messages"]),
+                desc="edited draft envelope delivered")
+            page.wait_for_function(
+                "document.getElementById('paste-input').value === ''",
+                timeout=4000)
+            page.evaluate("""() => {
+              window.fetch = window.__origFetchSend;
+              delete window.__origFetchSend;
+              delete window.__releaseSend;
+            }""")
+            page.wait_for_selector("#outbox-section.hidden", state="attached",
+                                   timeout=4000)
+            print("PASS: in-flight draft edit preserved and double-click deduped")
+
             # Write failure while "connected" surfaces an error, disconnects
             # cleanly and keeps the queued envelope for delivery after reconnect.
             send_route = "**/api/session/*/send"
@@ -576,6 +639,52 @@ def main():
                 timeout=5000)
             sim_a.wait_for(lambda: not sim_a.find("update_card", name_only=True),
                            desc="cancelled device prompt closed")
+            # Hold the device's verifying/installing messages after the final
+            # ACK is delivered to the browser, so we can observe the window
+            # where cancellation must already be unavailable.
+            page.evaluate("""() => {
+              window.__origFetchFwHold = window.fetch.bind(window);
+              window.__fwHoldSeen = false;
+              window.__fwHoldRelease = false;
+              window.__fwHoldWaiters = [];
+              const fragText = (b64) => {
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const flags = bytes[0] || 0;
+                const off = (flags & 1) ? 5 : 3;
+                return new TextDecoder().decode(bytes.slice(off));
+              };
+              window.fetch = async (url, opts) => {
+                const u = String(url);
+                const isPoll = u.includes('/api/session/') && u.includes('/poll?');
+                if (isPoll && window.__fwHoldSeen && !window.__fwHoldRelease) {
+                  await new Promise((resolve) =>
+                    window.__fwHoldWaiters.push(resolve));
+                }
+                const res = await window.__origFetchFwHold(url, opts);
+                if (isPoll && !window.__fwHoldSeen && res.ok) {
+                  let data = null;
+                  try { data = await res.clone().json(); } catch {}
+                  if (data && Array.isArray(data.events)) {
+                    const idx = data.events.findIndex((evt) => {
+                      try {
+                        return fragText(evt.data)
+                          .includes('OSM:FW_STATUS:verifying');
+                      } catch { return false; }
+                    });
+                    if (idx >= 0) {
+                      window.__fwHoldSeen = true;
+                      return new Response(JSON.stringify({
+                        ...data, events: data.events.slice(0, idx),
+                      }), { status: 200,
+                        headers: { 'Content-Type': 'application/json' } });
+                    }
+                  }
+                }
+                return res;
+              };
+            }""")
             page.locator("#fw-install-btn").click()
             page.wait_for_selector(".modal-overlay", timeout=3000)
             sim_a.wait_for(lambda: sim_a.find("update_card", name_only=True),
@@ -586,6 +695,19 @@ def main():
                 "document.querySelector('.modal-card .fw-step')?.textContent.includes('Waiting for approval')",
                 timeout=3000)
             sim_a.tap_obj("update_install_btn")
+            page.wait_for_function(
+                "window.__fwHoldSeen === true", timeout=12000)
+            page.wait_for_function(
+                "document.querySelector('.modal-card .fw-step')?.textContent"
+                ".includes('Verifying update on device')", timeout=5000)
+            assert page.locator(
+                ".modal-card button:has-text('Cancel')").count() == 0, \
+                "Cancel must be removed once the final ACK is durable"
+            assert page.locator("#fw-install-btn").is_disabled()
+            page.evaluate("""() => {
+              window.__fwHoldRelease = true;
+              for (const resolve of window.__fwHoldWaiters.splice(0)) resolve();
+            }""")
             page.wait_for_selector(".modal-card .fw-step.ok", timeout=12000)
             assert "Update installed" in page.locator(".modal-card .fw-step").inner_text()
             screenshot(page, "web_06c_firmware_installed.png")
@@ -593,6 +715,13 @@ def main():
             assert slot.is_file() and slot.read_bytes() == bytes(fw_img)
             page.locator('.modal-card button:has-text("Done")').click()
             page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            page.evaluate("""() => {
+              window.fetch = window.__origFetchFwHold;
+              delete window.__origFetchFwHold;
+              delete window.__fwHoldSeen;
+              delete window.__fwHoldRelease;
+              delete window.__fwHoldWaiters;
+            }""")
             # Simulator stays in the installed state instead of rebooting;
             # dismiss the device result so a later update can start.
             sim_a.tap_obj("update_close_btn")
@@ -916,12 +1045,54 @@ def main():
             assert "Unpair Living Room?" in page.locator(".modal-card").inner_text()
             page.wait_for_timeout(250)
             page.screenshot(path=str(SHOTS / "web_10_unpair_confirm.png"))
-            page.locator(".modal-card button:has-text('Unpair device')").click()
+            # Hold the unpair request and confirm twice in the same task. Only
+            # one unpair may run, the button must disable while pending, and
+            # no stale timeout may overwrite the success toast later.
+            page.evaluate("""() => {
+              window.__origFetchUnpair = window.fetch.bind(window);
+              window.__unpairSends = [];
+              window.__unpairHold = true;
+              window.fetch = (url, opts) => {
+                const u = String(url);
+                if (window.__unpairHold && u.includes('/api/session/') &&
+                    u.endsWith('/send')) {
+                  return new Promise((resolve) => {
+                    window.__unpairSends.push(() =>
+                      resolve(window.__origFetchUnpair(url, opts)));
+                  });
+                }
+                return window.__origFetchUnpair(url, opts);
+              };
+            }""")
+            page.evaluate("""() => {
+              const btn = [...document.querySelectorAll('.modal-card button')]
+                .find((b) => b.textContent.includes('Unpair device'));
+              btn.click();
+              btn.click();
+            }""")
+            page.wait_for_function(
+                "window.__unpairSends.length >= 1", timeout=3000)
+            page.wait_for_timeout(150)
+            assert_eq(page.evaluate("window.__unpairSends.length"), 1)
+            assert page.locator("#unpair-btn").is_disabled()
+            page.evaluate("""() => {
+              window.__unpairHold = false;
+              for (const release of window.__unpairSends.splice(0)) release();
+            }""")
             page.wait_for_function(
                 "document.querySelectorAll('.device-item').length === 1", timeout=4000)
             st = sim_a.state()
             assert_eq(len(st["hosts"]), 1)
             assert_eq(st["hosts"][0]["id"], host2["id"])
+            page.wait_for_timeout(2300)
+            assert_eq(page.locator("#toast").inner_text(),
+                      "Unpaired from the OSM device.")
+            page.evaluate("""() => {
+              window.fetch = window.__origFetchUnpair;
+              delete window.__origFetchUnpair;
+              delete window.__unpairSends;
+              delete window.__unpairHold;
+            }""")
             print("PASS: host-side unpair removes pairing on both sides")
 
             # Page2 unpaired and removed locally as last step

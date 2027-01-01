@@ -33,6 +33,9 @@ export class OsmConnection {
     this.reassembler = new Reassembler();
     this.writeChain = Promise.resolve();
     this.inboundChain = Promise.resolve();
+    this.inboundPending = 0;
+    this._disconnectPending = false;
+    this._pendingDisconnectFinish = null;
     this.closed = false;
     this.disconnected = false;
 
@@ -112,6 +115,9 @@ export class OsmConnection {
       return;
     }
     if (result.kind === "message") {
+      /* Once the transport has reported disconnect, only messages already
+       * queued before that notification may finish processing. */
+      if (this.closed || this.disconnected || this._disconnectPending) return;
       const data = result.data;
       const text = utf8Decode(data);
       /* Process complete messages strictly in arrival order and ACK only
@@ -119,6 +125,7 @@ export class OsmConnection {
        * Hashing/ACKing independently can resolve out of order, and ACKing
        * before an async handler or failed localStorage save would make the
        * device clear an envelope this browser did not actually retain. */
+      this.inboundPending++;
       this.inboundChain = this.inboundChain.then(async () => {
         if (this.closed || this.disconnected) return;
         let id = null;
@@ -141,7 +148,10 @@ export class OsmConnection {
         } catch {
           /* ACK failure is handled by reconnect/resend. */
         }
-      }).catch(() => {});
+      }).catch(() => {}).finally(() => {
+        this.inboundPending = Math.max(0, this.inboundPending - 1);
+        this._maybeFinishDisconnect();
+      });
     }
   }
 
@@ -149,16 +159,39 @@ export class OsmConnection {
     return this._queueTask(() => this.link.writeFragment(fragment));
   }
 
+  _maybeFinishDisconnect() {
+    if (!this._disconnectPending || this.inboundPending > 0) return;
+    this._disconnectPending = false;
+    const finish = this._pendingDisconnectFinish;
+    this._pendingDisconnectFinish = null;
+    finish?.();
+  }
+
   _handleDisconnect() {
-    if (this.disconnected) return;
-    this.disconnected = true;
-    this.closed = true;
-    try { this.link.disconnect(); } catch { /* already torn down */ }
-    this.onDisconnect?.();
+    if (this.disconnected || this._disconnectPending) return;
+    const finish = () => {
+      if (this.disconnected) return;
+      this.disconnected = true;
+      this.closed = true;
+      try { this.link.disconnect(); } catch { /* already torn down */ }
+      this.onDisconnect?.();
+    };
+    /* A transport may deliver a final batch of complete messages and then
+     * report closed in the same poll. Let those already-emitted messages
+     * finish saving/ACKing before marking the connection closed so they are
+     * not discarded by the inbound-chain closed check. */
+    if (this.inboundPending > 0) {
+      this._disconnectPending = true;
+      this._pendingDisconnectFinish = finish;
+      return;
+    }
+    finish();
   }
 
   close(beacon = false) {
     if (this.closed) return;
+    this._disconnectPending = false;
+    this._pendingDisconnectFinish = null;
     this.closed = true;
     this.disconnected = true;
     try {

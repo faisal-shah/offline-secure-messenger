@@ -283,6 +283,9 @@ export function parseOtpauthUri(uri) {
   }
   const issuer = issuerParam !== null ? issuerParam : (prefixIssuer || "");
   const title = deriveTotpTitle(issuer, account);
+  if (!isValidTotpTitle(title)) {
+    return err("Title must be 1-47 visible chars, not only spaces");
+  }
   return {
     ok: true,
     entry: {
@@ -328,6 +331,9 @@ export function parseTotpInput({
     title = titleIn;
   } else {
     title = deriveTotpTitle(issuerIn, accountIn);
+    if (!isValidTotpTitle(title)) {
+      return err("Title must be 1-47 visible chars, not only spaces");
+    }
   }
   const alg = parseAlgorithm(algorithm);
   if (!alg.ok) return alg;

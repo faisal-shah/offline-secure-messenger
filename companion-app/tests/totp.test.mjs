@@ -37,6 +37,18 @@ const RFC_6238 = {
   },
 };
 
+test("leading-space otpauth issuer cannot derive an invisible title", () => {
+  const issuer = " ".repeat(50) + "A";
+  const uri = `otpauth://totp/${encodeURIComponent(issuer)}:alice`
+    + "?secret=JBSWY3DPEHPK3PXP";
+  const parsed = parseOtpauthUri(uri);
+  assert.equal(parsed.ok, false, parsed);
+  assert.match(parsed.error, /visible chars/);
+  const viaInput = parseTotpInput({ text: uri });
+  assert.equal(viaInput.ok, false);
+  assert.match(viaInput.error, /visible chars/);
+});
+
 test("RFC 4226 HOTP and RFC 6238 TOTP vectors", async () => {
   const hotpExpected = ["755224", "287082", "359152", "969429", "338314",
     "254676", "287922", "162583", "399871", "520489"];

@@ -467,6 +467,138 @@ test("OsmConnection handles messages arriving back-to-back in order", async () =
   conn.close();
 });
 
+test("OsmConnection finishes queued inbound before disconnect", async () => {
+  let release;
+  let disconnects = 0;
+  let callbacks = 0;
+  const writes = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) { writes.push(Array.from(frag)); },
+    disconnect() { disconnects++; },
+  };
+  const seen = [];
+  const conn = new OsmConnection(link, {
+    onEnvelope(text) {
+      seen.push(text);
+      return new Promise((resolve) => { release = resolve; });
+    },
+    onDisconnect() { callbacks++; },
+  });
+  const payload = "OSM:MSG:final-batch";
+  link.onFragment(fragmentMessage(utf8Encode(payload))[0]);
+  await waitFor(() => seen.length === 1);
+  link.onDisconnect();
+  assert.equal(disconnects, 0, "disconnect waits for queued inbound");
+  assert.equal(callbacks, 0);
+  release(true);
+  await waitFor(() => callbacks === 1 && disconnects === 1);
+  assert.deepEqual(seen, [payload]);
+  assert.equal(writes.length, 1, "ACK attempted before teardown");
+  assert.equal(conn.disconnected, true);
+  conn.close();
+});
+
+test("OsmConnection deliberate close cancels deferred disconnect callback", async () => {
+  let release;
+  let disconnects = 0;
+  let callbacks = 0;
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment() {},
+    disconnect() { disconnects++; },
+  };
+  const seen = [];
+  const conn = new OsmConnection(link, {
+    onEnvelope(text) {
+      seen.push(text);
+      return new Promise((resolve) => { release = resolve; });
+    },
+    onDisconnect() { callbacks++; },
+  });
+  link.onFragment(fragmentMessage(utf8Encode("OSM:MSG:close-race"))[0]);
+  await waitFor(() => seen.length === 1);
+  link.onDisconnect();
+  assert.equal(callbacks, 0);
+  conn.close();
+  assert.equal(disconnects, 1, "deliberate close tears the link down now");
+  release(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(callbacks, 0, "deliberate close must not fire onDisconnect later");
+  assert.equal(disconnects, 1, "teardown happens once");
+});
+
+test("OsmConnection ignores new messages after disconnect notification", async () => {
+  let release;
+  let callbacks = 0;
+  const seen = [];
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment() {},
+    disconnect() {},
+  };
+  const conn = new OsmConnection(link, {
+    onEnvelope(text) {
+      seen.push(text);
+      return new Promise((resolve) => { release = resolve; });
+    },
+    onDisconnect() { callbacks++; },
+  });
+  link.onFragment(fragmentMessage(utf8Encode("OSM:MSG:before"))[0]);
+  await waitFor(() => seen.length === 1);
+  link.onDisconnect();
+  link.onFragment(fragmentMessage(utf8Encode("OSM:MSG:after"))[0]);
+  release(true);
+  await waitFor(() => callbacks === 1);
+  assert.deepEqual(seen, ["OSM:MSG:before"]);
+});
+
+test("LocalBridgeLink closed poll batch delivers messages before disconnect", async () => {
+  const payload = "OSM:MSG:final-poll-batch";
+  const frag = fragmentMessage(utf8Encode(payload))[0];
+  const b64 = Buffer.from(frag).toString("base64");
+  const order = [];
+  let polls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes("/api/connect")) {
+      return new Response(JSON.stringify({ session: "s1" }),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (u.includes("/poll")) {
+      polls++;
+      return new Response(JSON.stringify({
+        events: polls === 1 ? [{ seq: 1, data: b64 }] : [],
+        closed: true,
+        overflow: false,
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { status: 200 });
+  };
+  try {
+    const link = new LocalBridgeLink(19200);
+    const conn = new OsmConnection(link, {
+      onEnvelope(text) {
+        order.push("envelope");
+        assert.equal(text, payload);
+        return new Promise((resolve) => setTimeout(() => resolve(true), 10));
+      },
+      onDisconnect() { order.push("disconnect"); },
+    });
+    await link.connect();
+    await waitFor(() => order.length === 2);
+    assert.deepEqual(order, ["envelope", "disconnect"]);
+    assert.equal(conn.disconnected, true);
+    conn.close();
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("OsmConnection tears down the link and refuses sends after disconnect", async () => {
   let disconnects = 0;
   let disconnectCallbacks = 0;
