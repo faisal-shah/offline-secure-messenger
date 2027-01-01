@@ -777,7 +777,8 @@ release-tool validation), Node contains 57 tests (including browser
 ACK-after-acceptance/rollback, old-link cleanup, shared-GATT replacement,
 Web Serial shutdown barriers, mid-envelope send cancellation, deferred
 disconnect flushing, deliberate-close cancellation, post-disconnect message
-ignore and invisible TOTP-title rejection), the `fido2` suite contains 40
+ignore, host-name surrogate/all-space rejection and invisible TOTP-title
+rejection), the `fido2` suite contains 40
 tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, runtime

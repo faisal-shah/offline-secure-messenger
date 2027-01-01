@@ -175,6 +175,10 @@ test("host name validation matches device byte limits", () => {
   assert.equal(isValidHostName("bad\\name"), false);
   assert.equal(isValidHostName("bad\u007f"), false);
   assert.equal(isValidHostName("bad\nname"), false);
+  assert.equal(isValidHostName("   "), false);
+  assert.equal(isValidHostName("bad\uD800name"), false);
+  assert.equal(isValidHostName("bad\uDC00name"), false);
+  assert.equal(isValidHostName("ok \uD83D\uDE00"), true);
 });
 
 test("malformed metadata envelopes do not throw", () => {

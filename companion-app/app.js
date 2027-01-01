@@ -2539,6 +2539,12 @@ async function handleTotpQrFile(file) {
   try {
     const text = await decodeQrImageFile(file);
     if (seq !== totpQrDecodeSeq) return;
+    const busyDev = currentDevice();
+    if (busyDev && totpBusy(busyDev.id)) {
+      el.totpQrStatus.textContent = "QR scan ignored while sending.";
+      el.totpQrStatus.style.color = "";
+      return;
+    }
     /* Validate the decoded text against the current form settings before
      * replacing an existing valid input. */
     const probe = parseTotpInput({
@@ -2566,6 +2572,12 @@ async function handleTotpQrFile(file) {
     showToast("QR code decoded.");
   } catch (err) {
     if (seq !== totpQrDecodeSeq) return;
+    const busyDev = currentDevice();
+    if (busyDev && totpBusy(busyDev.id)) {
+      el.totpQrStatus.textContent = "QR scan ignored while sending.";
+      el.totpQrStatus.style.color = "";
+      return;
+    }
     const base = err?.message || "Could not decode QR image.";
     const existing = !!(el.totpInput.value.trim() || totpPreview);
     const msg = existing ? `${base} Existing input was left unchanged.` : base;

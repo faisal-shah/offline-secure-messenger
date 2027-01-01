@@ -67,11 +67,14 @@ export function isValidHostName(name) {
   if (typeof name !== "string") return false;
   const bytes = utf8Encode(name).length;
   if (bytes < 1 || bytes > 63) return false;
+  let visible = false;
   for (const ch of name) {
     const cp = ch.codePointAt(0);
-    if (cp < 0x20 || cp === 0x7f || ch === '"' || ch === "\\") return false;
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0xD800 && cp <= 0xDFFF) ||
+        ch === '"' || ch === "\\") return false;
+    if (ch !== " ") visible = true;
   }
-  return true;
+  return visible;
 }
 
 export function bytesToHex(bytes) {

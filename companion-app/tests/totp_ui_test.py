@@ -400,7 +400,28 @@ def main():
             # after the parent already handled the intentional disconnect.
             page.locator("#totp-input").fill("JBSWY3DPEHPK3PXP")
             page.locator("#totp-name-input").fill("Pending Test")
+            page.locator("#totp-qr-status").evaluate(
+                "n => { n.textContent = ''; n.style.color = ''; }")
             page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            old_input = page.locator("#totp-input").input_value()
+            old_preview = page.locator("#totp-preview-name").inner_text()
+            # Blur the edited fields before starting the decode so clicking Send
+            # cannot emit a native change event that legitimately cancels it.
+            page.evaluate("() => document.activeElement?.blur()")
+            # Hold a QR decode in flight until a send is pending: the late
+            # decode must not mutate the locked form or replace the preview.
+            page.evaluate("""() => {
+              window.__origCreateImageBitmap = window.createImageBitmap;
+              window.__qrGate = new Promise((resolve) => {
+                window.__releaseQrDecode = resolve;
+              });
+              window.createImageBitmap = (file, ...args) =>
+                window.__qrGate.then(() =>
+                  window.__origCreateImageBitmap(file, ...args));
+            }""")
+            page.locator("#totp-qr-input").set_input_files(
+                str(FIXTURES / "totp_qr_sha1.png"))
+            wait_text(page, "#totp-qr-status", "Decoding QR image")
             os.kill(sim.p.pid, signal.SIGSTOP)
             try:
                 page.locator("#totp-send-btn").click()
@@ -417,6 +438,12 @@ def main():
                     assert page.locator(sel).is_disabled(), sel
                 assert page.locator("#totp-drop").get_attribute(
                     "aria-disabled") == "true"
+                page.evaluate("window.__releaseQrDecode()")
+                wait_text(page, "#totp-qr-status",
+                          "QR scan ignored while sending.")
+                assert page.locator("#totp-input").input_value() == old_input
+                assert page.locator("#totp-preview-name").inner_text() == \
+                    old_preview
                 time.sleep(0.25)
                 page.locator("#dev-connect-btn").click()
                 page.wait_for_function(
@@ -439,7 +466,15 @@ def main():
                     page.locator("#toast").inner_text()
             finally:
                 os.kill(sim.p.pid, signal.SIGCONT)
-            print("PASS: pending TOTP disconnect keeps status clear")
+                page.evaluate("""() => {
+                  if (window.__origCreateImageBitmap) {
+                    window.createImageBitmap = window.__origCreateImageBitmap;
+                    delete window.__origCreateImageBitmap;
+                    delete window.__releaseQrDecode;
+                    delete window.__qrGate;
+                  }
+                }""")
+            print("PASS: pending TOTP disconnect keeps state clear")
 
             # Confirm the provisioned entries actually appear on the device UI.
             open_settings_app(sim)
