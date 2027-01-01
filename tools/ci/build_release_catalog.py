@@ -30,6 +30,7 @@ from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from osm_dev.osmfw_header import (  # noqa: E402
     HEADER_SIZE, MAGIC, decode_field, unpack_prefix,

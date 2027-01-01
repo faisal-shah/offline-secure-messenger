@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import sys
 from pathlib import Path
 
-from output_guard import validate_output_path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from output_guard import validate_output_path  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WEB_FILES = (

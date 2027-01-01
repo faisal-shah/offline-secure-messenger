@@ -7,15 +7,17 @@ import hashlib
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
-from firmware_assets import (
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from firmware_assets import (  # noqa: E402
     PROFILES,
     staged_elf_file,
     staged_package_file,
     staged_release_files,
 )
-from output_guard import validate_output_path
+from output_guard import validate_output_path  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")

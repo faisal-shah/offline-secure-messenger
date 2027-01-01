@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sys
 from pathlib import Path
 
-from firmware_assets import (
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from firmware_assets import (  # noqa: E402
     FLASH_ARGS_TEMPLATE,
     FLASHER_ARGS_TEMPLATE,
     IMAGE_ASSETS,
@@ -15,7 +17,7 @@ from firmware_assets import (
     image_path_map,
     staged_elf_file,
 )
-from output_guard import validate_output_path
+from output_guard import validate_output_path  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
