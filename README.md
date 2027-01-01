@@ -785,20 +785,20 @@ tests, and `webui` includes the PWA offline-shell browser test
 icon purposes, stalled-request cache fallback, offline reload, runtime
 `cache: no-store` bypass of cacheable HTTP headers, cache versioning and
 blocked-service-worker tolerance. 0.7.5 validation passed: `standard` all
-12 groups (tooling 44 in 7.07 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin
-100 + 33 screenshots in 4.3 s, touch 103 in 248.27 s, storage 40 in 46.81 s,
-firmware_update 20 in 31.89 s, fuzz 5 in 14.17 s, FIDO2 41 in 39.31 s, E2E 25
-in 29.08 s, webui 39.4 s, authsite 3 in 2.69 s), ASan/UBSan in 395.8 s
-(builtin 100, touch/Home/Nearby 76 in 200.16 s, storage 40 in 63.31 s, 4
-critical E2E in 17.83 s, firmware_update 20 in 36.44 s, fuzz 5 in 14.98 s,
-FIDO2 41 in 48.41 s), GCC `-fanalyzer` over 69 simulator + 28 firmware
+12 groups (tooling 44 in 6.80 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin
+100 + 33 screenshots in 4.3 s, touch 103 in 250.02 s, storage 40 in 47.08 s,
+firmware_update 20 in 32.34 s, fuzz 5 in 14.13 s, FIDO2 41 in 38.73 s, E2E 25
+in 28.99 s, webui 40.2 s, authsite 3 in 2.87 s), ASan/UBSan in 395.8 s
+(builtin 100, touch/Home/Nearby 76 in 199.83 s, storage 40 in 63.68 s, 4
+critical E2E in 17.86 s, firmware_update 20 in 36.10 s, fuzz 5 in 15.29 s,
+FIDO2 41 in 48.19 s), GCC `-fanalyzer` over 69 simulator + 28 firmware
 sources with 0 findings, and QEMU fresh-config 128/128 across 3 boots (dev
-app 1,720,336 B / `0x1a4010`; QEMU app 957,424 B / `0xe9bf0`). Hardware
-validation on the dev firmware build `695c2d3` (1,720,336 B) passed features
-3/3 in 240.21 s, BLE nearby responder 2/2 in 144.80 s (including BLE
-rename/GAP refresh), USB composite 6/6 in 93.38 s (including malformed CDC
-header resync; USB OTA 1,720,336 B, stream 21.20 s, stream+verify/install
-22.12 s, 75.9 KB/s) and the two-board dual nearby tests 3/3 in 119.95 s,
+app 1,720,352 B / `0x1a4020`; QEMU app 957,456 B / `0xe9c10`). Hardware
+validation on the dev firmware build `35f7956` (1,720,352 B) passed features
+3/3 in 241.38 s, BLE nearby responder 2/2 in 135.67 s (including BLE
+rename/GAP refresh), USB composite 6/6 in 93.65 s (including malformed CDC
+header resync; USB OTA 1,720,352 B, stream 21.31 s, stream+verify/install
+22.24 s, 75.5 KB/s) and the two-board dual nearby tests 3/3 in 121.46 s,
 leaving both boards locked with PIN `123456`; details (including the
 host-BlueZ role setup) are recorded in
 [`docs/HARDENING.md`](docs/HARDENING.md). Earlier 0.7.4 hardware validation

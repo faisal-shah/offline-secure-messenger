@@ -281,22 +281,22 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
 0.7.5 validation: `./dev test standard --no-build` passed all 12 groups
-(tooling 44 in 7.07 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33
-screenshots in 4.3 s, touch 103 in 248.27 s, storage 40 in 46.81 s,
-firmware_update 20 in 31.89 s, fuzz 5 in 14.17 s, FIDO2 41 in 39.31 s, E2E 25
-in 29.08 s, webui 39.4 s, authsite 3 in 2.69 s); `./dev test asan --no-build`
-passed in 395.8 s (builtin 100, touch/Home/Nearby 76 in 200.16 s, storage 40
-in 63.31 s, 4 critical E2E in 17.83 s, firmware_update 20 in 36.44 s, fuzz 5
-in 14.98 s, FIDO2 41 in 48.41 s); GCC `-fanalyzer` passed 69 simulator + 28
+(tooling 44 in 6.80 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33
+screenshots in 4.3 s, touch 103 in 250.02 s, storage 40 in 47.08 s,
+firmware_update 20 in 32.34 s, fuzz 5 in 14.13 s, FIDO2 41 in 38.73 s, E2E 25
+in 28.99 s, webui 40.2 s, authsite 3 in 2.87 s); `./dev test asan --no-build`
+passed in 395.8 s (builtin 100, touch/Home/Nearby 76 in 199.83 s, storage 40
+in 63.68 s, 4 critical E2E in 17.86 s, firmware_update 20 in 36.10 s, fuzz 5
+in 15.29 s, FIDO2 41 in 48.19 s); GCC `-fanalyzer` passed 69 simulator + 28
 firmware sources with 0 findings; QEMU fresh-config passed 128/128 checks
-across 3 boots (dev app 1,720,336 B / `0x1a4010`; QEMU app 957,424 B /
-`0xe9bf0`, 91,152 B / `0x16410` ~8.7% free). Hardware validation on the dev
-firmware build `695c2d3` passed features 3/3 in 240.21 s, BLE nearby
-responder 2/2 in 144.80 s (including BLE rename/GAP refresh), USB composite
-6/6 in 93.38 s (including malformed CDC frame-header resync; USB OTA
-1,720,336 B, `max_frame=1024`, `window=32768`, stream 21.20 s,
-stream+verify/install 22.12 s, 75.9 KB/s) and the two-board dual nearby tests
-3/3 in 119.95 s (with `OSM_SERIAL_A=...06:38`, `OSM_SERIAL_B=...F3:BC`),
+across 3 boots (dev app 1,720,352 B / `0x1a4020`; QEMU app 957,456 B /
+`0xe9c10`, 91,120 B / `0x163f0` ~8.7% free). Hardware validation on the dev
+firmware build `35f7956` passed features 3/3 in 241.38 s, BLE nearby
+responder 2/2 in 135.67 s (including BLE rename/GAP refresh), USB composite
+6/6 in 93.65 s (including malformed CDC frame-header resync; USB OTA
+1,720,352 B, `max_frame=1024`, `window=32768`, stream 21.31 s,
+stream+verify/install 22.24 s, 75.5 KB/s) and the two-board dual nearby tests
+3/3 in 121.46 s (with `OSM_SERIAL_A=...06:38`, `OSM_SERIAL_B=...F3:BC`),
 leaving both boards locked with PIN `123456`; see HARDENING.md.
 
 Recorded 0.6.2 validation results below are snapshots of the validated

@@ -132,16 +132,16 @@ and the flash driver yields between erase blocks.
 
 ## 5. Hardware validation (dev board; 0.7.5 current-tree and 0.6.2 snapshot)
 
-Current 0.7.5 validation on dev firmware build `695c2d3` (`1,720,336 B` /
-`0x1a4010`): host standard all 12 groups, ASan/UBSan in 395.8 s, QEMU
-fresh-config 128/128 across 3 boots (app 957,424 B / `0xe9bf0`), GCC analyzer
+Current 0.7.5 validation on dev firmware build `35f7956` (`1,720,352 B` /
+`0x1a4020`): host standard all 12 groups, ASan/UBSan in 395.8 s, QEMU
+fresh-config 128/128 across 3 boots (app 957,456 B / `0xe9c10`), GCC analyzer
 69 simulator + 28 firmware sources with 0 findings; gated hardware
-`tests/firmware_features_test.py` 3/3 in 240.21 s,
-`tests/firmware_nearby_test.py` 2/2 in 144.80 s,
-`tests/usb_composite_hardware_test.py` 6/6 in 93.38 s (USB OTA 1,720,336 B,
-`max_frame=1024`, `window=32768`, stream 21.20 s, stream+verify/install
-22.12 s, 75.9 KB/s) and two-board `tests/firmware_nearby_dual_test.py` 3/3
-in 119.95 s; both boards were left locked with PIN `123456`, no eFuses
+`tests/firmware_features_test.py` 3/3 in 241.38 s,
+`tests/firmware_nearby_test.py` 2/2 in 135.67 s,
+`tests/usb_composite_hardware_test.py` 6/6 in 93.65 s (USB OTA 1,720,352 B,
+`max_frame=1024`, `window=32768`, stream 21.31 s, stream+verify/install
+22.24 s, 75.5 KB/s) and two-board `tests/firmware_nearby_dual_test.py` 3/3
+in 121.46 s; both boards were left locked with PIN `123456`, no eFuses
 burned and production never flashed. Full figures are in `HARDENING.md`.
 
 Sizes and timings in the table below are snapshots of the validated 0.6.2

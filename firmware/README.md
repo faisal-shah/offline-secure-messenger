@@ -854,7 +854,7 @@ listed below.
   `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
   in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
   Static `.ext_ram.bss` measures 497,316 B. Current 0.7.5 dev build is
-  1,720,336 B (`0x1a4010`) and QEMU is 957,424 B (`0xe9bf0`). Final 0.6.2 hardware diagnostics
+  1,720,352 B (`0x1a4020`) and QEMU is 957,456 B (`0xe9c10`). Final 0.6.2 hardware diagnostics
   on the ES3C35P: `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B`
   (~49.2 KiB), `heap_total=337,091 B`, `psram_free=7,836,368 B` of
   `7,891,292 B`, `storage_used=73,728 B` of `2,097,152 B`,
@@ -885,9 +885,9 @@ listed below.
   dev defaults with stack protection, USB-OTG composite, protocol v2 crypto,
   Password Manager, FIDO2/U2F, TOTP, Home launcher, work-queue features,
   locked-state power cutoff and direct nearby BLE exchange):
-  dev app is **1,720,336 B (`0x1a4010`, 376,816 B / `0x5bff0`, ~18.0% free
-  in each 2 MB ES3C35P OTA slot)**; QEMU profile app is **957,424 B (`0xe9bf0`,
-  91,152 B / `0x16410`, ~8.7% free in its 1 MB factory slot;
+  dev app is **1,720,352 B (`0x1a4020`, 376,800 B / `0x5bfe0`, ~18.0% free
+  in each 2 MB ES3C35P OTA slot)**; QEMU profile app is **957,456 B (`0xe9c10`,
+  91,120 B / `0x163f0`, ~8.7% free in its 1 MB factory slot;
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in `sdkconfig.qemu.defaults`;
   delete/regenerate stale `firmware/sdkconfig.qemu` with `--fresh-config`;
   128/128 checks across 3 boots)**. The 0.6.2 release
@@ -1027,8 +1027,8 @@ unlocks and processes the legacy entry, then runs
 exercises lock-config save-failure/pending-save fail-closed persistence, and
 runs `app_factory_erase()`; phase 3 verifies the fresh boot after that real
 erase/reboot). Current run: **128/128 checks across 3 boots**
-(`RESULT:PASS pass=128 fail=0`), app **957,424 B (`0xe9bf0`, 91,152 B /
-`0x16410`, ~8.7% free in its 1 MB factory slot)**. `./dev firmware qemu`
+(`RESULT:PASS pass=128 fail=0`), app **957,456 B (`0xe9c10`, 91,120 B /
+`0x163f0`, ~8.7% free in its 1 MB factory slot)**. `./dev firmware qemu`
 launches the same image interactively. QEMU does not emulate ST77922/ST7123,
 microSD, BLE radio or production fuses; see
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for scope and limitations.
