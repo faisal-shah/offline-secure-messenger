@@ -78,10 +78,12 @@ static void mount_card_cb(lv_event_t *e)
     if (ok) {
         /* Migration / sync: write the current encrypted history to the card.
          * messages_save() also keeps the internal copy current. */
-        if (messages_save())
-            set_message("Card mounted; history synced to card.", UI_COL_GREEN_TXT);
-        else
+        if (!messages_save())
             set_message("Card mounted; could not save history.", UI_COL_RED);
+        else if (!messages_mirror_ok())
+            set_message("Card mounted; history saved internally, card mirror failed.", UI_COL_AMBER);
+        else
+            set_message("Card mounted; history synced to card.", UI_COL_GREEN_TXT);
     } else {
         set_message("No usable card found. Insert a card or format it here.",
                     UI_COL_AMBER);
@@ -132,11 +134,14 @@ static void format_confirm_cb(lv_event_t *e)
     if (ok) {
         ui_busy_set_message("Syncing history to card...");
         ui_busy_progress(99, 100, NULL);
-        if (messages_save())
+        if (!messages_save())
+            set_message("Card formatted; could not save history.", UI_COL_RED);
+        else if (!messages_mirror_ok())
+            set_message("Card formatted; history saved internally, card mirror failed.",
+                        UI_COL_AMBER);
+        else
             set_message("Card formatted (FAT32); history synced.",
                         UI_COL_GREEN_TXT);
-        else
-            set_message("Card formatted; could not save history.", UI_COL_RED);
     } else {
         set_message("Format failed. Check that a card is inserted.",
                     UI_COL_RED);

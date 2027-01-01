@@ -205,6 +205,17 @@ def main():
             assert totp_state(sim)["entries"] == 3
             print("PASS: QR image pick/decode/provision")
 
+            # Black-on-transparent QR PNG must decode as well (composited on
+            # white before jsQR reads RGB bytes).
+            page.locator("#totp-input").fill("")
+            page.locator("#totp-qr-input").set_input_files(
+                str(FIXTURES / "totp_qr_transparent.png"))
+            wait_text(page, "#totp-qr-status", "QR decoded")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            assert page.locator("#totp-preview-name").inner_text() == \
+                "Cloud Ops: bob@example.com"
+            print("PASS: transparent QR image decodes")
+
             def dispatch_image_event(event_type, fixture_name, target_selector="document"):
                 b64 = base64.b64encode((FIXTURES / fixture_name).read_bytes()).decode()
                 page.evaluate(
@@ -236,6 +247,17 @@ def main():
             assert page.locator("#totp-preview-name").inner_text() == \
                 "ACME Co: alice+ops@example.com"
             page.screenshot(path=str(SHOTS / "totp_web_06_qr_dropped.png"))
+
+            # Dropping an image outside the highlighted zone is still handled
+            # by the app instead of letting the browser navigate to the file.
+            page.locator("#totp-input").fill("")
+            page.locator("#totp-qr-status").evaluate(
+                "n => { n.textContent = ''; }")
+            dispatch_image_event("drop", "totp_qr_sha256.png", "document")
+            wait_text(page, "#totp-qr-status", "QR decoded")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            assert page.locator("#totp-preview-name").inner_text() == \
+                "Cloud Ops: bob@example.com"
 
             # 5) Paste a QR image from the clipboard (synthetic ClipboardEvent).
             page.locator("#totp-input").fill("")

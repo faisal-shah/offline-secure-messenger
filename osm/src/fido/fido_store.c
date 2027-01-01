@@ -323,8 +323,9 @@ static bool parse_credential_line(char *line, fido_credential_t *c)
 
 static bool store_save_credentials_file(void);
 
-static bool store_load_counters_file(void)
+static bool store_load_counters_file(uint32_t *parsed_out)
 {
+    if (parsed_out) *parsed_out = 0;
     bool present = secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
     if (!present) {
         /* Fail closed when credentials exist but the counter file vanished:
@@ -396,6 +397,7 @@ static bool store_load_counters_file(void)
     crypto_wipe(seen, sizeof(seen));
     secure_storage_free(buf, len);
     if (first) ok = false;
+    if (ok && parsed_out) *parsed_out = parsed;
     return ok;
 }
 
@@ -405,7 +407,14 @@ fido_store_load_result_t fido_store_load(void)
     if (!secure_storage_vault_ready()) return FIDO_STORE_LOAD_CORRUPT;
     bool have_store = secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE);
     if (!have_store) {
-        if (!store_load_counters_file()) {
+        uint32_t counter_entries = 0;
+        if (!store_load_counters_file(&counter_entries)) {
+            fido_store_clear_ram();
+            return FIDO_STORE_LOAD_CORRUPT;
+        }
+        /* Counter lines prove credentials existed: a missing credential file
+         * is partial corruption, not a legitimate first-save state. */
+        if (counter_entries > 0) {
             fido_store_clear_ram();
             return FIDO_STORE_LOAD_CORRUPT;
         }
@@ -489,7 +498,7 @@ fido_store_load_result_t fido_store_load(void)
     if (first) ok = false; /* empty file/missing header */
     secure_storage_free(buf, len);
     if (ok)
-        ok = store_load_counters_file();
+        ok = store_load_counters_file(NULL);
     if (!ok) {
         fido_store_clear_ram();
         return FIDO_STORE_LOAD_CORRUPT;

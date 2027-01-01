@@ -26,6 +26,7 @@ import os
 import re
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -3722,3 +3723,301 @@ def test_storage_failure_rollbacks_in_device_ui():
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
+
+def test_contact_add_and_kex_storage_failure_feedback():
+    work = tempfile.mkdtemp(prefix="osm_ui_kex_fail_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+
+        # Add Contact with an outbox persistence failure: contact rolls back,
+        # the dialog stays open with a clear error, and retry succeeds.
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+        o.type_text("QueueFail")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        o.tap_obj("modal_ok_btn")
+        o.wait_for(lambda: "key not queued" in
+                   (o.text("contact_name_error") or ""),
+                   desc="add contact queue error")
+        assert o.ui_state()["modals"] == "1"
+        st = o.state()
+        assert st["contacts"] == [] and st["outbox"] == 0, st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("modal_ok_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "KEY_EXCHANGE",
+                   desc="contact added after retry")
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["QueueFail"]
+        assert st["contacts"][0]["status"] == "PENDING_SENT"
+        assert st["outbox"] == 1
+        step = o.text("kex_step") or ""
+        assert "queued (not sent)" in step or "Sending key" in step, step
+
+        # Resend key failure is surfaced and keeps the pending state.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: "Storage error - key not queued" in
+                   (o.text("kex_step") or ""),
+                   desc="resend key error")
+        st = o.state()
+        assert st["contacts"][0]["status"] == "PENDING_SENT"
+        assert st["outbox"] == 1
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: o.text("kex_step") and
+                   "Storage error" not in (o.text("kex_step") or "") and
+                   any(c["name"] == "QueueFail" and
+                       c["status"] == "PENDING_SENT"
+                       for c in o.state()["contacts"]),
+                   desc="resend key retry")
+
+        # Deliver a peer key, create a new contact from it (PENDING_RECEIVED),
+        # then fail Complete Exchange's outbox save: state must stay pending.
+        _, peer_pk = make_peer_keys()
+        peer_b64 = base64.b64encode(peer_pk).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer_b64}".encode())
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY" and
+                   o.state()["pending"] == 1, desc="pending key screen")
+        o.tap_obj("assign_new_contact_btn")
+        o.open_textarea("assign_contact_name_input")
+        o.type_text("DoneFail")
+        o.tap_obj("assign_create_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "KEY_EXCHANGE",
+                   desc="new contact key exchange")
+        st = o.state()
+        df = [c for c in st["contacts"] if c["name"] == "DoneFail"]
+        assert len(df) == 1 and df[0]["status"] == "PENDING_RECEIVED", st
+        assert "Complete Exchange" in (o.text("kex_action_btn") or "")
+
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: "Storage error - key not queued" in
+                   (o.text("kex_step") or ""),
+                   desc="complete exchange queue error")
+        st = o.state()
+        df = [c for c in st["contacts"] if c["name"] == "DoneFail"]
+        assert df and df[0]["status"] == "PENDING_RECEIVED", st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("kex_action_btn")
+        o.wait_for(lambda: any(c["name"] == "DoneFail" and
+                               c["status"] == "ESTABLISHED"
+                               for c in o.state()["contacts"]),
+                   desc="complete exchange retry")
+    finally:
+        if ca:
+            ca.disconnect()
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_unpair_and_outbox_remove_failure_feedback():
+    work = tempfile.mkdtemp(prefix="osm_ui_fail_feedback_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Phone")
+        assert ca.connect(pair=True), ca.last_error
+        host_id = o.state()["hosts"][0]["id"]
+        open_settings_app(o)
+        o.tap_obj("hosts_tab_hosts")
+        o.wait_for(lambda: o.find(f"host_remove:{host_id}",
+                                  name_only=True) is not None,
+                   desc="host row visible")
+
+        # Unpair storage failure keeps the modal and host, and shows the error.
+        o.tap_obj_scroll(f"host_remove:{host_id}")
+        o.wait_for(lambda: o.ui_state()["modals"] == "1",
+                   desc="unpair confirm modal")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_hosts.json:write:io")
+        o.tap_obj("host_remove_confirm_btn")
+        o.wait_for(lambda: "Could not unpair" in
+                   (o.text("host_remove_prompt") or ""),
+                   desc="unpair storage error")
+        assert len(o.state()["hosts"]) == 1
+        assert o.ui_state()["modals"] == "1"
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("host_remove_confirm_btn")
+        o.wait_for(lambda: len(o.state()["hosts"]) == 0,
+                   desc="unpair retry")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="unpair modal closed")
+
+        # Outbox drop storage failure keeps the entry and modal retryable.
+        _, peer_pk = make_peer_keys()
+        o.cmd("CMD:ADD:Bob")
+        assert o.state()["outbox"] == 1
+        o.tap_obj("status_outbox_badge")
+        o.wait_for(lambda: o.ui_state()["screen"] == "OUTBOX",
+                   desc="outbox screen")
+        o.tap_obj("outbox_remove:0")
+        o.wait_for(lambda: o.ui_state()["modals"] == "1",
+                   desc="outbox remove modal")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        o.tap_obj("outbox_remove_confirm_btn")
+        o.wait_for(lambda: "Could not remove" in
+                   (o.text("outbox_remove_prompt") or ""),
+                   desc="outbox storage error")
+        assert o.state()["outbox"] == 1
+        assert o.ui_state()["modals"] == "1"
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("outbox_remove_confirm_btn")
+        o.wait_for(lambda: o.state()["outbox"] == 0,
+                   desc="outbox remove retry")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="outbox modal closed")
+    finally:
+        if ca:
+            ca.disconnect()
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_sd_mount_reports_internal_save_with_mirror_failure():
+    work = tempfile.mkdtemp(prefix="osm_ui_sd_mirror_fail_")
+    old_disable = os.environ.pop("OSM_SD_DISABLE", None)
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        o.cmd("CMD:ADD_CONTACT:Peer:2:" + base64.b64encode(peer_pk).decode())
+        o.cmd("CMD:SEND:Peer:keep-me")
+        open_settings_app(o)
+        o.tap_obj("hosts_tab_device")
+        o.tap_obj("sd_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "SD", desc="SD screen")
+        o.tap_obj("sd_eject_btn")
+        o.wait_for(lambda: "Not mounted" in (o.text("sd_state") or ""),
+                   desc="card ejected")
+        sd_root = os.path.join(work, "sdcard")
+        mirror = os.path.join(sd_root, "osm_messages.dat")
+        tmp_mirror = mirror + ".tmp"
+        if os.path.isdir(tmp_mirror):
+            shutil.rmtree(tmp_mirror)
+        elif os.path.exists(tmp_mirror):
+            os.remove(tmp_mirror)
+        os.mkdir(tmp_mirror)  # block the mirror temp-file write
+        o.tap_obj("sd_mount_btn")
+        o.wait_for(lambda: "card mirror failed" in
+                   (o.text("sd_message") or ""),
+                   desc="mirror failure reported")
+        assert o.state()["messages"], "internal history must remain"
+        assert "Mounted" in (o.text("sd_state") or "")
+    finally:
+        if old_disable is None:
+            os.environ.pop("OSM_SD_DISABLE", None)
+        else:
+            os.environ["OSM_SD_DISABLE"] = old_disable
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+def test_pairing_and_update_prompts_ignore_held_presses_across_requests():
+    work = tempfile.mkdtemp(prefix="osm_ui_prompt_press_")
+    ca1 = ca2 = None
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        ca1 = TcpClient(o.port, "Laptop")
+        assert ca1.connect(pair=False)
+        ca2 = TcpClient(o.port, "Phone")
+        assert ca2.connect(pair=False)
+        ca1.pair_request("Laptop")
+        o.wait_for(lambda: o.text("pair_host_name") == "Laptop" and
+                   o.find("pair_approve_btn", name_only=True) is not None,
+                   desc="first pairing prompt")
+        ca2.pair_request("Phone")
+        o.wait_for(lambda: any(h["name"] == "Phone" for h in
+                               o.state()["hosts"]) or True, timeout=0.1)
+        # Hold Approve on Laptop, then drop Laptop; Phone replaces the prompt.
+        rect = o.find("pair_approve_btn", name_only=True)
+        o.touch_down(rect["cx"], rect["cy"])
+        ca1.disconnect()
+        ca1 = None
+        o.wait_for(lambda: o.text("pair_host_name") == "Phone",
+                   desc="second pairing prompt replaces first")
+        o.touch_up()
+        time.sleep(0.25)
+        assert o.state()["hosts"] == [], "released press approved Phone"
+        assert o.text("pair_host_name") == "Phone"
+        assert o.find("pair_approve_btn", name_only=True) is not None
+        # A fresh press on the replacement prompt approves Phone normally.
+        o.tap_obj("pair_approve_btn")
+        assert ca2._wait_auth(b"OSM:PAIR_OK2:", 4.0)
+        assert len(o.state()["hosts"]) == 1
+
+        # Build two valid update packages.
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if os.path.join(repo, "tools") not in sys.path:
+            sys.path.insert(0, os.path.join(repo, "tools"))
+        import osm_dev.fw_pack as fw
+
+        def make_image(version):
+            size = 4096
+            img = bytearray(size)
+            img[0] = 0xE9
+            struct.pack_into("<I", img, 32, 0xABCD5432)
+            v = version.encode("ascii")
+            img[48:48 + len(v)] = v
+            p = b"osm_firmware"
+            img[80:80 + len(p)] = p
+            return bytes(img)
+
+        seed = fw._read_key_text(fw.DEV_KEY_FILE.read_text())
+        sec = fw._read_security_version()
+        blob_a = fw.build_package(make_image("0.2.1"), version="0.2.1",
+                                  build="pressA", board="es3c35p",
+                                  seed=seed, secure_version=sec)
+        blob_b = fw.build_package(make_image("0.2.2"), version="0.2.2",
+                                  build="pressB", board="es3c35p",
+                                  seed=seed, secure_version=sec)
+
+        ca2.send_message(CHAR_UUID_RX,
+                         b"OSM:FW_BEGIN:" + fw.header_b64url(blob_a).encode())
+        o.wait_for(lambda: o.text("update_version") == "New: v0.2.1" and
+                   o.find("update_install_btn", name_only=True) is not None,
+                   desc="first update prompt")
+        rect = o.find("update_install_btn", name_only=True)
+        o.touch_down(rect["cx"], rect["cy"])
+        # Cancel request A from the host while the Install press is held, then
+        # present request B on the same modal button.
+        ca2.send_message(CHAR_UUID_RX, b"OSM:FW_ABORT")
+        ca2.poll_until(lambda ms: any(
+            d.startswith(b"OSM:FW_DENIED:cancelled") for _, d in ms),
+            timeout=3)
+        ca2.send_message(CHAR_UUID_RX,
+                         b"OSM:FW_BEGIN:" + fw.header_b64url(blob_b).encode())
+        o.wait_for(lambda: o.text("update_version") == "New: v0.2.2",
+                   desc="replacement update prompt")
+        o.touch_up()
+        time.sleep(0.3)
+        assert o.text("update_version") == "New: v0.2.2"
+        assert o.text("update_install_btn") == "Install"
+        early = [d for _, d in ca2.poll(0.2)
+                 if d.startswith((b"OSM:FW_STATUS:preparing",
+                                  b"OSM:FW_READY:"))]
+        assert not early, early
+        # A fresh tap approves request B.
+        o.tap_obj("update_install_btn")
+        got = ca2.poll_until(lambda ms: any(
+            d.startswith(b"OSM:FW_STATUS:preparing") or
+            d.startswith(b"OSM:FW_READY:") for _, d in ms), timeout=3)
+        assert any(d.startswith((b"OSM:FW_STATUS:preparing",
+                                 b"OSM:FW_READY:")) for _, d in got), got
+        ca2.send_message(CHAR_UUID_RX, b"OSM:FW_ABORT")
+    finally:
+        for ca in (ca1, ca2):
+            if ca:
+                try:
+                    ca.disconnect()
+                except Exception:
+                    pass
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+

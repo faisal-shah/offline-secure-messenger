@@ -28,6 +28,7 @@
 #include "hal/hal_storage.h"
 #include "version.h"
 #include "usb_mode.h"
+#include "ble_services.h"
 #if CONFIG_OSM_DEBUG_UI
 #include "debug_ui.h"
 #endif
@@ -170,10 +171,12 @@ static void app_tick_cb(lv_timer_t *timer)
          * client is connected, USB-OTG composite is active or the USB
          * debug console is attached so protocol/console stays responsive. */
         if (usb_mode_is_attached() || usb_serial_jtag_is_connected() ||
-            transport_connected_count(&g_app.transport) > 0)
-            period = 100;
-        else
+            transport_connected_count(&g_app.transport) > 0 ||
+            ble_services_connected()) {
+            period = ble_services_fast_tick_needed() ? 20 : 100;
+        } else {
             period = 1000;
+        }
     }
     static uint32_t s_period;
     if (period != s_period) {

@@ -62,6 +62,7 @@ static lv_obj_t *brightness_value_lbl;
 static lv_obj_t *device_capacity_rows[4];
 static lv_obj_t *device_capacity_warning;
 static lv_obj_t *change_pin_status_lbl;
+static lv_obj_t *auto_lock_status_lbl;
 static lv_obj_t *dim_timeout_btn;
 static lv_obj_t *off_timeout_btn;
 static lv_obj_t *timeout_status_lbl;
@@ -93,6 +94,10 @@ static lv_obj_t *pair_modal;
 static lv_obj_t *pair_name_lbl;
 static lv_obj_t *pair_id_lbl;
 static lv_obj_t *pair_hint_lbl;
+static uint32_t pair_prompt_seq;
+static uint32_t pair_press_seq;
+static int pair_press_action;
+static char pair_press_id[HOST_ID_LEN];
 
 static screen_id_t back_screen = SCR_CONTACTS;
 
@@ -208,6 +213,7 @@ static void remove_ask_cb(lv_event_t *e)
     char text[MAX_NAME_LEN + 16];
     snprintf(text, sizeof(text), "Unpair %s?", g_app.hosts[idx].host_name);
     lv_label_set_text(remove_prompt, text);
+    lv_obj_set_style_text_color(remove_prompt, lv_color_white(), 0);
     ui_modal_open(remove_modal);
 }
 
@@ -220,10 +226,19 @@ static void remove_cancel_cb(lv_event_t *e)
 static void remove_confirm_cb(lv_event_t *e)
 {
     (void)e;
-    ui_modal_close(remove_modal);
     ui_busy_show("Unpairing host...");
-    app_unpair_host(remove_host_id);
+    bool ok = app_unpair_host(remove_host_id);
     ui_busy_hide();
+    if (!ok) {
+        if (remove_prompt) {
+            lv_label_set_text(remove_prompt,
+                              "Could not unpair host - storage error");
+            lv_obj_set_style_text_color(remove_prompt,
+                                        lv_color_hex(UI_COL_RED), 0);
+        }
+        return;
+    }
+    ui_modal_close(remove_modal);
 }
 
 /* ---- Active host selection ---- */
@@ -231,9 +246,15 @@ static void host_select_cb(lv_event_t *e)
 {
     uint32_t idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     if (idx >= g_app.host_count) return;
-    if (!app_set_active_host(g_app.hosts[idx].host_id))
+    bool ok = app_set_active_host(g_app.hosts[idx].host_id);
+    if (!ok)
         app_log("Hosts", "Could not save active host selection");
     scr_hosts_refresh();
+    if (!ok && hint_lbl) {
+        lv_label_set_text(hint_lbl,
+                          "Could not save active host - storage error");
+        lv_obj_set_style_text_color(hint_lbl, lv_color_hex(UI_COL_RED), 0);
+    }
     ui_status_bar_refresh_all();
 }
 
@@ -242,6 +263,8 @@ static void ensure_pair_prompt(void);
 
 void scr_hosts_show_pair_prompt(void)
 {
+    pair_prompt_seq++;
+    pair_press_seq = 0;
     ensure_pair_prompt();
     if (!pair_modal || !app_pairing_has_prompt()) return;
     lv_label_set_text(pair_name_lbl, app_pairing_host_name());
@@ -262,6 +285,8 @@ void scr_hosts_show_pair_prompt(void)
 
 void scr_hosts_hide_pair_prompt(void)
 {
+    pair_prompt_seq++;
+    pair_press_seq = 0;
     if (pair_modal) ui_modal_close(pair_modal);
 }
 
@@ -270,9 +295,27 @@ bool scr_hosts_pair_prompt_visible(void)
     return pair_modal && !lv_obj_has_flag(pair_modal, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void pair_press_cb(lv_event_t *e)
+{
+    int action = (int)(intptr_t)lv_event_get_user_data(e);
+    pair_press_seq = pair_prompt_seq;
+    pair_press_action = action;
+    snprintf(pair_press_id, sizeof(pair_press_id), "%s",
+             app_pairing_host_id());
+}
+
+static bool pair_press_current(int action)
+{
+    return pair_prompt_seq != 0 && pair_press_seq == pair_prompt_seq &&
+           pair_press_action == action &&
+           strcmp(pair_press_id, app_pairing_host_id()) == 0;
+}
+
 static void pair_approve_cb(lv_event_t *e)
 {
     (void)e;
+    if (!pair_press_current(1)) return;
+    pair_press_seq = 0;
     ui_busy_show("Pairing host...");
     bool ok = app_pairing_approve();
     ui_busy_hide();
@@ -288,6 +331,8 @@ static void pair_approve_cb(lv_event_t *e)
 static void pair_deny_cb(lv_event_t *e)
 {
     (void)e;
+    if (!pair_press_current(2)) return;
+    pair_press_seq = 0;
     app_pairing_deny();
     scr_hosts_refresh();
 }
@@ -336,10 +381,14 @@ static void ensure_pair_prompt(void)
                                             0x424242, pair_deny_cb, NULL,
                                             "pair_deny_btn");
     lv_obj_set_pos(pdeny, 14, 112);
+    lv_obj_add_event_cb(pdeny, pair_press_cb, LV_EVENT_PRESSED,
+                        (void *)(intptr_t)2);
     lv_obj_t *pok = ui_icon_button_create(pcard, LV_SYMBOL_OK, 64, 44,
                                           UI_COL_GREEN, pair_approve_cb, NULL,
                                           "pair_approve_btn");
     lv_obj_set_pos(pok, 222, 112);
+    lv_obj_add_event_cb(pok, pair_press_cb, LV_EVENT_PRESSED,
+                        (void *)(intptr_t)1);
     lv_obj_add_flag(pair_modal, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -416,8 +465,21 @@ static void auto_lock_cycle_cb(lv_event_t *e)
     else if (cur == 15) next = 0;
     else if (cur == 0) next = 1;
     else next = 5;
-    if (!lock_set_auto_lock_minutes(next))
+    bool ok = lock_set_auto_lock_minutes(next);
+    if (!ok)
         app_log("Hosts", "Could not save auto-lock setting");
+    if (auto_lock_status_lbl) {
+        if (ok) {
+            lv_label_set_text(auto_lock_status_lbl, "");
+            lv_obj_add_flag(auto_lock_status_lbl, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_label_set_text(auto_lock_status_lbl,
+                              "Could not save auto-lock setting");
+            lv_obj_set_style_text_color(auto_lock_status_lbl,
+                                        lv_color_hex(UI_COL_RED), 0);
+            lv_obj_clear_flag(auto_lock_status_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
     scr_hosts_refresh();
 }
 
@@ -1175,6 +1237,18 @@ void scr_hosts_create(void)
     lv_obj_add_flag(change_pin_status_lbl, LV_OBJ_FLAG_HIDDEN);
     ui_set_name(change_pin_status_lbl, "change_pin_status");
 
+    auto_lock_status_lbl = lv_label_create(lock_section);
+    lv_label_set_text(auto_lock_status_lbl, "");
+    lv_obj_set_style_text_color(auto_lock_status_lbl,
+                                lv_color_hex(UI_COL_RED), 0);
+    lv_obj_set_style_text_font(auto_lock_status_lbl,
+                               &lv_font_montserrat_12, 0);
+    lv_obj_set_width(auto_lock_status_lbl, 300);
+    lv_obj_set_height(auto_lock_status_lbl, 16);
+    lv_label_set_long_mode(auto_lock_status_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_add_flag(auto_lock_status_lbl, LV_OBJ_FLAG_HIDDEN);
+    ui_set_name(auto_lock_status_lbl, "auto_lock_status");
+
     lv_obj_t *display_cap = lv_label_create(settings_panel);
     lv_label_set_text(display_cap, "DISPLAY");
     lv_obj_set_style_text_color(display_cap, lv_color_hex(UI_COL_MUTED), 0);
@@ -1869,6 +1943,7 @@ void scr_hosts_destroy(void)
     memset(device_capacity_rows, 0, sizeof(device_capacity_rows));
     device_capacity_warning = NULL;
     change_pin_status_lbl = NULL;
+    auto_lock_status_lbl = NULL;
     dim_timeout_btn = NULL;
     off_timeout_btn = NULL;
     timeout_status_lbl = NULL;

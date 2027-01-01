@@ -1279,3 +1279,63 @@ def test_nearby_pairing_and_prompt_mutual_busy():
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_nearby_cleanup_failure_is_reported():
+    work = tempfile.mkdtemp(prefix="osm_ui_nearby_cleanup_warn_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=True)
+        ca = TcpClient(o.port, "Host")
+        assert ca.connect(pair=True), ca.last_error
+        _, k1 = make_peer_keys()
+        k1_pub = b64_pub(k1)
+
+        # Responder approval: pending-key cleanup save fails, so the stale key
+        # remains and the result modal must say cleanup failed.
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + k1_pub.encode())
+        o.wait_for(lambda: o.state()["pending_keys"] == [k1_pub],
+                   timeout=4.0, desc="pending key queued")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
+                   desc="back to contacts")
+        assert "CMD:OK:test_fail_storage" in "\n".join(o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_pending_keys.json:write:io"))
+        o.cmd(f"CMD:PEER_SIM_REQUEST:CleanFail:OSM-aaaa00001111:{k1_pub}")
+        wait_peer(o, lambda s: s["prompt"] == 1, desc="cleanup prompt")
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 2 and
+                  s["prompt_status"] == 0, desc="cleanup prompt result")
+        hint = o.text("peer_prompt_hint") or ""
+        assert "Saved as CleanFail" in hint, hint
+        assert "Could not clean up queued key exchange" in hint, hint
+        st = o.state()
+        assert st["pending_keys"] == [k1_pub], st
+        assert any(c["name"] == "CleanFail" and c["status"] == "ESTABLISHED"
+                   for c in st["contacts"]), st
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 0, desc="dismiss cleanup result")
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
+        # Initiator result: the same cleanup failure is visible in the status
+        # line instead of silently looking fully reconciled.
+        if o.ui_state()["screen"] != "CONTACTS":
+            o.tap_obj("back_btn")
+            o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
+                       desc="contacts before nearby")
+        open_nearby(o)
+        nearby_scan_candidate(o, "InitClean")
+        set_peer(o, 0, "InitClean", "OSM-bbbb00002222", k1_pub)
+        assert "CMD:OK:test_fail_storage" in "\n".join(o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_pending_keys.json:write:io"))
+        o.tap_obj("nearby_row:0")
+        wait_peer(o, lambda s: s["state"] == 7, desc="initiator success")
+        status = o.text("nearby_status") or ""
+        assert "Key cleanup failed" in status, status
+        assert o.state()["pending_keys"] == [k1_pub]
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)

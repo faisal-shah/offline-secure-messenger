@@ -77,6 +77,60 @@ static void test_slot_allocation_and_connect_gating(void)
     assert(!fresh.connected);
 }
 
+static void test_clear_preserves_generation_uniqueness(void)
+{
+    ble_session_table_t t;
+    ble_session_init(&t);
+    int s1 = ble_session_ensure(&t, 5);
+    uint32_t g1 = 0;
+    assert(s1 == 0 && ble_session_snapshot(&t, s1, NULL, &g1, NULL));
+    ble_session_evt_t evt;
+    assert(ble_session_set_subscribed(&t, s1, 5, true));
+    assert(ble_session_set_mtu(&t, s1, 5, 203));
+    assert(ble_session_ready_connect(&t, s1, &evt));
+
+    /* Host reset/clear must not reuse the generation of an event that may
+     * still be queued from before the reset. */
+    ble_session_clear(&t);
+    assert(ble_session_find(&t, 5) == -1);
+    int s2 = ble_session_ensure(&t, 5);
+    uint32_t g2 = 0;
+    assert(s2 == 0 && ble_session_snapshot(&t, s2, NULL, &g2, NULL));
+    assert(g2 != g1);
+    assert(!ble_session_apply_connect_event(&t, &evt, &(ble_session_link_t){0},
+                                            NULL));
+}
+
+static void test_unsolicited_conn_update_keeps_policy_retryable(void)
+{
+    /* An unsolicited central/controller update on a fresh slot must not be
+     * treated as proof that our desired low-power interval was applied. */
+    ble_session_table_t t;
+    ble_session_init(&t);
+    int s = ble_session_ensure(&t, 33);
+    assert(s >= 0);
+    uint16_t rh = 0;
+    bool rf = true;
+    assert(!ble_session_conn_update(&t, s, 33, 0, &rh, &rf));
+    uint16_t h = 0;
+    bool fast = true;
+    assert(ble_session_begin_params(&t, s, &h, &fast));
+    assert(h == 33 && fast == false);
+
+    /* Same while fast-link is desired: the unsolicited update is not proof
+     * of fast parameters either. */
+    ble_session_table_t t2;
+    ble_session_init(&t2);
+    int s2 = ble_session_ensure(&t2, 44);
+    ble_session_set_fast(&t2, s2, true);
+    rh = 0;
+    rf = false;
+    assert(ble_session_conn_update(&t2, s2, 44, 0, &rh, &rf));
+    assert(rh == 44 && rf == true);
+    assert(ble_session_begin_params(&t2, s2, &h, &fast));
+    assert(h == 44 && fast == true);
+}
+
 static void test_apply_and_disconnect_validation(void)
 {
     ble_session_table_t t;
@@ -300,6 +354,8 @@ static void test_generation_wrap_and_full_table(void)
 int main(void)
 {
     test_slot_allocation_and_connect_gating();
+    test_clear_preserves_generation_uniqueness();
+    test_unsolicited_conn_update_keeps_policy_retryable();
     test_apply_and_disconnect_validation();
     test_rx_validation();
     test_interval_policy_and_retries();

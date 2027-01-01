@@ -32,7 +32,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from osm_touch_helpers import (  # noqa: E402
-    OsmProc, TcpClient, start_ready, make_peer_keys,
+    OsmProc, TcpClient, start_ready, make_peer_keys, b64url_decode,
+    encrypt_from_peer, osm_pubkey,
 )
 from pm_test_helpers import (  # noqa: E402
     add_field, create_entry, enter_edit_mode, leave_edit_mode,
@@ -484,6 +485,52 @@ def test_lock_config_requires_current_kdf_iterations(tmp_path):
         o2.stop()
 
 
+def test_lock_config_rejects_malformed_and_noncanonical_fields(tmp_path):
+    base = tmp_path / "base"
+    _setup_baseline(base)
+    valid = {
+        "version": 1, "iter": 96000,
+        "salt": "00" * 16, "nonce": "00" * 24, "wrapped": "00" * 48,
+        "auto_lock_min": 5, "failed": 0,
+    }
+    dup_version = (
+        b'{"version":1,"version":1,"iter":96000,'
+        b'"salt":"' + b"00" * 16 + b'","nonce":"' + b"00" * 24 +
+        b'","wrapped":"' + b"00" * 48 +
+        b'","auto_lock_min":5,"failed":0}'
+    )
+    cases = [
+        ("missing_auto", json.dumps({k: v for k, v in valid.items()
+                                     if k != "auto_lock_min"}).encode()),
+        ("version_2", json.dumps(dict(valid, version=2)).encode()),
+        ("duplicate_version", dup_version),
+        ("trailing_garbage", json.dumps(valid).encode() + b" junk"),
+        ("failed_too_high", json.dumps(dict(valid, failed=1000001)).encode()),
+        ("iter_below_floor", json.dumps(dict(valid, iter=95999)).encode()),
+        ("extra_field", json.dumps(dict(valid, extra=1)).encode()),
+        ("invalid_salt_hex", json.dumps(dict(valid, salt="zz" * 16)).encode()),
+        ("auto_lock_too_high", json.dumps(dict(valid, auto_lock_min=61)).encode()),
+    ]
+    for label, raw in cases:
+        work = tmp_path / f"lock_{label}"
+        shutil.copytree(base, work)
+        o = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            assert _has(o.cmd(f"CMD:TEST_WRITE:data_lock.json:{_b64url(raw)}"),
+                        "CMD:OK:test_write"), label
+        finally:
+            _kill_proc(o)
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            ls = o2.cmd("CMD:LOCK_STATE")
+            assert _has(ls, "locked=1") and _has(ls, "pin=1") and \
+                _has(ls, "corrupt=1"), (label, ls)
+            rec = o2.cmd("CMD:RECOVERY_STATE")
+            assert _has(rec, "available=1") and _has(rec, "lock=1"), (label, rec)
+        finally:
+            o2.stop()
+
+
 def test_corrupt_locked_inbox_fails_closed_discards_on_unlock(tmp_path):
     work = tmp_path / "inbox"
     work.mkdir()
@@ -684,7 +731,7 @@ def test_clock_save_failure_rolls_back_in_memory_time(tmp_path):
         os.chmod(work, 0o555)
         try:
             o.tap_obj("time_save_btn")
-            assert o.text("time_message") == "Invalid date or time"
+            assert o.text("time_message") == "Could not save clock"
             clk = o.clock()
             assert abs(clk["epoch"] - before) <= 5, clk
             assert "2031-07-04" not in clk["local"], clk
@@ -695,6 +742,39 @@ def test_clock_save_failure_rolls_back_in_memory_time(tmp_path):
         assert o.text("time_message") == "Clock updated"
         assert o.clock()["local"].startswith("2031-07-04T09:45")
     finally:
+        if o:
+            _kill_proc(o)
+
+
+def test_host_time_sync_failure_leaves_clock_and_timezone_unchanged(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("chmod cannot block writes as root")
+    work = tmp_path / "time_sync_fail"
+    work.mkdir()
+    o = ca = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True), ca.last_error
+        before = o.clock()
+        target = int(before["epoch"]) + 90000
+        os.chmod(work, 0o555)
+        try:
+            ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{target}:120".encode())
+            time.sleep(0.35)
+            during = o.clock()
+            assert abs(during["epoch"] - before["epoch"]) <= 5, (before, during)
+            assert during["tz"] == before["tz"], (before, during)
+            assert not (work / "device_clock.json").exists()
+        finally:
+            os.chmod(work, 0o755)
+        ca.send_message(CHAR_UUID_RX, f"OSM:TIME:{target}:120".encode())
+        o.wait_for(lambda: abs(o.clock()["epoch"] - target) <= 5 and
+                   o.clock()["tz"] == 120, timeout=4.0,
+                   desc="clock sync after storage recovery")
+    finally:
+        if ca:
+            ca.disconnect()
         if o:
             _kill_proc(o)
 
@@ -933,22 +1013,23 @@ def test_contact_delete_rolls_back_and_reports_storage_failures(tmp_path):
         assert any(m["text"] == "keep-me" for m in st["messages"])
         assert st["outbox"] == 1
 
-        # Outbox-store failure reloads the persisted queue and keeps the
-        # contact; the already-persisted message removal is not resurrected.
+        # Outbox-store failure rolls the whole delete back: contact, message
+        # history and queued envelopes all remain intact and retryable.
         _arm(o, "data_outbox.json:write:io")
         assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:ERR:delete_failed:Peer")
         st = o.state()
         assert any(c["name"] == "Peer" for c in st["contacts"])
-        assert not any(m["text"] == "keep-me" for m in st["messages"])
+        assert any(m["text"] == "keep-me" for m in st["messages"])
         assert st["outbox"] == 1
 
-        # Contact-store failure restores the row at its original index; the
-        # dependent deletions remain persisted so a retry can complete.
+        # Contact-store failure restores the row at its original index and
+        # rolls back dependent message/outbox deletions as well.
         _arm(o, "data_contacts.json:write:io")
         assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:ERR:delete_failed:Peer")
         st = o.state()
         assert [c["name"] for c in st["contacts"]] == ["Peer"]
-        assert st["outbox"] == 0
+        assert any(m["text"] == "keep-me" for m in st["messages"])
+        assert st["outbox"] == 1
 
         assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:OK:delete:Peer")
         st = o.state()
@@ -958,6 +1039,122 @@ def test_contact_delete_rolls_back_and_reports_storage_failures(tmp_path):
         if ca:
             ca.disconnect()
         _kill_proc(o)
+
+
+def test_contact_rename_rewrites_queued_envelopes_and_rolls_back(tmp_path):
+    work = tmp_path / "contact_rename"
+    work.mkdir()
+    o = ca = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        assert _has(o.cmd("CMD:ADD:Old"), "CMD:OK:add:Old")
+        assert _has(o.cmd("CMD:ADD:Keep"), "CMD:OK:add:Keep")
+        assert o.state()["outbox"] == 2
+
+        # Outbox persistence failure leaves the contact and queue unchanged.
+        _arm(o, "data_outbox.json:write:io")
+        assert _has(o.cmd("CMD:RENAME:Old:New"), "CMD:ERR:rename_failed")
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["Old", "Keep"]
+        assert st["outbox"] == 2
+
+        # Contact persistence failure rolls the outbox rewrite back too.
+        _arm(o, "data_contacts.json:write:io")
+        assert _has(o.cmd("CMD:RENAME:Old:New"), "CMD:ERR:rename_failed")
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["Old", "Keep"]
+        assert st["outbox"] == 2
+
+        # Successful rename rewrites the queued key envelope recipient.
+        assert _has(o.cmd("CMD:RENAME:Old:New"), "CMD:OK:renamed")
+        assert [c["name"] for c in o.state()["contacts"]] == ["New", "Keep"]
+        assert o.state()["outbox"] == 2
+        # Renaming then deleting leaves no orphan envelope under the old name.
+        assert _has(o.cmd("CMD:RENAME:Keep:Kept"), "CMD:OK:renamed")
+        assert _has(o.cmd("CMD:DELETE:Kept"), "CMD:OK:delete:Kept")
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["New"]
+        assert st["outbox"] == 1
+
+        # Connecting the host delivers the renamed recipient, not the old name.
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True), ca.last_error
+        msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:KEY:") for _, d in ms),
+            timeout=3)
+        keys = [d.decode() for _, d in msgs if d.startswith(b"OSM:KEY:")]
+        assert keys, msgs
+        recipients = [b64url_decode(k[len("OSM:KEY:"):].split(":", 1)[0])
+                      for k in keys]
+        assert recipients == ["New"], recipients
+        assert not any(b"Old" in k.encode() or b"Keep" in k.encode()
+                       for k in keys)
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            _kill_proc(o)
+
+
+def test_incoming_message_and_pending_key_failures_roll_back(tmp_path):
+    work = tmp_path / "inbound_rollback"
+    work.mkdir()
+    o = ca = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True), ca.last_error
+        ca, sk, pk = _pair_and_establish(o, ca, "Peer")
+        dev_pub = base64.b64decode(osm_pubkey(o))
+
+        # Message persistence failure: no ACK, no in-memory message, no unread.
+        ct = encrypt_from_peer("first persisted later", sk, dev_pub)
+        env = b"OSM:MSG:" + ct.encode()
+        msg_id = ca.compute_msg_id(env)
+        _arm(o, "data_messages.json:write:io")
+        ca.send_message(CHAR_UUID_RX, env)
+        time.sleep(0.3)
+        st = o.state()
+        assert st["messages"] == [], st
+        assert st["unread"].get("Peer", 0) == 0, st
+        assert msg_id not in ca.acks_received
+        # Retry succeeds once storage is available.
+        ca.send_message(CHAR_UUID_RX, env)
+        o.wait_for(lambda: len(o.state()["messages"]) == 1 and
+                   o.state()["unread"].get("Peer") == 1,
+                   timeout=4.0, desc="message retry persisted")
+
+        # Unread-counter persistence failure also rolls the message back so a
+        # retry yields one message with the correct unread count.
+        ct2 = encrypt_from_peer("second persisted later", sk, dev_pub)
+        env2 = b"OSM:MSG:" + ct2.encode()
+        _arm(o, "data_contacts.json:write:io")
+        ca.send_message(CHAR_UUID_RX, env2)
+        time.sleep(0.3)
+        st = o.state()
+        assert len(st["messages"]) == 1, st
+        assert st["unread"].get("Peer") == 1, st
+        ca.send_message(CHAR_UUID_RX, env2)
+        o.wait_for(lambda: len(o.state()["messages"]) == 2 and
+                   o.state()["unread"].get("Peer") == 2,
+                   timeout=4.0, desc="message retry after unread failure")
+
+        # Pending key persistence failure does not leave a RAM-only key that a
+        # later save could persist; retry stores it once.
+        _, peer_pub = make_peer_keys()
+        key_env = b"OSM:KEY:" + base64.b64encode(peer_pub)
+        _arm(o, "data_pending_keys.json:write:io")
+        ca.send_message(CHAR_UUID_RX, key_env)
+        time.sleep(0.3)
+        assert o.state()["pending_keys"] == [], o.state()
+        ca.send_message(CHAR_UUID_RX, key_env)
+        o.wait_for(lambda: len(o.state()["pending_keys"]) == 1,
+                   timeout=4.0, desc="pending key retry persisted")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            _kill_proc(o)
 
 
 def test_pairing_and_host_rename_storage_rollbacks(tmp_path):

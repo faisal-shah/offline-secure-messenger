@@ -115,9 +115,15 @@ bool fido_handle_message(const uint8_t *data, size_t len,
                          const fido_sink_t *sink);
 
 bool fido_request_pending(void);
+bool fido_has_active_session(void);
 bool fido_user_presence_pending(void);
 bool fido_user_presence_approve(void);
 bool fido_user_presence_deny(void);
+/* UI prompt generation: changes on every show/hide so a click captured on a
+ * widget for a previous request cannot approve/deny a replacement request. */
+uint32_t fido_prompt_generation(void);
+bool fido_user_presence_approve_seq(uint32_t gen);
+bool fido_user_presence_deny_seq(uint32_t gen);
 bool fido_cancel_request(void);
 void fido_tick(uint32_t now_ms);
 uint32_t fido_user_presence_elapsed_ms(void);
@@ -146,6 +152,8 @@ uint8_t fido_picker_count(void);
 bool fido_picker_label(uint8_t index, char *out, size_t cap);
 bool fido_picker_select(uint8_t index);
 bool fido_picker_cancel(void);
+bool fido_picker_select_seq(uint32_t gen, uint8_t index);
+bool fido_picker_cancel_seq(uint32_t gen);
 
 /* On-device Security Key screen operations (require unlocked vault). */
 fido_pin_result_t fido_set_pin_local(const char *pin);

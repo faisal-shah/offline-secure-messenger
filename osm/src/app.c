@@ -686,9 +686,9 @@ static bool app_unpair_host_impl(const char *host_id, bool notify_host)
     return true;
 }
 
-void app_unpair_host(const char *host_id)
+bool app_unpair_host(const char *host_id)
 {
-    (void)app_unpair_host_impl(host_id, true);
+    return app_unpair_host_impl(host_id, true);
 }
 
 static bool pair_approve_session(int client_idx)
@@ -2142,6 +2142,9 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
         return false;
     }
     if (!app_pending_keys_save()) {
+        /* Do not leave a RAM-only pending key that a later unrelated store
+         * save could persist after this envelope was retried or dropped. */
+        app_pending_key_remove(g_app.pending_key_count - 1);
         app_log("CA->OSM", "Pending key queued but not durable; retry deferred");
         return false;
     }
@@ -2174,10 +2177,12 @@ static bool handle_encrypted_msg(const char *ciphertext)
                    sizeof(ct_digest)) == 0) {
             /* If the first delivery could not be persisted we kept it in RAM
              * and withheld the ACK; persist again before acknowledging. */
-            bool msg_ok = messages_save();
-            bool contact_ok = contacts_save();
-            if (!msg_ok || !contact_ok) {
-                app_log("CA->OSM", "Duplicate save failed; retry deferred");
+            if (!messages_save()) {
+                app_log("CA->OSM", "Duplicate message save failed; retry deferred");
+                return false;
+            }
+            if (!contacts_save()) {
+                app_log("CA->OSM", "Duplicate unread save failed; retry deferred");
                 return false;
             }
             ui_status_bar_refresh_all();
@@ -2212,15 +2217,26 @@ static bool handle_encrypted_msg(const char *ciphertext)
                                plaintext, sizeof(plaintext))) {
             message_t *msg = messages_add(c->id, MSG_RECEIVED, plaintext);
             if (msg) {
+                uint32_t msg_id = msg->id;
                 messages_set_ciphertext_digest(msg, ct_digest);
                 c->unread_count++;
                 /* ACK only after the message and unread counter are durable.
-                 * On failure keep them in RAM and return false so the host
-                 * retains and retries the envelope (no ACK, no silent loss). */
-                bool msg_ok = messages_save();
-                bool contact_ok = contacts_save();
-                if (!msg_ok || !contact_ok) {
+                 * On failure roll both back and return false so the host
+                 * retains and retries the envelope (no ACK, no ghost state). */
+                if (!messages_save()) {
+                    messages_delete_by_id(msg_id);
+                    if (c->unread_count > 0) c->unread_count--;
                     app_log("CA->OSM", "Message save failed; acknowledgement deferred");
+                    secure_zero(plaintext, sizeof(plaintext));
+                    secure_zero(raw, sizeof(raw));
+                    return false;
+                }
+                if (!contacts_save()) {
+                    if (c->unread_count > 0) c->unread_count--;
+                    messages_delete_by_id(msg_id);
+                    if (!messages_save())
+                        app_log("CA->OSM", "Message rollback save failed");
+                    app_log("CA->OSM", "Unread count save failed; acknowledgement deferred");
                     secure_zero(plaintext, sizeof(plaintext));
                     secure_zero(raw, sizeof(raw));
                     return false;
@@ -2276,10 +2292,16 @@ static void handle_time_msg(const char *arg)
         app_log("CA->OSM", "TIME message out of range");
         return;
     }
-    if (!hal_time_set_tz_offset_minutes(tz_min))
+    int old_tz = hal_time_tz_offset_minutes();
+    if (!hal_time_set_tz_offset_minutes(tz_min)) {
         app_log("CA->OSM", "Failed to persist timezone offset");
+        return;
+    }
     if (!hal_time_set_epoch((time_t)epoch_ll)) {
         app_log("CA->OSM", "Failed to set clock");
+        if (tz_min != old_tz &&
+            !hal_time_set_tz_offset_minutes(old_tz))
+            app_log("CA->OSM", "Failed to restore timezone offset");
         return;
     }
     struct tm lt;
@@ -3829,6 +3851,89 @@ static bool outbox_delete_keys_for_recipient(const char *recipient_name)
     return outbox_delete_kinds_for_recipient(recipient_name, false, true);
 }
 
+bool app_rename_contact(uint32_t id, const char *name)
+{
+    contact_t *c = contacts_find_by_id(id);
+    if (!c || !contact_valid_name(name)) return false;
+    if (strcmp(c->name, name) == 0) return true;
+    char old_name[MAX_NAME_LEN];
+    snprintf(old_name, sizeof(old_name), "%s", c->name);
+
+    outbox_entry_t *out_bak = NULL;
+    if (g_app.outbox_count > 0) {
+        out_bak = malloc(sizeof(g_app.outbox));
+        if (!out_bak) return false;
+        memcpy(out_bak, g_app.outbox, sizeof(g_app.outbox));
+    }
+    char old_b64[128], new_b64[128];
+    if (!b64url_encode_text(old_name, old_b64, sizeof(old_b64)) ||
+        !b64url_encode_text(name, new_b64, sizeof(new_b64))) {
+        free(out_bak);
+        return false;
+    }
+    if (!contacts_rename(id, name)) {
+        free(out_bak);
+        return false;
+    }
+    bool out_changed = false;
+    size_t old_len = strlen(old_b64);
+    for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+        outbox_entry_t *e = &g_app.outbox[i];
+        const char *rest = NULL;
+        size_t plen = 0;
+        if (strncmp(e->data, MSG_PREFIX_MSG, strlen(MSG_PREFIX_MSG)) == 0) {
+            plen = strlen(MSG_PREFIX_MSG);
+            rest = e->data + plen;
+        } else if (strncmp(e->data, MSG_PREFIX_KEY,
+                           strlen(MSG_PREFIX_KEY)) == 0) {
+            plen = strlen(MSG_PREFIX_KEY);
+            rest = e->data + plen;
+        }
+        if (!rest || strncmp(rest, old_b64, old_len) != 0 ||
+            rest[old_len] != ':')
+            continue;
+        char rebuilt[MAX_CIPHER_LEN];
+        int n = snprintf(rebuilt, sizeof(rebuilt), "%.*s%s%s",
+                         (int)plen, e->data, new_b64, rest + old_len);
+        if (n <= 0 || (size_t)n >= sizeof(rebuilt))
+            goto rollback;
+        snprintf(e->data, sizeof(e->data), "%s", rebuilt);
+        e->sent = false;
+        e->acked = false;
+        transport_compute_msg_id((const uint8_t *)e->data, strlen(e->data),
+                                 e->msg_id);
+        out_changed = true;
+    }
+    if (out_changed && !app_outbox_save()) {
+        app_log("Contacts", "Rename outbox update not persisted");
+        goto rollback;
+    }
+    if (!contacts_save()) {
+        app_log("Contacts", "Contact rename not persisted");
+        if (out_changed) {
+            memcpy(g_app.outbox, out_bak, sizeof(g_app.outbox));
+            if (!app_outbox_save())
+                app_log("Contacts", "Rename outbox rollback not persisted");
+        }
+        goto rollback;
+    }
+    if (out_bak) {
+        crypto_wipe(out_bak, sizeof(g_app.outbox));
+        free(out_bak);
+    }
+    refresh_kex_ui();
+    return true;
+
+rollback:
+    if (out_bak) {
+        memcpy(g_app.outbox, out_bak, sizeof(g_app.outbox));
+        crypto_wipe(out_bak, sizeof(g_app.outbox));
+        free(out_bak);
+    }
+    (void)contacts_rename(id, old_name);
+    return false;
+}
+
 bool app_delete_contact(uint32_t id)
 {
     contact_t *c = contacts_find_by_id(id);
@@ -3837,35 +3942,94 @@ bool app_delete_contact(uint32_t id)
     snprintf(name, sizeof(name), "%s", c->name);
     uint32_t idx = (uint32_t)(c - g_app.contacts);
     contact_t backup = *c;
+
+    /* Snapshot dependent stores so any persistence failure rolls back the
+     * whole user-visible delete instead of leaving contact data partially
+     * deleted. */
+    message_t *msg_bak = malloc(sizeof(g_app.messages));
+    outbox_entry_t *out_bak = malloc(sizeof(g_app.outbox));
+    if (!msg_bak || !out_bak) {
+        free(msg_bak);
+        free(out_bak);
+        app_log("Contacts", "Contact delete aborted: out of memory");
+        return false;
+    }
+    uint32_t msg_count0 = g_app.message_count;
+    uint32_t out_count0 = g_app.outbox_count;
+    memcpy(msg_bak, g_app.messages, sizeof(g_app.messages));
+    memcpy(out_bak, g_app.outbox, sizeof(g_app.outbox));
+
     /* Persist dependent deletions before deleting the contact itself so a
      * power loss cannot leave orphaned messages/outbox entries whose IDs or
-     * names can be reused by a later contact. A failed dependent save leaves
-     * the contact intact and safe to retry. */
+     * names can be reused by a later contact. */
     messages_delete_for_contact(id);
     if (!messages_save()) {
         app_log("Contacts", "Contact delete aborted: message removal not persisted");
-        (void)messages_load();
-        return false;
+        memcpy(g_app.messages, msg_bak, sizeof(g_app.messages));
+        g_app.message_count = msg_count0;
+        goto fail_cleanup;
     }
     if (!outbox_delete_for_recipient(name)) {
         app_log("Contacts", "Contact delete aborted: outbox removal not persisted");
-        return false;
+        memcpy(g_app.outbox, out_bak, sizeof(g_app.outbox));
+        g_app.outbox_count = out_count0;
+        memcpy(g_app.messages, msg_bak, sizeof(g_app.messages));
+        g_app.message_count = msg_count0;
+        if (!messages_save()) {
+            app_log("Contacts", "Contact delete rollback save failed");
+            crypto_wipe(msg_bak, sizeof(g_app.messages));
+            crypto_wipe(out_bak, sizeof(g_app.outbox));
+            free(msg_bak);
+            free(out_bak);
+            app_vault_fail_closed(
+                "Contact delete rollback failed; locking fail-closed");
+            return false;
+        }
+        goto fail_cleanup;
     }
     contacts_delete(id);
     if (!contacts_save()) {
-        /* Restore the row at its original position so RAM matches disk and a
-         * later retry (after storage recovers) is safe. */
+        /* Restore the row at its original position and undo the dependent
+         * persisted removals; a reported failure must leave the contact and
+         * its history intact. */
         if (g_app.contact_count < MAX_CONTACTS && idx <= g_app.contact_count) {
             for (uint32_t j = g_app.contact_count; j > idx; j--)
                 g_app.contacts[j] = g_app.contacts[j - 1];
             g_app.contacts[idx] = backup;
             g_app.contact_count++;
         }
+        memcpy(g_app.messages, msg_bak, sizeof(g_app.messages));
+        g_app.message_count = msg_count0;
+        memcpy(g_app.outbox, out_bak, sizeof(g_app.outbox));
+        g_app.outbox_count = out_count0;
+        bool msg_ok = messages_save();
+        bool out_ok = app_outbox_save();
+        if (!msg_ok || !out_ok) {
+            app_log("Contacts", "Contact delete rollback save failed");
+            crypto_wipe(msg_bak, sizeof(g_app.messages));
+            crypto_wipe(out_bak, sizeof(g_app.outbox));
+            free(msg_bak);
+            free(out_bak);
+            app_vault_fail_closed(
+                "Contact delete rollback failed; locking fail-closed");
+            return false;
+        }
         app_log("Contacts", "Contact removal not persisted; contact restored");
-        return false;
+        goto fail_cleanup;
     }
+    crypto_wipe(msg_bak, sizeof(g_app.messages));
+    crypto_wipe(out_bak, sizeof(g_app.outbox));
+    free(msg_bak);
+    free(out_bak);
     refresh_kex_ui();
     return true;
+
+fail_cleanup:
+    crypto_wipe(msg_bak, sizeof(g_app.messages));
+    crypto_wipe(out_bak, sizeof(g_app.outbox));
+    free(msg_bak);
+    free(out_bak);
+    return false;
 }
 
 bool app_send_encrypted_msg(const char *recipient_name, const char *ciphertext_b64)
@@ -4121,6 +4285,10 @@ static void app_home_swipe_cb(void)
         return;
     screen_id_t cur = g_app.current_screen;
     if (cur == SCR_HOME || cur == SCR_LOCK || cur == SCR_SETUP)
+        return;
+    /* Setup is a hard gate: an unprovisioned device must not leave the
+     * provisioning screens via the global Home gesture. */
+    if (!g_app.identity.valid || !lock_has_pin())
         return;
     if (app_home_gesture_blocked())
         return;
@@ -4565,6 +4733,12 @@ static void process_stdin_command(char *cmd)
         bool ok = !secure_storage_exists(SEC_TIER_VAULT, FIDO_COUNTERS_FILE) ||
                   secure_storage_remove(SEC_TIER_VAULT, FIDO_COUNTERS_FILE);
         printf("CMD:%s:fido_remove_counters\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
+    else if (strcmp(cmd, "CMD:TEST_FIDO_REMOVE_CREDENTIALS") == 0) {
+        bool ok = !secure_storage_exists(SEC_TIER_VAULT, FIDO_STORE_FILE) ||
+                  secure_storage_remove(SEC_TIER_VAULT, FIDO_STORE_FILE);
+        printf("CMD:%s:fido_remove_credentials\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:TEST_FAIL_STORAGE:", 22) == 0) {
@@ -5385,10 +5559,9 @@ static void process_stdin_command(char *cmd)
                 printf("CMD:ERR:contact_not_found\n");
             } else if (!contact_valid_name(new_name)) {
                 printf("CMD:ERR:invalid_contact_name\n");
-            } else if (!contacts_rename(c->id, new_name)) {
+            } else if (!app_rename_contact(c->id, new_name)) {
                 printf("CMD:ERR:rename_failed\n");
             } else {
-                save_best_effort(contacts_save());
                 scr_contacts_refresh();
                 printf("CMD:OK:renamed\n");
             }

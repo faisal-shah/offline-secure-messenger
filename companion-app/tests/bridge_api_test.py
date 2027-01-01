@@ -94,10 +94,9 @@ def test_connect_and_send_reject_non_object_json(http_server):
         status, _ = request(port, "POST", "/api/connect", payload,
                             {"Content-Type": "application/json"})
         assert status == 400, (payload, status)
-    status, _ = post_json(port, "/api/connect", {"port": True})
-    assert status == 400
-    status, _ = post_json(port, "/api/connect", {"port": 99999})
-    assert status == 400
+    for bad_port in (True, False, 99999, "19200", 19200.5, 1e999, None):
+        status, _ = post_json(port, "/api/connect", {"port": bad_port})
+        assert status == 400, (bad_port, status)
 
     sess = FakeSession()
     with mod._sessions_lock:
@@ -144,6 +143,14 @@ def test_poll_timeout_normalization_and_idle_prune(http_server):
         assert status == 200
         assert json.loads(body)["events"] == []
         assert sess.poll_timeouts[-1] == expected, (raw, sess.poll_timeouts)
+
+    # An invalid timeout must not reset a valid after cursor.
+    sess.poll_timeouts.clear()
+    status, body = request(
+        port, "GET", "/api/session/polls/poll?after=42&timeout=bogus")
+    assert status == 200
+    assert sess.poll_timeouts[-1] == 8.0
+    assert json.loads(body)["events"] == []
 
     old = FakeSession(now=100.0)
     fresh = FakeSession(now=200.0)
@@ -198,6 +205,35 @@ def test_bridge_rejects_foreign_host_origin_and_non_json(http_server):
                         headers={"Origin": f"http://127.0.0.1:{port}",
                                  "Referer": f"http://127.0.0.1:{port}/"})
     assert status == 200
+
+
+def test_closed_bridge_session_is_removed_from_registry(bridge_module):
+    import socket
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    sim_port = listener.getsockname()[1]
+    try:
+        sess = bridge_module.BridgeSession(sim_port)
+        with bridge_module._sessions_lock:
+            bridge_module._sessions[sess.id] = sess
+        conn, _ = listener.accept()
+        conn.close()
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not sess.closed:
+            time.sleep(0.02)
+        assert sess.closed
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            with bridge_module._sessions_lock:
+                if sess.id not in bridge_module._sessions:
+                    break
+            time.sleep(0.02)
+        with bridge_module._sessions_lock:
+            assert sess.id not in bridge_module._sessions
+    finally:
+        listener.close()
 
 
 def test_static_files_allowlist_matches_stage_web(bridge_module):

@@ -108,6 +108,11 @@ void fido_ble_init(uint16_t max_frag, fido_ble_send_fn send, void *ctx)
     fido_ble_reset();
 }
 
+bool fido_ble_rx_active(void)
+{
+    return s_rx_active;
+}
+
 void fido_ble_set_max_frag(uint16_t max_frag)
 {
     if (max_frag < 4) max_frag = 4;

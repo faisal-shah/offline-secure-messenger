@@ -85,6 +85,7 @@ static const uint8_t s_fido_cp_len_value[2] = {
 typedef struct {
     bool used;
     uint16_t conn_handle;
+    uint32_t generation;
     bool encrypted;
     bool bonded;
     bool boot_in_sub;
@@ -98,13 +99,21 @@ static svc_conn_t s_conns[BLE_SVC_MAX_CONNS];
  * API calls are made outside the critical section. */
 static portMUX_TYPE s_svc_mux = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t s_fido_q;
-static uint16_t s_fido_conn = BLE_HS_CONN_HANDLE_NONE;
+static uint32_t s_conn_generation = 1;
+/* FIDO BLE requests are bound to one owning connection (handle+generation)
+ * from first fragment through prompt/response so another bonded connection
+ * cannot inject fragments, cancel the prompt, or receive its responses. */
+static uint16_t s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint32_t s_fido_owner_gen;
+static bool s_fido_owner_busy;
+static uint32_t s_fido_enqueue_pending;
 static volatile bool s_fido_link_lost;
 static uint8_t s_hid_leds;
 static uint8_t s_hid_protocol_mode = 1; /* 1 = report mode */
 
 typedef struct {
     uint16_t conn_handle;
+    uint32_t generation;
     uint16_t len;
     uint8_t data[64];
 } fido_rx_evt_t;
@@ -161,6 +170,9 @@ static int conn_ensure(uint16_t handle)
                 memset(&s_conns[i], 0, sizeof(s_conns[i]));
                 s_conns[i].used = true;
                 s_conns[i].conn_handle = handle;
+                s_conn_generation++;
+                if (s_conn_generation == 0) s_conn_generation = 1;
+                s_conns[i].generation = s_conn_generation;
                 found = i;
                 break;
             }
@@ -339,16 +351,6 @@ static int fido_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_fido_cp.u) == 0) {
-            int ci = conn_ensure(conn_handle);
-            if (ci < 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
-            conn_refresh_security(ci);
-            bool secure = false;
-            taskENTER_CRITICAL(&s_svc_mux);
-            secure = s_conns[ci].used &&
-                     s_conns[ci].conn_handle == conn_handle &&
-                     s_conns[ci].encrypted && s_conns[ci].bonded;
-            taskEXIT_CRITICAL(&s_svc_mux);
-            if (!secure) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
             uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
             if (len == 0 || len > FIDO_CP_MAX_FRAGMENT || !s_fido_q)
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -359,12 +361,48 @@ static int fido_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             if (ble_hs_mbuf_to_flat(ctxt->om, evt.data, sizeof(evt.data),
                                     NULL) != 0)
                 return BLE_ATT_ERR_UNLIKELY;
-            if (xQueueSend(s_fido_q, &evt, 0) != pdTRUE)
-                return BLE_ATT_ERR_INSUFFICIENT_RES;
+            int ci = conn_ensure(conn_handle);
+            if (ci < 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
+            conn_refresh_security(ci);
+            uint32_t gen = 0;
+            bool secure = false;
+            bool other_busy = false;
+            bool claimed = false;
             taskENTER_CRITICAL(&s_svc_mux);
-            s_fido_conn = conn_handle;
+            svc_conn_t *c = &s_conns[ci];
+            if (c->used && c->conn_handle == conn_handle &&
+                c->encrypted && c->bonded) {
+                gen = c->generation;
+                if (s_fido_owner_busy) {
+                    if (s_fido_owner_handle != conn_handle ||
+                        s_fido_owner_gen != gen)
+                        other_busy = true;
+                    else
+                        secure = true;
+                } else {
+                    s_fido_owner_handle = conn_handle;
+                    s_fido_owner_gen = gen;
+                    s_fido_owner_busy = true;
+                    claimed = true;
+                    secure = true;
+                }
+                if (secure) s_fido_enqueue_pending++;
+            }
             taskEXIT_CRITICAL(&s_svc_mux);
-            return 0;
+            if (other_busy) return BLE_ATT_ERR_INSUFFICIENT_RES;
+            if (!secure) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+            evt.generation = gen;
+            bool sent = xQueueSend(s_fido_q, &evt, 0) == pdTRUE;
+            taskENTER_CRITICAL(&s_svc_mux);
+            if (s_fido_enqueue_pending > 0) s_fido_enqueue_pending--;
+            if (!sent && claimed && s_fido_owner_handle == conn_handle &&
+                s_fido_owner_gen == gen) {
+                s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+                s_fido_owner_gen = 0;
+                s_fido_owner_busy = false;
+            }
+            taskEXIT_CRITICAL(&s_svc_mux);
+            return sent ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         }
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_fido_rev.u) == 0) {
             uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
@@ -571,9 +609,13 @@ void ble_services_reset(void)
 {
     taskENTER_CRITICAL(&s_svc_mux);
     memset(s_conns, 0, sizeof(s_conns));
+    s_conn_generation = 1;
     s_hid_leds = 0;
     s_hid_protocol_mode = 1;
-    s_fido_conn = BLE_HS_CONN_HANDLE_NONE;
+    s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+    s_fido_owner_gen = 0;
+    s_fido_owner_busy = false;
+    s_fido_enqueue_pending = 0;
     s_fido_link_lost = false;
     taskEXIT_CRITICAL(&s_svc_mux);
     if (s_fido_q) xQueueReset(s_fido_q);
@@ -594,12 +636,17 @@ void ble_services_on_gap_event(const struct ble_gap_event *event)
         uint16_t handle = event->disconnect.conn.conn_handle;
         taskENTER_CRITICAL(&s_svc_mux);
         for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
-            if (s_conns[i].used && s_conns[i].conn_handle == handle)
+            if (s_conns[i].used && s_conns[i].conn_handle == handle) {
+                uint32_t gen = s_conns[i].generation;
                 memset(&s_conns[i], 0, sizeof(s_conns[i]));
-        }
-        if (s_fido_conn == handle) {
-            s_fido_conn = BLE_HS_CONN_HANDLE_NONE;
-            s_fido_link_lost = true;
+                if (s_fido_owner_handle == handle &&
+                    s_fido_owner_gen == gen) {
+                    s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+                    s_fido_owner_gen = 0;
+                    s_fido_owner_busy = false;
+                    s_fido_link_lost = true;
+                }
+            }
         }
         taskEXIT_CRITICAL(&s_svc_mux);
         break;
@@ -651,15 +698,30 @@ void ble_services_poll(void)
         conn_refresh_security(i);
         bool secure = false;
         taskENTER_CRITICAL(&s_svc_mux);
-        secure = s_conns[i].used &&
-                 s_conns[i].conn_handle == evt.conn_handle &&
-                 s_conns[i].encrypted && s_conns[i].bonded;
-        if (secure) s_fido_conn = evt.conn_handle;
+        svc_conn_t *c = &s_conns[i];
+        secure = c->used && c->conn_handle == evt.conn_handle &&
+                 c->generation == evt.generation &&
+                 c->encrypted && c->bonded &&
+                 s_fido_owner_busy &&
+                 s_fido_owner_handle == evt.conn_handle &&
+                 s_fido_owner_gen == evt.generation;
         taskEXIT_CRITICAL(&s_svc_mux);
         if (!secure) continue;
         fido_ble_on_fragment(evt.data, evt.len);
         hal_cooperate();
     }
+    bool idle = !fido_ble_rx_active() && !fido_has_active_session();
+    if (idle)
+        idle = s_fido_q && uxQueueMessagesWaiting(s_fido_q) == 0;
+    if (!idle) return;
+    taskENTER_CRITICAL(&s_svc_mux);
+    if (s_fido_owner_busy && s_fido_enqueue_pending == 0 &&
+        s_fido_q && uxQueueMessagesWaiting(s_fido_q) == 0) {
+        s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+        s_fido_owner_gen = 0;
+        s_fido_owner_busy = false;
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
 }
 
 bool ble_hid_ready(void)
@@ -694,38 +756,21 @@ bool ble_hid_caps_lock(void)
 bool ble_fido_send_frag(const uint8_t *frag, size_t len)
 {
     if (!frag || len == 0 || len > FIDO_CP_MAX_FRAGMENT) return false;
-    int i = -1;
-    taskENTER_CRITICAL(&s_svc_mux);
-    if (s_fido_conn != BLE_HS_CONN_HANDLE_NONE) {
-        for (int k = 0; k < BLE_SVC_MAX_CONNS; k++) {
-            if (s_conns[k].used && s_conns[k].conn_handle == s_fido_conn) {
-                i = k;
-                break;
-            }
-        }
-    }
-    if (i < 0) {
-        for (int k = 0; k < BLE_SVC_MAX_CONNS; k++) {
-            if (s_conns[k].used && s_conns[k].fido_status_sub) {
-                i = k;
-                break;
-            }
-        }
-    }
-    taskEXIT_CRITICAL(&s_svc_mux);
-    if (i < 0) return false;
-    conn_refresh_security(i);
-    bool ok = false;
     uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
     taskENTER_CRITICAL(&s_svc_mux);
-    svc_conn_t *c = &s_conns[i];
-    if (c->used && c->encrypted && c->bonded && c->fido_status_sub) {
-        handle = c->conn_handle;
-        s_fido_conn = handle;
-        ok = true;
+    if (s_fido_owner_busy && s_fido_owner_handle != BLE_HS_CONN_HANDLE_NONE) {
+        for (int k = 0; k < BLE_SVC_MAX_CONNS; k++) {
+            svc_conn_t *c = &s_conns[k];
+            if (c->used && c->conn_handle == s_fido_owner_handle &&
+                c->generation == s_fido_owner_gen &&
+                c->encrypted && c->bonded && c->fido_status_sub) {
+                handle = c->conn_handle;
+                break;
+            }
+        }
     }
     taskEXIT_CRITICAL(&s_svc_mux);
-    if (!ok) return false;
+    if (handle == BLE_HS_CONN_HANDLE_NONE) return false;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(frag, (uint16_t)len);
     if (!om) return false;
     int rc = ble_gatts_notify_custom(handle, s_fido_status_handle, om);
@@ -734,17 +779,48 @@ bool ble_fido_send_frag(const uint8_t *frag, size_t len)
 
 bool ble_fido_available(void)
 {
+    bool ok = false;
+    taskENTER_CRITICAL(&s_svc_mux);
     for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
-        conn_refresh_security(i);
-        bool ok = false;
-        taskENTER_CRITICAL(&s_svc_mux);
         svc_conn_t *c = &s_conns[i];
-        ok = c->used && c->encrypted && c->bonded &&
-             (c->fido_status_sub || s_fido_conn == c->conn_handle);
-        taskEXIT_CRITICAL(&s_svc_mux);
-        if (ok) return true;
+        bool owner = s_fido_owner_busy &&
+                     s_fido_owner_handle == c->conn_handle &&
+                     s_fido_owner_gen == c->generation;
+        if (c->used && c->encrypted && c->bonded &&
+            (c->fido_status_sub || owner)) {
+            ok = true;
+            break;
+        }
     }
-    return false;
+    taskEXIT_CRITICAL(&s_svc_mux);
+    return ok;
+}
+
+bool ble_services_connected(void)
+{
+    bool any = false;
+    taskENTER_CRITICAL(&s_svc_mux);
+    for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+        if (s_conns[i].used) {
+            any = true;
+            break;
+        }
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
+    return any;
+}
+
+bool ble_services_fast_tick_needed(void)
+{
+    bool active = false;
+    taskENTER_CRITICAL(&s_svc_mux);
+    active = s_fido_owner_busy || s_fido_enqueue_pending > 0;
+    taskEXIT_CRITICAL(&s_svc_mux);
+    if (!active && s_fido_q && uxQueueMessagesWaiting(s_fido_q) > 0)
+        active = true;
+    if (!active && (fido_ble_rx_active() || fido_has_active_session()))
+        active = true;
+    return active;
 }
 
 bool ble_services_secure_peer_count(uint32_t *out_count)

@@ -99,9 +99,16 @@ bool hal_time_set_epoch(time_t epoch)
 {
     if (epoch < HAL_TIME_MIN_EPOCH || epoch >= HAL_TIME_MAX_EPOCH) return false;
     if (!s_time_loaded) hal_time_init();
+    time_t previous = time(NULL);
     struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
     if (settimeofday(&tv, NULL) != 0) return false;
-    (void)clock_persist(epoch);
+    if (!clock_persist(epoch)) {
+        /* Keep the RTC consistent with persisted state on NVS failure. */
+        struct timeval back = { .tv_sec = previous, .tv_usec = 0 };
+        if (settimeofday(&back, NULL) != 0)
+            hal_log("Clock", "Could not restore previous clock");
+        return false;
+    }
     return true;
 }
 

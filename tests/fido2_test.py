@@ -741,7 +741,17 @@ def test_make_credential_get_assertion_es256_and_canonical_cbor():
             action=None)
         assert status == 0x2E
 
-        # Preflight assertion (up=false) returns up=0 without prompting/UP.
+        # Silent authentication (up=false) without an allowList is rejected
+        # instead of returning a signed resident assertion without presence.
+        status, _, _ = ctap2_call(
+            host, sim, 0x02,
+            get_assertion_req("example.com", up=False), action=None)
+        assert status == 0x2C
+        assert sim.state()["pending"] == 0
+        assert sim.creds()[0]["sign_count"] == 2
+
+        # Preflight assertion (up=false) with allowList returns up=0 without
+        # prompting/UP.
         status, ga3, body = ctap2_call(
             host, sim, 0x02,
             get_assertion_req("example.com", allow=allow, up=False),
@@ -1690,8 +1700,10 @@ def test_ctap2_clientpin_pin_spec_and_uv_assertion():
         st, pre_tok = pin.get_token("1234", 0x02, "example.com")
         assert st == 0
         pre_cdh = hashlib.sha256(b"ga-uv-pre").digest()
+        pre_allow = [{"type": "public-key", "id": auth["cred_id"]}]
         pre = get_assertion_req(
-            "example.com", up=False, client_data_hash=pre_cdh,
+            "example.com", allow=pre_allow, up=False,
+            client_data_hash=pre_cdh,
             pin_uv_param=pin.protocol.authenticate(pre_tok, pre_cdh),
             pin_uv_protocol=2)
         status, pga, body = ctap2_call(host, sim, 0x02, pre, action=None)
@@ -1711,6 +1723,25 @@ def test_ctap2_clientpin_pin_spec_and_uv_assertion():
         assert status == 0
         assert parse_auth_data(uga[2])["flags"] == 0x05
         assert parse_auth_data(uga[2])["sign_count"] == 3
+
+        # An interactive UP-only assertion (no pinUvAuthParam) must not
+        # consume an unrelated live pinUvAuthToken.
+        st, keep_tok = pin.get_token("1234", 0x01, "example.com")
+        assert st == 0
+        up_only = get_assertion_req(
+            "example.com", client_data_hash=hashlib.sha256(
+                b"up-only-assertion").digest())
+        status, _, _ = ctap2_call(host, sim, 0x02, up_only,
+                                  action="approve")
+        assert status == 0
+        kcdh = hashlib.sha256(b"token-after-up-only").digest()
+        kreq = make_credential_req(
+            rp_id="example.com", user_id=b"keep", user_name="keeper",
+            rk=False, client_data_hash=kcdh,
+            pin_uv_param=pin.protocol.authenticate(keep_tok, kcdh),
+            pin_uv_protocol=2)
+        status, _, _ = ctap2_call(host, sim, 0x01, kreq, action="approve")
+        assert status == 0, hex(status)
 
         # Changing PIN invalidates outstanding tokens.
         st, old_tok = pin.get_token("1234", 0x02, "example.com")
@@ -2354,6 +2385,58 @@ def test_missing_counter_file_fails_closed():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_missing_credentials_with_counters_fails_closed():
+    # Partial storage loss: data_fido.dat vanished while the counter file still
+    # records a credential. That is corruption (not a first-run empty store).
+    work = tempfile.mkdtemp(prefix="osm_fido_missing_creds_")
+    sim = None
+    try:
+        sim = FidoSim(work_dir=work)
+        host = HidHost(sim)
+        auth, _ = make_credential(host, sim, rp_id="lost.example",
+                                  user_id=b"lost", user_name="lost",
+                                  rk=True)
+        allow = [{"type": "public-key", "id": auth["cred_id"]}]
+        status, ga, _ = ctap2_call(
+            host, sim, 0x02,
+            get_assertion_req("lost.example", allow=allow), action="approve")
+        assert status == 0 and parse_auth_data(ga[2])["sign_count"] == 1
+        lines = sim.command("CMD:TEST_FIDO_REMOVE_CREDENTIALS",
+                            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        sim.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim.state()
+        assert st["unlocked"] == 0 and st["creds"] == 0, st
+        lines = sim.command("CMD:RECOVERY_STATE", ("CMD:RECOVERY:",))
+        assert any("available=1" in l and "storage=1" in l for l in lines), lines
+    finally:
+        if sim:
+            sim.close(cleanup=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+    # A missing credential file with an absent or header-only counter file is
+    # the legitimate empty state (first unlock / interrupted first save).
+    work2 = tempfile.mkdtemp(prefix="osm_fido_empty_creds_")
+    sim2 = None
+    try:
+        sim2 = FidoSim(work_dir=work2)
+        header = base64.urlsafe_b64encode(b"OSMFIDOCNT 1\n").decode().rstrip("=")
+        lines = sim2.command(
+            f"CMD:TEST_WRITE_VAULT:data_fido_counters.dat:{header}",
+            ("CMD:OK:", "CMD:ERR:"))
+        assert any(l.startswith("CMD:OK:") for l in lines), lines
+        sim2.command("CMD:LOCK", ("CMD:OK:lock", "CMD:ERR:"))
+        sim2.command("CMD:UNLOCK:123456", ("CMD:OK:unlock", "CMD:ERR:"))
+        st = sim2.state()
+        assert st["unlocked"] == 1 and st["creds"] == 0, st
+        assert st["storage_error"] == 0
+    finally:
+        if sim2:
+            sim2.close(cleanup=True)
+        shutil.rmtree(work2, ignore_errors=True)
+
+
 def test_corrupt_pin_and_counter_files_fail_closed():
     # Corrupt counter file -> locked-out fail-closed load/recovery.
     work = tempfile.mkdtemp(prefix="osm_fido_badcnt_")
@@ -2586,9 +2669,19 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="delete cancel")
         assert o.find("fido_cred_row:0", name_only=True)
         o.tap_obj_scroll("fido_cred_delete:0")
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in
+                   o.cmd("CMD:TEST_FAIL_STORAGE:data_fido.dat:write:io"))
+        o.tap_obj("fido_delete_confirm_btn")
+        o.wait_for(lambda: "Could not delete" in
+                   (o.text("fido_delete_error") or ""),
+                   desc="delete failure message")
+        assert o.find("fido_cred_row:0", name_only=True)
+        assert "3 / 16" in (o.text("fido_counts") or "")
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        # The failed attempt keeps the delete target so confirming retries it.
         o.tap_obj("fido_delete_confirm_btn")
         o.wait_for(lambda: o.find("fido_cred_row:0", name_only=True) is None,
-                   desc="row deleted")
+                   desc="row deleted on retry")
         o.wait_for(lambda: o.text("fido_counts") ==
                    "Stored credentials: 2 / 16 (14 free)",
                    desc="counts after delete")
@@ -2686,3 +2779,45 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
             except Exception:
                 pass
         shutil.rmtree(work, ignore_errors=True)
+
+def test_fido_prompt_held_approve_cannot_authorize_replacement_request():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        req_a = make_credential_req(rp_id="a.example", user_id=b"a",
+                                    user_name="a")
+        req_b = make_credential_req(rp_id="b.example", user_id=b"b",
+                                    user_name="b")
+        host.send(0x90, bytes([0x01]) + req_a)
+        assert sim.state()["pending"] == 1
+        lines = sim.command("CMD:FIND_NAME:fido_approve_btn",
+                            ("CMD:RECT:", "CMD:ERR:"))
+        rect = next((l for l in lines if l.startswith("CMD:RECT:")), None)
+        assert rect, lines
+        p = rect.split(":")
+        x, y = int(p[2]), int(p[3])
+        assert any(l.startswith("CMD:OK:") for l in sim.command(
+            f"CMD:TOUCH_DOWN:{x}:{y}", ("CMD:OK:", "CMD:ERR:")))
+        # End request A programmatically while the Approve press stays down.
+        sim.command("CMD:FIDO_UP:deny", ("CMD:OK:fido_up:deny", "CMD:ERR:"))
+        assert sim.state()["pending"] == 0
+        host.poll()
+        host.inbox.clear()
+        # Request B replaces the prompt; releasing the old press must not
+        # approve B, and B must remain pending without a response.
+        host.send(0x90, bytes([0x01]) + req_b)
+        host.poll()
+        assert sim.state()["pending"] == 1
+        assert any(l.startswith("CMD:OK:") for l in sim.command(
+            "CMD:TOUCH_UP", ("CMD:OK:", "CMD:ERR:")))
+        time.sleep(0.15)
+        host.poll()
+        assert sim.state()["pending"] == 1
+        assert not [m for m in host.inbox if m[0] == host.cid and
+                    m[1] in (0x90, 0xBF)]
+        # A fresh press on the replacement prompt approves B normally.
+        tap_named_widget(sim, host, "fido_approve_btn")
+        msg = host.wait(lambda m: m[0] == host.cid and
+                        m[1] in (0x90, 0xBF), timeout=3)
+        assert msg[1] == 0x90 and msg[2][0] == 0, msg[2].hex()
+        assert sim.state()["pending"] == 0
+

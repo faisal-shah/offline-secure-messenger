@@ -16,6 +16,7 @@
 #define MESSAGES_FILE "data_messages.json"
 #define MESSAGES_SD_FILE "osm_messages.dat"
 #define MESSAGES_JSON_MAX_BYTES (2u * 1024u * 1024u)
+static bool s_last_mirror_ok;
 /* Worst-case JSON line: every plaintext byte escaped as \u00XX. */
 #define MESSAGES_LINE_MAX ((size_t)MAX_TEXT_LEN * 6u + 512u)
 
@@ -513,16 +514,23 @@ static bool messages_save_impl(bool write_sd)
          * storage: callers treat this save as failed and may roll RAM back,
          * and a newer SD copy would resurrect that rolled-back state. */
         if (ws) secure_storage_writer_abort(ws);
+        s_last_mirror_ok = false;
         g_app.storage_error = true;
         if (internal_err == LFS_ERR_NOSPC) g_app.storage_full = true;
         hal_log("SD", "Skipped message archive update after internal save failure");
         return false;
     }
     bool wrote_sd = ws ? secure_storage_writer_finish(ws) : false;
+    s_last_mirror_ok = sd && wrote_sd;
     if (sd && !wrote_sd)
         hal_log("SD", "Message archive write failed");
     g_app.message_revision = rev;
     return true;
+}
+
+bool messages_mirror_ok(void)
+{
+    return s_last_mirror_ok;
 }
 
 bool messages_make_ciphertext(uint32_t contact_id, const char *plaintext,

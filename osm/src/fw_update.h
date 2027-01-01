@@ -19,6 +19,13 @@ bool fw_update_is_active(void);
 void fw_update_user_approve(void);
 void fw_update_user_deny(void);
 void fw_update_user_dismiss(void);
+/* UI press-binding sequences: a click captured on a prompt/result button is
+ * valid only for the request/result that was displayed when it was pressed. */
+uint32_t fw_update_prompt_seq(void);
+uint32_t fw_update_result_seq(void);
+bool fw_update_user_approve_seq(uint32_t seq);
+bool fw_update_user_deny_seq(uint32_t seq);
+bool fw_update_user_dismiss_seq(uint32_t seq);
 bool fw_update_debug_state(char *out, size_t out_len);
 const char *fw_update_key_type(void);
 

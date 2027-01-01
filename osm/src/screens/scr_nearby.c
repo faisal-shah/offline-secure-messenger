@@ -258,7 +258,8 @@ void scr_nearby_prompt_sync(void)
         char idbuf[PEER_WIRE_ID_FIELD + 16];
         peer_format_id(app_peer_prompt_id(), idbuf, sizeof(idbuf));
         lv_label_set_text(peer_id_lbl, idbuf);
-        char hint[160];
+        char hint[240];
+        bool cleanup_failed = ok && app_peer_prompt_cleanup_failed();
         if (ok) {
             const char *saved = app_peer_prompt_result_name();
             const char *code = app_peer_prompt_code();
@@ -275,6 +276,11 @@ void scr_nearby_prompt_sync(void)
                          saved && saved[0] ? saved
                                            : app_peer_prompt_name());
             }
+            if (cleanup_failed) {
+                size_t used = strlen(hint);
+                snprintf(hint + used, sizeof(hint) - used,
+                         " Could not clean up queued key exchange; check Outbox.");
+            }
         } else {
             const char *why = app_peer_prompt_result_name();
             snprintf(hint, sizeof(hint), "%s. No contact was added.",
@@ -285,7 +291,8 @@ void scr_nearby_prompt_sync(void)
         ui_button_set_text(peer_approve_btn, "OK");
         lv_obj_set_pos(peer_approve_btn, 88, 166);
         lv_obj_set_style_text_color(peer_hint_lbl,
-            lv_color_hex(ok ? UI_COL_GREEN_TXT : UI_COL_RED), 0);
+            lv_color_hex(!ok ? UI_COL_RED :
+                         cleanup_failed ? UI_COL_AMBER : UI_COL_GREEN_TXT), 0);
     }
     ui_modal_open(peer_modal);
 }
@@ -424,6 +431,11 @@ static void nearby_status_text(char *out, size_t out_len)
                      res[0] ? res : "Contact",
                      id[0] ? id : "-",
                      code[0] ? code : "------");
+        }
+        if (app_peer_result_cleanup_failed() && out_len > 0) {
+            size_t used = strlen(out);
+            snprintf(out + used, out_len - used,
+                     " Key cleanup failed; check Outbox.");
         }
     } else if (st == PEER_STATE_FAILED) {
         snprintf(out, out_len, "%s", err[0] ? err : "Exchange failed");

@@ -250,8 +250,9 @@ applies the validated values to the shared display state machine. Desktop
 `OSM_SCREEN_DIM_MS`/`OSM_SCREEN_OFF_MS` test overrides are applied after the
 persisted load and remain in-memory only. The clock uses the existing device
 HAL: firmware persists epoch/UTC offset in NVS `osmclock` (NVS save errors
-checked; failed offset saves restore the previous offset); the desktop
-simulator persists its host-time offset and timezone override in
+checked; failed epoch saves restore the previous RTC time and failed offset
+saves restore the previous offset; host `OSM:TIME` also restores the previous
+timezone if the epoch save fails); the desktop simulator persists its host-time offset and timezone override in
 `device_clock.json` (atomic temp+rename, bounded offset/timezone validation;
 malformed or out-of-range JSON falls back to defaults on load; save failures
 log `Could not persist clock state`/timezone and failed offset saves restore
@@ -402,7 +403,11 @@ sequenceDiagram
   encryption. NimBLE enables LE Secure Connections and persistent bonds
   (`MAX_BONDS=8`, CCCD storage, Just Works or passkey as the OS supports).
   HOGP/FIDO and OSM clients share a 4-connection slot budget; the USB CDC
-  client is slot 4.
+  client is slot 4. FIDO BLE requests are bound to the originating connection
+  handle/generation from first fragment through response, reject interleaved
+  writes/control commands from other bonded links, and drop stale queued
+  fragments across handle reuse; screen-off polling runs at 100 ms while a BLE
+  service link exists and 20 ms while FIDO traffic/prompts are active.
 - **USB:** the composite CDC-ACM interface carries the transport frames
   `[u32 len BE][u16 uuid BE][payload]` (control RX `0xFE03`, binary firmware
   stream `0xFE06`, TX `0xFE02`), plus HID
@@ -734,10 +739,14 @@ entries with no target host) and triggers a flush. Assigning a host to an
 unrouted entry is persisted before that flush transmits anything; a save
 failure reloads the queue and withholds all sends. Deleting a contact purges
 matching `OSM:MSG` and `OSM:KEY` entries and returns failure with the row
-restored/reloaded on save failure. Dropping a key-exchange envelope
-leaves the pending contact, which re-queues its key on unlock/pairing until
-assigned. While locked, enqueue is disabled, RAM outbox is wiped, and
-`app_outbox_remove()` refuses; unlocking reloads persisted entries.
+restored/reloaded on save failure. Renaming a contact transactionally rewrites
+the recipient metadata/message IDs of its queued `OSM:MSG`/`OSM:KEY` envelopes
+and rolls both stores back on save failure. Per-row drops and host unpair
+report storage failures while keeping the entry/host and confirmation modal
+retryable. Dropping a key-exchange envelope leaves the pending contact, which
+re-queues its key on unlock/pairing until assigned. While locked, enqueue is
+disabled, RAM outbox is wiped, and `app_outbox_remove()` refuses; unlocking
+reloads persisted entries.
 
 ## 6. Device screen map
 

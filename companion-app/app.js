@@ -29,6 +29,14 @@ const HOST_TOKEN_RE = /^[0-9a-f]{32}$/;
 const MAX_NAME_LEN = 63;
 const MAX_FROM_DEVICE = 200;
 let storageWarning = "";
+
+/* Validate a persisted outbound queue envelope using the same contract as
+ * user-entered envelopes; stored items must already be in final form. */
+function isValidStoredEnvelope(envelope) {
+  if (typeof envelope !== "string" || !envelope) return false;
+  const norm = normalizeOutboundPaste(envelope);
+  return norm.ok && norm.envelope === envelope;
+}
 const isLocalHost = ["localhost", "127.0.0.1", "::1", ""].includes(location.hostname);
 
 /* ---- DOM references ---- */
@@ -180,7 +188,12 @@ function normalizeState(raw) {
     rec.paired = d.paired !== false && HOST_TOKEN_RE.test(rec.token);
     rec.fw = typeof d.fw === "string" ? d.fw : "";
     rec.build = typeof d.build === "string" ? d.build : "";
-    rec.diag = d.diag && typeof d.diag === "object" && !Array.isArray(d.diag) ? d.diag : null;
+    let diag = d.diag && typeof d.diag === "object" && !Array.isArray(d.diag) ? d.diag : null;
+    if (diag) {
+      diag = { ...diag };
+      delete diag.tasks;
+    }
+    rec.diag = diag;
     rec.diagUpdated = typeof d.diagUpdated === "number" ? d.diagUpdated : null;
     rec.fromDevice = Array.isArray(d.fromDevice)
       ? d.fromDevice.filter((item) => item && typeof item === "object" &&
@@ -196,7 +209,8 @@ function normalizeState(raw) {
       : [];
     rec.toDevice = Array.isArray(d.toDevice)
       ? d.toDevice.filter((item) => item && typeof item === "object" &&
-          typeof item.id === "string" && typeof item.envelope === "string")
+          typeof item.id === "string" &&
+          isValidStoredEnvelope(item.envelope))
           .map((item) => ({
             id: item.id,
             msgId: typeof item.msgId === "string" ? item.msgId : "",
@@ -308,6 +322,7 @@ function totpBusy(deviceId) {
 
 /* ---- Firmware update state ---- */
 let selectedFirmware = null;
+let fwSelectSeq = 0;
 let fwFileError = "";
 let fwManifestPackages = null;
 let fwSelectedFile = "";
@@ -638,7 +653,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       const snap = snapshotState();
       try {
         if (!pairKey || msg.hostId !== state.host.id ||
-            (existing && msg.deviceId !== existing.id)) {
+            (mode !== "pair" && existing && msg.deviceId !== existing.id)) {
           throw new Error("Unexpected pairing response");
         }
         const payload = await decryptPairingPayload({
@@ -657,6 +672,18 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         if (!dev) {
           dev = createDeviceRecord(msg.deviceId);
           state.devices.push(dev);
+        }
+        if (existing && existing.id !== dev.id) {
+          const replacedId = existing.id;
+          state.devices = state.devices.filter((d) => d.id !== replacedId);
+          const oldRuntime = runtime.get(replacedId);
+          if (oldRuntime) {
+            if (oldRuntime.conn) {
+              try { oldRuntime.conn.close(); } catch { /* ignore */ }
+            }
+            runtime.delete(replacedId);
+          }
+          if (selectedDeviceId === replacedId) selectedDeviceId = dev.id;
         }
         dev.name = validDeviceName(msg.deviceName, dev.name || msg.deviceId);
         dev.token = m[1];
@@ -725,10 +752,16 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       clearTimers();
       if (currentHandshake?.id === handshakeId) currentHandshake = null;
       deviceId = dev.id;
-      const old = runtime.get(dev.id);
-      if (old?.conn && old.conn !== conn) {
+      if (pendingTotp.has(dev.id)) {
         rejectPendingTotp(dev.id,
           "Connection replaced before the OSM device confirmed the entry.");
+      }
+      const old = runtime.get(dev.id);
+      if (old?.conn && old.conn !== conn) {
+        if (fwAbortDrain && fwAbortDrain.deviceId === dev.id &&
+            fwAbortDrain.conn === old.conn) {
+          finishFwAbortDrain();
+        }
         if (updateSession && updateSession.deviceId === dev.id &&
             updateSession.conn === old.conn && !updateSession.done &&
             !updateSession.failed) {
@@ -1082,6 +1115,10 @@ function handleConnectionClosed(deviceId, conn) {
   const r = runtime.get(deviceId);
   if (!r) return;
   if (conn && r.conn && r.conn !== conn) return;
+  if (fwAbortDrain && fwAbortDrain.deviceId === deviceId &&
+      (!conn || fwAbortDrain.conn === conn)) {
+    finishFwAbortDrain();
+  }
   if (conn) {
     try { conn.close(); } catch { /* already closed */ }
   }
@@ -1226,6 +1263,10 @@ function markUnpaired(deviceId, reason, notify = true) {
   const r = runtime.get(deviceId);
   if (r?.conn) {
     const conn = r.conn;
+    if (fwAbortDrain && fwAbortDrain.deviceId === deviceId &&
+        fwAbortDrain.conn === conn) {
+      finishFwAbortDrain();
+    }
     if (updateSession && updateSession.deviceId === deviceId &&
         updateSession.conn === conn && !updateSession.done &&
         !updateSession.failed) {
@@ -1237,6 +1278,8 @@ function markUnpaired(deviceId, reason, notify = true) {
     try { conn.close(); } catch {}
   }
   rejectPendingTotp(deviceId, "This device is no longer paired.");
+  const pendingUnpair = pendingUnpairs.get(deviceId);
+  if (pendingUnpair) pendingUnpair(true);
   renderAll();
   if (notify) {
     if (!saved) {
@@ -1254,19 +1297,22 @@ function handleAck(deviceId, msgId) {
   const dev = findDevice(deviceId);
   if (!dev) return;
   const r = runtime.get(deviceId);
-  const before = dev.toDevice.length;
-  const acked = dev.toDevice.filter((item) => item.msgId === msgId);
-  dev.toDevice = dev.toDevice.filter((item) => item.msgId !== msgId);
+  const prev = dev.toDevice;
+  const acked = prev.filter((item) => item.msgId === msgId);
+  if (acked.length === 0) return;
+  dev.toDevice = prev.filter((item) => item.msgId !== msgId);
+  if (!saveState()) {
+    dev.toDevice = prev;
+    renderOutbox();
+    return;
+  }
   for (const item of acked) {
     const timer = r?.ackTimers?.get(item.id);
     if (timer) clearTimeout(timer);
     r?.ackTimers?.delete(item.id);
     r?.sent?.delete(item.id);
   }
-  if (dev.toDevice.length !== before) {
-    saveState();
-    renderOutbox();
-  }
+  renderOutbox();
 }
 
 async function flushOutbox(deviceId) {
@@ -1278,6 +1324,18 @@ async function flushOutbox(deviceId) {
   for (const item of [...dev.toDevice]) {
     if (r.sent.has(item.id)) continue;
     if (!dev.paired) break;
+    if (!isValidStoredEnvelope(item.envelope)) {
+      const prev = dev.toDevice;
+      dev.toDevice = prev.filter((x) => x.id !== item.id);
+      if (!saveState()) {
+        dev.toDevice = prev;
+        renderOutbox();
+        break;
+      }
+      renderOutbox();
+      showToast("Discarded an invalid queued envelope.", "error");
+      continue;
+    }
     r.sent.add(item.id);
     try {
       const sentMsgId = await r.conn.sendEnvelope(item.envelope, { msgId: item.msgId });
@@ -1287,6 +1345,10 @@ async function flushOutbox(deviceId) {
       }
     } catch (err) {
       r.sent.delete(item.id);
+      if (err?.local) {
+        showToast(`Cannot send queued envelope: ${err?.message || "invalid data"}.`, "error");
+        break;
+      }
       const conn = r.conn;
       if (conn) handleConnectionClosed(dev.id, conn);
       showToast(`Send failed: ${err?.message || "connection lost"}. Queued until reconnect.`, "error");
@@ -1373,14 +1435,8 @@ async function unpairDevice(deviceId) {
       });
     } catch { /* device offline or link failed */ }
   }
-  if (r?.conn) {
-    try { r.conn.close(); } catch {}
-  }
-  rejectPendingTotp(deviceId,
-    "This device was unpaired before it confirmed the authenticator entry.");
   const prevDevices = state.devices;
   const prevSelected = selectedDeviceId;
-  runtime.delete(deviceId);
   state.devices = prevDevices.filter((d) => d.id !== deviceId);
   if (selectedDeviceId === deviceId) {
     selectedDeviceId = state.devices[0]?.id || null;
@@ -1393,6 +1449,12 @@ async function unpairDevice(deviceId) {
     showToast("Could not save the unpair in this browser. The device record was kept.", "error");
     return;
   }
+  if (r?.conn) {
+    try { r.conn.close(); } catch {}
+  }
+  rejectPendingTotp(deviceId,
+    "This device was unpaired before it confirmed the authenticator entry.");
+  runtime.delete(deviceId);
   renderAll();
   showToast(confirmed
     ? "Unpaired from the OSM device."
@@ -1573,7 +1635,7 @@ function renderFirmwareLatest(dev) {
   }
   el.fwLatestBtn.dataset.file = pkg.file || "";
   el.fwLatestBtn.dataset.sha256 = typeof pkg.sha256 === "string" ? pkg.sha256 : "";
-  el.fwLatestBtn.disabled = !!updateSession;
+  el.fwLatestBtn.disabled = !!updateSession || !!fwAbortDrain;
   el.fwLatestBtn.textContent = selectedIdx === 0 ? "Use latest" : "Use selected";
   el.fwLatest.classList.remove("hidden");
 }
@@ -1597,7 +1659,7 @@ async function loadFirmwareManifest(showErrors = false) {
 }
 
 async function useLatestFirmware() {
-  if (updateSession) return;
+  if (updateSession || fwAbortDrain) return;
   const file = el.fwLatestBtn.dataset.file || "";
   const expectedSha = (el.fwLatestBtn.dataset.sha256 || "").toLowerCase();
   if (!file) return;
@@ -1609,42 +1671,48 @@ async function useLatestFirmware() {
     showToast("Invalid firmware catalog checksum.", "error");
     return;
   }
+  const seq = ++fwSelectSeq;
   el.fwLatestBtn.disabled = true;
   try {
     const url = `./firmware/${file.split("/").map(encodeURIComponent).join("/")}`;
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) throw new Error(`Could not download firmware (HTTP ${res.status}).`);
     const buf = await res.arrayBuffer();
+    if (seq !== fwSelectSeq) return;
     if (buf.byteLength > 4 * 1024 * 1024) {
       throw new Error("Downloaded firmware file is too large.");
     }
     if (!globalThis.crypto?.subtle) throw new Error("WebCrypto unavailable for download verification.");
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+    if (seq !== fwSelectSeq) return;
     if (bytesToHex(digest) !== expectedSha) {
       throw new Error("Downloaded firmware does not match the catalog SHA-256.");
     }
-    await selectFirmwareArrayBuffer(buf, file);
+    await selectFirmwareArrayBuffer(buf, file, seq);
   } catch (e) {
+    if (seq !== fwSelectSeq) return;
     fwFileError = e?.message || "Could not load latest firmware.";
     selectedFirmware = null;
     renderFirmwareCard();
     showToast(fwFileError, "error");
   } finally {
-    el.fwLatestBtn.disabled = !!updateSession;
+    el.fwLatestBtn.disabled = !!updateSession || !!fwAbortDrain;
   }
 }
 
-async function selectFirmwareArrayBuffer(buffer, name) {
+async function selectFirmwareArrayBuffer(buffer, name, seq) {
   try {
     if (!buffer || buffer.byteLength < 256 || buffer.byteLength > 4 * 1024 * 1024) {
       throw new Error("Unsupported firmware file size.");
     }
     const pkg = await verifyFirmwarePackage(new Uint8Array(buffer));
+    if (seq !== fwSelectSeq) return;
     selectedFirmware = { ...pkg, name: name || "update.osmfw" };
     fwFileError = "";
     renderFirmwareCard();
     showToast(`Selected firmware v${pkg.version} for ${pkg.board}. Image hash verified; signature is checked on the device after approval.`);
   } catch (e) {
+    if (seq !== fwSelectSeq) return;
     selectedFirmware = null;
     fwFileError = e?.message || "Could not read firmware package.";
     renderFirmwareCard();
@@ -1661,15 +1729,18 @@ function renderFirmwareCard() {
   el.fwFileName.textContent = selectedFirmware
     ? selectedFirmware.name
     : (fwFileError ? "No valid update file selected" : "No file selected");
-  el.fwChooseBtn.disabled = !!updateSession;
+  el.fwChooseBtn.disabled = !!updateSession || !!fwAbortDrain;
   if (!selectedFirmware) {
     el.fwInfo.classList.add("hidden");
     el.fwInfo.textContent = "";
     el.fwInstallBtn.disabled = true;
-    fwSetNote(fwFileError || (updateSession ? "A firmware update is in progress." : ""));
+    fwSetNote(fwFileError || (updateSession
+      ? "A firmware update is in progress."
+      : (fwAbortDrain ? "Finishing previous update cancellation…" : "")));
     return;
   }
   const blockers = [];
+  if (fwAbortDrain) blockers.push("Finishing previous update cancellation…");
   if (updateSession) blockers.push("A firmware update is already in progress.");
   if (!dev) {
     blockers.push("Select and connect an OSM device to install.");
@@ -1765,7 +1836,38 @@ function failFirmwareUpdate(update, message) {
   renderFirmwareCard();
 }
 
+let fwAbortDrain = null;
 let pendingFwAbort = Promise.resolve();
+
+function finishFwAbortDrain(state = fwAbortDrain) {
+  if (!state || fwAbortDrain !== state) return;
+  clearTimeout(state.timer);
+  fwAbortDrain = null;
+  state.resolve();
+  renderFirmwareCard();
+}
+
+function beginFwAbortDrain(deviceId, conn) {
+  if (fwAbortDrain) finishFwAbortDrain();
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  const state = { deviceId, conn, resolve, timer: null };
+  state.timer = setTimeout(() => finishFwAbortDrain(state), 4000);
+  fwAbortDrain = state;
+  // Preserve pendingFwAbort as the drain promise for callers that await it.
+  pendingFwAbort = promise;
+}
+
+function sendFwAbort(update) {
+  const conn = update?.conn;
+  if (!conn || conn.closed || conn.disconnected) return false;
+  try {
+    conn.sendEnvelope("OSM:FW_ABORT").catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function cancelFirmwareUpdate(update) {
   if (!update || update.completed || update.failed || update.done) return;
@@ -1781,16 +1883,11 @@ function cancelFirmwareUpdate(update) {
     update.ackResolve = null;
     try { reject(new Error("Firmware update cancelled.")); } catch { /* ignore */ }
   }
-  if (update.conn && !update.conn.closed && !update.conn.disconnected) {
-    try {
-      const p = update.conn.sendEnvelope("OSM:FW_ABORT").catch(() => {});
-      const tracked = p.finally(() => {
-        if (pendingFwAbort === tracked) pendingFwAbort = Promise.resolve();
-      });
-      pendingFwAbort = tracked;
-    } catch { /* ignore */ }
-  }
+  const abortSent = sendFwAbort(update);
+  const deviceId = update.deviceId;
+  const conn = update.conn;
   finishFirmwareModal(update);
+  if (abortSent) beginFwAbortDrain(deviceId, conn);
   showToast("Firmware update cancelled.");
 }
 
@@ -1812,6 +1909,7 @@ function waitForFwAck(update, expected) {
     };
     update.ackReject = reject;
     update.ackTimer = setTimeout(() => {
+      sendFwAbort(update);
       failFirmwareUpdate(update, "Timed out waiting for the OSM device to acknowledge firmware data.");
     }, 30000);
   });
@@ -1840,6 +1938,7 @@ async function uploadFirmwareStream(update) {
     }
   } catch (e) {
     if (!update.failed && !update.completed && updateSession === update) {
+      sendFwAbort(update);
       failFirmwareUpdate(update, e?.message || "Firmware transfer failed.");
     }
   }
@@ -1912,7 +2011,7 @@ function createFirmwareUpdateSession(dev, pkg) {
 function installSelectedFirmware() {
   const dev = currentDevice();
   const pkg = selectedFirmware;
-  if (!dev || !pkg || updateSession) return;
+  if (!dev || !pkg || updateSession || fwAbortDrain) return;
   const r = runtime.get(dev.id);
   if (!r || r.status !== "connected" || !r.conn) {
     showToast("Connect the OSM device first.", "error");
@@ -1946,23 +2045,32 @@ function installSelectedFirmware() {
 }
 
 function handleFirmwareEnvelope(deviceId, msg) {
+  if (fwAbortDrain && fwAbortDrain.deviceId === deviceId &&
+      (msg.type === "fw_denied" || msg.type === "fw_error")) {
+    finishFwAbortDrain();
+    return;
+  }
   const update = updateSession;
   if (!update || update.deviceId !== deviceId) return;
   if (update.failed || update.done || update.completed) return;
   if (msg.type === "fw_status") {
     if (msg.stage === "prompt") {
+      if (update.phase !== "begin") return;
       setUpdateProgress(update, 0, "Waiting for approval…",
         "Confirm the firmware update on the OSM device screen.");
     } else if (msg.stage === "preparing") {
+      if (update.phase !== "begin") return;
       update.phase = "preparing";
       setUpdateProgress(update, 0, "Preparing update…",
         "Preparing the inactive firmware slot. Do not power off.");
     } else if (msg.stage === "verifying") {
+      if (update.phase !== "uploading" && update.phase !== "preparing") return;
       update.phase = "verifying";
       if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
       setUpdateProgress(update, 100, "Verifying update…",
         "Checking the image hash, signature and firmware metadata.");
     } else if (msg.stage === "installing") {
+      if (update.phase !== "verifying") return;
       update.phase = "installing";
       if (update.cancelBtn) { update.cancelBtn.remove(); update.cancelBtn = null; }
       const pct = Number.isFinite(msg.value) ? msg.value : 0;
@@ -1976,6 +2084,7 @@ function handleFirmwareEnvelope(deviceId, msg) {
     if (update.beginTimer) clearTimeout(update.beginTimer);
     update.beginTimer = null;
     if (Number(msg.imageSize) !== update.pkg.imageSize) {
+      sendFwAbort(update);
       failFirmwareUpdate(update, "Device reported a different firmware image size.");
       return;
     }
@@ -1988,6 +2097,7 @@ function handleFirmwareEnvelope(deviceId, msg) {
     return;
   }
   if (msg.type === "fw_ack") {
+    if (update.phase !== "uploading") return;
     update.lastAck = Math.max(update.lastAck, msg.received);
     if (update.ackResolve) update.ackResolve();
     return;
@@ -2149,6 +2259,8 @@ async function decodeQrImageFile(file) {
     canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("Could not create image decoder canvas.");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
     ctx.drawImage(source, 0, 0, w, h);
     const imageData = ctx.getImageData(0, 0, w, h);
     const result = globalThis.jsQR(imageData.data, w, h, { inversionAttempts: "attemptBoth" });
@@ -2238,12 +2350,17 @@ async function sendTotpProvision(dev, entry) {
   if (!r || r.status !== "connected" || !r.conn) {
     throw new Error("Connect the OSM device before sending.");
   }
+  const conn = r.conn;
   const envelope = await buildTotpProvisionEnvelope({
     totpKey: dev.totpKey,
     hostId: state.host.id,
     deviceId: dev.id,
     entry,
   });
+  if (!dev.paired || runtime.get(dev.id) !== r ||
+      r.status !== "connected" || r.conn !== conn) {
+    throw new Error("Connection lost before the OSM device confirmed the entry.");
+  }
   return new Promise((resolve, reject) => {
     const existing = pendingTotp.get(dev.id);
     if (existing) {
@@ -2260,14 +2377,19 @@ async function sendTotpProvision(dev, entry) {
       reject(new Error("Timed out waiting for the OSM device."));
     }, 15000);
     pendingTotp.set(dev.id, pending);
-    r.conn.sendEnvelope(envelope).catch((err) => {
+    const failSend = (err) => {
       if (pendingTotp.get(dev.id) !== pending) return;
       clearTimeout(pending.timer);
       pendingTotp.delete(dev.id);
       totpSendTokens.delete(dev.id);
       updateTotpSendButton();
       reject(new Error(err?.message || "Could not send provisioning envelope."));
-    });
+    };
+    try {
+      conn.sendEnvelope(envelope).catch(failSend);
+    } catch (err) {
+      failSend(err);
+    }
   });
 }
 
@@ -2929,11 +3051,14 @@ el.fwFile.addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
   el.fwFile.value = "";
   if (!file) return;
+  const seq = ++fwSelectSeq;
   try {
     if (file.size > 4 * 1024 * 1024) throw new Error("Firmware file is too large.");
     const buffer = await file.arrayBuffer();
-    await selectFirmwareArrayBuffer(buffer, file.name);
+    if (seq !== fwSelectSeq) return;
+    await selectFirmwareArrayBuffer(buffer, file.name, seq);
   } catch (err) {
+    if (seq !== fwSelectSeq) return;
     selectedFirmware = null;
     fwFileError = err?.message || "Could not read firmware file.";
     renderFirmwareCard();
@@ -2990,6 +3115,15 @@ el.totpDrop.addEventListener("drop", (e) => {
   const file = e.dataTransfer?.files?.[0];
   if (file) handleTotpQrFile(file);
 });
+for (const type of ["dragover", "drop"]) {
+  window.addEventListener(type, (e) => {
+    if (e.target instanceof Element && e.target.closest("#totp-drop")) return;
+    e.preventDefault();
+    if (type !== "drop" || activeTab !== "totp") return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleTotpQrFile(file);
+  });
+}
 el.totpQrInput.addEventListener("change", () => {
   const file = el.totpQrInput.files?.[0];
   el.totpQrInput.value = "";

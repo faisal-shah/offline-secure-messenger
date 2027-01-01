@@ -34,4 +34,9 @@ bool ble_fido_available(void);
 /* Test/debug: true when at least one encrypted bonded peer is active. */
 bool ble_services_secure_peer_count(uint32_t *out_count);
 
+/* Screen-off scheduling: true while any BLE service connection exists, and
+ * true while FIDO RX/request state needs the fast app-tick cadence. */
+bool ble_services_connected(void);
+bool ble_services_fast_tick_needed(void);
+
 #endif /* BLE_SERVICES_H */

@@ -46,6 +46,15 @@ def main() -> None:
         img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
         img.save(OUT / name)
         print(f"wrote {OUT / name} ({img.width}x{img.height})")
+    # Black-on-transparent variant: must still decode (canvas composite on white).
+    src = Image.open(OUT / "totp_qr_sha256.png").convert("RGBA")
+    px = src.load()
+    for y in range(src.height):
+        for x in range(src.width):
+            r, g, b, _ = px[x, y]
+            px[x, y] = (0, 0, 0, 0) if (r > 200 and g > 200 and b > 200) else (0, 0, 0, 255)
+    src.save(OUT / "totp_qr_transparent.png")
+    print(f"wrote {OUT / 'totp_qr_transparent.png'} ({src.width}x{src.height})")
     not_qr = Image.new("RGB", (240, 240), "white")
     draw = ImageDraw.Draw(not_qr)
     for i in range(0, 240, 20):

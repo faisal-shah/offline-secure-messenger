@@ -1090,7 +1090,8 @@ void peer_platform_disconnect(void)
         struct ble_gap_conn_desc desc;
         bool ours = have_peer &&
             ble_gap_conn_find(handle, &desc) == 0 &&
-            desc.role == BLE_GAP_ROLE_MASTER &&
+            (desc.role == BLE_GAP_ROLE_MASTER ||
+             desc.role == BLE_GAP_ROLE_SLAVE) &&
             (memcmp(desc.peer_id_addr.val, peer.val, 6) == 0 ||
              memcmp(desc.peer_ota_addr.val, peer.val, 6) == 0);
         if (ours)

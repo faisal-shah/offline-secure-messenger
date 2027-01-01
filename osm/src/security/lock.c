@@ -8,6 +8,7 @@
 #include "../hal/hal_rng.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
+#include "../json_flat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,54 +63,76 @@ static int hex_val(char c)
     return -1;
 }
 
-static bool hex_decode(const char *hex, uint8_t *out, size_t len)
+typedef struct {
+    bool have_version, have_iter, have_salt, have_nonce;
+    bool have_wrapped, have_auto, have_failed;
+    uint32_t version, iter, auto_min, failed;
+    uint8_t salt[16];
+    uint8_t nonce[24];
+    uint8_t wrapped[48];
+} lock_parse_t;
+
+static bool lock_hex_field(const json_flat_field_t *f, uint8_t *out,
+                           size_t bytes)
 {
-    if (!hex || strlen(hex) != len * 2) return false;
-    for (size_t i = 0; i < len; i++) {
-        int hi = hex_val(hex[i * 2]);
-        int lo = hex_val(hex[i * 2 + 1]);
+    if (!f || !out || f->type != JSON_FLAT_STRING ||
+        f->value_len != bytes * 2)
+        return false;
+    for (size_t i = 0; i < bytes; i++) {
+        int hi = hex_val(f->value[i * 2]);
+        int lo = hex_val(f->value[i * 2 + 1]);
         if (hi < 0 || lo < 0) return false;
         out[i] = (uint8_t)((hi << 4) | lo);
     }
     return true;
 }
 
-static bool json_get_str(const char *json, const char *key,
-                         char *out, size_t out_len)
+static bool lock_parse_cb(void *ctx, const json_flat_field_t *fields,
+                          size_t field_count)
 {
-    if (!json || !key || !out || out_len == 0) return false;
-    char pat[48];
-    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
-    const char *p = strstr(json, pat);
-    if (!p) return false;
-    p += strlen(pat);
-    const char *end = strchr(p, '"');
-    if (!end) return false;
-    size_t len = (size_t)(end - p);
-    if (len >= out_len) return false;
-    memcpy(out, p, len);
-    out[len] = '\0';
-    return true;
-}
-
-static bool json_get_u32(const char *json, const char *key, uint32_t *out)
-{
-    if (!json || !key || !out) return false;
-    char pat[48];
-    snprintf(pat, sizeof(pat), "\"%s\":", key);
-    const char *p = strstr(json, pat);
-    if (!p) return false;
-    p += strlen(pat);
-    if (*p < '0' || *p > '9') return false;
-    uint64_t v = 0;
-    while (*p >= '0' && *p <= '9') {
-        uint32_t digit = (uint32_t)(*p - '0');
-        if (v > (uint64_t)((UINT32_MAX - digit) / 10)) return false;
-        v = v * 10 + digit;
-        p++;
+    lock_parse_t *p = (lock_parse_t *)ctx;
+    if (!p || field_count != 7) return false;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 7 && memcmp(f->key, "version", 7) == 0) {
+            if (p->have_version || !json_flat_to_u32(f, &p->version) ||
+                p->version != 1u)
+                return false;
+            p->have_version = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "iter", 4) == 0) {
+            if (p->have_iter || !json_flat_to_u32(f, &p->iter) ||
+                p->iter < LOCK_KDF_ITERATIONS || p->iter > 1000000u)
+                return false;
+            p->have_iter = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "salt", 4) == 0) {
+            if (p->have_salt || !lock_hex_field(f, p->salt, 16)) return false;
+            p->have_salt = true;
+        } else if (f->key_len == 5 && memcmp(f->key, "nonce", 5) == 0) {
+            if (p->have_nonce || !lock_hex_field(f, p->nonce, 24))
+                return false;
+            p->have_nonce = true;
+        } else if (f->key_len == 7 && memcmp(f->key, "wrapped", 7) == 0) {
+            if (p->have_wrapped || !lock_hex_field(f, p->wrapped, 48))
+                return false;
+            p->have_wrapped = true;
+        } else if (f->key_len == 13 &&
+                   memcmp(f->key, "auto_lock_min", 13) == 0) {
+            if (p->have_auto || !json_flat_to_u32(f, &p->auto_min) ||
+                p->auto_min > 60u)
+                return false;
+            p->have_auto = true;
+        } else if (f->key_len == 6 && memcmp(f->key, "failed", 6) == 0) {
+            if (p->have_failed || !json_flat_to_u32(f, &p->failed) ||
+                p->failed > LOCK_MAX_FAILED)
+                return false;
+            p->have_failed = true;
+        } else {
+            return false;
+        }
     }
-    *out = (uint32_t)v;
-    return true;
+    return p->have_version && p->have_iter && p->have_salt &&
+           p->have_nonce && p->have_wrapped && p->have_auto &&
+           p->have_failed;
 }
 
 static uint32_t cooldown_delay_ms_for(uint32_t failed)
@@ -235,29 +258,25 @@ bool lock_init(void)
         hal_log("Lock", "Lock config unreadable — failing closed");
         return false;
     }
-    char salt_hex[40] = "", nonce_hex[60] = "", wrap_hex[120] = "";
-    uint32_t iter = 0, failed = 0, auto_min = 5;
-    bool ok = json_get_str(buf, "salt", salt_hex, sizeof(salt_hex)) &&
-              json_get_str(buf, "nonce", nonce_hex, sizeof(nonce_hex)) &&
-              json_get_str(buf, "wrapped", wrap_hex, sizeof(wrap_hex)) &&
-              json_get_u32(buf, "iter", &iter) &&
-              json_get_u32(buf, "failed", &failed);
-    if (json_get_u32(buf, "auto_lock_min", &auto_min)) {
-        if (auto_min > 60) auto_min = 60;
-        s_auto_lock_min = (int)auto_min;
-    }
+    lock_parse_t parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    bool ok = json_flat_parse_object(buf, len, lock_parse_cb, &parsed);
     secure_storage_free(buf, len);
-    if (!ok || iter < LOCK_KDF_ITERATIONS || iter > 1000000 ||
-        !hex_decode(salt_hex, s_salt, sizeof(s_salt)) ||
-        !hex_decode(nonce_hex, s_nonce, sizeof(s_nonce)) ||
-        !hex_decode(wrap_hex, s_wrapped, 48)) {
+    if (!ok) {
+        crypto_wipe(&parsed, sizeof(parsed));
         s_corrupt = true;
         hal_log("Lock", "Corrupt lock config — failing closed");
         return false;
     }
-    s_iterations = iter;
-    s_failed = failed;
-    uint32_t delay_ms = cooldown_delay_ms_for(failed);
+    memcpy(s_salt, parsed.salt, sizeof(s_salt));
+    memcpy(s_nonce, parsed.nonce, sizeof(s_nonce));
+    memset(s_wrapped, 0, sizeof(s_wrapped));
+    memcpy(s_wrapped, parsed.wrapped, sizeof(parsed.wrapped));
+    s_iterations = parsed.iter;
+    s_failed = parsed.failed;
+    s_auto_lock_min = (int)parsed.auto_min;
+    uint32_t delay_ms = cooldown_delay_ms_for(parsed.failed);
+    crypto_wipe(&parsed, sizeof(parsed));
     if (delay_ms > 0) {
         s_cooldown_active = true;
         s_cooldown_until_ms = hal_get_ms() + delay_ms;

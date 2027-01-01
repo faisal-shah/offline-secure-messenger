@@ -41,7 +41,16 @@ void ble_session_init(ble_session_table_t *table)
 
 void ble_session_clear(ble_session_table_t *table)
 {
-    ble_session_init(table);
+    if (!table) return;
+    /* Keep the generation high-water mark so events queued before a host
+     * reset cannot validate against a new session that reuses the slot. */
+    uint32_t next = table->next_generation ? table->next_generation : 1;
+    memset(table, 0, sizeof(*table));
+    for (int i = 0; i < BLE_SESSION_MAX_CLIENTS; i++) {
+        table->slots[i].conn_handle = BLE_SESSION_HANDLE_NONE;
+        table->slots[i].mtu = BLE_SESSION_MTU_DEFAULT;
+    }
+    table->next_generation = next;
 }
 
 int ble_session_find(const ble_session_table_t *table, uint16_t conn_handle)
@@ -274,11 +283,16 @@ bool ble_session_conn_update(ble_session_table_t *table, int slot,
     bool had_request = s->params_requested;
     s->params_requested = false;
     if (status == 0) {
-        s->params_initialized = true;
-        if (had_request)
+        if (had_request) {
+            s->params_initialized = true;
             s->fast_applied = s->params_fast;
-        else
-            s->fast_applied = false; /* unknown/unsolicited update */
+        } else {
+            /* An unsolicited central/controller update does not prove our
+             * desired interval is applied; keep the policy uninitialized so
+             * the next begin_params() can request it. */
+            s->params_initialized = false;
+            s->fast_applied = false;
+        }
     }
     bool retry;
     if (status == 0)

@@ -5,6 +5,7 @@
 
 bool       messages_load(void);
 bool       messages_save(void) OSM_WARN_UNUSED_RESULT;
+bool       messages_mirror_ok(void);
 message_t *messages_add(uint32_t contact_id, msg_direction_t dir, const char *plaintext);
 bool       messages_make_ciphertext(uint32_t contact_id, const char *plaintext,
                                     char *out_b64, size_t out_b64_len);

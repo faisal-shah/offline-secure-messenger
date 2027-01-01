@@ -324,7 +324,8 @@ int  app_connected_host_count(void);
 const char *app_active_host_id(void);
 bool app_set_active_host(const char *host_id) OSM_WARN_UNUSED_RESULT;
 bool app_set_device_name(const char *name) OSM_WARN_UNUSED_RESULT;
-void app_unpair_host(const char *host_id);
+bool app_unpair_host(const char *host_id);
+bool app_rename_contact(uint32_t id, const char *name) OSM_WARN_UNUSED_RESULT;
 
 /* Lock / vault lifecycle (security/lock.h, security/secure_storage.h) */
 bool app_setup_device_pin(const char *pin);

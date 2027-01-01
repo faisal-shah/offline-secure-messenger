@@ -81,6 +81,7 @@ typedef struct {
 } fido_cm_state_t;
 
 static FIDO_EXT_RAM_BSS fido_pending_t s_pending;
+static uint32_t s_prompt_gen;
 static fido_ga_next_t s_ga_next;
 static fido_cm_state_t s_cm;
 static bool s_unlocked;
@@ -796,13 +797,22 @@ static void pending_begin(bool is_ctap2, fido_op_t op, const fido_sink_t *sink)
     s_pending.timeout_ms = s_up_timeout_ms;
 }
 
+static uint32_t next_prompt_gen(void)
+{
+    s_prompt_gen++;
+    if (s_prompt_gen == 0) s_prompt_gen = 1;
+    return s_prompt_gen;
+}
+
 static void prompt_show(const char *action, const char *rp, const char *account)
 {
+    next_prompt_gen();
     if (s_show_ui) s_show_ui(action, rp, account);
 }
 
 static void prompt_hide(void)
 {
+    next_prompt_gen();
     if (s_hide_ui) s_hide_ui();
 }
 
@@ -837,7 +847,7 @@ static void pending_finish_approved(void)
         uint8_t st = build_make_credential_body(&s_pending, &cbor_len);
         if (st == FIDO_CTAP2_OK) {
             ctap2_send_body(&sink, FIDO_CTAP2_OK, cbor_len);
-            fido_pin_consume_token();
+            if (s_pending.uv) fido_pin_consume_token();
         } else {
             ctap2_error(&sink, st);
         }
@@ -857,7 +867,7 @@ static void pending_finish_approved(void)
         }
         if (st == FIDO_CTAP2_OK) {
             ctap2_send_body(&sink, FIDO_CTAP2_OK, cbor_len);
-            fido_pin_consume_token();
+            if (s_pending.uv) fido_pin_consume_token();
             if (!s_pending.ga_allow_list && !s_pending.ga_picker &&
                 s_pending.ga_count > 1) {
                 s_ga_next.valid = true;
@@ -1286,6 +1296,14 @@ static void handle_get_assertion(const fido_sink_t *sink,
         err = FIDO_CTAP2_ERR_MISSING_PARAMETER;
     if (err != FIDO_CTAP2_OK) {
         ctap2_error(sink, err);
+        crypto_wipe(cdh, sizeof(cdh));
+        return;
+    }
+    if (!up && !have_allow) {
+        /* CTAP2.1 silent authentication (up=false) is only a preflight for
+         * an explicit allowList; resident discovery without user presence
+         * would otherwise emit a signed assertion with no UP and no PIN. */
+        ctap2_error(sink, FIDO_CTAP2_ERR_INVALID_OPTION);
         crypto_wipe(cdh, sizeof(cdh));
         return;
     }
@@ -2364,9 +2382,31 @@ bool fido_request_pending(void)
     return s_pending.active;
 }
 
+bool fido_has_active_session(void)
+{
+    return s_pending.active || s_ga_next.valid || s_cm.valid;
+}
+
 bool fido_user_presence_pending(void)
 {
     return s_pending.active;
+}
+
+uint32_t fido_prompt_generation(void)
+{
+    return s_prompt_gen;
+}
+
+bool fido_user_presence_approve_seq(uint32_t gen)
+{
+    if (gen == 0 || gen != s_prompt_gen) return false;
+    return fido_user_presence_approve();
+}
+
+bool fido_user_presence_deny_seq(uint32_t gen)
+{
+    if (gen == 0 || gen != s_prompt_gen) return false;
+    return fido_user_presence_deny();
 }
 
 bool fido_user_presence_approve(void)
@@ -2402,6 +2442,16 @@ bool fido_cancel_request(void)
 
 void fido_tick(uint32_t now)
 {
+    /* Expire idle multi-assertion / credential-management session state even
+     * when no UP prompt is active so BLE ownership and stale enumeration do
+     * not linger indefinitely. */
+    if (s_ga_next.valid && (uint32_t)(now - s_ga_next.last_ms) > 30000u)
+        ga_next_clear();
+    if (s_cm.valid &&
+        ((uint32_t)(now - s_cm.last_ms) > 30000u ||
+         s_cm.token_gen != fido_pin_token_generation() ||
+         !fido_pin_token_active()))
+        cm_clear();
     if (!s_pending.active) return;
     uint32_t elapsed = now - s_pending.start_ms;
     if (elapsed >= s_pending.timeout_ms) {
@@ -2466,6 +2516,18 @@ bool fido_picker_label(uint8_t index, char *out, size_t cap)
         snprintf(out, cap, "Passkey");
     }
     return true;
+}
+
+bool fido_picker_select_seq(uint32_t gen, uint8_t index)
+{
+    if (gen == 0 || gen != s_prompt_gen) return false;
+    return fido_picker_select(index);
+}
+
+bool fido_picker_cancel_seq(uint32_t gen)
+{
+    if (gen == 0 || gen != s_prompt_gen) return false;
+    return fido_picker_cancel();
 }
 
 bool fido_picker_select(uint8_t index)

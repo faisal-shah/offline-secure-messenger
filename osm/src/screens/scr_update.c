@@ -22,6 +22,10 @@ static lv_obj_t *warning_lbl;
 static lv_obj_t *cancel_btn;
 static lv_obj_t *install_btn;
 static lv_obj_t *close_btn;
+static uint32_t s_press_seq;
+static uint8_t s_press_role;
+enum { UPDATE_PRESS_NONE = 0, UPDATE_PRESS_CANCEL, UPDATE_PRESS_INSTALL,
+       UPDATE_PRESS_CLOSE };
 
 static void set_hidden(lv_obj_t *o, bool hidden)
 {
@@ -30,22 +34,40 @@ static void set_hidden(lv_obj_t *o, bool hidden)
     else lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void update_press_cb(lv_event_t *e)
+{
+    s_press_role = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    if (s_press_role == UPDATE_PRESS_CLOSE)
+        s_press_seq = fw_update_result_seq();
+    else
+        s_press_seq = fw_update_prompt_seq();
+}
+
 static void update_cancel_cb(lv_event_t *e)
 {
     (void)e;
-    fw_update_user_deny();
+    if (s_press_role != UPDATE_PRESS_CANCEL || s_press_seq == 0) return;
+    uint32_t seq = s_press_seq;
+    s_press_role = UPDATE_PRESS_NONE;
+    (void)fw_update_user_deny_seq(seq);
 }
 
 static void update_install_cb(lv_event_t *e)
 {
     (void)e;
-    fw_update_user_approve();
+    if (s_press_role != UPDATE_PRESS_INSTALL || s_press_seq == 0) return;
+    uint32_t seq = s_press_seq;
+    s_press_role = UPDATE_PRESS_NONE;
+    (void)fw_update_user_approve_seq(seq);
 }
 
 static void update_close_cb(lv_event_t *e)
 {
     (void)e;
-    fw_update_user_dismiss();
+    if (s_press_role != UPDATE_PRESS_CLOSE || s_press_seq == 0) return;
+    uint32_t seq = s_press_seq;
+    s_press_role = UPDATE_PRESS_NONE;
+    (void)fw_update_user_dismiss_seq(seq);
 }
 
 static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, int h,
@@ -142,18 +164,24 @@ void scr_update_create(void)
     cancel_btn = ui_button_create(card, "Cancel", 128, 44, 0x424242,
                                   update_cancel_cb, NULL);
     lv_obj_set_pos(cancel_btn, 14, 222);
+    lv_obj_add_event_cb(cancel_btn, update_press_cb, LV_EVENT_PRESSED,
+                        (void *)(uintptr_t)UPDATE_PRESS_CANCEL);
     ui_button_set_font(cancel_btn, &lv_font_montserrat_16);
     ui_set_name(cancel_btn, "update_cancel_btn");
 
     install_btn = ui_button_create(card, "Install", 128, 44, UI_COL_GREEN,
                                    update_install_cb, NULL);
     lv_obj_set_pos(install_btn, 158, 222);
+    lv_obj_add_event_cb(install_btn, update_press_cb, LV_EVENT_PRESSED,
+                        (void *)(uintptr_t)UPDATE_PRESS_INSTALL);
     ui_button_set_font(install_btn, &lv_font_montserrat_16);
     ui_set_name(install_btn, "update_install_btn");
 
     close_btn = ui_button_create(card, "Close", 272, 44, UI_COL_CARD,
                                  update_close_cb, NULL);
     lv_obj_set_pos(close_btn, 14, 222);
+    lv_obj_add_event_cb(close_btn, update_press_cb, LV_EVENT_PRESSED,
+                        (void *)(uintptr_t)UPDATE_PRESS_CLOSE);
     ui_button_set_font(close_btn, &lv_font_montserrat_16);
     ui_set_name(close_btn, "update_close_btn");
 
@@ -185,6 +213,8 @@ void scr_update_show_prompt(const char *host, const char *version,
         "Keep the device powered on. Only install updates you trust.\n"
         "The device verifies the signed update before installing.\n"
         "Board: %.24s", (board && board[0]) ? board : "?");
+    s_press_seq = 0;
+    s_press_role = UPDATE_PRESS_NONE;
     set_hidden(host_lbl, false);
     set_hidden(version_lbl, false);
     set_hidden(meta_lbl, false);
@@ -237,6 +267,8 @@ void scr_update_show_error(const char *message)
     lv_label_set_text(stage_lbl, "Update Failed");
     lv_label_set_text(detail_lbl, message && message[0] ? message : "Update failed");
     lv_obj_set_style_text_color(detail_lbl, lv_color_hex(0xFFFFFF), 0);
+    s_press_seq = 0;
+    s_press_role = UPDATE_PRESS_NONE;
     set_hidden(stage_lbl, false);
     set_hidden(detail_lbl, false);
     set_hidden(close_btn, false);
@@ -260,6 +292,8 @@ void scr_update_show_installed(const char *detail)
     set_hidden(progress_bar, false);
     set_hidden(detail_lbl, false);
     set_hidden(close_btn, false);
+    s_press_seq = 0;
+    s_press_role = UPDATE_PRESS_NONE;
     show_overlay();
 }
 

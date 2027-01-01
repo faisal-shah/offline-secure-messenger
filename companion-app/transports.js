@@ -50,14 +50,31 @@ export class OsmConnection {
   async sendEnvelope(text, { msgId: precomputedMsgId = null } = {}) {
     if (this.closed || this.disconnected) throw new Error("Connection is closed");
     const bytes = utf8Encode(text);
-    if (bytes.length === 0) throw new Error("Empty envelope");
+    if (bytes.length === 0) {
+      const err = new Error("Empty envelope");
+      err.local = true;
+      throw err;
+    }
     /* Outbox entries already persisted the SHA-512/8 ID used to match the
      * device ACK; reuse it instead of hashing the same envelope again. */
     let msgId = precomputedMsgId;
     if (typeof msgId !== "string" || !/^[0-9a-f]{16}$/.test(msgId)) {
-      msgId = bytesToHex(await sha512Short(bytes));
+      try {
+        msgId = bytesToHex(await sha512Short(bytes));
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error("Could not hash envelope");
+        err.local = true;
+        throw err;
+      }
     }
-    const fragments = fragmentMessage(bytes);
+    let fragments;
+    try {
+      fragments = fragmentMessage(bytes);
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error("Invalid envelope");
+      err.local = true;
+      throw err;
+    }
     /* Serialize the whole message as one queue task so ACKs or another send
      * cannot interleave fragments mid-reassembly. */
     await this._queueTask(async () => {

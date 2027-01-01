@@ -145,6 +145,9 @@ class BridgeSession:
         if mark_closed and not already:
             with self.cond:
                 self.cond.notify_all()
+        with _sessions_lock:
+            if _sessions.get(self.id) is self:
+                _sessions.pop(self.id, None)
 
 
 def prune_sessions(now=None):
@@ -287,9 +290,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             try:
                 after = int(qs.get("after", ["0"])[0])
+            except ValueError:
+                after = 0
+            if after < 0:
+                after = 0
+            try:
                 timeout = float(qs.get("timeout", ["8"])[0])
             except ValueError:
-                after, timeout = 0, 8.0
+                timeout = 8.0
             if not math.isfinite(timeout):
                 timeout = 8.0
             timeout = max(0.0, min(timeout, 15.0))
@@ -320,18 +328,24 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 if not isinstance(data, dict):
                     raise ValueError("JSON object required")
-                port = int(data.get("port"))
-                if isinstance(data.get("port"), bool) or not (SIM_PORT_START <= port <= SIM_PORT_END):
+                raw_port = data.get("port")
+                if isinstance(raw_port, bool) or not isinstance(raw_port, int):
+                    raise ValueError("simulator port must be an integer")
+                if not (SIM_PORT_START <= raw_port <= SIM_PORT_END):
                     raise ValueError("simulator port out of range")
-                session = BridgeSession(port)
+                session = BridgeSession(raw_port)
             except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
                 self._send_json(400, {
                     "error": "Simulator not reachable "
                              f"(if the OSM device is locked, unlock it): {e}"})
                 return
+            closed_early = False
             with _sessions_lock:
                 if len(_sessions) >= _MAX_SESSIONS:
                     over_cap = True
+                elif session.closed:
+                    over_cap = False
+                    closed_early = True
                 else:
                     over_cap = False
                     _sessions[session.id] = session
@@ -339,7 +353,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 session.close(mark_closed=True)
                 self._send_json(429, {"error": "too many bridge sessions"})
                 return
-            self._send_json(200, {"session": session.id, "label": f"OSM simulator :{port}"})
+            if closed_early:
+                self._send_json(400, {"error": "Simulator closed connection"})
+                return
+            self._send_json(200, {"session": session.id, "label": f"OSM simulator :{raw_port}"})
             return
 
         if path.startswith("/api/session/"):

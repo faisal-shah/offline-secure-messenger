@@ -139,14 +139,34 @@ static void remove_cancel_cb(lv_event_t *e)
 static void remove_confirm_cb(lv_event_t *e)
 {
     (void)e;
-    ui_modal_close(remove_modal);
+    if (!remove_target_valid) {
+        ui_modal_close(remove_modal);
+        return;
+    }
     uint8_t id[TRANSPORT_ACK_ID_LEN];
-    bool valid = remove_target_valid;
     memcpy(id, remove_msg_id, sizeof(id));
-    remove_target_valid = false;
-    bool removed = valid && app_outbox_remove(id);
-    if (!removed)
+    bool removed = app_outbox_remove(id);
+    if (!removed) {
+        bool still_queued = false;
+        for (uint32_t i = 0; i < g_app.outbox_count; i++) {
+            if (memcmp(g_app.outbox[i].msg_id, id, sizeof(id)) == 0) {
+                still_queued = true;
+                break;
+            }
+        }
+        if (still_queued) {
+            if (remove_prompt) {
+                lv_label_set_text(remove_prompt,
+                    "Could not remove - storage error.\nTry again.");
+                lv_obj_set_style_text_color(remove_prompt,
+                                            lv_color_hex(UI_COL_RED), 0);
+            }
+            return;
+        }
         hal_log("Outbox", "Queued envelope already delivered or missing");
+    }
+    remove_target_valid = false;
+    ui_modal_close(remove_modal);
     scr_outbox_refresh();
 }
 
@@ -172,6 +192,7 @@ static void remove_ask_cb(lv_event_t *e)
                  lower_kind);
     }
     lv_label_set_text(remove_prompt, prompt);
+    lv_obj_set_style_text_color(remove_prompt, lv_color_white(), 0);
     ui_modal_open(remove_modal);
 }
 

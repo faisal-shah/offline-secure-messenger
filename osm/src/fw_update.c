@@ -111,6 +111,9 @@ static struct {
     char error_code[32];
     char error_message[160];
 } s_fw;
+static uint32_t s_prompt_seq;
+static uint32_t s_result_seq;
+static void next_seq(uint32_t *seq) { (*seq)++; if (*seq == 0) *seq = 1; }
 
 #ifndef OSM_MCU_BUILD
 static uint32_t env_timeout_ms(const char *name, uint32_t fallback)
@@ -249,6 +252,7 @@ static void fail_update(const char *code, const char *fmt, ...)
     hal_ota_abort();
     release_ring();
     s_fw.state = FW_ST_ERROR;
+    next_seq(&s_result_seq);
     s_fw.reboot_at_ms = 0;
     snprintf(s_fw.error_code, sizeof(s_fw.error_code), "%s", code ? code : "failed");
     snprintf(s_fw.error_message, sizeof(s_fw.error_message), "%s", msg);
@@ -345,6 +349,7 @@ static void handle_begin(int client_idx, const char *b64, size_t b64_len)
              sess->host_name[0] ? sess->host_name : sess->host_id);
     s_fw.state = FW_ST_PROMPT;
     s_fw.last_activity_ms = hal_get_ms();
+    next_seq(&s_prompt_seq);
     char size_text[24];
     fmt_size(s_fw.image_size, size_text, sizeof(size_text));
     scr_update_show_prompt(s_fw.host_name, s_fw.version, s_fw.build,
@@ -481,6 +486,7 @@ static void handle_receiving_complete(void)
     }
 
     s_fw.state = FW_ST_INSTALLED;
+    next_seq(&s_result_seq);
     s_fw.reboot_at_ms = hal_get_ms() + FW_REBOOT_DELAY_MS;
     s_fw.last_activity_ms = hal_get_ms();
     char inst_detail[128];
@@ -654,6 +660,41 @@ void fw_update_handle_message(int client_idx, const uint8_t *data, size_t len)
     } else if (session_valid(client_idx)) {
         app_send_to_client(client_idx, "OSM:FW_ERROR:unknown");
     }
+}
+
+uint32_t fw_update_prompt_seq(void)
+{
+    return s_prompt_seq;
+}
+
+uint32_t fw_update_result_seq(void)
+{
+    return s_result_seq;
+}
+
+bool fw_update_user_approve_seq(uint32_t seq)
+{
+    if (seq == 0 || seq != s_prompt_seq) return false;
+    if (s_fw.state != FW_ST_PROMPT) return false;
+    fw_update_user_approve();
+    return true;
+}
+
+bool fw_update_user_deny_seq(uint32_t seq)
+{
+    if (seq == 0 || seq != s_prompt_seq) return false;
+    if (s_fw.state != FW_ST_PROMPT) return false;
+    fw_update_user_deny();
+    return true;
+}
+
+bool fw_update_user_dismiss_seq(uint32_t seq)
+{
+    if (seq == 0 || seq != s_result_seq) return false;
+    if (s_fw.state != FW_ST_ERROR && s_fw.state != FW_ST_INSTALLED)
+        return false;
+    fw_update_user_dismiss();
+    return true;
 }
 
 void fw_update_user_approve(void)

@@ -137,9 +137,15 @@ static void delete_confirm_cb(lv_event_t *e)
         scr_fido_refresh();
         return;
     }
-    clear_delete_target();
+    if (idx < 0) {
+        clear_delete_target();
+        if (delete_error_lbl)
+            lv_label_set_text(delete_error_lbl, "Credential no longer exists");
+        return;
+    }
     if (delete_error_lbl)
-        lv_label_set_text(delete_error_lbl, "Could not delete credential");
+        lv_label_set_text(delete_error_lbl,
+                          "Could not delete credential - try again");
 }
 
 static void credential_delete_cb(lv_event_t *e)

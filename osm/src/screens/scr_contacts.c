@@ -83,7 +83,19 @@ static void add_contact_confirm_cb(lv_event_t *e)
         lv_label_set_text(name_error_lbl, "Storage error - contact not saved");
         return;
     }
-    app_send_key_exchange(c->name, c->public_key);
+    if (!app_send_key_exchange(c->name, c->public_key)) {
+        app_log("Contacts", "Could not queue key exchange; rolling back contact");
+        uint32_t cid = c->id;
+        contacts_delete(cid);
+        if (!contacts_save()) {
+            app_log("Contacts", "Contact rollback not persisted; reloading");
+            (void)contacts_load();
+        }
+        ui_busy_hide();
+        lv_label_set_text(name_error_lbl,
+                          "Storage error - key not queued");
+        return;
+    }
     {
         char ctx[128];
         snprintf(ctx, sizeof(ctx), "DH Key -> %s (initiated)", c->name);
@@ -167,17 +179,11 @@ static void rename_confirm_cb(lv_event_t *e)
         lv_label_set_text(rename_error_lbl, "Contact no longer exists");
         return;
     }
-    char old_name[MAX_NAME_LEN];
-    snprintf(old_name, sizeof(old_name), "%s", target->name);
-    if (!contacts_rename(rename_contact_id, new_name)) {
-        lv_label_set_text(rename_error_lbl, "Name already exists");
-        return;
-    }
     ui_busy_show("Saving contact...");
-    if (!contacts_save()) {
-        (void)contacts_rename(rename_contact_id, old_name);
+    if (!app_rename_contact(rename_contact_id, new_name)) {
         ui_busy_hide();
-        lv_label_set_text(rename_error_lbl, "Storage error - rename not saved");
+        lv_label_set_text(rename_error_lbl,
+                          "Storage error - rename not saved");
         return;
     }
     ui_busy_hide();

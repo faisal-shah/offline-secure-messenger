@@ -18,6 +18,26 @@ static lv_obj_t *info_lbl;
 static lv_obj_t *key_display;
 static lv_obj_t *action_btn;
 static lv_obj_t *action_lbl;
+static char s_error_step[64];
+static char s_error_info[192];
+static uint32_t s_error_contact_id;
+static contact_status_t s_error_status;
+
+static void action_error_clear(void)
+{
+    s_error_step[0] = '\0';
+    s_error_info[0] = '\0';
+    s_error_contact_id = 0;
+}
+
+static void action_error_set(uint32_t contact_id, contact_status_t status,
+                             const char *step, const char *info)
+{
+    snprintf(s_error_step, sizeof(s_error_step), "%s", step ? step : "");
+    snprintf(s_error_info, sizeof(s_error_info), "%s", info ? info : "");
+    s_error_contact_id = contact_id;
+    s_error_status = status;
+}
 
 static void back_cb(lv_event_t *e)
 {
@@ -40,10 +60,19 @@ static void action_cb(lv_event_t *e)
             char our_b64[CRYPTO_PUBKEY_B64_SIZE];
             crypto_pubkey_to_b64(g_app.identity.pubkey,
                                  our_b64, sizeof(our_b64));
+            action_error_clear();
             ui_busy_show("Sending public key...");
-            app_send_key_exchange(c->name, our_b64);
-            app_outbox_flush();
+            bool queued = app_send_key_exchange(c->name, our_b64);
+            if (queued) app_outbox_flush();
             ui_busy_hide();
+            if (!queued) {
+                app_log("KeyExchange", "Could not requeue public key");
+                action_error_set(c->id, c->status,
+                    "Storage error - key not queued",
+                    "Could not save the key envelope. Try again when storage is available.");
+                scr_key_exchange_refresh();
+                return;
+            }
             app_log("KeyExchange", "Public key requeued");
             scr_key_exchange_refresh();
         }
@@ -54,8 +83,17 @@ static void action_cb(lv_event_t *e)
             char our_b64[CRYPTO_PUBKEY_B64_SIZE];
             crypto_pubkey_to_b64(g_app.identity.pubkey,
                                  our_b64, sizeof(our_b64));
+            action_error_clear();
             ui_busy_show("Sending public key...");
-            app_send_key_exchange(c->name, our_b64);
+            if (!app_send_key_exchange(c->name, our_b64)) {
+                app_log("KeyExchange", "Could not queue public key");
+                ui_busy_hide();
+                action_error_set(c->id, c->status,
+                    "Storage error - key not queued",
+                    "Could not save the key envelope. Try again when storage is available.");
+                scr_key_exchange_refresh();
+                return;
+            }
             char ctx[128];
             snprintf(ctx, sizeof(ctx), "DH Key -> %s", c->name);
             app_log(ctx, our_b64);
@@ -63,6 +101,12 @@ static void action_cb(lv_event_t *e)
             if (!contacts_save()) {
                 c->status = CONTACT_PENDING_RECEIVED;
                 app_log("KeyExchange", "Could not persist key exchange state");
+                ui_busy_hide();
+                action_error_set(c->id, c->status,
+                    "Storage error - exchange not saved",
+                    "The key was queued, but the contact state could not be saved. Try again.");
+                scr_key_exchange_refresh();
+                return;
             }
             ui_busy_hide();
             scr_key_exchange_refresh();
@@ -170,6 +214,9 @@ void scr_key_exchange_refresh(void)
     }
 
     lv_label_set_text_fmt(contact_name_lbl, "Contact: %s", c->name);
+    if (s_error_step[0] &&
+        (s_error_contact_id != c->id || s_error_status != c->status))
+        action_error_clear();
 
     switch (c->status) {
     case CONTACT_PENDING_SENT: {
@@ -226,12 +273,17 @@ void scr_key_exchange_refresh(void)
         lv_obj_set_style_bg_color(action_btn, lv_color_hex(UI_COL_CARD), 0);
         break;
     }
+    if (s_error_step[0]) {
+        lv_label_set_text(step_lbl, s_error_step);
+        lv_label_set_text(info_lbl, s_error_info);
+    }
 }
 
 lv_obj_t *scr_key_exchange_get_action_btn(void) { return action_btn; }
 
 void scr_key_exchange_destroy(void)
 {
+    action_error_clear();
     if (g_app.screens[SCR_KEY_EXCHANGE]) {
         ui_wipe_text_tree(g_app.screens[SCR_KEY_EXCHANGE]);
         lv_obj_delete(g_app.screens[SCR_KEY_EXCHANGE]);

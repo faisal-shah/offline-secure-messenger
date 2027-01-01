@@ -30,6 +30,11 @@ static bool s_visible;
 static bool s_picker_visible;
 static uint32_t s_last_remaining_s = 0xFFFFFFFFu;
 static uint32_t s_picker_last_remaining_s = 0xFFFFFFFFu;
+static uint32_t s_press_gen;
+static uint8_t s_press_role;
+static uint8_t s_press_idx;
+enum { PRESS_NONE = 0, PRESS_APPROVE, PRESS_CANCEL, PRESS_PICKER_ROW,
+       PRESS_PICKER_CANCEL };
 
 static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, int h,
                             const lv_font_t *font, uint32_t color,
@@ -62,31 +67,80 @@ static void refresh_if_fido_screen(void)
     if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
 }
 
+static bool press_matches(uint8_t role, uint8_t idx)
+{
+    return s_press_gen != 0 && s_press_role == role &&
+           s_press_idx == idx && s_press_gen == fido_prompt_generation();
+}
+
+static void remember_press(uint8_t role, uint8_t idx)
+{
+    s_press_gen = fido_prompt_generation();
+    s_press_role = role;
+    s_press_idx = idx;
+}
+
+static void approve_press_cb(lv_event_t *e)
+{
+    (void)e;
+    remember_press(PRESS_APPROVE, 0);
+}
+
+static void cancel_press_cb(lv_event_t *e)
+{
+    (void)e;
+    remember_press(PRESS_CANCEL, 0);
+}
+
 static void approve_cb(lv_event_t *e)
 {
     (void)e;
-    (void)fido_user_presence_approve();
+    if (!press_matches(PRESS_APPROVE, 0)) return;
+    uint32_t gen = s_press_gen;
+    s_press_gen = 0;
+    (void)fido_user_presence_approve_seq(gen);
     refresh_if_fido_screen();
 }
 
 static void cancel_cb(lv_event_t *e)
 {
     (void)e;
-    (void)fido_user_presence_deny();
+    if (!press_matches(PRESS_CANCEL, 0)) return;
+    uint32_t gen = s_press_gen;
+    s_press_gen = 0;
+    (void)fido_user_presence_deny_seq(gen);
     refresh_if_fido_screen();
+}
+
+static void picker_row_press_cb(lv_event_t *e)
+{
+    uint8_t idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    remember_press(PRESS_PICKER_ROW, idx);
 }
 
 static void picker_row_cb(lv_event_t *e)
 {
     uint8_t idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
-    (void)fido_picker_select(idx);
+    if (!press_matches(PRESS_PICKER_ROW, idx)) return;
+    uint32_t gen = s_press_gen;
+    s_press_gen = 0;
+    (void)fido_picker_select_seq(gen, idx);
     refresh_if_fido_screen();
+}
+
+static void picker_cancel_press_cb(lv_event_t *e)
+{
+    (void)e;
+    remember_press(PRESS_PICKER_CANCEL, 0);
 }
 
 static void picker_cancel_cb(lv_event_t *e)
 {
     (void)e;
-    (void)fido_picker_cancel();
+    if (!press_matches(PRESS_PICKER_CANCEL, 0)) return;
+    uint32_t gen = s_press_gen;
+    s_press_gen = 0;
+    (void)fido_picker_cancel_seq(gen);
     refresh_if_fido_screen();
 }
 
@@ -134,6 +188,8 @@ static void create_picker_card(void)
     lv_obj_t *cancel = ui_button_create(picker_card, "Cancel", 128, 36,
                                         0x424242, picker_cancel_cb, NULL);
     lv_obj_set_pos(cancel, 86, 320);
+    lv_obj_add_event_cb(cancel, picker_cancel_press_cb, LV_EVENT_PRESSED,
+                        NULL);
     ui_button_set_font(cancel, &lv_font_montserrat_14);
     ui_set_name(cancel, "fido_picker_cancel_btn");
 
@@ -183,12 +239,14 @@ void scr_fido_prompt_create(void)
     lv_obj_t *cancel = ui_button_create(prompt_card, "Cancel", 128, 44,
                                         0x424242, cancel_cb, NULL);
     lv_obj_set_pos(cancel, 14, 194);
+    lv_obj_add_event_cb(cancel, cancel_press_cb, LV_EVENT_PRESSED, NULL);
     ui_button_set_font(cancel, &lv_font_montserrat_16);
     ui_set_name(cancel, "fido_cancel_btn");
 
     lv_obj_t *approve = ui_button_create(prompt_card, "Approve", 128, 44,
                                          UI_COL_GREEN, approve_cb, NULL);
     lv_obj_set_pos(approve, 158, 194);
+    lv_obj_add_event_cb(approve, approve_press_cb, LV_EVENT_PRESSED, NULL);
     ui_button_set_font(approve, &lv_font_montserrat_16);
     ui_set_name(approve, "fido_approve_btn");
 
@@ -223,6 +281,8 @@ static void picker_rebuild(const char *rp)
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
+        lv_obj_add_event_cb(row, picker_row_press_cb, LV_EVENT_PRESSED,
+                            (void *)(uintptr_t)i);
         lv_obj_add_event_cb(row, picker_row_cb, LV_EVENT_CLICKED,
                             (void *)(uintptr_t)i);
         ui_set_name_fmt(row, "fido_picker_row:%u", (unsigned)i);
@@ -259,6 +319,9 @@ void scr_fido_prompt_show(const char *action, const char *rp,
 {
     if (!overlay) scr_fido_prompt_create();
     if (!overlay) return;
+    s_press_gen = 0;
+    s_press_role = PRESS_NONE;
+    s_press_idx = 0;
     bool picker = fido_picker_pending();
     s_picker_visible = picker;
     s_visible = true;

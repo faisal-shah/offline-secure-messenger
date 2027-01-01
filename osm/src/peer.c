@@ -84,6 +84,7 @@ static char s_result_id[PEER_WIRE_ID_FIELD];
 static char s_result_code[8];
 static bool s_result_matched_existing;
 static bool s_result_matched_added;
+static bool s_result_cleanup_failed;
 
 static peer_prompt_state_t s_prompt_state = PEER_PROMPT_NONE;
 static uint8_t s_prompt_status;
@@ -92,6 +93,7 @@ static char s_prompt_id[PEER_WIRE_ID_FIELD];
 static char s_prompt_result[MAX_NAME_LEN];
 static char s_prompt_code[8];
 static bool s_prompt_name_conflict;
+static bool s_prompt_cleanup_failed;
 static uint8_t s_prompt_key[CRYPTO_PUBKEY_BYTES];
 static uint8_t s_prompt_nonce[8];
 static uint32_t s_prompt_deadline;
@@ -470,6 +472,7 @@ static void peer_fail(const char *msg, bool disconnect)
     s_result_code[0] = '\0';
     s_result_matched_existing = false;
     s_result_matched_added = false;
+    s_result_cleanup_failed = false;
     peer_bump_generation();
 }
 
@@ -504,6 +507,7 @@ static void peer_prompt_clear(bool bump)
     s_prompt_result[0] = '\0';
     s_prompt_code[0] = '\0';
     s_prompt_name_conflict = false;
+    s_prompt_cleanup_failed = false;
     memset(s_prompt_key, 0, sizeof(s_prompt_key));
     memset(s_prompt_nonce, 0, sizeof(s_prompt_nonce));
     s_prompt_deadline = 0;
@@ -710,7 +714,8 @@ void peer_on_read_result(int status, const uint8_t *data, size_t len)
         snprintf(s_result_name, sizeof(s_result_name), "%s",
                  added[0] ? added : name);
         snprintf(s_result_id, sizeof(s_result_id), "%s", id);
-        (void)app_nearby_reconcile_contact(s_result_name, resp.pubkey);
+        s_result_cleanup_failed =
+            !app_nearby_reconcile_contact(s_result_name, resp.pubkey);
         s_result_matched_existing = exists_reply;
         s_result_matched_added = exists_reply && cr == COMMIT_OK;
         if (exists_reply) {
@@ -766,6 +771,7 @@ void peer_on_scan_failed(const char *msg)
     s_result_code[0] = '\0';
     s_result_matched_existing = false;
     s_result_matched_added = false;
+    s_result_cleanup_failed = false;
     peer_bump_generation();
 }
 
@@ -824,7 +830,8 @@ void peer_on_remote_request(const uint8_t *data, size_t len)
         /* Identity-bearing EXISTS tells the initiator this was an established
          * duplicate on this side (no prompt/result/code was shown here). */
         (void)peer_send_response_status(PEER_STATUS_EXISTS, req.nonce);
-        (void)app_nearby_reconcile_contact(existing->name, req.pubkey);
+        if (!app_nearby_reconcile_contact(existing->name, req.pubkey))
+            app_log("Peer", "Nearby key cleanup not persisted");
         app_log("Peer", "Nearby contact already exists");
         peer_bump_generation();
         return;
@@ -850,6 +857,7 @@ void peer_on_remote_request(const uint8_t *data, size_t len)
     s_prompt_result[0] = '\0';
     s_prompt_code[0] = '\0';
     s_prompt_name_conflict = same_name != NULL && !upgrade_pending;
+    s_prompt_cleanup_failed = false;
     s_prompt_deadline = hal_get_ms() +
         peer_env_ms("OSM_PEER_PROMPT_TIMEOUT_MS", PEER_PROMPT_TIMEOUT_MS);
     peer_send_response_status(PEER_STATUS_PENDING, req.nonce);
@@ -906,6 +914,11 @@ const char *app_peer_prompt_code(void)
 bool app_peer_prompt_name_conflict(void)
 {
     return s_prompt_name_conflict;
+}
+
+bool app_peer_prompt_cleanup_failed(void)
+{
+    return s_prompt_cleanup_failed;
 }
 
 int app_peer_prompt_status(void)
@@ -967,7 +980,8 @@ bool app_peer_prompt_approve(void)
          * pending requester slot; if the link dropped during the save, undo
          * the local commit (or report local-only if rollback failed). */
         if (peer_send_response_status(PEER_STATUS_OK, s_prompt_nonce)) {
-            (void)app_nearby_reconcile_contact(saved, s_prompt_key);
+            s_prompt_cleanup_failed =
+                !app_nearby_reconcile_contact(saved, s_prompt_key);
             peer_prompt_set_result(PEER_STATUS_OK, saved, false);
             char logmsg[96];
             snprintf(logmsg, sizeof(logmsg),
@@ -983,7 +997,8 @@ bool app_peer_prompt_approve(void)
                     "Nearby approval aborted: requester disconnected");
             return false;
         }
-        (void)app_nearby_reconcile_contact(saved, s_prompt_key);
+        s_prompt_cleanup_failed =
+            !app_nearby_reconcile_contact(saved, s_prompt_key);
         peer_prompt_set_result(PEER_STATUS_OK, saved, false);
         app_log("Peer",
                 "Nearby approval saved locally only (rollback save failed)");
@@ -1048,6 +1063,11 @@ bool app_peer_result_matched_added(void)
     return s_result_matched_added;
 }
 
+bool app_peer_result_cleanup_failed(void)
+{
+    return s_result_cleanup_failed;
+}
+
 bool app_peer_start_scan(void)
 {
     if (g_app.locked || !g_app.identity.valid) return false;
@@ -1073,6 +1093,7 @@ bool app_peer_start_scan(void)
     s_result_code[0] = '\0';
     s_result_matched_existing = false;
     s_result_matched_added = false;
+    s_result_cleanup_failed = false;
     s_candidate_count = 0;
     s_selected_index = 0;
     s_scan_deadline = hal_get_ms() +
@@ -1163,6 +1184,7 @@ bool app_peer_connect_candidate(uint32_t index)
     s_result_code[0] = '\0';
     s_result_matched_existing = false;
     s_result_matched_added = false;
+    s_result_cleanup_failed = false;
     snprintf(s_result_name, sizeof(s_result_name), "%s",
              s_candidates[index].name[0] ? s_candidates[index].name
                                           : "OSM device");
@@ -1190,6 +1212,7 @@ void app_peer_cancel_initiator(void)
     s_result_code[0] = '\0';
     s_result_matched_existing = false;
     s_result_matched_added = false;
+    s_result_cleanup_failed = false;
     peer_bump_generation();
 }
 
@@ -1220,6 +1243,7 @@ void peer_on_lock(void)
     s_result_code[0] = '\0';
     s_result_matched_existing = false;
     s_result_matched_added = false;
+    s_result_cleanup_failed = false;
     s_candidate_count = 0;
     s_selected_index = 0;
     s_request_valid = false;

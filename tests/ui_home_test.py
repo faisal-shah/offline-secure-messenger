@@ -22,8 +22,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from osm_touch_helpers import (  # noqa: E402
-    CHAR_UUID_RX, TcpClient, encrypt_from_peer, make_peer_keys,
-    osm_pubkey, start_ready, swipe_home, unlock_via_ui,
+    CHAR_UUID_RX, OsmProc, TcpClient, complete_pin_setup, encrypt_from_peer,
+    make_peer_keys, osm_pubkey, start_ready, swipe_home, unlock_via_ui,
 )
 
 TILES = (
@@ -236,6 +236,36 @@ def test_home_live_clock_and_unread_badge():
     finally:
         if ca:
             ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_home_edge_swipe_cannot_bypass_setup():
+    work = tempfile.mkdtemp(prefix="osm_ui_home_setup_gate_")
+    o = None
+    try:
+        o = OsmProc(name="Fresh", work_dir=work, auto_pair=False).start()
+        assert o.ui_state()["screen"] == "SETUP"
+        # Bottom-edge Home gesture must not escape provisioning.
+        o.swipe(160, 470, 160, 300, steps=10)
+        time.sleep(0.2)
+        assert o.ui_state()["screen"] == "SETUP", o.ui_state()
+        # Even after key generation but before PIN setup, Setup remains gated.
+        o.tap_obj("generate_keypair_btn")
+        o.wait_for(lambda: o.find("setup_pubkey", name_only=True) is not None,
+                   desc="generated public key shown")
+        o.tap_obj("setup_continue_btn")
+        o.wait_for(lambda: o.ui_state().get("modals") == "1" and
+                   o.find("setup_pin_input", name_only=True) is not None,
+                   desc="PIN setup modal")
+        o.swipe(160, 470, 160, 300, steps=10)
+        time.sleep(0.2)
+        assert o.ui_state()["screen"] == "SETUP", o.ui_state()
+        assert o.ui_state()["modals"] == "1"
+        complete_pin_setup(o)
+        assert o.ui_state()["screen"] == "HOME"
+    finally:
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)

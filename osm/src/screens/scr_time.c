@@ -208,8 +208,12 @@ static void save_cb(lv_event_t *e)
     t.tm_sec = 0;
 
     time_t epoch = hal_time_mktime_local(&t);
-    if (!hal_time_set_epoch(epoch)) {
+    if (epoch < HAL_TIME_MIN_EPOCH || epoch >= HAL_TIME_MAX_EPOCH) {
         set_message("Invalid date or time", UI_COL_RED);
+        return;
+    }
+    if (!hal_time_set_epoch(epoch)) {
+        set_message("Could not save clock", UI_COL_RED);
         return;
     }
 

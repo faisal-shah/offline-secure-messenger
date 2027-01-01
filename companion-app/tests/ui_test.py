@@ -552,6 +552,20 @@ def main():
             assert "0.2.1" in info and "web-e2e" in info and "es3c35p" in info
             assert not page.locator("#fw-install-btn").is_disabled()
             screenshot(page, "web_06b_firmware_ready.png")
+            # Cancel a pending request, then immediately retry: the browser
+            # must drain the abort response before starting the next request
+            # so the old FW_DENIED:cancelled cannot fail the new update.
+            page.locator("#fw-install-btn").click()
+            page.wait_for_selector(".modal-overlay", timeout=3000)
+            sim_a.wait_for(lambda: sim_a.find("update_card", name_only=True),
+                           desc="first firmware update prompt on device")
+            page.locator('.modal-card button:has-text("Cancel")').click()
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            page.wait_for_function(
+                "!document.getElementById('fw-install-btn').disabled",
+                timeout=5000)
+            sim_a.wait_for(lambda: not sim_a.find("update_card", name_only=True),
+                           desc="cancelled device prompt closed")
             page.locator("#fw-install-btn").click()
             page.wait_for_selector(".modal-overlay", timeout=3000)
             sim_a.wait_for(lambda: sim_a.find("update_card", name_only=True),
@@ -904,7 +918,11 @@ def main():
                   id: "OSM-001122334455", name: "Cap Device",
                   token: "a".repeat(32), totpKey: "b".repeat(64),
                   paired: true, lastSeen: 12345, fromDevice: items,
-                  toDevice: [],
+                  toDevice: [
+                    { id: "bad-empty", msgId: "", envelope: "", ts: 1 },
+                    { id: "bad-huge", msgId: "", envelope: "X".repeat(5000), ts: 2 },
+                    { id: "bad-space", msgId: "", envelope: "not valid spaces", ts: 3 },
+                  ],
                   diag: { fw: "0.4.0", tasks: [{ name: "t", stack_free: 1 }] },
                   diagUpdated: 55,
                 }],
@@ -913,11 +931,19 @@ def main():
             page_cap.reload()
             page_cap.wait_for_selector(".device-item.selected", timeout=4000)
             assert page_cap.locator(".queue-card").count() == 200
+            # Persisted diagnostics task rows must not render as live data
+            # before a fresh save strips them.
+            page_cap.locator("#tab-device").click()
+            page_cap.wait_for_selector("#diag-content:not(.hidden)", timeout=3000)
+            assert page_cap.locator("#diag-tasks .task-row").count() == 0
+            assert "No task statistics reported." in page_cap.locator("#diag-tasks").inner_text()
+            page_cap.locator("#tab-queue").click()
             page_cap.locator(".queue-card button[title='Remove from queue']").first.click()
             saved = page_cap.evaluate(
                 "JSON.parse(localStorage.getItem('osm.companion.v1'))")
             cap_dev = saved["devices"][0]
             assert len(cap_dev["fromDevice"]) == 199
+            assert cap_dev["toDevice"] == [], cap_dev["toDevice"]
             assert "lastSeen" not in cap_dev
             assert "preview" not in cap_dev["fromDevice"][0]
             assert "tasks" not in cap_dev["diag"]
