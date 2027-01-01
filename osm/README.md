@@ -285,7 +285,7 @@ exits 0. Python suites:
 
 ```
 osm/
-├── CMakeLists.txt           # desktop build; injects version + git build ID
+├── CMakeLists.txt           # desktop build; injects version + generated build-id header
 ├── lv_conf.h                # 320x480 SDL2 LVGL config
 ├── lvgl/                    # LVGL 9.4 submodule
 ├── littlefs/                # LittleFS + filebd/rambd backends

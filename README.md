@@ -770,36 +770,41 @@ RF/HID/resume checks and Authenticator resume), `storage` contains 40 tests
 rollback, locked-inbox clear/trim/handler-fail-closed preservation, inbound/
 contact-delete rollback fail-closed, missing device/hosts fail-closed,
 unprovisioned Setup pairing rejection, outbox reassignment, and outbox routing
-persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 43 tests
+persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 44 tests
 (including firmware session/debug-buffer/low-power/USB-watchdog host tests,
-read-only hardware-console query retry after dropped USB-Serial responses and
-release-tool validation), Node contains 57 tests (including browser
+read-only hardware-console query retry after dropped USB-Serial responses,
+release-tool validation and generated build-identity header updates), Node
+contains 57 tests (including browser
 ACK-after-acceptance/rollback, old-link cleanup, shared-GATT replacement,
 Web Serial shutdown barriers, mid-envelope send cancellation, deferred
 disconnect flushing, deliberate-close cancellation, post-disconnect message
 ignore, host-name surrogate/all-space rejection and invisible TOTP-title
-rejection), the `fido2` suite contains 40
+rejection), the `fido2` suite contains 41
 tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, runtime
 `cache: no-store` bypass of cacheable HTTP headers, cache versioning and
-blocked-service-worker tolerance. 0.7.4 validation passed: `standard` all
-12 groups (tooling 43 in 6.94 s, Node 57 in 0.5 s, bridge 9 in 2.8 s, builtin
-100 + 33 screenshots in 4.6 s, touch 103 in 238.63 s, storage 40 in 46.41 s,
-firmware_update 19 in 30.20 s, fuzz 5 in 14.14 s, FIDO2 40 in 38.65 s, E2E 25
-in 29.21 s, webui 33.6 s, authsite 3 in 2.9 s), ASan/UBSan in 379.5 s
-(builtin 100, touch/Home/Nearby 76 in 195.52 s, storage 40 in 63.79 s, 4
-critical E2E in 17.62 s, firmware_update 19 in 34.09 s, fuzz 5 in 15.15 s,
-FIDO2 40 in 47.33 s), GCC `-fanalyzer` over 69 simulator + 28 firmware
+blocked-service-worker tolerance. 0.7.5 validation passed: `standard` all
+12 groups (tooling 44 in 7.07 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin
+100 + 33 screenshots in 4.3 s, touch 103 in 248.27 s, storage 40 in 46.81 s,
+firmware_update 20 in 31.89 s, fuzz 5 in 14.17 s, FIDO2 41 in 39.31 s, E2E 25
+in 29.08 s, webui 39.4 s, authsite 3 in 2.69 s), ASan/UBSan in 395.8 s
+(builtin 100, touch/Home/Nearby 76 in 200.16 s, storage 40 in 63.31 s, 4
+critical E2E in 17.83 s, firmware_update 20 in 36.44 s, fuzz 5 in 14.98 s,
+FIDO2 41 in 48.41 s), GCC `-fanalyzer` over 69 simulator + 28 firmware
 sources with 0 findings, and QEMU fresh-config 128/128 across 3 boots (dev
-app 1,719,840 B / `0x1a3e20`; QEMU app 957,200 B / `0xe9b10`). Hardware
-validation on the dev firmware build `363a1ab` (same firmware C in 0.7.4)
-passed features 3/3 in 240.93 s, BLE nearby responder 2/2 in 128.47 s
-(including BLE rename/GAP refresh), USB composite 6/6 in 93.64 s (including
-malformed CDC header resync) and the two-board dual nearby tests 3/3 in
-112.60 s, leaving both boards locked with PIN `123456`; details (including
-the host-BlueZ role setup) are recorded in
-[`docs/HARDENING.md`](docs/HARDENING.md).
+app 1,720,336 B / `0x1a4010`; QEMU app 957,424 B / `0xe9bf0`). Hardware
+validation on the dev firmware build `695c2d3` (1,720,336 B) passed features
+3/3 in 240.21 s, BLE nearby responder 2/2 in 144.80 s (including BLE
+rename/GAP refresh), USB composite 6/6 in 93.38 s (including malformed CDC
+header resync; USB OTA 1,720,336 B, stream 21.20 s, stream+verify/install
+22.12 s, 75.9 KB/s) and the two-board dual nearby tests 3/3 in 119.95 s,
+leaving both boards locked with PIN `123456`; details (including the
+host-BlueZ role setup) are recorded in
+[`docs/HARDENING.md`](docs/HARDENING.md). Earlier 0.7.4 hardware validation
+on the dev firmware build `363a1ab` (1,719,840 B) passed features 3/3 in
+240.93 s, nearby 2/2 in 128.47 s, USB composite 6/6 in 93.64 s and dual 3/3
+in 112.60 s.
 Recorded 0.6.2 validation results
 below are snapshots of the validated working tree for dev build
 `d1701f8-dirty`

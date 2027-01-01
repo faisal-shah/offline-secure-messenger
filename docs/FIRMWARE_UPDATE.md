@@ -124,17 +124,34 @@ and the flash driver yields between erase blocks.
   locked when a PIN exists, so the Companion App must wait for unlock and
   reconnect (new BLE advertisement) before continuing. `FW_DENIED:locked`
   remains a handler-level defense-in-depth response.
+- Unpairing the requesting host or replacing its connection cancels a
+  prompt/preparing/receiving update (`FW_ERROR:disconnected` when the link is
+  still up) and hides the update overlay; an installed result is hidden
+  without cancelling its scheduled reboot. The UI is never left with a
+  blocking error modal after the requesting host is gone.
 
-## 5. Hardware validation (dev board, 0.6.2 release snapshot)
+## 5. Hardware validation (dev board; 0.7.5 current-tree and 0.6.2 snapshot)
 
-Sizes and timings below are snapshots of the validated 0.6.2 working tree,
-not current-tree measurements. The validation used the dev build
-(`d1701f8-dirty`, 1,648,592 B / `0x1927d0`, `app_used=1,648,592 B` on
+Current 0.7.5 validation on dev firmware build `695c2d3` (`1,720,336 B` /
+`0x1a4010`): host standard all 12 groups, ASan/UBSan in 395.8 s, QEMU
+fresh-config 128/128 across 3 boots (app 957,424 B / `0xe9bf0`), GCC analyzer
+69 simulator + 28 firmware sources with 0 findings; gated hardware
+`tests/firmware_features_test.py` 3/3 in 240.21 s,
+`tests/firmware_nearby_test.py` 2/2 in 144.80 s,
+`tests/usb_composite_hardware_test.py` 6/6 in 93.38 s (USB OTA 1,720,336 B,
+`max_frame=1024`, `window=32768`, stream 21.20 s, stream+verify/install
+22.12 s, 75.9 KB/s) and two-board `tests/firmware_nearby_dual_test.py` 3/3
+in 119.95 s; both boards were left locked with PIN `123456`, no eFuses
+burned and production never flashed. Full figures are in `HARDENING.md`.
+
+Sizes and timings in the table below are snapshots of the validated 0.6.2
+working tree, not current-tree measurements. The validation used the dev
+build (`d1701f8-dirty`, 1,648,592 B / `0x1927d0`, `app_used=1,648,592 B` on
 hardware); no eFuses were burned and no production provisioning or flashing
-was performed. The current working-tree dev build (locked transport/SD cutoff
-and screen-off power work) is 1,653,616 B (`0x193b70`); current-tree hardware
-test results, including the locked-boot unlock/reconnect flow after OTA
-reboots, are recorded in `HARDENING.md`. The locally built Secure Boot-signed production image (local
+was performed. The earlier locked-transport/screen-off working tree measured
+1,653,616 B (`0x193b70`); current-tree hardware test results, including the
+locked-boot unlock/reconnect flow after OTA reboots, are recorded in
+`HARDENING.md`. The locally built Secure Boot-signed production image (local
 signing key) is 1,380,352 B (`0x151000`; 1,376,256 B `0x150000` unsigned +
 4 KiB signature), fitting each 2 MB ES3C35P OTA slot with 716,800 B
 (`0xaf000`, ~34%) free; a `.osmfw` package adds the 256-byte header

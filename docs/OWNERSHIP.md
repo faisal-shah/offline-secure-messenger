@@ -246,7 +246,10 @@ $(stat -c%s osm_firmware-unsigned.bin) osm_firmware.bin
 osm_firmware-unsigned.bin`). Because `.osmfw` packages contain the signed app
 image, package hashes also differ by that signature salt even when the
 unsigned payload is identical. Dirty tracked sources add `-dirty` to the build
-id, and different toolchain/IDF versions can change code generation.
+id (both simulator and firmware builds regenerate `osm_build_id.h` on every
+build via `tools/ci/write_build_id.cmake`, rewriting it only when the
+identity changes), and different toolchain/IDF versions can change code
+generation.
 Owners can compare a rebuilt unsigned image (or signed-image payload prefix)
 against the vendor's published build; current release tooling publishes signed
 images/packages and `SHA256SUMS`, so a vendor should also publish the unsigned

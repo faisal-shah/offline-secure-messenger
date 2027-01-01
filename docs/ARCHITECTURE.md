@@ -676,6 +676,10 @@ sequenceDiagram
 A malformed binary frame (`bad_frame`), flash-write failure, timeout,
 disconnect or lock inside the transfer loop frees the ring and aborts the open
 slot handle immediately (`ota_failed`/`timeout`/`locked`/`disconnected`).
+Unpairing the requesting host or replacing its connection cancels a pending
+prompt/transfer with `FW_ERROR:disconnected` and hides the update overlay
+without leaving a blocking error modal; an installed result is hidden without
+cancelling its scheduled reboot.
 `OSM:FW_ABORT` during a prompt sends `FW_DENIED:cancelled`, during transfer
 sends `FW_ERROR:aborted`; a binary frame sent outside a receiving session gets
 `not_receiving`; `hal_ota_begin()` failure sends `ota_failed` before

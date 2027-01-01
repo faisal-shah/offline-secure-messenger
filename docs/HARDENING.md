@@ -389,9 +389,9 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   ESP-IDF Xtensa GCC 14.2. Allocator-failure injection and stack-depth
   stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  Current 0.7.4 dev app is 1,719,840 B (`0x1a3e20`, 377,312 B / `0x5c1e0`,
-  ~18.0% free in each slot); the current QEMU profile app is 957,200 B
-  (`0xe9b10`, 91,376 B / `0x164f0`, ~8.7% free in its 1 MB factory slot).
+  Current 0.7.5 dev app is 1,720,336 B (`0x1a4010`, 376,816 B / `0x5bff0`,
+  ~18.0% free in each slot); the current QEMU profile app is 957,424 B
+  (`0xe9bf0`, 91,152 B / `0x16410`, ~8.7% free in its 1 MB factory slot).
   The 0.6.2 release snapshot dev image was 1,648,592 B (`0x1927d0`),
   leaving `0x6d830` B (448,560 B / ~21.4%) free in each slot; the current
   locally built signed Secure Boot production image is 1,445,888 B
@@ -423,9 +423,10 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`. Sizes, build IDs and timings below are
-snapshots of the validated 0.6.2 working tree (dev build `d1701f8-dirty`,
-1,648,592 B / `0x1927d0`; signed production `0x151000`), not current-tree
-measurements.
+snapshots of each recorded working tree; the current 0.7.5 figures use dev
+build `695c2d3` (1,720,336 B / `0x1a4010`, QEMU 957,424 B / `0xe9bf0`).
+Historical 0.6.2 figures use dev build `d1701f8-dirty` (1,648,592 B /
+`0x1927d0`; signed production `0x151000`).
 
 ### 5.1 Battery power characterization (UART suite, Dec 2026)
 
@@ -557,7 +558,32 @@ still need a coulomb-counter or power-profiler measurement.
     TOTP persistence and PIN cooldown persistence. Board A ended locked with
     PIN `123456`, no hosts/contacts/TOTP entries, `fw_slot=ota_1` (same 0.7.0
     dev image installed by the OTA cuts).
-- **0.7.4 validation (dev app 1,719,840 B / `0x1a3e20`, QEMU 957,200 B /
+- **0.7.5 validation (dev app 1,720,336 B / `0x1a4010`, QEMU 957,424 B /
+  `0xe9bf0`):** `./dev test standard --no-build` passed all 12 groups (tooling
+  44 in 7.07 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33
+  screenshots in 4.3 s, touch 103 in 248.27 s, storage 40 in 46.81 s,
+  firmware_update 20 in 31.89 s, fuzz 5 in 14.17 s, FIDO2 41 in 39.31 s, E2E 25
+  in 29.08 s, webui 39.4 s, authsite 3 in 2.69 s); `./dev test asan --no-build`
+  passed in 395.8 s (builtin 100, touch/Home/Nearby 76 in 200.16 s, storage 40
+  in 63.31 s, 4 critical E2E in 17.83 s, firmware_update 20 in 36.44 s, fuzz 5
+  in 14.98 s, FIDO2 41 in 48.41 s); GCC `-fanalyzer` passed 69 simulator + 28
+  firmware sources with 0 findings; QEMU fresh-config 128/128 checks across 3
+  boots (app 957,424 B / `0xe9bf0`, 91,152 B / `0x16410`, ~8.7% free). Gated
+  hardware validation on dev firmware build `695c2d3` (1,720,336 B, boards on
+  hub `1-1.3`, F3:BC on port 3, 06:38 on port 1) passed:
+  `tests/firmware_features_test.py` 3/3 in 240.21 s,
+  `tests/firmware_nearby_test.py` 2/2 in 144.80 s (including BLE rename/GAP
+  refresh), `tests/usb_composite_hardware_test.py` 6/6 in 93.38 s (including
+  malformed CDC frame-header resync; USB OTA 1,720,336 B, `max_frame=1024`,
+  `window=32768`, stream 21.20 s, stream+verify/install 22.12 s, 75.9 KB/s)
+  and two-board `tests/firmware_nearby_dual_test.py` 3/3 in 119.95 s with
+  `OSM_SERIAL_A=...06:38`, `OSM_SERIAL_B=...F3:BC` (host BlueZ targets F3:BC;
+  06:38 stays untrusted). Both boards were left locked with PIN `123456` in
+  USJ mode on `ota_0`, hosts/contacts/messages 0, corrupt 0, failed/cooldown
+  0, no eFuses burned and production never flashed. Simulator and firmware
+  builds now regenerate `osm_build_id.h` via `tools/ci/write_build_id.cmake`
+  on every build so HEAD/dirty changes appear without stale configure caches.
+- **0.7.4 validation (historical snapshot; dev app 1,719,840 B / `0x1a3e20`, QEMU 957,200 B /
   `0xe9b10`):** `./dev test standard --no-build` passed all 12 groups (tooling
   43 in 6.94 s, Node 57 in 0.5 s, bridge 9 in 2.8 s, builtin 100 + 33
   screenshots in 4.6 s, touch 103 in 238.63 s, storage 40 in 46.41 s,

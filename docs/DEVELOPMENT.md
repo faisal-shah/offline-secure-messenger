@@ -60,6 +60,13 @@ Build variants live side by side:
 | `asan` | `osm/build-asan/` | AddressSanitizer + UBSan |
 | `firmware` | `firmware/build/` | ESP-IDF v5.5.5 dev build (no eFuse burn) |
 
+Both simulator and firmware builds run `tools/ci/write_build_id.cmake` through
+a custom target on every build to refresh `osm_build_id.h` (git short hash
+plus `-dirty`) used by `version.c`. The header is rewritten only when its
+content changes, so HEAD/dirty changes update diagnostics and OTA metadata
+without a full CMake reconfigure or rebuild; unchanged builds do not recompile
+`version.c`.
+
 ### Launch the complete interactive experience
 
 ```bash
@@ -254,16 +261,16 @@ simulator hooks are `CMD:PEER_STATE`, `CMD:PEER_SIM_FOUND:<name>:<rssi>[:<comple
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | 43 tests (`tests/dev_tool_test.py` + `tests/ble_session_test.py`): CLI, simulator CLI, session lifecycle/ownership/race and start-lock, web-port validation, USB tty scanning/dynamic candidates and identity-pinned console wait, read-only hardware-console query retry after dropped response, udev rule, firmware helpers/flash/probe cache, QEMU marker counts/extra-args, `.osmfw` tools including explicit `--key-file` precedence, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`, pagination, token-authenticated API asset downloads with cross-host redirect auth stripping, header SHA-512/size/OTA-slot validation and atomic out-dir/publication guards), signing-key PEM secret redaction, shared output guards protecting `.git`/root entries, symlink-rejecting static web/firmware staging guards, static-analysis helpers, docs/version snapshot consistency, and host tests for BLE session/MTU/generation/interval policy, transport-qemu, debug response buffer, low-power stats and USB-mode watchdog boundary races |
+| `tooling` | 44 tests (`tests/dev_tool_test.py` + `tests/ble_session_test.py`): CLI, simulator CLI, session lifecycle/ownership/race and start-lock, web-port validation, USB tty scanning/dynamic candidates and identity-pinned console wait, read-only hardware-console query retry after dropped response, udev rule, firmware helpers/flash/probe cache, QEMU marker counts/extra-args, `.osmfw` tools including explicit `--key-file` precedence, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`, pagination, token-authenticated API asset downloads with cross-host redirect auth stripping, header SHA-512/size/OTA-slot validation and atomic out-dir/publication guards), signing-key PEM secret redaction, shared output guards protecting `.git`/root entries, symlink-rejecting static web/firmware staging guards, static-analysis helpers, docs/version snapshot consistency, generated build-identity header updates (unchanged identity preserves header mtime; tracked edits add `-dirty`), and host tests for BLE session/MTU/generation/interval policy, transport-qemu, debug response buffer, low-power stats and USB-mode watchdog boundary races |
 | `node` | 57 tests: 41 protocol/transport (incl. ACK-after-acceptance/rollback/ordering, old-link cleanup, shared-GATT replacement, Web Serial shutdown barriers, mid-envelope send cancellation, deferred disconnect final-batch delivery, deliberate-close cancellation, post-disconnect message ignore, and host-name all-space/lone-surrogate rejection) + 7 firmware-package/catalog + 9 TOTP/RFC/QR unit tests (incl. invisible leading-space title rejection) (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 9 local bridge HTTP API tests (static allowlist, validation, origin/host checks, session cap, overflow) |
 | `builtin` | 100 built-in simulator checks + 33 screenshots, size/set persistence validation |
 | `touch` | 103 tests: 57 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync/wake dirty-edit guard and restart persistence + Settings TIME UTC offset row/modal sign+HH:MM edit, validation, cancel, host-sync refresh of unedited modal/preservation of unsaved modal edits, and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + storage-failure rollback and visible feedback for contact add/delete/device name/brightness/timeouts/conversation delete + send/rename/assign rollback fail-closed + complete-exchange contact-save-first ordering and rollback fail-closed + pending-key locked-inbox unlock opening Assign Key + incoming pending-key modal/draft/dirty-time preservation + blank/short-unlock local validation + pending-key Dismiss Key rollback/refill + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/legacy locked inbox/passwords/authenticator + locked transport/SD stop+restore/legacy inbox fixture + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 3 Home launcher (tiles/swipe/clock/badge/modal blocking) + 16 nearby exchange (initiator scan/list/connect/back/cancel/Home swipe + responder approve/deny/status-only responses/duplicates/EXISTS/pending-key prompt/suffixes/self/malformed/storage rollback/stale Assign Key row/rollback and cleanup reload fail-closed/requester-disconnect approval/prompt-generation guard/publish-failure rollback/local-only fallback/pending-key and pending-contact reconciliation + pending key during scan/prompt/result preserves nearby flow and safety code + scan/response/prompt timeout/connect/service/disconnect/link-lost failures + contacts-full/lock/restart + RSSI/name updates during held touch and scan completion + modal/keyboard/Setup/unprovisioned busy + pairing-busy/firmware-update-busy/screen-off wake + auto-lock not postponed + passive-wake rate limit + result persistence/auto-dismiss) + 9 password-manager (UI/HID ASCII validation/RAM wipe/entry resume/lock-wipe + encrypted data) + 9 TOTP authenticator/protocol/data/RFC/entry-resume/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
 | `storage` | 40 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/legacy locked-inbox fail-closed behavior, missing device/hosts records fail-closed, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips, lock pending-save/clean-unlock skip, contact delete rollback and reload-fail-closed RAM wipe, inbound message rollback fail-closed, pairing/host-rename rollback and pairing reload fail-closed, unprovisioned Setup pairing/auth rejection, setup rollback/fail-closed, locked-inbox clear/partial-trim fail-closed, locked-inbox handler fail-closed halting and preserving remaining entries, outbox persist-routing-before-send, and outbox reassignment across write failure |
-| `firmware_update` | 19 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, hidden/installed reboot-failure session cleanup, approval/mid-transfer low-battery refusal, whole-KB progress, and pairing/FIDO/nearby prompt mutual exclusion) |
+| `firmware_update` | 20 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, host unpair/replacement prompt/transfer abort and result cleanup, hidden/installed reboot-failure session cleanup, approval/mid-transfer low-battery refusal, whole-KB progress, and pairing/FIDO/nearby prompt mutual exclusion) |
 | `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 25 consolidated TCP protocol / adversarial / lock / SD integration tests (locked boot/device unreachable, transport/SD stop+restore, explicit eject preserved, legacy locked inbox, Companion guidance, stale auth nonce expired response, send without valid peer key fails closed, low-order X25519 key rejection, invalid-UTF-8 message drop) |
-| `fido2` | 40 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, malformed `pinHashEnc` not consuming retries, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), reserved `u2f:` CTAP2 RP prefix rejection, multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset credential-first order preserving PIN/credentials on failed credential save, host/local reset failure and PIN-modal storage-error refresh, corrupt PIN/counter fail-closed behavior, Security Key UI (host CM refresh/stale-modal close, blank/short current PIN without retry, delete by credential ID), pairing/FIDO/firmware-update prompt and update result-modal mutual exclusion, nearby success-code retention, BLE reassembly timeout, and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
+| `fido2` | 41 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, malformed `pinHashEnc` not consuming retries, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), reserved `u2f:` CTAP2 RP prefix rejection, multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset credential-first order preserving PIN/credentials on failed credential save, host/local reset failure and PIN-modal storage-error refresh, corrupt PIN/counter fail-closed behavior, Security Key UI (host CM refresh/stale-modal close, blank/short current PIN without retry, delete by credential ID), pairing/FIDO/firmware-update prompt and update result-modal mutual exclusion, nearby success-code retention, BLE reassembly timeout and malformed-start partial discard, and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, stale bridge-refresh discard, failed device-switch selection/draft rollback, in-flight send draft preservation/double-click dedupe, signed firmware update with final-ACK cancel removal, unpair concurrency guard, Authenticator provisioning/QR including pending-send form lock, late QR-decode discard and invalid-QR input preservation) plus `pwa-webui`: `companion-app/tests/pwa_test.py` (prints `PWA TEST PASSED` on success) covering manifest link/three icon entries and `any`/`maskable` purposes, service-worker registration/shell cache boundary (version read dynamically from `sw.js`), stalled shell-request/body timeout fallback to cache, HTTP-error cache fallback, runtime shell fetch bypassing cacheable HTTP headers (`cache: no-store`), offline reload with localStorage queue, catalog-refresh network update and package passthrough, version bump/cache invalidation and blocked/unavailable service workers |
 | `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
 | `asan` | ASan/UBSan build: built-in + touch/Home + storage + critical SD/lock/validation E2E subset + firmware update + fuzz + FIDO2 |
@@ -273,25 +280,24 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 `standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
-0.7.4 validation: `./dev test standard --no-build` passed all 12 groups
-(tooling 43 in 6.94 s, Node 57 in 0.5 s, bridge 9 in 2.8 s, builtin 100 + 33
-screenshots in 4.6 s, touch 103 in 238.63 s, storage 40 in 46.41 s,
-firmware_update 19 in 30.20 s, fuzz 5 in 14.14 s, FIDO2 40 in 38.65 s, E2E 25
-in 29.21 s, webui 33.6 s, authsite 3 in 2.9 s); `./dev test asan --no-build`
-passed in 379.5 s (builtin 100, touch/Home/Nearby 76 in 195.52 s, storage 40
-in 63.79 s, 4 critical E2E in 17.62 s, firmware_update 19 in 34.09 s, fuzz 5
-in 15.15 s, FIDO2 40 in 47.33 s); GCC `-fanalyzer` passed 69 simulator + 28
+0.7.5 validation: `./dev test standard --no-build` passed all 12 groups
+(tooling 44 in 7.07 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33
+screenshots in 4.3 s, touch 103 in 248.27 s, storage 40 in 46.81 s,
+firmware_update 20 in 31.89 s, fuzz 5 in 14.17 s, FIDO2 41 in 39.31 s, E2E 25
+in 29.08 s, webui 39.4 s, authsite 3 in 2.69 s); `./dev test asan --no-build`
+passed in 395.8 s (builtin 100, touch/Home/Nearby 76 in 200.16 s, storage 40
+in 63.31 s, 4 critical E2E in 17.83 s, firmware_update 20 in 36.44 s, fuzz 5
+in 14.98 s, FIDO2 41 in 48.41 s); GCC `-fanalyzer` passed 69 simulator + 28
 firmware sources with 0 findings; QEMU fresh-config passed 128/128 checks
-across 3 boots (dev app 1,719,840 B / `0x1a3e20`; QEMU app 957,200 B /
-`0xe9b10`, 91,376 B / `0x164f0` ~8.7% free). Hardware validation on the dev
-firmware build `363a1ab` (same firmware C in 0.7.4) passed features 3/3 in
-240.93 s, BLE nearby responder 2/2 in 128.47 s (including BLE rename/GAP
-refresh), USB composite 6/6 in 93.64 s (including malformed CDC frame-header
-resync; USB OTA 1,719,840 B, `max_frame=1024`, `window=32768`, stream
-21.20 s, stream+verify/install 22.13 s, 75.9 KB/s) and the two-board dual
-nearby tests 3/3 in 112.60 s (with `OSM_SERIAL_A=...06:38`,
-`OSM_SERIAL_B=...F3:BC`), leaving both boards locked with PIN `123456`; see
-HARDENING.md.
+across 3 boots (dev app 1,720,336 B / `0x1a4010`; QEMU app 957,424 B /
+`0xe9bf0`, 91,152 B / `0x16410` ~8.7% free). Hardware validation on the dev
+firmware build `695c2d3` passed features 3/3 in 240.21 s, BLE nearby
+responder 2/2 in 144.80 s (including BLE rename/GAP refresh), USB composite
+6/6 in 93.38 s (including malformed CDC frame-header resync; USB OTA
+1,720,336 B, `max_frame=1024`, `window=32768`, stream 21.20 s,
+stream+verify/install 22.12 s, 75.9 KB/s) and the two-board dual nearby tests
+3/3 in 119.95 s (with `OSM_SERIAL_A=...06:38`, `OSM_SERIAL_B=...F3:BC`),
+leaving both boards locked with PIN `123456`; see HARDENING.md.
 
 Recorded 0.6.2 validation results below are snapshots of the validated
 working tree for dev build `d1701f8-dirty` (1,648,592 B / `0x1927d0`, signed

@@ -429,7 +429,9 @@ rail has no controllable switch.
   `esp_image_get_metadata()`, task list via `uxTaskGetSystemState()`
   (`CONFIG_FREERTOS_USE_TRACE_FACILITY=y`) with stack high-water mark bytes.
 - Device Diagnostics screen and `OSM:DIAG:<json>` share
-  `hal_diag_get()` + `version.c` (CMake git short hash + `-dirty`, build date).
+  `hal_diag_get()` + `version.c` (generated `osm_build_id.h`: git short hash
+  + `-dirty`, refreshed each build by `tools/ci/write_build_id.cmake`; build
+  date).
 
 ### Touch calibration finding
 
