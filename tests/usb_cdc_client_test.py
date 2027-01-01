@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from usb_cdc_client import SerialSocket, UsbCdcClient  # noqa: E402
 from osm_touch_helpers import (  # noqa: E402
     ACK_ID_LEN, CHAR_UUID_FW, CHAR_UUID_RX, CHAR_UUID_TX, FRAG_FLAG_ACK,
-    FRAG_FLAG_END, FRAG_FLAG_START, MTU,
+    FRAG_FLAG_END, FRAG_FLAG_START, MTU, TcpClient,
 )
 
 
@@ -188,4 +188,21 @@ def test_usb_cdc_client_single_frame_framing_and_bad_header_resync():
     ser.rx.extend(b"\x00\x00\x04\x01" + frame)
     msgs = client.poll(timeout=0.3)
     assert any(uuid == CHAR_UUID_TX and data == reply for uuid, data in msgs), msgs
+
+    # A full 6-byte invalid header must be consumed before resynchronizing;
+    # its UUID bytes must not become a bogus debug line.
+    ser.rx.extend(b"\x00\x00\x04\x01\xfe\x02" + frame + b"CMD:PONG:ok\n")
+    msgs = client.poll(timeout=0.3)
+    assert any(uuid == CHAR_UUID_TX and data == reply for uuid, data in msgs), msgs
+    assert client.debug_lines() == ["CMD:PONG:ok"]
     client.disconnect()
+
+    # TcpClient drops stale partial receive/reassembly state across reconnect.
+    tcp = TcpClient(0, "Stale")
+    tcp._rxbuf.extend(b"partial-header")
+    tcp._asm_buf.extend(b"partial-fragment")
+    tcp._asm_seq = 4
+    tcp._asm_active = True
+    tcp.disconnect()
+    assert tcp._rxbuf == bytearray() and tcp._asm_buf == bytearray()
+    assert tcp._asm_seq == 0 and tcp._asm_active is False

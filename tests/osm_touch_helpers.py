@@ -91,7 +91,14 @@ class TcpClient:
     def compute_msg_id(data: bytes) -> bytes:
         return hashlib.sha512(data).digest()[:ACK_ID_LEN]
 
+    def _reset_stream_state(self):
+        self._rxbuf.clear()
+        self._asm_buf.clear()
+        self._asm_seq = 0
+        self._asm_active = False
+
     def connect(self, timeout=5.0, pair=True, host_name=None):
+        self._reset_stream_state()
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -259,6 +266,7 @@ class TcpClient:
             except OSError:
                 pass
             self.sock = None
+        self._reset_stream_state()
 
     def send_ack(self, msg_id):
         frag = struct.pack("<BH", FRAG_FLAG_ACK, 0) + msg_id[:ACK_ID_LEN]

@@ -34,11 +34,9 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 from osm_dev.osmfw_header import (  # noqa: E402
     HEADER_SIZE, MAGIC, decode_field, unpack_prefix,
 )
+from output_guard import validate_output_path  # noqa: E402
 
 MAX_IMAGE_SIZE = 0x200000  # ES3C35P 2 MB OTA slot
-PROTECTED_SOURCE_DIRS = (
-    "firmware", "osm", "companion-app", "tools", "tests", "docs", ".github",
-)
 
 
 def parse_header(blob: bytes) -> dict:
@@ -70,16 +68,7 @@ def parse_header(blob: bytes) -> dict:
 
 
 def validate_out_dir(out_path: Path) -> Path:
-    out = out_path.resolve()
-    if out == Path(out.anchor) or out == Path.home().resolve():
-        raise ValueError(f"refusing to replace protected output directory: {out}")
-    if out == REPO_ROOT or out in REPO_ROOT.parents:
-        raise ValueError(f"refusing to replace protected output directory: {out}")
-    for name in PROTECTED_SOURCE_DIRS:
-        source = REPO_ROOT / name
-        if out == source or source in out.parents:
-            raise ValueError(f"refusing to replace source tree: {out}")
-    return out
+    return validate_output_path(out_path, repo_root=REPO_ROOT)
 
 
 def _remove_path(path: Path) -> None:

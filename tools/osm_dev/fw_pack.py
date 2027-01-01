@@ -130,13 +130,19 @@ def _read_key_text(text: str) -> bytes:
 def load_signing_key(key_file: str | None = None, env: str | None = None,
                      dev_key: bool = False) -> bytes:
     if dev_key:
-        return _read_key_text(DEV_KEY_FILE.read_text())
+        return _read_key_text(DEV_KEY_FILE.read_text(encoding="utf-8"))
+    if key_file:
+        # An explicit --key-file always wins over environment defaults.
+        try:
+            text = Path(key_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(
+                f"cannot read signing key file {key_file}: {exc}") from exc
+        return _read_key_text(text)
     env = env or "OSM_FW_SIGNING_KEY"
     value = os.environ.get(env, "")
     if value.strip():
         return _read_key_text(value)
-    if key_file:
-        return _read_key_text(Path(key_file).read_text())
     raise SystemExit(
         "No signing key: pass --dev-key for a development package, "
         "--key-file PATH, or set OSM_FW_SIGNING_KEY")

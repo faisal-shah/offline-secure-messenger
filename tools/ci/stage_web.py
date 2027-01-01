@@ -6,10 +6,9 @@ import argparse
 import shutil
 from pathlib import Path
 
+from output_guard import validate_output_path
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROTECTED_SOURCE_DIRS = (
-    "firmware", "osm", "companion-app", "tools", "tests", "docs", ".github",
-)
 WEB_FILES = (
     "index.html",
     "styles.css",
@@ -47,25 +46,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     source = Path(args.source).resolve()
-    out = Path(args.out).resolve()
     if not source.is_dir():
         parser.error(f"source directory not found: {source}")
-
-    # Never wipe the repository, the source tree, another source tree, or an
-    # ancestor of any of them.
-    for protected in (REPO_ROOT, source):
-        if out == protected or out in protected.parents:
-            parser.error(f"refusing to stage into protected directory: {out}")
-    if source in out.parents:
-        parser.error(f"output directory must be outside the source tree: {out}")
-    for name in PROTECTED_SOURCE_DIRS:
-        protected = REPO_ROOT / name
-        if out == protected or protected in out.parents:
-            parser.error(f"refusing to stage into protected directory: {out}")
+    try:
+        out = validate_output_path(
+            args.out, repo_root=REPO_ROOT, action="stage into",
+            extra_protected=(source,),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     missing = [name for name in WEB_FILES if not (source / name).is_file()]
     if missing:
         parser.error(f"missing static app files in {source}: {', '.join(missing)}")
+    for name in WEB_FILES:
+        src = source / name
+        resolved = src.resolve()
+        if src.is_symlink() or not resolved.is_relative_to(source):
+            parser.error(f"refusing to copy symlinked static app file: {name}")
 
     reset_dir(out)
     for name in WEB_FILES:

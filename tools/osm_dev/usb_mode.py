@@ -65,15 +65,17 @@ def cancel_one_shot(port: str | None = None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    port_help = "USB-Serial/JTAG console port (default /dev/ttyACM*)"
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", default=None,
-                        help="USB-Serial/JTAG console port (default /dev/ttyACM*)")
+    parser.add_argument("--port", default=None, help=port_help)
+    sub_port = argparse.ArgumentParser(add_help=False)
+    sub_port.add_argument("--port", default=argparse.SUPPRESS, help=port_help)
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("status")
-    p_arm = sub.add_parser("arm")
+    sub.add_parser("status", parents=[sub_port])
+    p_arm = sub.add_parser("arm", parents=[sub_port])
     p_arm.add_argument("--seconds", type=int, default=300)
     p_arm.add_argument("--yes", action="store_true")
-    sub.add_parser("cancel")
+    sub.add_parser("cancel", parents=[sub_port])
     args = parser.parse_args(argv)
 
     if args.action == "status":

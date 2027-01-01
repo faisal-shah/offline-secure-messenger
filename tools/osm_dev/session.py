@@ -1,6 +1,7 @@
 """Multi-device simulation session manager (simulators + web companion)."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
@@ -12,8 +13,9 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import REPO_ROOT
 from .build import ensure_sim
@@ -62,10 +64,38 @@ def load_session() -> dict[str, Any] | None:
 
 def save_session(session: dict[str, Any]) -> None:
     path = session_path()
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(session, indent=2))
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(session, indent=2))
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+@contextmanager
+def _session_start_lock() -> Iterator[None]:
+    root = state_root()
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    lock_path = root / "session.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ToolError(
+                "Another OSM dev session start is already in progress"
+            ) from exc
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def _process_expected(entry: dict[str, Any]) -> bool:
@@ -211,6 +241,26 @@ def _make_env(headless: bool, extra: dict[str, str] | None = None) -> dict[str, 
 
 
 def start_session(
+    *,
+    count: int = 2,
+    port_base: int | None = None,
+    web_port: int | None = None,
+    no_web: bool = False,
+    no_build: bool = False,
+    reset: bool = False,
+    headless: bool = False,
+    open_browser: bool = False,
+    variant: str = "sim",
+) -> dict[str, Any]:
+    with _session_start_lock():
+        return _start_session_locked(
+            count=count, port_base=port_base, web_port=web_port,
+            no_web=no_web, no_build=no_build, reset=reset, headless=headless,
+            open_browser=open_browser, variant=variant,
+        )
+
+
+def _start_session_locked(
     *,
     count: int = 2,
     port_base: int | None = None,
@@ -370,7 +420,11 @@ def start_session(
                 )
     except Exception:
         _stop_entries(list(reversed(started)))
-        session_path().unlink(missing_ok=True)
+        if load_session() is None:
+            try:
+                session_path().unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
     session = {

@@ -15,6 +15,7 @@ from firmware_assets import (
     image_path_map,
     staged_elf_file,
 )
+from output_guard import validate_output_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -82,20 +83,15 @@ def main(argv: list[str] | None = None) -> int:
 
     firmware_dir = REPO_ROOT / "firmware"
     build_dir = Path(args.build_dir).resolve()
-    out = Path(args.out).resolve()
     if not build_dir.is_dir():
         parser.error(f"build directory not found: {build_dir}")
-    for protected in (REPO_ROOT, firmware_dir, build_dir):
-        if out == protected or out in protected.parents:
-            parser.error(f"refusing to stage into protected directory: {out}")
-    if out == firmware_dir or firmware_dir in out.parents:
-        parser.error(f"refusing to stage into firmware source tree: {out}")
-    for name in ("osm", "companion-app", "tools", "tests", "docs", ".github"):
-        protected = REPO_ROOT / name
-        if out == protected or protected in out.parents:
-            parser.error(f"refusing to stage into protected directory: {out}")
-    if build_dir in out.parents:
-        parser.error(f"output directory must be outside the build directory: {out}")
+    try:
+        out = validate_output_path(
+            args.out, repo_root=REPO_ROOT, action="stage into",
+            extra_protected=(firmware_dir, build_dir),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     mapping = image_path_map(args.profile)
     required = [src for src, _ in IMAGE_ASSETS] + ["flash_args", "flasher_args.json"]

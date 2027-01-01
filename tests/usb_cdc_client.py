@@ -95,15 +95,27 @@ class CdcMuxSocket(SerialSocket):
                 return False
             length = int.from_bytes(self._raw[:4], "big")
             if length == 0 or length > 1024:
-                # Invalid framing: drop the header and resynchronize on the
-                # next ASCII debug line or zero-prefixed protocol frame.
+                # Invalid framing: drop the 4-byte length header, then skip
+                # any leftover non-printable header bytes (e.g. a 6-byte
+                # header's UUID tail) until the next frame (0x00) or ASCII
+                # debug line starts. A bare 4-byte bad header followed by a
+                # valid frame resynchronizes immediately.
                 del self._raw[:4]
+                while (self._raw and self._raw[0] not in (0x00, 0x0a, 0x0d)
+                       and not 0x20 <= self._raw[0] < 0x7f):
+                    del self._raw[0]
                 return True
             total = 6 + length
             if len(self._raw) < total:
                 return False
             self._bin += self._raw[:total]
             del self._raw[:total]
+            return True
+        if self._raw[0] not in (0x0a, 0x0d) and not (
+                0x20 <= self._raw[0] < 0x7f):
+            # Stray non-printable byte outside a frame: discard it until a
+            # valid frame start or ASCII debug text is reached.
+            del self._raw[0]
             return True
         nl = self._raw.find(b"\n")
         if nl < 0:

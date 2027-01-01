@@ -15,6 +15,7 @@ from firmware_assets import (
     staged_package_file,
     staged_release_files,
 )
+from output_guard import validate_output_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -233,14 +234,15 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     staged = Path(args.staged).resolve()
-    out = Path(args.out).resolve()
     if not staged.is_dir():
         parser.error(f"staged directory not found: {staged}")
-    for protected in (REPO_ROOT, staged):
-        if out == protected or out in protected.parents:
-            parser.error(f"refusing to write into protected directory: {out}")
-    if staged in out.parents:
-        parser.error(f"output directory must be outside the staged directory: {out}")
+    try:
+        out = validate_output_path(
+            args.out, repo_root=REPO_ROOT, action="write into",
+            extra_protected=(staged,),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     try:
         files = collect_staged(staged)

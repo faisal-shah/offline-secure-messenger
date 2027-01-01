@@ -206,7 +206,7 @@ def wait_for_console(port_hint: str | None = None,
     last: Exception | None = None
     while time.time() < deadline:
         candidates = candidate_ttys(port_hint, identity)
-        if not candidates and port_hint is None:
+        if not candidates and port_hint is None and not identity:
             try:
                 candidates = [default_port()]
             except RuntimeError as exc:
@@ -341,7 +341,8 @@ class FirmwareUi:
                 except BlockingIOError:
                     pass
         raise TimeoutError(
-            f"timeout waiting for debug console response; partial={self.buf!r}"
+            f"timeout waiting for debug console response; partial={self.buf!r} "
+            f"raw_tail={bytes(self.raw_log[-256:])!r}"
         )
 
     def cmd(self, line: str, timeout: float = 8.0) -> str:

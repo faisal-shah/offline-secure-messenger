@@ -1007,6 +1007,85 @@ def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path, capsys):
         stage_web.REPO_ROOT = old_root
 
 
+def test_stage_web_rejects_git_root_files_and_symlink_sources(tmp_path, capsys):
+    import stage_web
+
+    fake_repo = tmp_path / "repo"
+    for rel in (".git/config", "VERSION", "dev", "docs/keep.md"):
+        path = fake_repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("keep\n", encoding="utf-8")
+    old_root = stage_web.REPO_ROOT
+    stage_web.REPO_ROOT = fake_repo
+    try:
+        for target in (fake_repo / ".git", fake_repo / "VERSION",
+                       fake_repo / "dev"):
+            capsys.readouterr()
+            with pytest.raises(SystemExit) as exc:
+                stage_web.main(["--source", str(REPO / "companion-app"),
+                                "--out", str(target)])
+            assert exc.value.code == 2
+            assert "refusing to stage into protected directory" in capsys.readouterr().err
+        assert (fake_repo / ".git/config").read_text() == "keep\n"
+        assert (fake_repo / "VERSION").read_text() == "keep\n"
+        assert (fake_repo / "dev").read_text() == "keep\n"
+
+        # A symlinked static file must not leak outside source.
+        src = tmp_path / "web"
+        shutil.copytree(REPO / "companion-app", src)
+        secret = tmp_path / "secret.txt"
+        secret.write_text("do-not-stage\n", encoding="utf-8")
+        (src / "app.js").unlink()
+        (src / "app.js").symlink_to(secret)
+        out = tmp_path / "site"
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as exc:
+            stage_web.main(["--source", str(src), "--out", str(out)])
+        assert exc.value.code == 2
+        assert "symlinked" in capsys.readouterr().err
+        assert not out.exists()
+    finally:
+        stage_web.REPO_ROOT = old_root
+
+
+def test_output_guards_reject_git_and_root_entries_in_firmware_and_catalog(
+        tmp_path, monkeypatch):
+    import build_release_catalog as brc
+    import stage_firmware as sf
+
+    fake_repo = tmp_path / "repo"
+    marker = fake_repo / ".git" / "config"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("keep\n", encoding="utf-8")
+    version = fake_repo / "VERSION"
+    version.write_text("0.7.3\n", encoding="utf-8")
+    releases = tmp_path / "releases.json"
+    releases.write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(brc, "REPO_ROOT", fake_repo)
+    for target in (fake_repo / ".git", fake_repo / "VERSION", fake_repo / "dev"):
+        with pytest.raises(SystemExit) as exc:
+            brc.main(["--out-dir", str(target),
+                      "--releases-file", str(releases)])
+        assert exc.value.code == 2
+    assert marker.read_text() == "keep\n" and version.read_text() == "0.7.3\n"
+
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+    old_root = sf.REPO_ROOT
+    sf.REPO_ROOT = fake_repo
+    try:
+        for target in (fake_repo / ".git", fake_repo / "VERSION",
+                       fake_repo / "dev"):
+            with pytest.raises(SystemExit) as exc:
+                sf.main(["--profile", "dev", "--build-dir", str(build_dir),
+                         "--out", str(target)])
+            assert exc.value.code == 2
+        assert marker.read_text() == "keep\n" and version.read_text() == "0.7.3\n"
+    finally:
+        sf.REPO_ROOT = old_root
+
+
 def test_stage_firmware_rewrites_and_stages_outputs(tmp_path):
     import stage_firmware as sf
     from firmware_assets import (
@@ -1147,6 +1226,88 @@ def test_stage_firmware_rewrites_and_stages_outputs(tmp_path):
             "int main(void){return 0;}\n")
     finally:
         sf.REPO_ROOT = old_root
+
+
+def test_fw_pack_explicit_key_file_overrides_environment(tmp_path):
+    script = REPO / "tools" / "osm_dev" / "fw_pack.py"
+
+    def run(args, env=None, check=True):
+        res = subprocess.run(
+            ["uv", "run", "--with", "pynacl", "--no-project", "python3",
+             str(script), *args],
+            cwd=REPO, env=env, text=True, capture_output=True, timeout=60)
+        if check:
+            assert res.returncode == 0, res.stdout + res.stderr
+        return res
+
+    key_a = tmp_path / "a.hex"
+    key_b = tmp_path / "b.hex"
+    pub_a = run(["keygen", "--output", str(key_a), "--public-hex"]).stdout.strip()
+    pub_b = run(["keygen", "--output", str(key_b), "--public-hex"]).stdout.strip()
+    assert pub_a != pub_b
+    img = tmp_path / "img.bin"
+    img.write_bytes(b"\xe9" + b"\x00" * 63)
+    pkg = tmp_path / "pkg.osmfw"
+    env = os.environ.copy()
+    env["OSM_FW_SIGNING_KEY"] = key_a.read_text().strip()
+    res = run([
+        "pack", "--image", str(img), "--output", str(pkg),
+        "--key-file", str(key_b), "--version", "0.2.0",
+    ], env=env)
+    assert json.loads(res.stdout)["public_key_hex"] == pub_b
+    missing_pkg = tmp_path / "missing-key.osmfw"
+    res = run([
+        "pack", "--image", str(img), "--output", str(missing_pkg),
+        "--key-file", str(tmp_path / "missing.hex"), "--version", "0.2.0",
+    ], env=env, check=False)
+    assert res.returncode == 2 and "cannot read signing key file" in res.stderr
+    assert not missing_pkg.exists()
+
+
+def test_usb_mode_port_option_after_subcommand(monkeypatch):
+    from osm_dev import usb_mode
+
+    seen: list[object] = []
+    monkeypatch.setattr(
+        usb_mode, "usb_status",
+        lambda port=None: (seen.append(port) or {
+            "active": "0", "one_shot": "0", "timeout_s": "0", "armed": "0"}))
+    assert usb_mode.main(["status", "--port", "/dev/ttyTX"]) == 0
+    assert seen[-1] == "/dev/ttyTX"
+    assert usb_mode.main(["--port", "/dev/ttyTY", "status"]) == 0
+    assert seen[-1] == "/dev/ttyTY"
+    monkeypatch.setattr(
+        usb_mode, "arm_one_shot",
+        lambda port, seconds: (seen.append((port, seconds)) or "OK"))
+    assert usb_mode.main(
+        ["arm", "--seconds", "60", "--yes", "--port", "/dev/ttyTZ"]) == 0
+    assert seen[-1] == ("/dev/ttyTZ", 60)
+
+
+def test_wait_for_console_identity_never_falls_back_to_other_board(monkeypatch):
+    from osm_dev import hw_ui
+
+    monkeypatch.setattr(hw_ui, "candidate_ttys", lambda port, identity: [])
+    monkeypatch.setattr(
+        hw_ui, "default_port",
+        lambda: (_ for _ in ()).throw(AssertionError("default_port used")))
+    monkeypatch.setattr(hw_ui.time, "sleep", lambda _s: None)
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        hw_ui.wait_for_console(identity={"serial": "TARGET"}, timeout=0.001)
+
+
+def test_session_start_lock_rejects_concurrent_start(tmp_path, monkeypatch):
+    from osm_dev import session as sess
+
+    monkeypatch.setattr(sess, "state_root", lambda: tmp_path)
+    with sess._session_start_lock():
+        with pytest.raises(ToolError, match="already in progress"):
+            with sess._session_start_lock():
+                pass
+        with pytest.raises(ToolError, match="already in progress"):
+            sess.start_session(count=1, no_web=True, no_build=True)
+    with sess._session_start_lock():
+        pass
 
 
 def test_static_analysis_command_and_source_selection(tmp_path):
