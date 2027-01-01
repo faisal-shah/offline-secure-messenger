@@ -1748,6 +1748,14 @@ def test_keyboard_callout_and_slide_correction():
         o.tap_key("ABC")
         o.kb_mode = "lower"
         assert o.keypos("q") and o.keypos("[") is None
+
+        # Re-tapping the active text field preserves the current keyboard page
+        # so cursor repositioning does not discard entered case/symbol mode.
+        o.tap_key("123")
+        o.kb_mode = "num"
+        assert o.keypos("1") and o.keypos("q") is None
+        o.tap_obj("contact_name_input")
+        assert o.keypos("1") and o.keypos("q") is None
     finally:
         if o:
             o.cleanup()

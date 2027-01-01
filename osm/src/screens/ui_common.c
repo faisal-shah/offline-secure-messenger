@@ -1541,8 +1541,13 @@ void ui_keyboard_show(lv_obj_t *ta)
         if (!was_visible || prev_ta != ta || g_kb_mode != KB_MODE_PIN)
             kb_apply_mode(KB_MODE_PIN);
     } else {
-        kb_apply_mode(kind == UI_TA_KIND_NUMERIC ? KB_MODE_NUM
-                                                 : KB_MODE_LOWER);
+        /* A fresh keyboard or a different field starts on its default page;
+         * re-tapping the active field keeps the current page (Shift/numbers/
+         * symbols) so cursor placement does not discard the user's mode. */
+        kb_mode_t default_mode = kind == UI_TA_KIND_NUMERIC ? KB_MODE_NUM
+                                                            : KB_MODE_LOWER;
+        if (!was_visible || prev_ta != ta || g_kb_mode == KB_MODE_PIN)
+            kb_apply_mode(default_mode);
     }
     lv_obj_clear_flag(g_kb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(g_kb);

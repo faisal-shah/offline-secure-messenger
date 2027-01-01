@@ -115,7 +115,8 @@ unlock; a successful unlock opens the **Home** app launcher.
   letter or mode keys. The ten PIN digits are randomly rearranged in their
   usual key locations every time the keypad opens or you switch PIN field, so
   finger smudges do not reveal which positions belong to which digits. Tap a
-  field to open it.
+  field to open it; re-tapping the field already being edited keeps the current
+  letters/numbers/symbols page (and PIN keypad layout).
 - **Tap activation:** a button or row activates only when the finger lifts on
   that same control and has stayed within a small tap tolerance (~12 px).
   Swiping/dragging that starts on a button and releases elsewhere does not

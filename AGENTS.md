@@ -2627,7 +2627,10 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   row `Shift | 123/#+=/ABC | Space | Backspace | Enter`; mode cycles
   letters→numbers→symbols→letters; numeric/symbol pages drop Shift and widen
   Space (~140 px). Numeric time/date fields call `ui_textarea_set_numeric()` so
-  the keyboard opens on the num page. Digit-only PIN fields call
+  the keyboard opens on the num page. Opening the keyboard or switching to a
+  different text field resets to that default page, while re-tapping the active
+  text field keeps the current letters/numbers/symbols page (cursor placement
+  does not discard the user's mode). Digit-only PIN fields call
   `ui_textarea_set_pin_keypad()` and show a dedicated 3x4 large-button keypad
   (3 ~103x48 px columns: 10 digit slots + Backspace bottom-left, Enter
   bottom-right; 24 px digits, no letters/mode/Space keys). The ten digits are
