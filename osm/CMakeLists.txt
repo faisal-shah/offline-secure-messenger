@@ -45,28 +45,10 @@ if(OSM_APP_SECURE_VERSION LESS 1)
     message(FATAL_ERROR "SECURITY_VERSION must be >= 1")
 endif()
 
-# Firmware/simulator build identity (git short hash + dirty marker)
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
-    OUTPUT_VARIABLE OSM_GIT_HASH
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
-if(NOT OSM_GIT_HASH)
-    set(OSM_GIT_HASH "dev")
-endif()
-execute_process(
-    COMMAND git status --porcelain --untracked-files=no
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
-    OUTPUT_VARIABLE OSM_GIT_DIRTY
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
-if(OSM_GIT_DIRTY)
-    set(OSM_GIT_HASH "${OSM_GIT_HASH}-dirty")
-endif()
-
+# Firmware/simulator build identity (git short hash + dirty marker) is
+# regenerated into osm_build_id.h on every build so HEAD/dirty changes show up
+# without a stale CMake configure cache or a full rebuild.
+set(OSM_BUILD_ID_HEADER "${CMAKE_CURRENT_BINARY_DIR}/osm_build_id.h")
 
 # LittleFS sources
 set(LFS_SOURCES
@@ -91,6 +73,14 @@ else()
 endif()
 
 add_executable(${PROJECT_NAME} ${APP_SOURCES} ${LFS_SOURCES})
+
+add_custom_target(osm_sim_build_id ALL
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+        "-DOUTPUT=${OSM_BUILD_ID_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tools/ci/write_build_id.cmake"
+    COMMENT "Checking build identity")
+add_dependencies(${PROJECT_NAME} osm_sim_build_id)
 
 # Optional self-owned update trust table: a file of "label=<64-hex>" lines.
 set(OSM_FW_UPDATE_KEYS_FILE "" CACHE FILEPATH
@@ -126,6 +116,7 @@ if(OSM_FW_UPDATE_KEYS_FILE)
 endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/littlefs
@@ -153,7 +144,6 @@ endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     OSM_VERSION_STR="${OSM_VERSION_STR}"
-    OSM_BUILD_ID="${OSM_GIT_HASH}"
     OSM_APP_SECURE_VERSION=${OSM_APP_SECURE_VERSION}
 )
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-unused-parameter)

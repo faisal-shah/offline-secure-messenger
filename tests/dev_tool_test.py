@@ -2040,3 +2040,51 @@ def test_usb_power_dual_board_target_selection(monkeypatch):
         usb_power.find_hub_port("1-1.3", 3, tty="/dev/ttyACM0")
     with pytest.raises(RuntimeError, match="must be supplied together"):
         usb_power.find_hub_port("1-1.3", None)
+
+
+def test_write_build_id_header_tracks_git_state_without_needless_rewrites(tmp_path):
+    import shutil
+    import subprocess
+
+    cmake = shutil.which("cmake")
+    if not cmake:
+        pytest.skip("cmake not available")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "file.txt").write_text("one\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "file.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@example.com",
+         "-c", "user.name=Test", "commit", "-q", "-m", "init"],
+        check=True)
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+        check=True, text=True, capture_output=True).stdout.strip()
+    header = tmp_path / "build" / "osm_build_id.h"
+    script = REPO / "tools" / "ci" / "write_build_id.cmake"
+
+    def run():
+        subprocess.run(
+            [cmake, f"-DSOURCE_DIR={repo}", f"-DOUTPUT={header}",
+             "-P", str(script)],
+            check=True)
+
+    run()
+    text = header.read_text(encoding="utf-8")
+    assert f'"{head}"' in text, text
+    assert "-dirty" not in text
+    # An untracked file does not alter the build identity.
+    (repo / "untracked.txt").write_text("x\n", encoding="utf-8")
+    os.utime(header, (1_000_000, 1_000_000))
+    before = header.read_text(encoding="utf-8")
+    run()
+    assert header.read_text(encoding="utf-8") == before
+    assert int(header.stat().st_mtime) == 1_000_000, (
+        "unchanged build identity rewrote the generated header")
+    # A tracked edit flips the dirty suffix and rewrites the header.
+    (repo / "file.txt").write_text("two\n", encoding="utf-8")
+    run()
+    text = header.read_text(encoding="utf-8")
+    assert f'"{head}-dirty"' in text, text
+    assert int(header.stat().st_mtime) != 1_000_000

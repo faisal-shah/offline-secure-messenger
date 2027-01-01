@@ -176,16 +176,19 @@ void fido_ble_on_fragment(const uint8_t *frag, size_t len)
             return;
         }
         if (len < 3) {
+            rx_clear();
             send_error(FIDO_BLE_ERR_INVALID_LEN);
             return;
         }
         if (cmd != FIDO_BLE_CMD_MSG && cmd != FIDO_BLE_CMD_PING) {
+            rx_clear();
             send_error(FIDO_BLE_ERR_INVALID_CMD);
             return;
         }
         uint16_t total = (uint16_t)(((uint16_t)frag[1] << 8) | frag[2]);
         if (total > FIDO_MAX_MESSAGE ||
             (cmd == FIDO_BLE_CMD_MSG && total == 0)) {
+            rx_clear();
             send_error(FIDO_BLE_ERR_INVALID_LEN);
             return;
         }

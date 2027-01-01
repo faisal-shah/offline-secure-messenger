@@ -844,6 +844,29 @@ void fw_update_on_disconnect(int client_idx)
     }
 }
 
+void fw_update_on_host_removed(const char *host_id)
+{
+    if (!host_id || !host_id[0] || s_fw.state == FW_ST_IDLE) return;
+    if (strcmp(s_fw.client_host_id, host_id) != 0) return;
+    if (s_fw.state == FW_ST_INSTALLED) {
+        /* The new slot is committed; dismissing its result must not cancel a
+         * scheduled restart into the verified image. */
+        scr_update_hide();
+        if (s_fw.reboot_at_ms != 0) return;
+        clear_session();
+        return;
+    }
+    if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_PREPARING ||
+        s_fw.state == FW_ST_RECEIVING) {
+        /* Preserve the disconnect notification to a still-connected peer,
+         * then clear the result so a blocking error modal cannot keep the
+         * screen awake or reject new pairings after the host is gone. */
+        fail_update("disconnected", "Update cancelled: connection lost.");
+    }
+    clear_session();
+    scr_update_hide();
+}
+
 void fw_update_on_lock(void)
 {
     if (s_fw.state == FW_ST_IDLE) return;

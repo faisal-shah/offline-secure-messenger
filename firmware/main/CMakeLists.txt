@@ -123,26 +123,17 @@ if(OSM_APP_SECURE_VERSION LESS 1)
     message(FATAL_ERROR "SECURITY_VERSION must be >= 1")
 endif()
 
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../.."
-    OUTPUT_VARIABLE OSM_GIT_HASH
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
-if(NOT OSM_GIT_HASH)
-    set(OSM_GIT_HASH "dev")
-endif()
-execute_process(
-    COMMAND git status --porcelain --untracked-files=no
-    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../.."
-    OUTPUT_VARIABLE OSM_GIT_DIRTY
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
-if(OSM_GIT_DIRTY)
-    set(OSM_GIT_HASH "${OSM_GIT_HASH}-dirty")
-endif()
+# Build identity (git short hash + dirty marker) is generated into
+# osm_build_id.h on every build so HEAD/dirty changes show up without a stale
+# CMake configure cache or a full rebuild.
+set(OSM_BUILD_ID_HEADER "${CMAKE_CURRENT_BINARY_DIR}/osm_build_id.h")
+add_custom_target(osm_fw_build_id ALL
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}/../.."
+        "-DOUTPUT=${OSM_BUILD_ID_HEADER}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/../../tools/ci/write_build_id.cmake"
+    COMMENT "Checking build identity")
+add_dependencies(${COMPONENT_LIB} osm_fw_build_id)
 
 # Optional self-owned update trust table: a file of "label=<64-hex>" lines.
 set(OSM_FW_UPDATE_KEYS_FILE "" CACHE FILEPATH
@@ -212,7 +203,6 @@ endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OSM_MCU_BUILD
     OSM_VERSION_STR="${OSM_VERSION_STR}"
-    OSM_BUILD_ID="${OSM_GIT_HASH}"
     OSM_APP_SECURE_VERSION=${OSM_APP_SECURE_VERSION}
 )
 if(CONFIG_OSM_DEBUG_UI)
@@ -269,6 +259,7 @@ endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format -Wno-error=stringop-truncation -Wno-error=stringop-overflow -Wno-error=array-bounds -Wno-format -Wno-stringop-truncation)
 
 target_include_directories(${COMPONENT_LIB} PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}"
     "${OSM_SRC}"
     "${OSM_LFS}"
     "${CMAKE_CURRENT_LIST_DIR}/../../osm"

@@ -1128,6 +1128,30 @@ def test_ble_fido_partial_reassembly_times_out_and_recovers():
         assert msg[1] == b"hello"
 
 
+def test_ble_fido_invalid_new_start_abandons_partial_reassembly():
+    with FidoSim() as sim:
+        ble = BleHost(sim)
+        payload = bytes(range(130))
+        frames = ble_fragments(0x81, payload)
+        assert len(frames) >= 2
+        ble.send_raw(frames[0])
+        assert not ble.inbox
+        # An invalid initialization packet returns its error and abandons the
+        # partial request, so a stale continuation cannot complete it.
+        ble.send_raw(bytes([0x83, 0x00, 0x00]))  # MSG with zero length
+        err = ble.wait(lambda m: m[0] == 0xBF)
+        assert err[1] == bytes([0x03])
+        for frame in frames[1:]:
+            ble.send_raw(frame)
+        time.sleep(0.05)
+        ble.poll()
+        assert not [m for m in ble.inbox if m[0] == 0x81], ble.inbox
+        # A fresh complete request still works afterwards.
+        ble.send(0x81, b"hello")
+        msg = ble.wait(lambda m: m[0] == 0x81)
+        assert msg[1] == b"hello"
+
+
 def test_ble_fido_framing_ping_msg_pending_cancel_busy():
     with FidoSim() as sim:
         ble = BleHost(sim)

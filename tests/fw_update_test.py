@@ -1202,8 +1202,71 @@ def test_fw_update_unpair_mid_transfer_still_notifies_and_cleans_up():
         assert err == b"OSM:FW_ERROR:disconnected", err
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
         assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+        # The aborted transfer must not leave a blocking error modal (which
+        # also keeps the screen awake and makes pairing return busy).
+        assert o.find("update_card") is None
+        ca2 = TcpClient(o.port, "Replacement")
+        try:
+            assert ca2.connect(pair=True, timeout=5), ca2.last_error
+        finally:
+            ca2.disconnect()
     finally:
         cleanup(o, ca, work)
+
+
+def test_fw_update_unpair_at_prompt_and_host_replacement_clear_ui():
+    work = tempfile.mkdtemp(prefix="osm_fw_host_gone_")
+    o = ca = ca2 = ca3 = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, _, _ = make_package(version="0.2.1", build="gone")
+
+        # Device-side unpair at the approval prompt sends the pending update
+        # owner a terminal error and closes the prompt instead of leaving an
+        # Update Failed result modal that blocks future pairing.
+        start_update_prompt(ca, pending, blob)
+        assert o.find("update_card") is not None
+        o.cmd(f"CMD:UNPAIR_HOST:{ca.host_id}")
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         timeout=4.0, desc="prompt unpair error")
+        assert err == b"OSM:FW_ERROR:disconnected", err
+        o.wait_for(lambda: o.find("update_card") is None,
+                   desc="update prompt closed after unpair")
+        ca2 = TcpClient(o.port, "AfterUnpair")
+        assert ca2.connect(pair=True, timeout=5), ca2.last_error
+
+        # A replacement connection authenticating as the same paired host
+        # kicks the old session and must also cancel that host's update.
+        start_update_prompt(ca2, pending, blob)
+        assert o.find("update_card") is not None
+        ca3 = TcpClient(o.port, "Laptop", host_id=ca2.host_id)
+        ca3.token = ca2.token
+        ca3.device_id = ca2.device_id
+        assert ca3.connect(pair=True, timeout=5), ca3.last_error
+        o.wait_for(lambda: o.find("update_card") is None,
+                   desc="update prompt closed after host replacement")
+        # The new session can immediately request and cancel a fresh update.
+        update_b, _, _ = make_package(version="0.2.1", build="after-kick")
+        start_update_prompt(ca3, pending, update_b)
+        assert o.find("update_card") is not None
+        ca3.send_message(CHAR_UUID_RX, b"OSM:FW_ABORT")
+        denied = poll_until(ca3, pending,
+                            lambda d: d == b"OSM:FW_DENIED:cancelled",
+                            desc="fresh update cancel after kick")
+        assert denied == b"OSM:FW_DENIED:cancelled", denied
+        assert o.find("update_card") is None
+    finally:
+        for client in (ca, ca2, ca3):
+            if client:
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
+        cleanup(o, None, work)
 
 
 def _start_failing_update(monkeypatch, env_name, env_value):

@@ -531,13 +531,16 @@ static void session_clear(int client_idx)
 
 static void session_kick_host_except(const char *host_id, int keep_idx)
 {
+    bool cleared = false;
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         if (i == keep_idx) continue;
         if (session_is_authed(i) &&
             strcmp(g_app.client_sessions[i].host_id, host_id) == 0) {
             session_clear(i);
+            cleared = true;
         }
     }
+    if (cleared) fw_update_on_host_removed(host_id);
 }
 
 static void outbox_reset_for_host(const char *host_id)
@@ -704,6 +707,7 @@ static bool app_unpair_host_impl(const char *host_id, bool notify_host)
         snprintf(env, sizeof(env), "%s%s:removed", MSG_PREFIX_UNPAIRED, removed_id);
         send_envelope_to_client(active_client, env);
     }
+    fw_update_on_host_removed(removed_id);
 
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         client_session_t *sess = &g_app.client_sessions[i];

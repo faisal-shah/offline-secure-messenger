@@ -12,6 +12,7 @@ void fw_update_init(void);
 void fw_update_handle_message(int client_idx, const uint8_t *data, size_t len);
 void fw_update_handle_stream(int client_idx, const uint8_t *data, size_t len);
 void fw_update_on_disconnect(int client_idx);
+void fw_update_on_host_removed(const char *host_id);
 void fw_update_on_lock(void);
 void fw_update_tick(uint32_t now);
 bool fw_update_keeps_screen_awake(void);
