@@ -35,7 +35,7 @@ The **Offline Secure Messenger** is a dedicated microcontroller-based hardware d
 - **Air-gapped encryption**: Crypto keys and plaintext never touch the phone or PC
 - **Transport agnostic**: Uses any messaging app as a dumb ciphertext pipe
 - **Dedicated hardware**: Small, cheap microcontroller with a touchscreen and on-screen keyboard
-- **Open source**: C + LVGL firmware, TweetNaCl (X25519 + XSalsa20-Poly1305)
+- **Source-available**: C + LVGL firmware, TweetNaCl (X25519 + XSalsa20-Poly1305)
 - **BLE bridge**: Companion web app bridges ciphertext between OSM and messaging apps, with multi-device / multi-host pairing and on-device diagnostics
 - **Text ciphertext**: Base64-encoded output works over any channel including SMS and email
 
@@ -252,7 +252,7 @@ Hardware modification approach, but fundamentally different from OSM — it was 
 | **Transport** | Messages silently copied to FBI servers |
 | **Similarity** | ★☆☆☆☆ |
 
-A sting operation, not a real product. Demonstrates that users of closed-source encrypted phone networks cannot verify trustworthiness. OSM's open-source firmware directly addresses this — every line of code is auditable.
+A sting operation, not a real product. Demonstrates that users of closed-source encrypted phone networks cannot verify trustworthiness. OSM's public source directly addresses this — every line of code is auditable.
 
 #### GSMK CryptoPhone 600G
 
@@ -416,7 +416,7 @@ The "hardware crypto wallet for messaging" pattern (air-gapped device handles cr
 All three centralized encrypted phone networks were taken down because law enforcement compromised their servers. Key lessons:
 
 - **Centralized servers are a single point of failure** — OSM has no servers at all
-- **Closed-source firmware enables hidden backdoors** (ANOM was literally an FBI honeypot) — OSM is fully open source
+- **Closed-source firmware enables hidden backdoors** (ANOM was literally an FBI honeypot) — OSM's source is public and can be audited
 - **Modified phones are still phones** — if the OS is compromised, keys are exposed. OSM's MCU runs bare-metal firmware with no general-purpose OS to exploit
 - **"Bring your own transport" eliminates the network as an attack vector** — there is no OSM network to infiltrate
 

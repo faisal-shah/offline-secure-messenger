@@ -911,6 +911,18 @@ offline-secure-messenger/
 
 ## License
 
-This work is licensed under the
-[Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-See [LICENSE](LICENSE) for the full text.
+Copyright 2026-2027 Faisal Shah.
+
+The firmware, apps, tools, hardware design files and documentation in this
+repository are source-available under the
+[PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
+The license treats all of these materials as "the software". See
+[LICENSE](LICENSE) for the full text. Commercial use requires a separate
+license from the copyright holder.
+
+Third-party components keep their own licenses, including
+[LVGL](https://github.com/lvgl/lvgl) (MIT),
+[littlefs](osm/littlefs/LICENSE.md) (BSD-3-Clause),
+[jsQR](companion-app/vendor/JSQR_LICENSE.txt) (Apache-2.0),
+TweetNaCl (public domain), ESP-IDF and its managed components, and
+manufacturer-supplied hardware models and footprints.

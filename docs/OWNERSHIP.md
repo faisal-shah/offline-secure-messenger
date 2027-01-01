@@ -43,7 +43,7 @@ burned, it cannot be erased or replaced with a different key.
 
 | Model | Who controls the chain of trust | Can the owner replace all vendor roots later? |
 |---|---|---|
-| **Owner-provisioned / open hardware** | The owner: builds firmware with their own update keys and burns their own Secure Boot, flash-encryption, HMAC_UP and anti-rollback eFuses on a blank device | Yes at provisioning time; afterwards the owner owns all keys (with the usual one-way eFuse limits for later rotation) |
+| **Owner-provisioned** | The owner: builds firmware with their own update keys and burns their own Secure Boot, flash-encryption, HMAC_UP and anti-rollback eFuses on a blank device | Yes at provisioning time; afterwards the owner owns all keys (with the usual one-way eFuse limits for later rotation) |
 | **Factory-provisioned device** | The vendor: Secure Boot digest, flash-encryption key, HMAC_UP root and update-key table are established during manufacturing | No, not completely. One-way vendor eFuses cannot be unburned; see Section 4 |
 
 A vendor should offer an **unprovisioned or owner-key edition** for customers
