@@ -273,20 +273,24 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 `standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
-0.7.2 validation: `./dev test standard --no-build` passed all 12 groups
-(tooling 36 in 6.7 s, Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33
-screenshots in 4.4 s, touch 100 in 240.2 s, storage 39 in 47.1 s,
-firmware_update 17 in 24.8 s, fuzz 5 in 14.5 s, FIDO2 38 in 38.2 s, E2E 25 in
-30.9 s, webui 28.7 s, authsite 3 in 3.1 s); `./dev test asan --no-build`
-passed in 364.8 s (builtin 100, touch/Home/Nearby 73 in 193.07 s, storage 39
-in 61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s, fuzz 5
-in 15.07 s, FIDO2 38 in 45.06 s); GCC `-fanalyzer` passed 69 simulator + 28
+0.7.3 validation: `./dev test standard --no-build` passed all 12 groups
+(tooling 42 in 7.2 s, Node 52 in 0.4 s, bridge 9 in 2.8 s, builtin 100 + 33
+screenshots in 4.4 s, touch 100 in 241.3 s, storage 39 in 46.7 s,
+firmware_update 17 in 24.4 s, fuzz 5 in 14.4 s, FIDO2 38 in 37.1 s, E2E 25 in
+29.6 s, webui 31.9 s, authsite 3 in 3.0 s); `./dev test asan --no-build`
+passed in 370.6 s (builtin 100, touch/Home/Nearby 73 in 192.85 s, storage 39
+in 64.37 s, 4 critical E2E in 17.91 s, firmware_update 17 in 28.02 s, fuzz 5
+in 15.23 s, FIDO2 38 in 46.35 s); GCC `-fanalyzer` passed 69 simulator + 28
 firmware sources with 0 findings; QEMU passed 128/128 checks across 3 boots
-(dev app 1,718,096 B / `0x1a3750`; QEMU app 956,784 B / `0xe9970`, 91,792 B /
-`0x16690` ~8.8% free). Hardware validation on the clean 0.7.2 dev build
-`31b2c9b` (board F3:BC) passed features 3/3 in 233.73 s, BLE nearby responder
-1/1 in 89.65 s and USB composite 6/6 in 94.76 s, leaving both boards locked
-with PIN `123456`.
+(dev app 1,718,752 B / `0x1a39e0`; QEMU app 956,768 B / `0xe9960`, 91,808 B /
+`0x166a0` ~8.8% free). Hardware validation on the clean 0.7.3 dev build
+`7934ee1` (board F3:BC) passed features 3/3 in 231.66 s, BLE nearby responder
+1/1 in 90.29 s and USB composite 6/6 in 94.09 s (USB OTA 1,718,752 B,
+`max_frame=1024`, `window=32768`, stream 21.07 s, stream+verify/install
+21.99 s, 76.3 KB/s), leaving both boards locked with PIN `123456`; the
+two-board dual nearby tests passed 3/3 (the cross-connection slot test passed
+with roles swapped to target F3:BC after clearing host BlueZ auto-connect
+trust on 06:38; see HARDENING.md).
 
 Recorded 0.6.2 validation results below are snapshots of the validated
 working tree for dev build `d1701f8-dirty` (1,648,592 B / `0x1927d0`, signed

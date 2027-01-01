@@ -135,10 +135,10 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 - **Versions:** `VERSION` = `0.7.3`; `SECURITY_VERSION` = `1` (compiled as
   `OSM_APP_SECURE_VERSION`, update/anti-rollback policy version); the latest
   recorded 0.6.2 release validation snapshot used dev build `d1701f8-dirty`
-  (historical; re-measure the current source tree). The 0.7.2 tree
+  (historical; re-measure the current source tree). The 0.7.3 tree
   (locked transport/SD cutoff + screen-off power + direct nearby BLE exchange)
-  builds dev app 1,718,096 B (`0x1a3750`, 379,056 B / ~18.1% free
-  per 2 MB OTA slot) and QEMU app 956,784 B (`0xe9970`, 91,792 B / ~8.8% free
+  builds dev app 1,718,752 B (`0x1a39e0`, 378,400 B / ~18.0% free
+  per 2 MB OTA slot) and QEMU app 956,768 B (`0xe9960`, 91,808 B / ~8.8% free
   in its 1 MB factory slot) with QEMU 128/128 checks across 3 boots
   (47+69+12).
 - **User-facing work-queue features (implemented, items 1-7 done):** unified
@@ -189,20 +189,23 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   gated hardware suites passed (details below). Recorded 0.6.2 sizes, build
   IDs and timings are snapshots of the validated working tree (dev build
   `d1701f8-dirty`, 1,648,592 B; signed production build `0x151000`,
-  1,380,352 B), not current-tree measurements. 0.7.2 validation:
-  `./dev test standard --no-build` passed all 12 groups (tooling 36 in 6.7 s,
-  Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33 screenshots in 4.4 s,
-  touch **100** in 240.2 s, storage 39 in 47.1 s, firmware_update 17 in
-  24.8 s, fuzz 5 in 14.5 s, FIDO2 38 in 38.2 s, E2E 25 in 30.9 s, webui
-  28.7 s, authsite 3 in 3.1 s); `./dev test asan --no-build` passed in
-  364.8 s (builtin 100, touch/Home/Nearby 73 in 193.07 s, storage 39 in
-  61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s, fuzz 5
-  in 15.07 s, FIDO2 38 in 45.06 s); QEMU 128/128 checks across 3 boots
-  (956,784 B / `0xe9970`); GCC analyzer 69 simulator + 28 firmware sources,
-  0 findings; dev firmware 1,718,096 B / `0x1a3750`. Gated hardware
-  validation on the clean 0.7.2 dev build `31b2c9b` (board F3:BC) passed
-  features 3/3 (233.73 s), BLE nearby responder 1/1 (89.65 s) and USB
-  composite 6/6 (94.76 s), leaving both boards locked with PIN `123456`.
+  1,380,352 B), not current-tree measurements. 0.7.3 validation:
+  `./dev test standard --no-build` passed all 12 groups (tooling 42 in 7.2 s,
+  Node 52 in 0.4 s, bridge 9 in 2.8 s, builtin 100 + 33 screenshots in 4.4 s,
+  touch **100** in 241.3 s, storage 39 in 46.7 s, firmware_update 17 in
+  24.4 s, fuzz 5 in 14.4 s, FIDO2 38 in 37.1 s, E2E 25 in 29.6 s, webui
+  31.9 s, authsite 3 in 3.0 s); `./dev test asan --no-build` passed in
+  370.6 s (builtin 100, touch/Home/Nearby 73 in 192.85 s, storage 39 in
+  64.37 s, 4 critical E2E in 17.91 s, firmware_update 17 in 28.02 s, fuzz 5
+  in 15.23 s, FIDO2 38 in 46.35 s); QEMU 128/128 checks across 3 boots
+  (956,768 B / `0xe9960`); GCC analyzer 69 simulator + 28 firmware sources,
+  0 findings; dev firmware 1,718,752 B / `0x1a39e0`. Gated hardware
+  validation on the clean 0.7.3 dev build `7934ee1` (board F3:BC) passed
+  features 3/3 (231.66 s), BLE nearby responder 1/1 (90.29 s) and USB
+  composite 6/6 (94.09 s), leaving both boards locked with PIN `123456`; the
+  two-board dual nearby tests passed 3/3 after clearing host BlueZ
+  auto-connect trust on 06:38 and swapping the cross-connection roles so the
+  host targeted F3:BC.
   Earlier hardware validation on a second ES3C35P dev board (OSM-0638, build
   `05a4f55-dirty`, fresh Setup PIN `123456`) passed
   `tests/firmware_nearby_test.py` 1/1 in 91.52 s and
@@ -338,7 +341,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   `CMD:SIM_IDLE`) and `OSM_PEER_*` timeout env overrides; firmware NimBLE
   central/observer/GATT client roles are enabled within the 4-connection
   budget and `debug_ui` exposes `CMD:PEER_STATE`. `tests/ui_nearby_test.py`
-  (12 tests) covers the shared state/UI; gated `tests/firmware_nearby_test.py`
+  (14 tests) covers the shared state/UI; gated `tests/firmware_nearby_test.py`
   drives the real 0xFE10/0xFE11 responder over BLE and the debug console, and
   the gated two-board `tests/firmware_nearby_dual_test.py` drives board A's
   real central against board B's responder plus host BlueZ as a simultaneous
@@ -353,7 +356,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   The earlier 0.6.2 second-board validation (`05a4f55-dirty`) passed
   `firmware_nearby_test.py` 1/1 in 91.52 s and `firmware_webapp_test.py` 1/1
   in 27.81 s. Current dev firmware `firmware/build/osm_firmware.bin`
-  (1,718,096 B / `0x1a3750`), QEMU (128/128 checks, 956,784 B / `0xe9970`) and
+  (1,718,752 B / `0x1a39e0`), QEMU (128/128 checks, 956,768 B / `0xe9960`) and
   locally signed production image (not flashed, no eFuses) build with 69
   simulator + 28 firmware static-analysis sources clean.
 - **Signed firmware updates (implemented over BLE and USB CDC):** `osm/src/fw_update.c/.h` +
@@ -555,12 +558,12 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   `firmware/sdkconfig.qemu.defaults`; regenerate any stale local
   `firmware/sdkconfig.qemu` with `--fresh-config` after default changes):
   128/128 checks across 3 boots (47+69+12, `RESULT:PASS pass=128 fail=0`),
-  app 956,784 B (`0xe9970`, 91,792 B / `0x16690`, ~8.8% free in its 1 MB
+  app 956,768 B (`0xe9960`, 91,808 B / `0x166a0`, ~8.8% free in its 1 MB
   factory slot). The 0.6.2 release snapshot was 125/125 in 74.5 s with app
   934,240 B (`0xe4160`, 114,336 B / `0x1bea0`). Hardware results are listed
   above and in `docs/HARDENING.md`.
-  The 0.7.2 dev app size is 1,718,096 B (`0x1a3750`,
-  379,056 B / `0x5c8b0`, ~18.1% free in each 2 MB ES3C35P OTA slot).
+  The 0.7.3 dev app size is 1,718,752 B (`0x1a39e0`,
+  378,400 B / `0x5c620`, ~18.0% free in each 2 MB ES3C35P OTA slot).
   The 0.6.2 release snapshot dev app size is 1,648,592 B (`0x1927d0`,
   `0x6d830` B = 448,560 B / ~21.4% free in each 2 MB ES3C35P OTA slot); the
   release snapshot locally built Secure Boot-signed production image is
@@ -1703,7 +1706,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   mappings), captures `OSM_QEMU_TEST:` markers with timeout, requires
   `PHASE1_PASS`, `PHASE2_PASS`, `PHASE3_PASS` and cumulative `RESULT:PASS`
   (128 checks across three boots via RTC_NOINIT phase/count state; app
-  956,784 B / `0xe9970`). Phase 1
+  956,768 B / `0xe9960`). Phase 1
   (47 checks) covers fresh Setup, PSRAM/LittleFS/tasks, RNG/crypto, PIN vault,
   contacts/messages/revision/pending key, pairing approval, HELLO reauth, DIAG
   JSON, rename, `OSM:TIME`, fragmented `OSM:MSG` + host ACK clearing outbox,
@@ -2776,9 +2779,9 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   TOTP authenticator, Home launcher, work-queue features, locked-state cutoff,
   screen-off power work and direct nearby BLE exchange with
   `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  0.7.2 dev app binary **1,718,096 B (`0x1a3750`, 379,056 B / `0x5c8b0`,
-  ~18.1% free in each 2 MB ES3C35P OTA slot)**; current QEMU
-  profile app **956,784 B (`0xe9970`, 91,792 B / `0x16690`, ~8.8% free in
+  0.7.3 dev app binary **1,718,752 B (`0x1a39e0`, 378,400 B / `0x5c620`,
+  ~18.0% free in each 2 MB ES3C35P OTA slot)**; current QEMU
+  profile app **956,768 B (`0xe9960`, 91,808 B / `0x166a0`, ~8.8% free in
   its 1 MB factory slot)**. The 0.6.2 release snapshot dev app binary was
   **1,648,592 B (`0x1927d0`, `0x6d830` B = 448,560 B / ~21.4% free)** and
   snapshot QEMU app was **934,240 B (`0xe4160`, 114,336 B / `0x1bea0`

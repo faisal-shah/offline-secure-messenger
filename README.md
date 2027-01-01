@@ -778,17 +778,21 @@ suite contains 38 tests, and `webui` includes
 the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning
-and blocked-service-worker tolerance. 0.7.2 validation passed: `standard` all
-12 groups (tooling 36 in 6.7 s, Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin
-100 + 33 screenshots in 4.4 s, touch 100 in 240.2 s, storage 39 in 47.1 s,
-firmware_update 17 in 24.8 s, fuzz 5 in 14.5 s, FIDO2 38 in 38.2 s, E2E 25
-in 30.9 s, webui 28.7 s, authsite 3 in 3.1 s), ASan/UBSan in 364.8 s, GCC
-`-fanalyzer` over 69 simulator + 28 firmware sources with 0 findings, and QEMU
-128/128 across 3 boots (dev app 1,718,096 B / `0x1a3750`; QEMU app 956,784 B
-/ `0xe9970`). Hardware validation on the prior 0.7.2 candidate build
-`31b2c9b` passed features 3/3 in 233.73 s, BLE nearby responder 1/1 in
-89.65 s and USB composite 6/6 in 94.76 s, leaving both boards locked with PIN
-`123456`; details are recorded in [`docs/HARDENING.md`](docs/HARDENING.md).
+and blocked-service-worker tolerance. 0.7.3 validation passed: `standard` all
+12 groups (tooling 42 in 7.2 s, Node 52 in 0.4 s, bridge 9 in 2.8 s, builtin
+100 + 33 screenshots in 4.4 s, touch 100 in 241.3 s, storage 39 in 46.7 s,
+firmware_update 17 in 24.4 s, fuzz 5 in 14.4 s, FIDO2 38 in 37.1 s, E2E 25
+in 29.6 s, webui 31.9 s, authsite 3 in 3.0 s), ASan/UBSan in 370.6 s (builtin
+100, touch/Home/Nearby 73 in 192.85 s, storage 39 in 64.37 s, 4 critical E2E
+in 17.91 s, firmware_update 17 in 28.02 s, fuzz 5 in 15.23 s, FIDO2 38 in
+46.35 s), GCC `-fanalyzer` over 69 simulator + 28 firmware sources with 0
+findings, and QEMU 128/128 across 3 boots (dev app 1,718,752 B / `0x1a39e0`;
+QEMU app 956,768 B / `0xe9960`). Hardware validation on the clean 0.7.3 dev
+build `7934ee1` passed features 3/3 in 231.66 s, BLE nearby responder 1/1 in
+90.29 s, USB composite 6/6 in 94.09 s and the two-board dual nearby tests
+3/3, leaving both boards locked with PIN `123456`; details (including the
+host-BlueZ role swap for the cross-connection test) are recorded in
+[`docs/HARDENING.md`](docs/HARDENING.md).
 Recorded 0.6.2 validation results
 below are snapshots of the validated working tree for dev build
 `d1701f8-dirty`
