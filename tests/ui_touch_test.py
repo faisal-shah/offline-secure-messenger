@@ -2026,6 +2026,44 @@ def test_clock_sync_from_companion():
                        desc=f"boundary offset {sign}14:00 saved")
             assert o.clock()["tz"] == want_tz, (want_tz, o.clock())
 
+        # Host sync updates an unedited UTC offset modal while it is open,
+        # but preserves unsaved modal edits; cancelling keeps the synced value.
+        o.tap_obj_scroll("utc_offset_btn")
+        assert o.text("utc_offset_sign_btn") == "UTC-"
+        assert o.text("utc_offset_input") == "14:00"
+        epoch_sync1 = calendar.timegm((2032, 5, 6, 10, 46, 0))
+        ca.send_message(CHAR_UUID_RX,
+                        f"OSM:TIME:{epoch_sync1}:-300".encode())
+        o.wait_for(lambda: (o.clock() or {}).get("tz") == -300,
+                   desc="host sync inside UTC modal")
+        o.wait_for(lambda: o.text("utc_offset_input") == "05:00",
+                   desc="unedited UTC modal refreshed by host sync")
+        assert o.text("utc_offset_sign_btn") == "UTC-"
+        assert o.text("utc_offset_preview") == "UTC-05:00"
+        assert "UTC offset: UTC-05:00" in (o.text("utc_offset_btn") or "")
+        assert o.ui_state()["modals"] == "1"
+        o.open_textarea("utc_offset_input")
+        o.backspace(5)
+        o.type_text("07:00")
+        o.tap_obj("utc_offset_sign_btn")
+        assert o.text("utc_offset_preview") == "UTC+07:00"
+        epoch_sync2 = calendar.timegm((2032, 5, 6, 10, 48, 0))
+        ca.send_message(CHAR_UUID_RX,
+                        f"OSM:TIME:{epoch_sync2}:-240".encode())
+        o.wait_for(lambda: (o.clock() or {}).get("tz") == -240,
+                   desc="host sync during UTC modal edit")
+        o.wait_for(lambda: "UTC offset: UTC-04:00" in (
+                       o.text("utc_offset_btn") or ""),
+                   desc="Settings row refreshed during UTC modal edit")
+        assert o.text("utc_offset_input") == "07:00"
+        assert o.text("utc_offset_sign_btn") == "UTC+"
+        assert o.text("utc_offset_preview") == "UTC+07:00"
+        o.tap_obj("utc_offset_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="UTC modal cancel after host sync")
+        assert o.clock()["tz"] == -240
+        assert "UTC offset: UTC-04:00" in (o.text("utc_offset_btn") or "")
+
         # Authenticated OSM:TIME sync updates the offset and refreshes the
         # Settings row while open; then set a manual offset to verify
         # persistence across process restart.

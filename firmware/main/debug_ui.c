@@ -1080,6 +1080,23 @@ bool debug_ui_handle_cdc_line(const char *line, const char **response,
     return true;
 }
 
+/* Retry short/failed console writes. The USB-Serial/JTAG connection monitor
+ * can briefly report disconnected around tick/SOF alignment; a single
+ * write() then returns -1 and would silently drop a command response. */
+static void debug_console_write(const char *data, size_t len)
+{
+    if (!data || len == 0) return;
+    size_t off = 0;
+    for (int attempt = 0; attempt < 200 && off < len; attempt++) {
+        ssize_t n = write(STDOUT_FILENO, data + off, len - off);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        vTaskDelay(pdMS_TO_TICKS(usb_serial_jtag_is_connected() ? 1 : 5));
+    }
+}
+
 static void debug_serial_task(void *arg)
 {
     (void)arg;
@@ -1107,7 +1124,7 @@ static void debug_serial_task(void *arg)
                 if (c == '\n') {
                     if (overflow) {
                         const char *err = "CMD:ERR:command_too_long\n";
-                        (void)write(STDOUT_FILENO, err, strlen(err));
+                        debug_console_write(err, strlen(err));
                     } else if (line_len > 0) {
                         line[line_len] = '\0';
                         debug_cmd_t cmd;
@@ -1116,7 +1133,7 @@ static void debug_serial_task(void *arg)
                         if (xQueueSend(s_cmd_queue, &cmd,
                                        portMAX_DELAY) == pdTRUE &&
                             xSemaphoreTake(s_resp_sem, portMAX_DELAY) == pdTRUE) {
-                            (void)write(STDOUT_FILENO, s_resp_buf, s_resp_len);
+                            debug_console_write(s_resp_buf, s_resp_len);
                             if (s_resp_reboot) {
                                 s_resp_reboot = false;
                                 /* Wait for the response line to leave the USB

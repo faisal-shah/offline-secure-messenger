@@ -167,7 +167,8 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   `utc_offset_btn` shows `UTC±HH:MM` and opens a modal with `UTC+`/`UTC-`
   sign toggle, `HH:MM` numeric field and live preview (`UTC-14:00` to
   `UTC+14:00`; Save persists via `app_set_utc_offset_minutes()` with rollback
-  on failure, Cancel discards; host `OSM:TIME` also updates the offset);
+  on failure, Cancel discards; host `OSM:TIME` also updates the offset and
+  refreshes an unedited open modal while preserving unsaved modal edits);
   lock-screen attempt warning and live
   cooldown countdown (`lock_attempt_warning`, `lock_error`, `scr_lock_tick`);
   offline/PWA Companion shell (`manifest.webmanifest` three icon entries,
