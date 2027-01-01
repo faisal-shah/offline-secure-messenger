@@ -121,20 +121,11 @@ static void touch_clear_report(void)
     if (s_tp) touch_cache_clear();
 }
 
-static void touch_log_read_error(esp_err_t err)
-{
-    static int64_t last_log_us;
-    int64_t now = esp_timer_get_time();
-    if (now - last_log_us >= 5000000) {
-        last_log_us = now;
-        ESP_LOGW(TAG, "touch I2C read failed (%s); continuing without touch",
-                 esp_err_to_name(err));
-    }
-}
-
 /* LVGL's port calls esp_lcd_touch_read_data() under ESP_ERROR_CHECK, so a
  * transient I2C failure must be reported as "no touch this frame" rather
- * than propagated (which would abort and reset the MCU). */
+ * than propagated (which would abort and reset the MCU). Do not log here:
+ * ESP_LOG writes to the shared USB-Serial/JTAG console concurrently with
+ * the debug-command response writer and can interleave a CMD line. */
 static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
 {
     if (s_low_power) {
@@ -147,7 +138,6 @@ static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
         if (len > sizeof(buf)) len = sizeof(buf);
         esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, buf, len);
         if (err != ESP_OK) {
-            touch_log_read_error(err);
             touch_cache_clear();
             return ESP_OK;
         }
@@ -175,14 +165,12 @@ static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
     uint8_t adv = 0;
     esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, &adv, 1);
     if (err != ESP_OK) {
-        touch_log_read_error(err);
         touch_cache_clear();
         return ESP_OK;
     }
     if (adv & TOUCH_WITH_COORD_BIT) {
         err = s_orig_read_data(tp);
         if (err != ESP_OK) {
-            touch_log_read_error(err);
             touch_cache_clear();
             return ESP_OK;
         }

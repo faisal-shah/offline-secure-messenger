@@ -769,7 +769,7 @@ pending-save/clean-unlock skip, contact-delete/pairing/host-rename/setup
 rollback, locked-inbox clear/trim fail-closed, inbound/contact-delete rollback
 fail-closed, missing device/hosts fail-closed, unprovisioned Setup pairing
 rejection, outbox reassignment, and outbox routing persistence via
-`CMD:TEST_FAIL_STORAGE`), `tooling` contains 36 tests (including firmware
+`CMD:TEST_FAIL_STORAGE`), `tooling` contains 42 tests (including firmware
 session/debug-buffer/low-power/USB-watchdog host tests and release-tool
 validation), Node contains 52 tests (including browser
 ACK-after-acceptance/rollback, old-link cleanup, shared-GATT replacement,
