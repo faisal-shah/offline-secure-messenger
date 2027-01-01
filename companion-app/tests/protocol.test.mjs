@@ -1020,15 +1020,40 @@ test("old WebBluetoothLink disconnect does not clear the active reconnect", asyn
   link2.onFragment = (b) => seen2.push(Array.from(b));
   await link2.connect();
   link1.disconnect();
+  assert.equal(device.state.connected, true,
+    "closing the stale link must not disconnect the shared active GATT link");
+  assert.equal(device.state.disconnectCalls, 0);
   const txUuid = "0000fe02-0000-1000-8000-00805f9b34fb";
   const firstTx = device.state.chars.find((c) => c.uuid === txUuid);
   firstTx.emit([7, 8, 9]);
   assert.deepEqual(seen2, [[7, 8, 9]], "notifications still route to the new link");
   assert.deepEqual(seen1, []);
   link2.disconnect();
+  assert.equal(device.state.connected, false);
+  assert.equal(device.state.disconnectCalls, 1);
   firstTx.emit([1, 2]);
   assert.deepEqual(seen2, [[7, 8, 9]], "closed active link receives nothing");
 });
+
+test("failed Bluetooth replacement attempt preserves the active GATT link", async () => {
+  const device = fakeBluetoothDevice("bt-failed-replacement");
+  const link1 = new WebBluetoothLink(device);
+  const seen1 = [];
+  link1.onFragment = (b) => seen1.push(Array.from(b));
+  await link1.connect();
+  const tx = device.state.chars.find(
+    (c) => c.uuid === "0000fe02-0000-1000-8000-00805f9b34fb");
+  const bad = new WebBluetoothLink(device);
+  bad.disconnect();
+  assert.equal(device.state.connected, true);
+  assert.equal(device.state.disconnectCalls, 0);
+  tx.emit([3, 4]);
+  assert.deepEqual(seen1, [[3, 4]]);
+  link1.disconnect();
+  assert.equal(device.state.connected, false);
+  assert.equal(device.state.disconnectCalls, 1);
+});
+
 
 test("WebSerialLink rejects connect cancelled during a pending port.open", async () => {
   let resolveOpen;
@@ -1092,5 +1117,60 @@ test("WebSerialLink quick reconnect waits for cancelled open to close", async ()
   resolveOpen2();
   const err2 = await p2;
   assert.ok(err2 instanceof Error && /cancelled/i.test(err2.message));
+});
+
+test("cancelled WebSerial reconnect keeps the previous shutdown barrier", async () => {
+  let resolveOpen1, resolveOpen3, resolveClose1;
+  let openCalls = 0;
+  let closeCalls = 0;
+  const readable = new ReadableStream({ start() {} });
+  const writable = new WritableStream({ write() {} });
+  const port = {
+    readable,
+    get writable() { return writable; },
+    open() {
+      openCalls++;
+      if (openCalls === 1)
+        return new Promise((r) => { resolveOpen1 = r; });
+      return new Promise((r) => { resolveOpen3 = r; });
+    },
+    close() {
+      closeCalls++;
+      if (closeCalls === 1)
+        return new Promise((r) => { resolveClose1 = r; });
+      return Promise.resolve();
+    },
+  };
+  const link1 = new WebSerialLink(port);
+  const p1 = link1.connect();
+  await new Promise((r) => setTimeout(r, 0));
+  resolveOpen1();
+  await p1;
+  link1.disconnect();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(closeCalls, 1, "first close pending");
+
+  // Reconnect link2 starts waiting for link1's in-flight close, then is
+  // cancelled before it can open.
+  const link2 = new WebSerialLink(port);
+  const p2 = link2.connect().catch((e) => e);
+  await new Promise((r) => setTimeout(r, 0));
+  link2.disconnect();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // A third connect must still wait for link1's real close, not a resolved
+  // barrier installed by the cancelled link2.
+  const link3 = new WebSerialLink(port);
+  const p3 = link3.connect().catch((e) => e);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(openCalls, 1, "link3 must wait for the actual previous close");
+  resolveClose1();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(openCalls, 2, "only link3 opens after link1 finishes closing");
+  resolveOpen3();
+  await p3;
+  const err2 = await p2;
+  assert.ok(err2 instanceof Error && /cancelled/i.test(err2.message));
+  link3.disconnect();
 });
 

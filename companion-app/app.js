@@ -754,6 +754,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         state.selectedDeviceId = prevSelected;
         return false;
       }
+      if (selectedDeviceId !== prevSelected) clearDeviceDrafts();
       settled = true;
       clearTimers();
       if (currentHandshake?.id === handshakeId) currentHandshake = null;
@@ -939,6 +940,15 @@ async function pairNewBluetooth() {
     btDevice = await pickBluetoothDevice();
   } catch (e) {
     reportPairingError(e);
+    return;
+  }
+  const alreadyConnected = state.devices.some((d) => {
+    if (d.btId !== btDevice.id) return false;
+    const r = runtime.get(d.id);
+    return r && (r.status === "connected" || r.status === "connecting");
+  });
+  if (alreadyConnected) {
+    showToast("This Bluetooth device is already connected. Disconnect it before pairing again.", "error");
     return;
   }
   try {
@@ -1468,6 +1478,7 @@ async function unpairDevice(deviceId) {
     showToast("Could not save the unpair in this browser. The device record was kept.", "error");
     return;
   }
+  if (selectedDeviceId !== prevSelected) clearDeviceDrafts();
   if (r?.conn) {
     try { r.conn.close(); } catch {}
   }
@@ -1519,6 +1530,7 @@ function confirmRemoveLocal(dev) {
         renderAll();
         return;
       }
+      if (selectedDeviceId !== prevSelected) clearDeviceDrafts();
       rejectPendingTotp(dev.id,
         "This device was removed before it confirmed the authenticator entry.");
       totpStatusByDevice.delete(dev.id);
@@ -1876,7 +1888,6 @@ let pendingFwAbort = Promise.resolve();
 
 function finishFwAbortDrain(state = fwAbortDrain) {
   if (!state || fwAbortDrain !== state) return;
-  clearTimeout(state.timer);
   fwAbortDrain = null;
   state.resolve();
   renderFirmwareCard();
@@ -1886,8 +1897,11 @@ function beginFwAbortDrain(deviceId, conn) {
   if (fwAbortDrain) finishFwAbortDrain();
   let resolve;
   const promise = new Promise((r) => { resolve = r; });
-  const state = { deviceId, conn, resolve, timer: null };
-  state.timer = setTimeout(() => finishFwAbortDrain(state), 4000);
+  const state = { deviceId, conn, resolve };
+  /* Wait for the device's terminal abort response (or connection loss /
+     replacement, which finishes the drain elsewhere). A fixed short timer
+     could let a new update start while a slow preparing/erase abort reply is
+     still in flight, letting the stale reply corrupt the next session. */
   fwAbortDrain = state;
   // Preserve pendingFwAbort as the drain promise for callers that await it.
   pendingFwAbort = promise;
@@ -2081,9 +2095,11 @@ function installSelectedFirmware() {
 }
 
 function handleFirmwareEnvelope(deviceId, msg) {
-  if (fwAbortDrain && fwAbortDrain.deviceId === deviceId &&
-      (msg.type === "fw_denied" || msg.type === "fw_error")) {
-    finishFwAbortDrain();
+  if (fwAbortDrain && fwAbortDrain.deviceId === deviceId) {
+    if (msg.type === "fw_denied" || msg.type === "fw_error")
+      finishFwAbortDrain();
+    /* Drain every other firmware message from the cancelled transaction so
+       nothing can leak into a later update session. */
     return;
   }
   const update = updateSession;
@@ -2202,6 +2218,24 @@ function setTotpStatus(text, isError = false, deviceId = selectedDeviceId) {
     el.totpStatus.textContent = cur?.text || "";
     el.totpStatus.style.color = cur?.error ? "var(--red)" : "";
   }
+}
+
+function clearDeviceDrafts() {
+  el.pasteInput.value = "";
+  el.sendHint.classList.remove("error");
+  el.sendHint.textContent = "";
+  totpQrDecodeSeq++;
+  el.totpQrStatus.textContent = "";
+  el.totpQrStatus.style.color = "";
+  el.totpInput.value = "";
+  el.totpNameInput.value = "";
+  el.totpIssuerInput.value = "";
+  el.totpAccountInput.value = "";
+  totpPreview = null;
+  el.totpPreview.classList.add("hidden");
+  showTotpError("");
+  setTotpStatus("");
+  updateTotpSendButton();
 }
 
 function updateTotpSendButton() {
@@ -2576,8 +2610,10 @@ function renderSimPanel() {
         kind: rec ? "" : "primary",
         onClick: async () => {
           if (rec) {
+            const changed = selectedDeviceId !== rec.id;
             selectedDeviceId = rec.id;
             activeTab = "queue";
+            if (changed) clearDeviceDrafts();
             saveState();
             renderAll();
             if (deviceStatus(rec) === "connected") return;
@@ -3055,9 +3091,7 @@ el.deviceList.addEventListener("click", (e) => {
   selectedDeviceId = id;
   if (changed) {
     activeTab = "queue";
-    el.pasteInput.value = "";
-    el.sendHint.classList.remove("error");
-    el.sendHint.textContent = "";
+    clearDeviceDrafts();
   }
   saveState();
   renderAll();

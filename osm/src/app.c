@@ -572,11 +572,18 @@ static void outbox_reassign_removed_host(const char *host_id)
     scr_outbox_refresh_if_active();
 }
 
+#ifndef OSM_MCU_BUILD
+static bool s_test_fail_send;
+#endif
+
 static bool send_envelope_to_client(int client_idx, const char *envelope)
 {
     if (client_idx < 0 || client_idx >= TRANSPORT_MAX_CLIENTS) return false;
     if (g_app.transport.clients[client_idx].state != CLIENT_CONNECTED)
         return false;
+#ifndef OSM_MCU_BUILD
+    if (s_test_fail_send) return false;
+#endif
     return transport_send_message(&g_app.transport, client_idx, CHAR_UUID_TX,
                                   (const uint8_t *)envelope,
                                   strlen(envelope));
@@ -843,11 +850,17 @@ static bool pair_approve_session(int client_idx)
         }
         if (!hosts_save()) {
             /* The compensating write failed: reload what is actually on
-             * disk so RAM matches storage, and keep the prompt retryable.
-             * The stale host record can be retried by the same host_id. */
+             * disk so RAM matches storage. If even the reload fails, fail
+             * closed instead of keeping an unlocked app with corrupt host
+             * storage and stale session indices. */
             app_log("Hosts", "Pairing rollback not persisted; reloading hosts");
             hosts_load();
             g_app.storage_error = true;
+            if (g_app.storage_corrupt) {
+                app_vault_fail_closed(
+                    "Pairing rollback reload failed; locking fail-closed");
+                return false;
+            }
         }
         sess->state = CLIENT_SESS_PAIR_PROMPT;
         sess->host_idx = -1;
@@ -969,6 +982,11 @@ static void handle_pair2_request(int client_idx, const char *arg)
         app_log("CA->OSM", "Pairing denied: device locked");
         return;
     }
+    if (!g_app.identity.valid || !lock_has_pin()) {
+        send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "busy");
+        app_log("CA->OSM", "Pairing denied: device not provisioned");
+        return;
+    }
     if (fw_update_is_active()) {
         send_envelope_to_client(client_idx, MSG_PREFIX_PAIR_DENIED "busy");
         app_log("CA->OSM", "Pairing denied: firmware update in progress");
@@ -1062,6 +1080,11 @@ static void handle_pair2_request(int client_idx, const char *arg)
 
 static void handle_auth_req(int client_idx, const char *arg)
 {
+    if (!g_app.identity.valid || !lock_has_pin()) {
+        app_log("CA->OSM", "AUTH_REQ rejected: device not provisioned");
+        session_clear(client_idx);
+        return;
+    }
     const char *c1 = strchr(arg, ':');
     if (!c1 || strchr(c1 + 1, ':')) {
         app_log("CA->OSM", "Malformed AUTH_REQ message");
@@ -2005,8 +2028,12 @@ void app_process_locked_inbox(void)
             memset(&g_app.locked_inbox[i], 0,
                    sizeof(g_app.locked_inbox[i]));
         g_app.locked_inbox_count = keep;
-        if (!locked_inbox_save())
-            app_log("Lock", "Could not persist deferred locked inbox");
+        if (!locked_inbox_save()) {
+            app_log("Lock", "Could not persist deferred locked inbox; locking fail-closed");
+            app_vault_fail_closed(
+                "Locked inbox trim not persisted; locking fail-closed");
+            return;
+        }
         app_log("Lock", "Some locked envelopes deferred (storage full)");
     } else {
         /* All entries need retry later; keep them persisted. */
@@ -2169,6 +2196,8 @@ static bool app_has_unsaved_draft(void)
         const char *text = ta ? lv_textarea_get_text(ta) : NULL;
         if (text && text[0]) return true;
     }
+    if (g_app.current_screen == SCR_TIME && scr_time_is_editing())
+        return true;
     return false;
 }
 
@@ -2332,11 +2361,14 @@ static bool handle_encrypted_msg(const char *ciphertext)
                 if (!contacts_save()) {
                     if (c->unread_count > 0) c->unread_count--;
                     messages_delete_by_id(msg_id);
-                    if (!messages_save())
-                        app_log("CA->OSM", "Message rollback save failed");
+                    bool rolled_back = messages_save();
                     app_log("CA->OSM", "Unread count save failed; acknowledgement deferred");
                     secure_zero(plaintext, sizeof(plaintext));
                     secure_zero(raw, sizeof(raw));
+                    if (!rolled_back) {
+                        app_vault_fail_closed(
+                            "Message rollback save failed; locking fail-closed");
+                    }
                     return false;
                 }
                 ui_status_bar_refresh_all();
@@ -4892,6 +4924,30 @@ static void process_stdin_command(char *cmd)
         } else {
             printf("CMD:ERR:no_pair_prompt\n");
         }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEST_FAIL_SEND:", 19) == 0) {
+        long v = -1;
+        if (parse_dec_full(cmd + 19, 0, 1, &v)) {
+            s_test_fail_send = v != 0;
+            printf("CMD:OK:test_fail_send:%ld\n", v);
+        } else {
+            printf("CMD:ERR:test_fail_send\n");
+        }
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEST_REMOVE:", 16) == 0) {
+        const char *name = cmd + 16;
+        bool ok = false;
+        if (name[0] && !strchr(name, '/') && !strstr(name, "..")) {
+            if (secure_storage_exists(SEC_TIER_DEVICE, name))
+                ok = secure_storage_remove(SEC_TIER_DEVICE, name);
+            else if (secure_storage_exists(SEC_TIER_VAULT, name))
+                ok = secure_storage_remove(SEC_TIER_VAULT, name);
+            else
+                ok = true;
+        }
+        printf("CMD:%s:test_remove\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
     else if (strcmp(cmd, "CMD:TEST_FIDO_REMOVE_COUNTERS") == 0) {

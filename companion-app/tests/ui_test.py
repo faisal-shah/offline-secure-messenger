@@ -757,6 +757,35 @@ def main():
             page.wait_for_selector(".queue-card:has-text('For Bob')", timeout=2000)
             assert "For Carol" not in page.locator("#queue-list").inner_text()
             page.locator(".device-item", has_text="Bob").click()
+
+            # Switching devices (sidebar or simulator panel) clears the
+            # previous device's paste draft and TOTP provisioning preview.
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill("OSM:MSG:stale-for-bob")
+            page.locator("#tab-totp").click()
+            page.locator("#totp-input").fill(
+                "otpauth://totp/Stale:bob?secret=JBSWY3DPEHPK3PXP")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            page.locator(".sim-row:has-text('Living Room') button").click()
+            page.wait_for_function(
+                "document.getElementById('dev-name').textContent === 'Living Room'",
+                timeout=3000)
+            assert_eq(page.locator("#paste-input").input_value(), "")
+            assert_eq(page.locator("#totp-input").input_value(), "")
+            assert page.locator("#totp-preview.hidden").count() == 1
+            page.locator("#tab-send").click()
+            page.locator("#paste-input").fill("OSM:MSG:stale-for-alice")
+            page.locator("#tab-totp").click()
+            page.locator("#totp-input").fill(
+                "otpauth://totp/Stale:alice?secret=JBSWY3DPEHPK3PXP")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            page.locator(".device-item", has_text="Bob").click()
+            page.wait_for_function(
+                "document.getElementById('dev-name').textContent === 'Bob'",
+                timeout=3000)
+            assert_eq(page.locator("#paste-input").input_value(), "")
+            assert_eq(page.locator("#totp-input").input_value(), "")
+            assert page.locator("#totp-preview.hidden").count() == 1
             screenshot(page, "web_07_multi_device.png")
             print("PASS: multiple devices with independent queues")
 

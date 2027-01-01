@@ -67,7 +67,13 @@ async function fetchShell(request) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
   try {
-    return await fetch(request, { signal: controller.signal });
+    const response = await fetch(request, { signal: controller.signal });
+    if (response) {
+      /* Headers alone are not a complete response: consume a clone inside
+       * the same abort window so a stalled body also falls back to cache. */
+      await response.clone().arrayBuffer();
+    }
+    return response;
   } finally {
     clearTimeout(timer);
   }

@@ -805,6 +805,7 @@ def test_tcp_framing_boundaries_and_malformed_fragments(tmp_path):
     osm = start_osm(work, "OSM-Frame")
     ca = TcpClient(osm.port, "CA-Frame")
     try:
+        assert osm.send_cmd("CMD:KEYGEN").startswith("CMD:OK:keygen")
         assert ca.connect(), "CA failed to connect"
 
         # Set a known clock via a valid frame, then prove malformed fragments
@@ -1074,6 +1075,7 @@ def test_diag_and_host_protocol(tmp_path):
     osm = start_osm(work, "OSM-A")
     ca = ca2 = rogue = None
     try:
+        assert osm.send_cmd("CMD:KEYGEN").startswith("CMD:OK:keygen")
         ca = TcpClient(osm.port, "Laptop")
         assert ca.connect(), ca.last_error
         assert ca.device_id and re.fullmatch(r"OSM-[0-9A-Fa-f]{12}", ca.device_id)
@@ -1181,6 +1183,7 @@ def test_manual_pair_approval_and_deny(tmp_path):
                     auto_pair=False)
     ca = denied = None
     try:
+        assert osm.send_cmd("CMD:KEYGEN").startswith("CMD:OK:keygen")
         ca = TcpClient(osm.port, "Manual")
         assert ca.connect(pair=False), "socket failed"
         ca.pair_request("Manual")

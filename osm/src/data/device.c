@@ -5,6 +5,7 @@
 #include "../hal/hal_rng.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
+#include "../hal/hal_log.h"
 #include "../json_flat.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -177,6 +178,26 @@ bool device_save(void)
     return ok;
 }
 
+static bool device_any_state_files_exist(void)
+{
+    static const char *device_files[] = {
+        "data_lock.json", "data_hosts.json", "data_locked_inbox.json",
+    };
+    static const char *vault_files[] = {
+        "data_identity.json", "data_contacts.json", "data_messages.json",
+        "data_outbox.json", "data_pending_keys.json", "data_passwords.json",
+        "data_totp.json", "data_fido.dat", "data_fido_counters.dat",
+        "data_fido_pin.dat",
+    };
+    for (size_t i = 0; i < sizeof(device_files) / sizeof(device_files[0]); i++)
+        if (secure_storage_exists(SEC_TIER_DEVICE, device_files[i]))
+            return true;
+    for (size_t i = 0; i < sizeof(vault_files) / sizeof(vault_files[0]); i++)
+        if (secure_storage_exists(SEC_TIER_VAULT, vault_files[i]))
+            return true;
+    return false;
+}
+
 void device_load(const char *override_name)
 {
     g_app.device_id[0] = '\0';
@@ -195,6 +216,15 @@ void device_load(const char *override_name)
 
     size_t len = 0;
     bool exists = secure_storage_exists(SEC_TIER_DEVICE, DEVICE_FILE);
+    if (!exists && device_any_state_files_exist()) {
+        /* A provisioned device whose device record disappeared must fail
+         * closed instead of silently minting a new ID/settings that breaks
+         * existing host bindings (device ID is part of auth/TOTP AAD). */
+        s_device_file_corrupt = true;
+        g_app.storage_corrupt = true;
+        g_app.storage_error = true;
+        hal_log("Device", "data_device.json missing on provisioned device; failing closed");
+    }
     char *buf = secure_storage_read(SEC_TIER_DEVICE, DEVICE_FILE, &len);
     if (buf) {
         have_file = true;
@@ -537,11 +567,14 @@ void hosts_load(void)
     bool exists = secure_storage_exists(SEC_TIER_DEVICE, HOSTS_FILE);
     char *buf = secure_storage_read(SEC_TIER_DEVICE, HOSTS_FILE, &len);
     if (!buf) {
-        if (exists) {
+        if (exists || g_app.active_host_id[0]) {
             s_hosts_file_corrupt = true;
             g_app.storage_corrupt = true;
             g_app.storage_error = true;
-            app_log("Hosts", "Hosts file unreadable — failing closed");
+            if (exists)
+                app_log("Hosts", "Hosts file unreadable — failing closed");
+            else
+                app_log("Hosts", "Hosts file missing while active host set — failing closed");
         }
         return;
     }

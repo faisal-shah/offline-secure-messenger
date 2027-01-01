@@ -312,11 +312,18 @@ def _defaults_paths(
                 "Production builds require a signing key: pass --signing-key PATH "
                 "or set OSM_PRODUCTION_SIGNING_KEY."
             )
-        key = signing_key.resolve()
-        if not key.is_file():
-            raise ToolError(f"Signing key not found: {key}")
-        if any(ch in str(key) for ch in ('"', "\n", "\r")):
+        raw_key = str(signing_key)
+        if any(ch in raw_key for ch in ("\n", "\r", "\x00")) or \
+                "-----BEGIN" in raw_key:
+            # Never echo potentially secret PEM contents back to stderr/logs.
+            raise ToolError(
+                "Signing key must be a path to a PEM file, not PEM contents"
+            )
+        if any(ch in raw_key for ch in ('"',)):
             raise ToolError("Signing key path contains unsupported characters")
+        key = signing_key.expanduser().resolve()
+        if not key.is_file():
+            raise ToolError("Signing key file not found")
         overlay = root / "sdkconfig.prod.signing"
         overlay.write_text(f'CONFIG_SECURE_BOOT_SIGNING_KEY="{key}"\n')
         defaults = [
@@ -350,9 +357,22 @@ def _prepare_firmware_build(
         info(f"Removing {build_dir.relative_to(REPO_ROOT)}")
         shutil.rmtree(build_dir)
 
-    key_path = Path(signing_key).expanduser() if signing_key else None
-    if profile == "prod" and key_path is None and os.environ.get("OSM_PRODUCTION_SIGNING_KEY"):
-        key_path = Path(os.environ["OSM_PRODUCTION_SIGNING_KEY"]).expanduser()
+    key_input = signing_key
+    if profile == "prod" and not key_input:
+        env_key = os.environ.get("OSM_PRODUCTION_SIGNING_KEY")
+        if env_key:
+            key_input = env_key
+    key_path: Path | None = None
+    if key_input:
+        raw_key = str(key_input)
+        if any(ch in raw_key for ch in ("\n", "\r", "\x00")) or \
+                "-----BEGIN" in raw_key:
+            raise ToolError(
+                "Signing key must be a path to a PEM file, not PEM contents"
+            )
+        if any(ch in raw_key for ch in ('"',)):
+            raise ToolError("Signing key path contains unsupported characters")
+        key_path = Path(raw_key).expanduser()
     sdkconfig, defaults = _defaults_paths(profile, key_path)
 
     update_keys_path: Path | None = None
@@ -739,7 +759,7 @@ def gdb_firmware(
     return rc
 
 
-def qemu_build_command(extra: list[str] | None = None) -> tuple[list[str], Path]:
+def qemu_build_command(extra: str | None = None) -> tuple[list[str], Path]:
     sdkconfig = FIRMWARE_DIR / "sdkconfig.qemu"
     defaults = ";".join([
         str(FIRMWARE_DIR / "sdkconfig.defaults"),
@@ -752,9 +772,16 @@ def qemu_build_command(extra: list[str] | None = None) -> tuple[list[str], Path]
         "qemu",
     ]
     # idf.py uses -m 32M; the ES3C35P has 8 MB PSRAM and 16 MB flash.
-    args += ["--qemu-extra-args", "-m 8M"]
-    if extra:
-        args += extra
+    extra_value = "-m 8M"
+    if extra is not None:
+        if not isinstance(extra, str):
+            raise ToolError("QEMU extra arguments must be a single string")
+        extra_text = extra.strip()
+        if any(ch in extra_text for ch in ("\n", "\r", "\x00")):
+            raise ToolError("QEMU extra arguments contain unsupported characters")
+        if extra_text:
+            extra_value = f"{extra_value} {extra_text}"
+    args += ["--qemu-extra-args", extra_value]
     return args, FIRMWARE_DIR / "build-qemu"
 
 
@@ -769,7 +796,7 @@ def _qemu_install_hint() -> str:
 
 
 def qemu_firmware(
-    *, build: bool = True, extra_args: list[str] | None = None,
+    *, build: bool = True, extra_args: str | None = None,
     fresh_config: bool = False,
 ) -> int:
     if build:

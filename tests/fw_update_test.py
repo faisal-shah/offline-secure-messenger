@@ -29,7 +29,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests"))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
-from osm_touch_helpers import CHAR_UUID_RX, TcpClient, start_ready  # noqa: E402
+from osm_touch_helpers import (  # noqa: E402
+    CHAR_UUID_RX, TcpClient, make_peer_keys, start_ready,
+)
 import osm_dev.fw_pack as fw  # noqa: E402
 
 DEV_SEED = fw._read_key_text(fw.DEV_KEY_FILE.read_text())
@@ -549,6 +551,67 @@ def test_fw_update_prompt_mutual_exclusion_with_pairing_and_fido():
                 ca2.disconnect()
             except Exception:
                 pass
+        cleanup(o, ca, work)
+
+
+def test_fw_update_prompt_mutually_exclusive_with_nearby_result():
+    work = tempfile.mkdtemp(prefix="osm_fw_nearby_excl_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, _image, _ = make_package(version="0.2.1")
+
+        def peer_state():
+            for line in o.cmd("CMD:PEER_STATE"):
+                if line.startswith("CMD:OK:peer_state:"):
+                    return dict(kv.split("=", 1)
+                                for kv in line.split(":", 3)[3].split(",")
+                                if "=" in kv)
+            return {}
+
+        def wait_peer(pred, desc):
+            deadline = time.time() + 4
+            last = None
+            while time.time() < deadline:
+                last = peer_state()
+                if pred(last):
+                    return last
+                time.sleep(0.03)
+            raise AssertionError((desc, last))
+
+        import base64
+        _sk, pk = make_peer_keys()
+        pk_b64 = base64.b64encode(pk).decode()
+        o.cmd(f"CMD:PEER_SIM_REQUEST:NearbyPeer:OSM-aaaa11112222:{pk_b64}")
+        wait_peer(lambda s: s["prompt"] == "1", "nearby prompt")
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(lambda s: s["prompt"] == "2" and s["prompt_status"] == "0",
+                  "nearby success result")
+
+        # Success result carries the safety code: update must stay out until
+        # the user explicitly dismisses it with OK.
+        begin_update(ca, blob)
+        denied = poll_until(ca, pending,
+                            lambda d: d.startswith((b"OSM:FW_DENIED:",
+                                                    b"OSM:FW_STATUS:")),
+                            desc="FW_BEGIN while nearby result")
+        assert denied == b"OSM:FW_DENIED:busy", denied
+        assert o.find("peer_prompt_title", name_only=True)
+        assert "Code" in (o.text("peer_prompt_hint") or "")
+        assert o.find("update_card") is None
+
+        # Explicit OK dismisses the nearby result; a fresh request works.
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(lambda s: s["prompt"] == "0", "nearby result dismissed")
+        start_update_prompt(ca, pending, blob)
+        assert o.find("update_card", name_only=True)
+        o.tap_obj("update_cancel_btn")
+        poll_until(ca, pending, lambda d: d == b"OSM:FW_DENIED:user",
+                   desc="update cancel after nearby")
+    finally:
         cleanup(o, ca, work)
 
 

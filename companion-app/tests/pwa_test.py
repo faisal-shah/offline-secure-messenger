@@ -123,6 +123,22 @@ class SiteHandler(BaseHTTPRequestHandler):
             return
         body = full.read_bytes()
         ctype = MIME_TYPES.get(full.suffix.lower(), "application/octet-stream")
+        if path in getattr(self.server, "body_stall_paths", ()):
+            # Send valid headers and a partial body, then stall: probes that
+            # the service-worker timeout covers response body delivery too.
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(body[:10])
+                self.wfile.flush()
+                time.sleep(6.0)
+                self.wfile.write(body[10:])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         self._send(200, body, ctype)
 
 
@@ -197,6 +213,7 @@ def main():
         server.requests = []
         server.delay_paths = {}
         server.status_paths = {}
+        server.body_stall_paths = set()
         server.firmware_manifest = json.dumps(manifest).encode()
         server.firmware_files = firmware_files
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -406,6 +423,23 @@ def main():
             assert "timeout-probe" not in cached_css
             assert elapsed < 5.0, elapsed
             print("PASS: stalled shell request falls back to cache")
+
+            # 5b2) A response that sends headers + a partial body and then
+            # stalls must also fall back to cache within the timeout.
+            styles_file.write_text(styles_orig + "\n/* body-stall-probe */\n",
+                                  encoding="utf-8")
+            server.body_stall_paths.add(f"{PREFIX}/styles.css")
+            started = time.monotonic()
+            cached_css2 = page.evaluate(
+                "() => fetch('./styles.css', { cache: 'no-store' })"
+                ".then((r) => r.text())")
+            elapsed2 = time.monotonic() - started
+            server.body_stall_paths.clear()
+            styles_file.write_text(styles_orig, encoding="utf-8")
+            assert cached_css2 == styles_orig, "expected cached stylesheet"
+            assert "body-stall-probe" not in cached_css2
+            assert elapsed2 < 5.0, elapsed2
+            print("PASS: stalled shell response body falls back to cache")
 
             # 5c) HTTP error responses (503) from the server also fall back to
             #     the cached shell instead of replacing it with an error page.

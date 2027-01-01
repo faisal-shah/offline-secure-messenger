@@ -108,6 +108,19 @@ def _same_session(a: dict[str, Any], b: dict[str, Any]) -> bool:
             a.get("ports") == b.get("ports"))
 
 
+def _unlink_session_if_matches(expected: dict[str, Any]) -> bool:
+    """Remove session.json only if it still represents `expected`. A newer
+    session may have replaced it while we were stopping processes."""
+    current = load_session()
+    if current is None or _same_session(current, expected):
+        try:
+            session_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+        return current is not None
+    return False
+
+
 def stop_session(*, quiet: bool = False,
                  expected: dict[str, Any] | None = None) -> bool:
     on_disk = load_session()
@@ -121,27 +134,27 @@ def stop_session(*, quiet: bool = False,
             _stop_entries(_session_entries(expected))
             return False
         session = on_disk or expected
-        remove_file = on_disk is not None
+        owned_file = on_disk is not None
     else:
         if not on_disk:
             if not quiet:
                 info("No active OSM dev session.")
-            try:
-                session_path().unlink(missing_ok=True)
-            except OSError:
-                pass
+            # Clear only a still-unreadable/stale state file; never delete a
+            # valid session written by another process in the meantime.
+            if load_session() is None:
+                try:
+                    session_path().unlink(missing_ok=True)
+                except OSError:
+                    pass
             return False
         session = on_disk
-        remove_file = True
+        owned_file = True
     entries = _session_entries(session)
     if not quiet:
         info("Stopping OSM dev session…")
     _stop_entries(entries)
-    if remove_file:
-        try:
-            session_path().unlink(missing_ok=True)
-        except OSError:
-            pass
+    if owned_file:
+        _unlink_session_if_matches(session)
     if not quiet:
         ok("Session stopped. Device state is preserved (use --reset on ./dev up for clean state).")
     return True
@@ -235,7 +248,17 @@ def start_session(
             safe_dir.chmod(0o700)
         except OSError:
             pass
-    session_path().unlink(missing_ok=True)
+    if load_session() is not None:
+        raise ToolError(
+            "Another OSM dev session started while preparing this one; "
+            "refusing to overwrite it"
+        )
+    # Only remove a stale/unreadable state file here; a valid session file
+    # belongs to a concurrent starter and is never overwritten.
+    try:
+        session_path().unlink(missing_ok=True)
+    except OSError:
+        pass
 
     ports = _find_free_port_range(count, port_base)
     if no_web:

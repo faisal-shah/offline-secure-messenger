@@ -4315,6 +4315,85 @@ def test_contact_add_rollback_reload_refreshes_visible_list():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_incoming_pending_key_preserves_dirty_time_edit():
+    work = tempfile.mkdtemp(prefix="osm_ui_key_time_dirty_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+        o.tap_obj("status_clock_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "TIME",
+                   desc="open Date & Time")
+        o.open_textarea("time_input")
+        old = o.text("time_input") or ""
+        o.backspace(len(old))
+        o.type_text("9:45")
+        # Enter dismisses the keyboard while the edit remains dirty.
+        o.press_enter()
+        o.wait_for(lambda: o.ui_state()["keyboard"] == "0",
+                   desc="keyboard hidden with dirty edit")
+        assert o.ui_state()["screen"] == "TIME"
+        assert o.text("time_input") == "9:45"
+
+        _, key = make_peer_keys()
+        key_b64 = base64.b64encode(key).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{key_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 1,
+                   desc="pending key queued while TIME dirty")
+        assert o.ui_state()["screen"] == "TIME"
+        assert o.text("time_input") == "9:45"
+        assert o.find("pending_keys_badge", name_only=True)
+        # Explicit navigation opens Assign Key and keeps the queued key.
+        o.tap_obj("pending_keys_badge")
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   desc="badge opens Assign Key from TIME")
+        assert o.state()["pending_keys"] == [key_b64]
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_assign_key_contact_rollback_save_failure_fails_closed():
+    work = tempfile.mkdtemp(prefix="osm_ui_assign_rollback_fail_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+        assert any(l.startswith("CMD:OK:add:RollFail")
+                   for l in o.cmd("CMD:ADD:RollFail"))
+        _, key = make_peer_keys()
+        key_b64 = base64.b64encode(key).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{key_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 1, desc="pending key")
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   desc="Assign Key screen")
+        # Pending-key removal save fails, and the compensating contact save
+        # also fails (skip the initial successful contact save).
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_pending_keys.json:write:io"))
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io:1:1"))
+        o.tap_obj("assign:RollFail")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="assign rollback fail-closed")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert any("locked=1" in l for l in ls), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert any("available=1" in l and "storage=1" in l for l in rec), rec
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def test_send_rollback_save_failure_fails_closed():
     work = tempfile.mkdtemp(prefix="osm_ui_send_rollback_fail_")
     o = None

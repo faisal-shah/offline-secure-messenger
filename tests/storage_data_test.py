@@ -1288,6 +1288,25 @@ def test_incoming_message_and_pending_key_failures_roll_back(tmp_path):
         ca.send_message(CHAR_UUID_RX, key_env)
         o.wait_for(lambda: len(o.state()["pending_keys"]) == 1,
                    timeout=4.0, desc="pending key retry persisted")
+
+        # If both the contact-unread save and the compensating message-remove
+        # save fail, fail closed instead of leaving an unlocked disk/RAM
+        # mismatch that resurrects the message on reboot.
+        ct3 = encrypt_from_peer("rollback also fails", sk, dev_pub)
+        env3 = b"OSM:MSG:" + ct3.encode()
+        _arm(o, "data_contacts.json:write:io")
+        _arm(o, "data_messages.json:write:io:1:100000")
+        ca.send_message(CHAR_UUID_RX, env3)
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="inbound rollback fail-closed")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1"), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        st = o.state()
+        assert st["messages"] == [] and st["contacts"] == [], st
+        lines = o.state_lines()
+        assert not any("rollback also fails" in line for line in lines), lines
     finally:
         if ca:
             ca.disconnect()
@@ -1341,6 +1360,170 @@ def test_pairing_and_host_rename_storage_rollbacks(tmp_path):
         if ca:
             ca.disconnect()
         _kill_proc(o)
+
+
+def test_pairing_rollback_reload_failure_fails_closed(tmp_path):
+    work = tmp_path / "pair_rollback_reload"
+    work.mkdir()
+    o = ca = None
+    try:
+        o = _start_ready(str(work), sd=False, auto_pair=False)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=False), ca.last_error
+        ca.pair_request(host_name="Laptop")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True),
+                   desc="pair prompt")
+        # First host save succeeds; delivery of PAIR_OK2 fails; the rollback
+        # host save fails too (skip first) and the reload also fails.
+        _arm(o, "data_hosts.json:write:io:1:1")
+        _arm(o, "data_hosts.json:read:io")
+        assert _has(o.cmd("CMD:TEST_FAIL_SEND:1"), "CMD:OK:test_fail_send:1")
+        assert _has(o.cmd("CMD:PAIR_APPROVE"), "CMD:ERR:pair_failed")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="pairing rollback fail-closed")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1"), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        assert o.state()["hosts"] == []
+        assert not any(d.startswith(b"OSM:PAIR_OK2:") for _, d in ca.poll(0.2))
+        o.cmd("CMD:TEST_FAIL_SEND:0")
+    finally:
+        if ca:
+            ca.disconnect()
+        _kill_proc(o)
+
+
+def test_unprovisioned_setup_rejects_host_pairing_and_auth(tmp_path):
+    work = tmp_path / "setup_pairing"
+    work.mkdir()
+    o = ca = None
+    try:
+        with _env(OSM_AUTO_UNLOCK_PIN=None, OSM_SD_DISABLE="1"):
+            o = OsmProc(name="Alice", work_dir=str(work), clean=True,
+                        auto_pair=True).start()
+        assert o.ui_state().get("screen") == "SETUP", o.ui_state()
+        ca = TcpClient(o.port, "EarlyHost")
+        assert ca.connect(pair=False), ca.last_error
+        ca.pair_request(host_name="EarlyHost")
+        msgs = ca.poll_until(
+            lambda ms: any(d.startswith(b"OSM:PAIR_DENIED:") for _, d in ms),
+            timeout=2.0)
+        denied = [d for _, d in msgs if d.startswith(b"OSM:PAIR_DENIED:")]
+        assert denied == [b"OSM:PAIR_DENIED:busy"], msgs
+        assert o.find("pair_approve_btn", name_only=True) is None
+        assert o.state()["hosts"] == []
+
+        # AUTH_REQ on an unprovisioned device is dropped without challenge or
+        # response and leaves no authenticated session.
+        ca.send_message(CHAR_UUID_RX, b"OSM:AUTH_REQ:host-12345678:Laptop")
+        extra = ca.poll(timeout=0.3)
+        assert not any(d.startswith((b"OSM:AUTH_", b"OSM:HELLO_",
+                                     b"OSM:UNPAIRED:"))
+                       for _, d in extra), extra
+        assert o.state()["hosts"] == []
+    finally:
+        if ca:
+            ca.disconnect()
+        _kill_proc(o)
+
+
+def test_locked_inbox_partial_trim_save_failure_fails_closed(tmp_path):
+    work = tmp_path / "inbox_partial_trim"
+    work.mkdir()
+    o = ca = o2 = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        ca = TcpClient(o.port, "Phone")
+        assert ca.connect(pair=True), ca.last_error
+        # Fill the pending-key queue with 8 distinct keys.
+        for i in range(8):
+            _, pk = make_peer_keys()
+            ca.send_message(CHAR_UUID_RX,
+                            b"OSM:KEY:" + base64.b64encode(pk))
+            o.wait_for(lambda: o.state()["pending"] == i + 1,
+                       desc=f"pending key {i + 1}")
+        # Stage a two-entry locked inbox: one valid new key that must be
+        # deferred because the queue is full, and one harmless legacy entry.
+        _, extra_pk = make_peer_keys()
+        extra_b64 = base64.b64encode(extra_pk).decode()
+        raw = (b'[\n  {"env":"OSM:KEY:' + extra_b64.encode() +
+               b'","host":"host-12345678","ts":1},\n'
+               b'  {"env":"OSM:MSG:LEGACY","host":"host-12345678","ts":2}\n]\n')
+        assert _has(o.cmd(f"CMD:TEST_WRITE:data_locked_inbox.json:{_b64url(raw)}"),
+                    "CMD:OK:test_write")
+        _kill_proc(o)
+        o = None
+        ca.disconnect()
+        ca = None
+
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        assert o2.state().get("inbox") == 2
+        # Unlock processes the legacy entry and defers the full-queue key;
+        # persisting the trimmed one-entry inbox fails -> fail closed.
+        _arm(o2, "data_locked_inbox.json:write:io")
+        res = o2.cmd(f"CMD:UNLOCK:{PIN}")
+        assert _has(res, "CMD:ERR:unlock_failed"), res
+        ls = o2.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1") and _has(ls, "transport=0"), ls
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        assert o2.ui_state().get("screen") == "LOCK"
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            _kill_proc(o)
+        if o2:
+            _kill_proc(o2)
+
+
+def test_missing_device_or_hosts_record_on_provisioned_device_fails_closed(tmp_path):
+    # Missing data_device.json while lock/vault files exist.
+    work = tmp_path / "missing_device"
+    work.mkdir()
+    o = o2 = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        assert _has(o.cmd("CMD:TEST_REMOVE:data_device.json"),
+                    "CMD:OK:test_remove")
+        _kill_proc(o)
+        o = None
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        assert o2.ui_state().get("screen") == "LOCK"
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+    finally:
+        _kill_proc(o)
+        if o2:
+            o2.stop()
+
+    # Missing data_hosts.json while data_device.json still targets a host.
+    work2 = tmp_path / "missing_hosts"
+    work2.mkdir()
+    o = ca = o2 = None
+    try:
+        o = _start_ready(str(work2), sd=False)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True), ca.last_error
+        st = o.state()
+        assert st["active_host"] and len(st["hosts"]) == 1, st
+        assert _has(o.cmd("CMD:TEST_REMOVE:data_hosts.json"),
+                    "CMD:OK:test_remove")
+        _kill_proc(o)
+        o = None
+        ca.disconnect()
+        ca = None
+        o2 = _spawn(str(work2), sd=False, auto_unlock=None)
+        assert o2.ui_state().get("screen") == "LOCK"
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+    finally:
+        if ca:
+            ca.disconnect()
+        _kill_proc(o)
+        if o2:
+            o2.stop()
 
 
 def test_setup_identity_failure_rolls_back_and_allows_retry(tmp_path):

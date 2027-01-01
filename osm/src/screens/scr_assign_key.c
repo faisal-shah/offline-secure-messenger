@@ -81,17 +81,17 @@ static void assign_to_contact_cb(lv_event_t *e)
     if (!app_pending_keys_save()) {
         app_log("KeyExchange", "Could not persist pending-key removal");
         /* Roll the contact assignment back so the pending key and contact
-         * state stay consistent; both must commit or neither does. */
+         * state stay consistent; both must commit or neither does. If the
+         * compensating contact save cannot be persisted, disk already holds
+         * the committed contact assignment, so fail closed rather than leave
+         * a contradictory committed contact plus pending key unlocked. */
         snprintf(c->public_key, sizeof(c->public_key), "%s", old_pubkey);
         c->status = old_status;
         if (!contacts_save()) {
-            app_log("KeyExchange", "Rollback contact save failed; reloading");
-            if (!contacts_load()) {
-                ui_busy_hide();
-                app_vault_fail_closed(
-                    "Key assignment contact rollback failed; locking fail-closed");
-                return;
-            }
+            ui_busy_hide();
+            app_vault_fail_closed(
+                "Key assignment contact rollback failed; locking fail-closed");
+            return;
         }
         if (!app_pending_keys_load()) {
             ui_busy_hide();
@@ -197,18 +197,15 @@ static void confirm_new_cb(lv_event_t *e)
     if (!app_pending_keys_save()) {
         app_log("KeyExchange", "Could not persist pending-key removal");
         /* Remove the just-created contact again so contact and pending-key
-         * state stay consistent; both must commit or neither does. */
+         * state stay consistent; both must commit or neither does. If the
+         * compensating delete cannot be persisted, disk already holds the new
+         * contact, so fail closed instead of reporting not-assigned. */
         contacts_delete(c->id);
         if (!contacts_save()) {
-            app_log("KeyExchange", "Rollback contact save failed; reloading");
-            if (!contacts_load()) {
-                ui_busy_hide();
-                lv_label_set_text(new_contact_error_lbl,
-                                  "Storage error - key not assigned");
-                app_vault_fail_closed(
-                    "Key assignment contact rollback failed; locking fail-closed");
-                return;
-            }
+            ui_busy_hide();
+            app_vault_fail_closed(
+                "Key assignment contact rollback failed; locking fail-closed");
+            return;
         }
         if (!app_pending_keys_load()) {
             ui_busy_hide();

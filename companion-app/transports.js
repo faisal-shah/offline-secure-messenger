@@ -274,7 +274,12 @@ export class WebBluetoothLink {
       try { this.btDevice.removeEventListener("gattserverdisconnected", this._onGattDisconnected); } catch {}
     }
     this._disconnectBound = false;
-    if (this._hub.activeLink === this) this._hub.activeLink = null;
+    const hub = this._hub;
+    const wasActive = hub.activeLink === this;
+    if (wasActive) hub.activeLink = null;
+    // A failed/cancelled replacement attempt on a shared GATT connection must
+    // not tear down the still-active link that owns it.
+    if (!wasActive && hub.activeLink && !hub.activeLink.closed) return;
     try {
       if (this.btDevice?.gatt?.connected) this.btDevice.gatt.disconnect();
     } catch {
@@ -590,7 +595,14 @@ export class WebSerialLink {
     if (this._shutdownPromise) return this._shutdownPromise;
     this.closed = true;
     const opening = this._openPromise;
+    const previous = this.port ? serialPortShutdowns.get(this.port) : null;
     const shutdown = (async () => {
+      /* Never replace an in-flight per-port shutdown barrier with a resolved
+       * no-op: a cancelled reconnect that never opened the port must still
+       * wait for the previous close before a later connect may open it. */
+      if (previous && previous !== this._shutdownPromise) {
+        try { await previous; } catch { /* previous close errors */ }
+      }
       /* Keep the per-port shutdown barrier until an in-flight open settles
        * and its port is closed, so a quick reconnect cannot call open() on a
        * port that is still opening/closing. */

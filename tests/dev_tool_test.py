@@ -695,6 +695,81 @@ def test_firmware_idf_probe_caches_failure_as_none(monkeypatch):
     assert firmware.idf_probe() is probe and len(calls) == 2
 
 
+def test_production_signing_key_pem_contents_not_echoed(monkeypatch):
+    from osm_dev import firmware
+
+    pem = "-----BEGIN PRIVATE KEY-----\nSECRET-MATERIAL\nEND"
+    with pytest.raises(ToolError) as exc:
+        firmware._defaults_paths("prod", Path(pem))
+    msg = str(exc.value)
+    assert "SECRET-MATERIAL" not in msg and "BEGIN PRIVATE" not in msg, msg
+
+    monkeypatch.setattr(
+        firmware, "find_idf",
+        lambda: firmware.IdfEnv(Path("/fake/idf"), Path("/fake/tools")))
+    monkeypatch.setenv("OSM_PRODUCTION_SIGNING_KEY", pem)
+    with pytest.raises(ToolError) as exc2:
+        firmware._prepare_firmware_build("prod", None, None)
+    msg2 = str(exc2.value)
+    assert "SECRET-MATERIAL" not in msg2 and "BEGIN PRIVATE" not in msg2, msg2
+
+
+def test_qemu_build_command_passes_extra_args_as_single_value():
+    from osm_dev import firmware
+
+    args, _ = firmware.qemu_build_command("-serial mon:stdio")
+    assert args.count("--qemu-extra-args") == 1
+    idx = args.index("--qemu-extra-args")
+    assert args[idx + 1] == "-m 8M -serial mon:stdio"
+    assert len(args) == idx + 2
+    black, _ = firmware.qemu_build_command()
+    bi = black.index("--qemu-extra-args")
+    assert black[bi + 1] == "-m 8M"
+    with pytest.raises(ToolError):
+        firmware.qemu_build_command(["bad"])
+
+
+def test_stop_session_does_not_unlink_replacement_session(tmp_path, monkeypatch):
+    from osm_dev import session as sess
+
+    old = {
+        "version": 1, "id": "old", "created_at": 1,
+        "devices": [{
+            "role": "sim", "name": "Alice", "slug": "alice",
+            "pid": 111, "pgid": 111, "cmdline_hint": "x",
+        }],
+        "web": None, "ports": [19200],
+    }
+    new = {
+        "version": 1, "id": "new", "created_at": 2,
+        "devices": [{
+            "role": "sim", "name": "Alice", "slug": "alice",
+            "pid": 222, "pgid": 222, "cmdline_hint": "x",
+        }],
+        "web": None, "ports": [19200],
+    }
+    session_file = tmp_path / "session.json"
+    session_file.write_text("{}")
+    current = {"value": old}
+    stopped = []
+    monkeypatch.setattr(sess, "session_path", lambda: session_file)
+    monkeypatch.setattr(sess, "load_session", lambda: current["value"])
+
+    def stop_entries(entries):
+        stopped.extend(e["pid"] for e in entries)
+        current["value"] = new
+
+    monkeypatch.setattr(sess, "_stop_entries", stop_entries)
+    # The replacement lands while we are stopping old process groups.
+    sess.stop_session(quiet=True)
+    assert stopped == [111]
+    assert session_file.is_file()
+    # A second call: file belongs to new, so new must be stopped/removed.
+    assert sess.stop_session(quiet=True) is True
+    assert stopped == [111, 222]
+    assert not session_file.exists()
+
+
 def test_qemu_marker_tracker_requires_zero_failures_and_expected_counts():
     from osm_dev import firmware
 
