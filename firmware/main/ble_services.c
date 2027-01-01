@@ -259,7 +259,7 @@ static int hid_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             taskEXIT_CRITICAL(&s_svc_mux);
             rc = os_mbuf_append(ctxt->om, &v, 1);
         } else if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_report.u) == 0) {
-            if (ctxt->chr->val_handle == s_hid_report_out_handle) {
+            if (ctxt->chr->val_handle == &s_hid_report_out_handle) {
                 uint8_t v;
                 taskENTER_CRITICAL(&s_svc_mux);
                 v = s_hid_leds;
@@ -293,7 +293,7 @@ static int hid_access_cb(uint16_t conn_handle, uint16_t attr_handle,
         }
         if (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_boot_out.u) == 0 ||
             (ble_uuid_cmp(ctxt->chr->uuid, &s_uuid_hid_report.u) == 0 &&
-             ctxt->chr->val_handle == s_hid_report_out_handle)) {
+             ctxt->chr->val_handle == &s_hid_report_out_handle)) {
             uint8_t v = 0;
             if (ble_hs_mbuf_to_flat(ctxt->om, &v, 1, NULL) != 0)
                 return BLE_ATT_ERR_UNLIKELY;
