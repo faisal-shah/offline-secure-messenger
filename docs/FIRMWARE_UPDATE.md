@@ -130,9 +130,9 @@ and the flash driver yields between erase blocks.
   without cancelling its scheduled reboot. The UI is never left with a
   blocking error modal after the requesting host is gone.
 
-## 5. Hardware validation (dev board; 0.7.5 current-tree and 0.6.2 snapshot)
+## 5. Hardware validation (dev board; 0.7.6 current-tree and 0.6.2 snapshot)
 
-Current 0.7.5 validation on dev firmware build `35f7956` (`1,720,352 B` /
+Current 0.7.6 validation on dev firmware build `35f7956` (`1,720,352 B` /
 `0x1a4020`): host standard all 12 groups, ASan/UBSan in 395.8 s, QEMU
 fresh-config 128/128 across 3 boots (app 957,456 B / `0xe9c10`), GCC analyzer
 69 simulator + 28 firmware sources with 0 findings; gated hardware

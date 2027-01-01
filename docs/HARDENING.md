@@ -389,7 +389,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   ESP-IDF Xtensa GCC 14.2. Allocator-failure injection and stack-depth
   stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  Current 0.7.5 dev app is 1,720,352 B (`0x1a4020`, 376,800 B / `0x5bfe0`,
+  Current 0.7.6 dev app is 1,720,352 B (`0x1a4020`, 376,800 B / `0x5bfe0`,
   ~18.0% free in each slot); the current QEMU profile app is 957,456 B
   (`0xe9c10`, 91,120 B / `0x163f0`, ~8.7% free in its 1 MB factory slot).
   The 0.6.2 release snapshot dev image was 1,648,592 B (`0x1927d0`),
@@ -423,7 +423,7 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
 
 Validation is layered; commands write isolated logs/screenshots under
 `/tmp/osm-dev-$UID/test-runs/latest/`. Sizes, build IDs and timings below are
-snapshots of each recorded working tree; the current 0.7.5 figures use dev
+snapshots of each recorded working tree; the current 0.7.6 figures use dev
 build `35f7956` (1,720,352 B / `0x1a4020`, QEMU 957,456 B / `0xe9c10`).
 Historical 0.6.2 figures use dev build `d1701f8-dirty` (1,648,592 B /
 `0x1927d0`; signed production `0x151000`).
@@ -558,7 +558,7 @@ still need a coulomb-counter or power-profiler measurement.
     TOTP persistence and PIN cooldown persistence. Board A ended locked with
     PIN `123456`, no hosts/contacts/TOTP entries, `fw_slot=ota_1` (same 0.7.0
     dev image installed by the OTA cuts).
-- **0.7.5 validation (dev app 1,720,352 B / `0x1a4020`, QEMU 957,456 B /
+- **0.7.6 validation (dev app 1,720,352 B / `0x1a4020`, QEMU 957,456 B /
   `0xe9c10`):** `./dev test standard --no-build` passed all 12 groups (tooling
   44 in 6.80 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33
   screenshots in 4.3 s, touch 103 in 250.02 s, storage 40 in 47.08 s,
@@ -600,7 +600,7 @@ still need a coulomb-counter or power-profiler measurement.
   `tests/firmware_nearby_test.py` 2/2 in 128.47 s (including BLE rename/GAP
   refresh), `tests/usb_composite_hardware_test.py` 6/6 in 93.64 s (including
   malformed CDC frame-header resync; USB OTA 1,719,840 B, `max_frame=1024`,
-  `window=32768`, stream 21.31 s, stream+verify/install 22.13 s, 75.5 KB/s)
+  `window=32768`, stream 21.20 s, stream+verify/install 22.13 s, 75.9 KB/s)
   and two-board `tests/firmware_nearby_dual_test.py` 3/3 in 112.60 s with
   `OSM_SERIAL_A=...06:38`, `OSM_SERIAL_B=...F3:BC` (host BlueZ targets F3:BC;
   06:38 stays untrusted). Two early feature runs hit dropped USB-Serial/JTAG

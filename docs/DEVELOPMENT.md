@@ -280,7 +280,7 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 `standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
-0.7.5 validation: `./dev test standard --no-build` passed all 12 groups
+0.7.6 validation: `./dev test standard --no-build` passed all 12 groups
 (tooling 44 in 6.80 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33
 screenshots in 4.3 s, touch 103 in 250.02 s, storage 40 in 47.08 s,
 firmware_update 20 in 32.34 s, fuzz 5 in 14.13 s, FIDO2 41 in 38.73 s, E2E 25

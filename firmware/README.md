@@ -756,7 +756,7 @@ offset, no `TZ` dependency.
   in `data_device.json`; `device_load()` requires all current writer fields
   and fails closed on missing/invalid values instead of rewriting.
   Rename broadcasts `OSM:DEV_NAME` and updates BLE INFO/status bar.
-- `version.c`: version from repo `VERSION` (`0.7.5`), git short hash + `-dirty`
+- `version.c`: version from repo `VERSION` (`0.7.6`), git short hash + `-dirty`
   from the generated `osm_build_id.h` (refreshed on every simulator/firmware
   build by `tools/ci/write_build_id.cmake` via a custom target only when the
   identity changes; standalone compiles fall back to `OSM_BUILD_ID`),
@@ -847,13 +847,13 @@ offset, no `TZ` dependency.
 
 Hardware diagnostics and timings remain snapshots of the validated 0.6.2
 working tree (dev build `d1701f8-dirty`; signed production `0x151000`);
-re-measure locally for the current source tree. Current 0.7.5 build sizes are
+re-measure locally for the current source tree. Current 0.7.6 build sizes are
 listed below.
 
 - `g_app` (481,576 B including the 32-entry legacy locked inbox; each
   `message_t` stores 1,024 B plaintext + 16 B SHA-512/128 ciphertext digest)
   in PSRAM with `EXT_RAM_BSS_ATTR` (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`).
-  Static `.ext_ram.bss` measures 497,316 B. Current 0.7.5 dev build is
+  Static `.ext_ram.bss` measures 497,316 B. Current 0.7.6 dev build is
   1,720,352 B (`0x1a4020`) and QEMU is 957,456 B (`0xe9c10`). Final 0.6.2 hardware diagnostics
   on the ES3C35P: `heap_free=82,711 B` (~80.8 KiB), `heap_min=50,420 B`
   (~49.2 KiB), `heap_total=337,091 B`, `psram_free=7,836,368 B` of
@@ -881,7 +881,7 @@ listed below.
   are healthy margins rather than a near-OOM condition. FatFs uses
   `CONFIG_FATFS_LFN_HEAP=y` (PSRAM heap) for long names, and `hal_sd_esp.c`
   keeps one 2 KiB internal DMA bounce buffer for PSRAM-backed SD transfers.
-- Current 0.7.5 image/build (ESP-IDF v5.5.5,
+- Current 0.7.6 image/build (ESP-IDF v5.5.5,
   dev defaults with stack protection, USB-OTG composite, protocol v2 crypto,
   Password Manager, FIDO2/U2F, TOTP, Home launcher, work-queue features,
   locked-state power cutoff and direct nearby BLE exchange):

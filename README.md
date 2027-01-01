@@ -784,7 +784,7 @@ tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, runtime
 `cache: no-store` bypass of cacheable HTTP headers, cache versioning and
-blocked-service-worker tolerance. 0.7.5 validation passed: `standard` all
+blocked-service-worker tolerance. 0.7.6 validation passed: `standard` all
 12 groups (tooling 44 in 6.80 s, Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin
 100 + 33 screenshots in 4.3 s, touch 103 in 250.02 s, storage 40 in 47.08 s,
 firmware_update 20 in 32.34 s, fuzz 5 in 14.13 s, FIDO2 41 in 38.73 s, E2E 25

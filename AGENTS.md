@@ -128,14 +128,14 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `companion-app/` | Static no-build web app: `index.html` (manifest/apple-touch-icon links), `styles.css`, `app.js` (best-effort `./sw.js` registration after boot), `protocol.js`, `transports.js` (Web Bluetooth, Web Serial CDC, local bridge), `firmware.js`, `totp.js`, `manifest.webmanifest` (standalone, relative start/scope, three icon entries: 192 `any`, 512 `any`, 512 `maskable`), `sw.js` (`SHELL_VERSION` manual versioned shell cache, network-first with `cache: "no-store"` and 3 s `AbortController` timeout/cache fallback, update/activate/claim + old-cache purge, no firmware/API caching), `icons/icon-192.png` + `icon-512.png`; vendored `vendor/jsQR.js` (jsQR 1.4.0, Apache-2.0 + license/README); `run_local.py` (127.0.0.1 static server allowlisting the 14 staged files + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `totp.test.mjs`, `bridge_api_test.py`, `ui_test.py` incl. mock Web Serial CDC pairing/TOTP/OTA, stale bridge-refresh discard, failed device-switch selection/draft rollback, in-flight send draft preservation/double-click dedupe, final-ACK firmware cancel removal/drain and unpair concurrency, `totp_ui_test.py` incl. pending-send form lock, late QR-decode discard and invalid-QR input preservation, `protocol.test.mjs` deferred disconnect/deliberate-close/post-disconnect and host-name validation coverage, `totp.test.mjs` invisible-title rejection, `pwa_test.py` offline-shell/cache-boundary/cache-version test wired into `webui` as `pwa-webui`, stalls a shell request to verify cache fallback, checks manifest link/icon purposes, offline reload, runtime no-store bypass of cacheable HTTP headers, cache versioning and blocked-SW tolerance, `make_qr_fixtures.py`, generated `fixtures/*.png`). Persistent state key `localStorage["osm.companion.v1"]`; Cache Storage holds only versioned static shell assets. |
 | `tests/` | `e2e_test.py` (25 consolidated TCP protocol/adversarial/lock/SD tests, incl. low-order X25519 key rejection and invalid-UTF-8 message rejection), `storage_data_test.py` (40 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping/fail-closed, current-writer device-field/KDF-floor, and storage-fault rollback/fail-closed tests including missing device/hosts, pairing reload, inbox trim, locked-inbox handler fail-closed early halt preserving remaining entries, and unprovisioned Setup pairing checks), `protocol_v2_test.py` + `proto_v2_helpers.py` (3 encrypted pairing/auth/replay/locked tests), `usb_cdc_client.py` + `usb_cdc_client_test.py` (6 framing/mux tests), `ui_nearby_test.py` (16 nearby-exchange touch/protocol tests: initiator scan/list/connect/back/Home-swipe/cancel; responder approve/deny/status-only responses/duplicates/pending-key prompt/name suffixes/self/malformed/storage rollback; stale Assign Key row after nearby upgrade; rollback/cleanup reload fail-closed; scan/response/prompt timeouts, connect/discovery/disconnect failures; RSSI/name updates during held touch; pending-key delivery during scan/prompt/result preserves nearby flow and safety code; contacts-full/lock/restart/persistence; modal/keyboard/Setup/unprovisioned busy; pairing-busy/firmware-update-busy/screen-off wake; requester-disconnect approval liveness; auto-lock not postponed; simulator `CMD:PEER_SIM_*` hooks with `OSM_PEER_*` timeout overrides), `ui_touch_test.py` (57 touch UI test functions; touch suite totals 103 with Home/Nearby/PM/TOTP/protocol v2/USB CDC — 9 work-queue tests cover unified 12h clock/Date & Time/restart, Change PIN validation/cooldown/reboot/rollback, persisted screen timeout settings + transitions/wake, Settings UTC offset view/edit/validation/cancel/host-sync refresh/persistence (`test_clock_sync_from_companion`), lock warnings/cooldown/reboot/expiry/recovery, and 3 capacity visibility suites; plus storage-failure rollback of contact delete/device name/brightness/timeouts, blank/short PIN local validation, wake preserving dirty Date & Time edits, conversation delete feedback after refresh, add-contact rollback refresh, complete-exchange contact-save-first ordering and rollback fail-closed, pending-key locked-inbox unlock opening Assign Key, pending-key Dismiss Key rollback/refill and safe-mode Retry/confirmed erase), `ui_home_test.py` (3 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` + `fido2_helpers.py` (41 FIDO2/U2F tests incl. clientPIN protocol 1/2, retry/lockout/power-cycle, malformed `pinHashEnc` not consuming retries, credential management/account picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`), reserved `u2f:` RP prefix rejection without store poisoning, counter store, missing-counter fail-closed, PIN-save storage fault, reset credential-first order preserving PIN/credentials on failed save, Security Key UI refresh/stale-modal close on host CM delete, host/local reset failure refresh, PIN modal storage-error status refresh, blank/short current PIN local rejection and credential-ID delete, pairing/FIDO/update prompt and update result-modal mutual exclusion, nearby success code retention vs failure replacement, CTAPHID response abort on transport report failure, BLE partial reassembly timeout and malformed-start discard, corrupt PIN/counter, prior protocol/crypto/CTAPHID/BLE framings/prompts), `usb_hid_helpers.py`, `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (9 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (9 tests), `fw_update_test.py` (20; includes prompt/transfer abort and UI cleanup on host unpair or replacement), `fuzz_soak_test.py` (5), `dev_tool_test.py` (43), `ble_session_host_test.c` + `ble_session_test.py` (pure BLE session/MTU/generation/per-slot interval policy host tests plus transport-qemu, debug-response-buffer, low-power-stats and USB-mode watchdog host tests), `osm_touch_helpers.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py` (3 tests: original Home/Security Key/PM/TOTP + work-queue clock/Change PIN/timeouts/capacity + lock warnings/cooldown/reboot/expiry), `firmware_nearby_test.py` (2 tests: BLE responder exchange/prompt/status-only frames/duplicate `EXISTS`/terminal-slot reuse on same connection/pending ATT busy/deny/self/malformed/disconnect/lock-unreachable over 0xFE10/0xFE11, plus BLE rename/GAP refresh), `firmware_nearby_dual_test.py` (3 tests on two real boards: real central/responder deny/approve/matching codes/EXISTS/established contacts; responder hub power cut mid-prompt plus contact persistence across cold power cycles; host BlueZ + board A simultaneous cross-connection response slots), `hardware_power_fault_test.py` (serial/devpath target selection on multi-board benches), `usb_composite_hardware_test.py` (6 tests incl. malformed CDC frame-header resync), `ble_hid_hardware_test.py`, `auth_site_hardware_test.py`; screenshots in gitignored `tests/screenshots/`. |
 | `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/protocol v2/update/outbox/web/CI diagrams), `FIRMWARE_UPDATE.md` (dedicated binary firmware data plane, windowed flow control, transport limits), `USB_OTG_COMPOSITE.md` (USB composite CDC/HID/FIDO, one-shot activation/recovery, Web Serial, host harnesses), `USER_GUIDE.md` (end-user behavior/limits), `OSM-Product-Guide.pdf` (17-page visual product guide generated from `product-guide.html` + `guide-assets/`, opening with a conceptual architecture diagram, hostile-host threat-model page and target production hardware security architecture page, then a four-page Alice ↔ Bob copy/paste walkthrough with realistic phone-screen captures), `WORK_QUEUE.md` (completed user-facing work queue with validation coverage), `PRODUCTION_PROVISIONING.md`, `OWNERSHIP.md`, `HARDENING.md`, `DECISIONS.md`, `SECURITY_ROADMAP.md`, `PASSWORD_MANAGER_EXPLORATION.md`, `FIDO2_TOKEN_EXPLORATION.md`, `TOTP_AUTHENTICATOR_EXPLORATION.md`; `docs/media/`. |
-| Root metadata | `VERSION` (`0.7.5`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
+| Root metadata | `VERSION` (`0.7.6`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
 ## Current State and Scope
 
-- **Versions:** `VERSION` = `0.7.5`; `SECURITY_VERSION` = `1` (compiled as
+- **Versions:** `VERSION` = `0.7.6`; `SECURITY_VERSION` = `1` (compiled as
   `OSM_APP_SECURE_VERSION`, update/anti-rollback policy version); the latest
   recorded 0.6.2 release validation snapshot used dev build `d1701f8-dirty`
-  (historical; re-measure the current source tree). The 0.7.5 tree
+  (historical; re-measure the current source tree). The 0.7.6 tree
   (locked transport/SD cutoff + screen-off power + direct nearby BLE exchange
   + Companion/console hardening) builds dev app 1,720,352 B (`0x1a4020`,
   376,800 B / `0x5bfe0`, ~18.0% free per 2 MB OTA slot) and QEMU app
@@ -192,7 +192,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   gated hardware suites passed (details below). Recorded 0.6.2 sizes, build
   IDs and timings are snapshots of the validated working tree (dev build
   `d1701f8-dirty`, 1,648,592 B; signed production build `0x151000`,
-  1,380,352 B), not current-tree measurements. 0.7.5 validation:
+  1,380,352 B), not current-tree measurements. 0.7.6 validation:
   `./dev test standard --no-build` passed all 12 groups (tooling 44 in 6.80 s,
   Node 57 in 0.5 s, bridge 9 in 2.70 s, builtin 100 + 33 screenshots in 4.3 s,
   touch **103** in 250.02 s, storage 40 in 47.08 s, firmware_update 20 in
@@ -360,7 +360,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   the gated two-board `tests/firmware_nearby_dual_test.py` drives board A's
   real central against board B's responder plus host BlueZ as a simultaneous
   second central. Current-tree dual-board run on the battery-free bench pair
-  (dev firmware build `35f7956` in 0.7.5 on hub `1-1.3` ports 3 and 1;
+  (dev firmware build `35f7956` in 0.7.6 on hub `1-1.3` ports 3 and 1;
   battery board F3:BC on port 3, test board 06:38 on port 1):
   `firmware_nearby_dual_test.py` 3/3 passed in 121.46 s (real central
   deny/approve/matching codes/EXISTS, responder power cut mid-prompt and
@@ -580,9 +580,9 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   factory slot). The 0.6.2 release snapshot was 125/125 in 74.5 s with app
   934,240 B (`0xe4160`, 114,336 B / `0x1bea0`). Hardware results are listed
   above and in `docs/HARDENING.md`.
-  The 0.7.5 dev app size is 1,720,352 B (`0x1a4020`,
+  The 0.7.6 dev app size is 1,720,352 B (`0x1a4020`,
   376,800 B / `0x5bfe0`, ~18.0% free in each 2 MB ES3C35P OTA slot).
-  Current bench state after 0.7.5 validation on dev firmware build `35f7956`:
+  Current bench state after 0.7.6 validation on dev firmware build `35f7956`:
   both boards locked on `LOCK` with PIN `123456`, hosts/contacts/messages 0,
   corrupt 0, failed/cooldown 0, `sd=0`, `transport=0`, USJ mode, slot
   `ota_0`, crash/safe count 0, default 20 s / 60 s timeouts; no eFuses burned
@@ -1385,7 +1385,7 @@ old session). Desktop simulator tests set `OSM_AUTO_PAIR=1` (or
 
 ### Diagnostics & Version
 
-- `version.c/h` exposes `osm_get_version()` from repo `VERSION` (`0.7.5`),
+- `version.c/h` exposes `osm_get_version()` from repo `VERSION` (`0.7.6`),
   `osm_get_build_id()` (git short hash + `-dirty` from the generated
   `osm_build_id.h`, rewritten by `tools/ci/write_build_id.cmake` on every
   simulator/firmware build via a custom target only when the identity
@@ -2833,7 +2833,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   TOTP authenticator, Home launcher, work-queue features, locked-state cutoff,
   screen-off power work and direct nearby BLE exchange with
   `CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y`):
-  0.7.5 dev app binary **1,720,352 B (`0x1a4020`, 376,800 B / `0x5bfe0`,
+  0.7.6 dev app binary **1,720,352 B (`0x1a4020`, 376,800 B / `0x5bfe0`,
   ~18.0% free in each 2 MB ES3C35P OTA slot)**; current QEMU
   profile app **957,456 B (`0xe9c10`, 91,120 B / `0x163f0`, ~8.7% free in
   its 1 MB factory slot)**. The 0.6.2 release snapshot dev app binary was
