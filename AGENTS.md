@@ -1510,7 +1510,9 @@ specifics:
   rejection checks. RX/stream events validate app-link handle+generation.
   Failed `PAIR_OK2` delivery rolls back the in-memory host record and keeps
   the pair prompt retryable with a red hint.
-- NimBLE callbacks enqueue RX fragments in a 128-entry queue and state
+- NimBLE callbacks enqueue RX fragments in a 128-entry static queue whose ring
+  storage lives in PSRAM (`xQueueCreateStatic`) so the deeper buffer preserves
+  the internal heap margin, and state
   notifications in a separate 16-entry state queue so state events cannot be
   lost behind a write flood; each event carries slot, handle, generation and
   MTU. A full data queue makes the GATT write return

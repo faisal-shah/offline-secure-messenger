@@ -24,6 +24,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "esp_attr.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -94,6 +96,11 @@ typedef struct {
 static transport_t *s_transport;
 static QueueHandle_t s_evt_q;
 static QueueHandle_t s_state_q;
+/* Place the large RX event ring in PSRAM so the deeper queue does not reduce
+ * the ESP32-S3 internal heap margin needed by BLE/USB/display buffers. */
+static EXT_RAM_BSS_ATTR ble_evt_t
+    s_evt_storage[BLE_EVT_QUEUE_LEN] __attribute__((aligned(8)));
+static StaticQueue_t s_evt_q_struct;
 static ble_session_table_t s_sessions;
 static ble_session_link_t s_links[TRANSPORT_BLE_MAX_CLIENTS];
 static uint16_t s_fw_val_handle;
@@ -791,7 +798,9 @@ void transport_init(transport_t *t, uint16_t port)
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
         t->clients[i].state = CLIENT_DISCONNECTED;
     usb_osm_init(t, TRANSPORT_USB_CLIENT_IDX);
-    if (!s_evt_q) s_evt_q = xQueueCreate(BLE_EVT_QUEUE_LEN, sizeof(ble_evt_t));
+    if (!s_evt_q)
+        s_evt_q = xQueueCreateStatic(BLE_EVT_QUEUE_LEN, sizeof(ble_evt_t),
+                                     (uint8_t *)s_evt_storage, &s_evt_q_struct);
     if (!s_state_q) s_state_q = xQueueCreate(16, sizeof(ble_session_evt_t));
     __atomic_store_n(&s_state_dirty, false, __ATOMIC_RELEASE);
 }
