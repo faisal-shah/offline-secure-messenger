@@ -47,7 +47,7 @@ export class OsmConnection {
     return run;
   }
 
-  async sendEnvelope(text, { msgId: precomputedMsgId = null } = {}) {
+  async sendEnvelope(text, { msgId: precomputedMsgId = null, shouldAbort = null } = {}) {
     if (this.closed || this.disconnected) throw new Error("Connection is closed");
     const bytes = utf8Encode(text);
     if (bytes.length === 0) {
@@ -79,7 +79,14 @@ export class OsmConnection {
      * cannot interleave fragments mid-reassembly. */
     await this._queueTask(async () => {
       if (this.closed || this.disconnected) throw new Error("Connection is closed");
-      for (const frag of fragments) await this.link.writeFragment(frag);
+      for (const frag of fragments) {
+        if (shouldAbort?.()) {
+          const err = new Error("Envelope send cancelled");
+          err.cancelled = true;
+          throw err;
+        }
+        await this.link.writeFragment(frag);
+      }
     });
     return msgId;
   }

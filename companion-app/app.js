@@ -226,6 +226,20 @@ function normalizeState(raw) {
   return out;
 }
 
+let corruptPayloadPendingBackup = null;
+
+function backupCorruptPayload() {
+  if (corruptPayloadPendingBackup == null) return true;
+  try {
+    localStorage.setItem(`${STORAGE_KEY}.corrupt`, corruptPayloadPendingBackup);
+    corruptPayloadPendingBackup = null;
+    return true;
+  } catch (e) {
+    storageWarning = `Saved local data was corrupt and could not be backed up (${e?.message || "storage unavailable"}); the original data was left untouched.`;
+    return false;
+  }
+}
+
 function loadState() {
   let raw = null;
   try {
@@ -245,8 +259,11 @@ function loadState() {
        * silently overwriting paired tokens and queued ciphertext. */
       try {
         localStorage.setItem(`${STORAGE_KEY}.corrupt`, raw);
-      } catch { /* best effort */ }
-      storageWarning = "Saved local data was corrupt; a backup was kept as osm.companion.v1.corrupt and a fresh host was created.";
+        storageWarning = "Saved local data was corrupt; a backup was kept as osm.companion.v1.corrupt and a fresh host was created.";
+      } catch (backupError) {
+        corruptPayloadPendingBackup = raw;
+        storageWarning = `Saved local data was corrupt and could not be backed up (${backupError?.message || "storage unavailable"}); the original data was left untouched.`;
+      }
     }
   }
   const fresh = {
@@ -255,10 +272,12 @@ function loadState() {
     devices: [],
     selectedDeviceId: null,
   };
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-  } catch (e) {
-    storageWarning = storageWarning || `Could not save local data: ${e?.message || "storage unavailable"}.`;
+  if (corruptPayloadPendingBackup == null) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch (e) {
+      storageWarning = storageWarning || `Could not save local data: ${e?.message || "storage unavailable"}.`;
+    }
   }
   return fresh;
 }
@@ -269,6 +288,10 @@ let activeTab = "queue";
 
 function saveState() {
   state.selectedDeviceId = selectedDeviceId;
+  if (!backupCorruptPayload()) {
+    showToast(storageWarning, "error");
+    return false;
+  }
   try {
     /* Per-task diagnostics rows are live-only; the summary snapshot stays so
      * an offline device still shows its last known state without bloating
@@ -326,6 +349,7 @@ let selectedFirmware = null;
 let fwSelectSeq = 0;
 let fwFileError = "";
 let fwManifestPackages = null;
+let fwManifestSeq = 0;
 let fwSelectedFile = "";
 let updateSession = null;
 
@@ -678,17 +702,32 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
           dev = createDeviceRecord(msg.deviceId);
           state.devices.push(dev);
         }
+        let replacedId = null;
+        let replacedRuntime = null;
+        let replacedSelected = false;
         if (existing && existing.id !== dev.id) {
-          const replacedId = existing.id;
-          state.devices = state.devices.filter((d) => d.id !== replacedId);
-          const oldRuntime = runtime.get(replacedId);
-          if (oldRuntime) {
-            if (oldRuntime.conn) {
-              try { oldRuntime.conn.close(); } catch { /* ignore */ }
-            }
-            runtime.delete(replacedId);
+          replacedId = existing.id;
+          replacedRuntime = runtime.get(replacedId);
+          replacedSelected = selectedDeviceId === replacedId;
+          const queuedCount =
+            (Array.isArray(existing.fromDevice) ? existing.fromDevice.length : 0) +
+            (Array.isArray(existing.toDevice) ? existing.toDevice.length : 0);
+          if (queuedCount > 0) {
+            /* Keep the old device's queued ciphertext/history under its own
+             * (unpaired) archive record instead of silently discarding it or
+             * sending it to the newly paired device. Detach its transport so
+             * simulator rows and reconnect flows target the new pairing. */
+            existing.paired = false;
+            existing.token = "";
+            existing.totpKey = "";
+            existing.bridgePort = null;
+            existing.btId = "";
+            existing.usb = false;
+            existing.usbLabel = "";
+          } else {
+            state.devices = state.devices.filter((d) => d.id !== replacedId);
           }
-          if (selectedDeviceId === replacedId) selectedDeviceId = dev.id;
+          if (replacedSelected) selectedDeviceId = dev.id;
         }
         dev.name = validDeviceName(msg.deviceName, dev.name || msg.deviceId);
         dev.token = m[1];
@@ -702,6 +741,29 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
           if (!settled) fail("Could not save pairing data in this browser.");
           return false;
         }
+        if (replacedId) {
+          if (fwAbortDrain && fwAbortDrain.deviceId === replacedId)
+            finishFwAbortDrain();
+          if (updateSession && updateSession.deviceId === replacedId &&
+              !updateSession.done && !updateSession.failed) {
+            failFirmwareUpdate(updateSession,
+              "Device was replaced while a firmware update was in progress.");
+          }
+          rejectPendingTotp(replacedId,
+            "Device was replaced before it confirmed the authenticator entry.");
+          totpStatusByDevice.delete(replacedId);
+          if (replacedRuntime) {
+            for (const pending of replacedRuntime.ackTimers?.values() || [])
+              clearTimeout(pending);
+            replacedRuntime.ackTimers?.clear();
+            replacedRuntime.sent?.clear();
+            if (replacedRuntime.conn && replacedRuntime.conn !== conn) {
+              try { replacedRuntime.conn.close(); } catch { /* ignore */ }
+            }
+            runtime.delete(replacedId);
+          }
+        }
+        if (replacedSelected) clearDeviceDrafts();
         return true;
       } catch {
         if (!settled) {
@@ -1024,9 +1086,10 @@ async function pairSimulator(port) {
 async function repairDevice(dev) {
   if (currentHandshake || !dev) return;
   try {
+    let paired = null;
     if (dev.bridgePort != null) {
       const label = `OSM simulator :${dev.bridgePort}`;
-      await performPairing({
+      paired = await performPairing({
         link: new LocalBridgeLink(dev.bridgePort, label),
         mode: "pair", existing: dev, label, bridgePort: dev.bridgePort,
       });
@@ -1035,7 +1098,7 @@ async function repairDevice(dev) {
         throw new Error("Web Serial is not available in this browser.");
       const port = await acquireSerialPort();
       const label = describeSerialPort(port);
-      await performPairing({
+      paired = await performPairing({
         link: new WebSerialLink(port, label),
         mode: "pair", existing: dev, label, usb: true,
       });
@@ -1049,13 +1112,21 @@ async function repairDevice(dev) {
         if (!isWebBluetoothSupported()) throw new Error("Web Bluetooth is not available.");
         btDevice = await pickBluetoothDevice();
       }
-      await performPairing({
+      paired = await performPairing({
         link: new WebBluetoothLink(btDevice),
         mode: "pair", existing: dev,
         label: btDevice.name || dev.name, btId: btDevice.id,
       });
     }
-    showToast(`Paired with ${dev.name}.`);
+    if (paired && paired.id !== dev.id) {
+      const keptOld = findDevice(dev.id);
+      showToast(keptOld
+        ? `Paired with ${paired.name} (new device ID). Queued data for the previous device was kept under its old record.`
+        : `Paired with ${paired.name} (new device ID). The previous device record was replaced.`,
+        keptOld ? "info" : "error");
+    } else {
+      showToast(`Paired with ${paired?.name || dev.name}.`);
+    }
   } catch (e) {
     reportPairingError(e);
     renderAll();
@@ -1353,6 +1424,7 @@ async function flushOutbox(deviceId) {
   for (const item of [...dev.toDevice]) {
     if (r.sent.has(item.id)) continue;
     if (!dev.paired) break;
+    if (!dev.toDevice.some((x) => x.id === item.id)) continue;
     if (!isValidStoredEnvelope(item.envelope)) {
       const prev = dev.toDevice;
       dev.toDevice = prev.filter((x) => x.id !== item.id);
@@ -1366,14 +1438,17 @@ async function flushOutbox(deviceId) {
       continue;
     }
     r.sent.add(item.id);
+    const isCancelled = () => !r.sent?.has(item.id) ||
+      !dev.toDevice.some((x) => x.id === item.id);
+    let sentMsgId;
     try {
-      const sentMsgId = await r.conn.sendEnvelope(item.envelope, { msgId: item.msgId });
-      if (/^[0-9a-f]{16}$/.test(sentMsgId) && item.msgId !== sentMsgId) {
-        item.msgId = sentMsgId;
-        saveState();
-      }
+      sentMsgId = await r.conn.sendEnvelope(item.envelope, {
+        msgId: item.msgId,
+        shouldAbort: isCancelled,
+      });
     } catch (err) {
       r.sent.delete(item.id);
+      if (err?.cancelled) continue;
       if (err?.local) {
         showToast(`Cannot send queued envelope: ${err?.message || "invalid data"}.`, "error");
         break;
@@ -1383,13 +1458,22 @@ async function flushOutbox(deviceId) {
       showToast(`Send failed: ${err?.message || "connection lost"}. Queued until reconnect.`, "error");
       break;
     }
+    if (isCancelled()) {
+      r.sent.delete(item.id);
+      continue;
+    }
+    if (/^[0-9a-f]{16}$/.test(sentMsgId) && item.msgId !== sentMsgId) {
+      item.msgId = sentMsgId;
+      saveState();
+    }
     /* No transport ACK means transient rejection (device queue full) or a
      * lost ACK; allow a retry after a delay. Duplicate deliveries are
      * ignored by the device's ciphertext replay check. */
     const retry = setTimeout(() => {
       r.ackTimers?.delete(item.id);
       r.sent?.delete(item.id);
-      if (runtime.get(dev.id) === r && r.status === "connected")
+      if (runtime.get(dev.id) === r && r.status === "connected" &&
+          dev.toDevice.some((x) => x.id === item.id))
         flushOutbox(dev.id).catch(() => {});
     }, 8000);
     r.ackTimers.set(item.id, retry);
@@ -1479,9 +1563,19 @@ async function unpairDevice(deviceId) {
     return;
   }
   if (selectedDeviceId !== prevSelected) clearDeviceDrafts();
+  if (fwAbortDrain && fwAbortDrain.deviceId === deviceId) {
+    finishFwAbortDrain();
+  }
+  if (updateSession && updateSession.deviceId === deviceId &&
+      !updateSession.done && !updateSession.failed) {
+    failFirmwareUpdate(updateSession, "Device was unpaired during firmware update.");
+  }
   if (r?.conn) {
     try { r.conn.close(); } catch {}
   }
+  for (const timer of r?.ackTimers?.values() || []) clearTimeout(timer);
+  r?.ackTimers?.clear();
+  r?.sent?.clear();
   rejectPendingTotp(deviceId,
     "This device was unpaired before it confirmed the authenticator entry.");
   totpStatusByDevice.delete(deviceId);
@@ -1676,20 +1770,22 @@ function renderFirmwareLatest(dev) {
 }
 
 async function loadFirmwareManifest(showErrors = false) {
-  fwManifestPackages = null;
-  fwSelectedFile = "";
+  const seq = ++fwManifestSeq;
   try {
     const res = await fetch("./firmware/manifest.json", { cache: "no-store" });
     if (!res.ok) throw new Error("no catalog");
     const data = await res.json();
     const pkgs = normalizeFirmwareCatalog(data);
+    if (seq !== fwManifestSeq) return;
     fwManifestPackages = pkgs.length ? pkgs : null;
+    fwSelectedFile = "";
   } catch {
-    fwManifestPackages = null;
+    if (seq !== fwManifestSeq) return;
     if (showErrors) {
       showToast("No stable firmware release catalog is available at this site.", "error");
     }
   }
+  if (seq !== fwManifestSeq) return;
   renderFirmwareCard();
 }
 
@@ -1706,6 +1802,11 @@ async function useLatestFirmware() {
     showToast("Invalid firmware catalog checksum.", "error");
     return;
   }
+  /* Capture the catalog entry before the async download/refresh race so the
+   * package's update-key/profile metadata cannot be lost mid-flight. */
+  const meta = Array.isArray(fwManifestPackages)
+    ? fwManifestPackages.find((p) => p.file === file) || null
+    : null;
   const seq = ++fwSelectSeq;
   el.fwLatestBtn.disabled = true;
   try {
@@ -1723,9 +1824,6 @@ async function useLatestFirmware() {
     if (bytesToHex(digest) !== expectedSha) {
       throw new Error("Downloaded firmware does not match the catalog SHA-256.");
     }
-    const meta = Array.isArray(fwManifestPackages)
-      ? fwManifestPackages.find((p) => p.file === file) || null
-      : null;
     await selectFirmwareArrayBuffer(buf, file, seq, meta);
   } catch (e) {
     if (seq !== fwSelectSeq) return;
@@ -1734,7 +1832,8 @@ async function useLatestFirmware() {
     renderFirmwareCard();
     showToast(fwFileError, "error");
   } finally {
-    el.fwLatestBtn.disabled = !!updateSession || !!fwAbortDrain;
+    if (seq === fwSelectSeq)
+      el.fwLatestBtn.disabled = !!updateSession || !!fwAbortDrain;
   }
 }
 
@@ -1905,17 +2004,21 @@ function beginFwAbortDrain(deviceId, conn) {
   fwAbortDrain = state;
   // Preserve pendingFwAbort as the drain promise for callers that await it.
   pendingFwAbort = promise;
+  return state;
 }
 
-function sendFwAbort(update) {
+function abortFirmwareTransfer(update) {
   const conn = update?.conn;
   if (!conn || conn.closed || conn.disconnected) return false;
+  let sent;
   try {
-    conn.sendEnvelope("OSM:FW_ABORT").catch(() => {});
-    return true;
+    sent = conn.sendEnvelope("OSM:FW_ABORT");
   } catch {
     return false;
   }
+  const drain = beginFwAbortDrain(update.deviceId, conn);
+  Promise.resolve(sent).catch(() => finishFwAbortDrain(drain));
+  return true;
 }
 
 function cancelFirmwareUpdate(update) {
@@ -1932,10 +2035,7 @@ function cancelFirmwareUpdate(update) {
     update.ackResolve = null;
     try { reject(new Error("Firmware update cancelled.")); } catch { /* ignore */ }
   }
-  const abortSent = sendFwAbort(update);
-  const deviceId = update.deviceId;
-  const conn = update.conn;
-  if (abortSent) beginFwAbortDrain(deviceId, conn);
+  abortFirmwareTransfer(update);
   finishFirmwareModal(update);
   showToast("Firmware update cancelled.");
 }
@@ -1958,7 +2058,7 @@ function waitForFwAck(update, expected) {
     };
     update.ackReject = reject;
     update.ackTimer = setTimeout(() => {
-      sendFwAbort(update);
+      abortFirmwareTransfer(update);
       failFirmwareUpdate(update, "Timed out waiting for the OSM device to acknowledge firmware data.");
     }, 30000);
   });
@@ -1987,7 +2087,7 @@ async function uploadFirmwareStream(update) {
     }
   } catch (e) {
     if (!update.failed && !update.completed && updateSession === update) {
-      sendFwAbort(update);
+      abortFirmwareTransfer(update);
       failFirmwareUpdate(update, e?.message || "Firmware transfer failed.");
     }
   }
@@ -2136,7 +2236,7 @@ function handleFirmwareEnvelope(deviceId, msg) {
     if (update.beginTimer) clearTimeout(update.beginTimer);
     update.beginTimer = null;
     if (Number(msg.imageSize) !== update.pkg.imageSize) {
-      sendFwAbort(update);
+      abortFirmwareTransfer(update);
       failFirmwareUpdate(update, "Device reported a different firmware image size.");
       return;
     }
@@ -2234,7 +2334,6 @@ function clearDeviceDrafts() {
   totpPreview = null;
   el.totpPreview.classList.add("hidden");
   showTotpError("");
-  setTotpStatus("");
   updateTotpSendButton();
 }
 

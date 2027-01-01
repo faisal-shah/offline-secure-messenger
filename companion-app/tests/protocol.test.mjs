@@ -355,6 +355,36 @@ test("OsmConnection recovers its write queue after a failed write", async () => 
 });
 
 
+test("OsmConnection aborts a multi-fragment envelope when cancelled", async () => {
+  const writes = [];
+  let cancelled = false;
+  let signalFirst;
+  const firstWrite = new Promise((r) => { signalFirst = r; });
+  const link = {
+    onFragment: null,
+    onDisconnect: null,
+    async writeFragment(frag) {
+      writes.push(Array.from(frag));
+      if (writes.length === 1) signalFirst();
+    },
+    disconnect() {},
+  };
+  const conn = new OsmConnection(link, { onEnvelope() {} });
+  const pending = conn.sendEnvelope("A".repeat(300), {
+    shouldAbort: () => cancelled,
+  });
+  await firstWrite;
+  cancelled = true;
+  await assert.rejects(pending, (err) => err.cancelled === true);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(writes.length, 1, "no further fragments after cancellation");
+  // The write queue stays usable for the next envelope.
+  cancelled = false;
+  await conn.sendEnvelope("OSM:DIAG_REQ");
+  assert.equal(writes.length, 2);
+  conn.close();
+});
+
 test("OsmConnection serializes concurrent multi-fragment sends", async () => {
   const writes = [];
   const link = {

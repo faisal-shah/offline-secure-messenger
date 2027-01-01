@@ -771,9 +771,10 @@ fail-closed, missing device/hosts fail-closed, unprovisioned Setup pairing
 rejection, outbox reassignment, and outbox routing persistence via
 `CMD:TEST_FAIL_STORAGE`), `tooling` contains 36 tests (including firmware
 session/debug-buffer/low-power/USB-watchdog host tests and release-tool
-validation), Node contains 51 tests (including browser
-ACK-after-acceptance/rollback, old-link cleanup, shared-GATT replacement and
-Web Serial shutdown barriers), the `fido2` suite contains 38 tests, and `webui` includes
+validation), Node contains 52 tests (including browser
+ACK-after-acceptance/rollback, old-link cleanup, shared-GATT replacement,
+Web Serial shutdown barriers and mid-envelope send cancellation), the `fido2`
+suite contains 38 tests, and `webui` includes
 the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning

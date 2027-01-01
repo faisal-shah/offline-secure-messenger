@@ -659,6 +659,52 @@ def main():
             page.wait_for_selector("#fw-info:not(.hidden)", timeout=3000)
             info = page.locator("#fw-info").inner_text()
             assert "0.2.1" in info and "cat-old" in info, info
+
+            # Overlapping catalog refresh: a still-pending failing refresh must
+            # neither strip the in-flight download's update-key metadata nor
+            # wipe the newer catalog when its stale failure arrives.
+            page.evaluate("""() => {
+              window.__origFetch = window.fetch.bind(window);
+              window.__manifestCalls = 0;
+              window.__manifest2Done = false;
+              window.__manifestGate = new Promise((resolve) => {
+                window.__releaseManifest = resolve;
+              });
+              window.fetch = (url, opts) => {
+                if (String(url).endsWith('/firmware/manifest.json')) {
+                  window.__manifestCalls++;
+                  if (window.__manifestCalls === 1) {
+                    return window.__manifestGate.then(
+                      () => new Response('unavailable', { status: 503 }));
+                  }
+                  return window.__origFetch(url, opts).then((res) => {
+                    window.__manifest2Done = true;
+                    return res;
+                  });
+                }
+                return window.__origFetch(url, opts);
+              };
+            }""")
+            page.locator("#fw-check-btn").click()
+            page.wait_for_function(
+                "window.__manifestCalls === 1 && typeof window.__releaseManifest === 'function'",
+                timeout=3000)
+            page.locator("#fw-latest-btn").click()
+            page.wait_for_timeout(300)
+            assert "0.2.1" in page.locator("#fw-info").inner_text()
+            page.locator("#fw-check-btn").click()
+            page.wait_for_function("window.__manifest2Done === true", timeout=3000)
+            page.wait_for_timeout(100)
+            page.evaluate("""() => {
+              window.fetch = window.__origFetch;
+              delete window.__origFetch;
+              window.__releaseManifest();
+              delete window.__releaseManifest;
+            }""")
+            page.wait_for_timeout(200)
+            assert page.locator("#fw-latest.hidden").count() == 0
+            assert "No stable firmware release catalog" not in \
+                page.locator("#toast").inner_text()
             page.unroute("**/firmware/manifest.json", serve_manifest)
             print("PASS: stable release catalog lists and selects released versions")
 
@@ -786,8 +832,30 @@ def main():
             assert_eq(page.locator("#paste-input").input_value(), "")
             assert_eq(page.locator("#totp-input").input_value(), "")
             assert page.locator("#totp-preview.hidden").count() == 1
+
+            # Per-device Authenticator status survives switching devices.
+            assert "CMD:OK:lock" in sim_b.cmd("CMD:LOCK")
+            page.wait_for_function(
+                "document.getElementById('totp-status').textContent.includes('Connection lost')",
+                timeout=4000)
+            page.locator(".device-item", has_text="Living Room").click()
+            page.wait_for_function(
+                "document.getElementById('dev-name').textContent === 'Living Room'",
+                timeout=3000)
+            page.locator("#tab-totp").click()
+            assert_eq(page.locator("#totp-status").inner_text(), "")
+            page.locator(".device-item", has_text="Bob").click()
+            page.wait_for_function(
+                "document.getElementById('dev-name').textContent === 'Bob'",
+                timeout=3000)
+            assert "Connection lost" in page.locator("#totp-status").inner_text()
+            unlock_via_ui(sim_b)
+            page.wait_for_function(
+                "document.querySelectorAll('.sim-row').length >= 2",
+                timeout=6000)
             screenshot(page, "web_07_multi_device.png")
             print("PASS: multiple devices with independent queues")
+            print("PASS: per-device TOTP status survives device switching")
 
             # Second host in a separate browser context pairs with same device
             ctx2 = browser.new_context(viewport={"width": 430, "height": 900})
@@ -1060,6 +1128,48 @@ def main():
             assert "tasks" not in cap_dev["diag"]
             ctx_cap.close()
             print("PASS: localStorage normalization and bounded queue/diagnostics")
+
+            # Corrupt local data is backed up before replacement; if the
+            # backup write fails, the original payload stays untouched and
+            # the warning says so.
+            ctx_corrupt = browser.new_context(viewport={"width": 900, "height": 700})
+            ctx_corrupt.add_init_script("""(() => {
+              if (!localStorage.getItem('__corrupt_seeded')) {
+                localStorage.setItem('osm.companion.v1', '{corrupt');
+                localStorage.setItem('__corrupt_seeded', '1');
+              }
+            })()""")
+            page_corrupt = ctx_corrupt.new_page()
+            page_corrupt.goto(url)
+            page_corrupt.wait_for_function(
+                "document.getElementById('toast').textContent.includes('backup was kept')",
+                timeout=4000)
+            assert page_corrupt.evaluate(
+                "localStorage.getItem('osm.companion.v1.corrupt')") == "{corrupt"
+            ctx_corrupt.close()
+
+            ctx_nobackup = browser.new_context(viewport={"width": 900, "height": 700})
+            ctx_nobackup.add_init_script("""(() => {
+              const orig = Storage.prototype.setItem;
+              Storage.prototype.setItem = function(k, v) {
+                if (k === 'osm.companion.v1.corrupt')
+                  throw new DOMException('quota', 'QuotaExceededError');
+                return orig.call(this, k, v);
+              };
+              if (!localStorage.getItem('__corrupt_seeded')) {
+                localStorage.setItem('osm.companion.v1', '{corrupt');
+                localStorage.setItem('__corrupt_seeded', '1');
+              }
+            })()""")
+            page_nobackup = ctx_nobackup.new_page()
+            page_nobackup.goto(url)
+            page_nobackup.wait_for_function(
+                "document.getElementById('toast').textContent.includes('original data was left untouched')",
+                timeout=4000)
+            assert_eq(page_nobackup.evaluate(
+                "localStorage.getItem('osm.companion.v1')"), "{corrupt")
+            ctx_nobackup.close()
+            print("PASS: corrupt local data backup failure preserves original")
 
             # Unsupported browser + no bridge displays guidance
             ctx3 = browser.new_context(viewport={"width": 900, "height": 700})

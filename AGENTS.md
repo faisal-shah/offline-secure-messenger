@@ -1855,7 +1855,7 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `tests/fuzz_soak_test.py` (5; parser + device FW/protocol + random header
   mutation fuzz, random malformed stream frames, TOTP URI parser fuzz,
   reconnect soak, lock cooldown persists across reboot),
-  `companion-app/tests/firmware.test.mjs` (7), Node total 51, `tests/fido2_test.py` (38;
+  `companion-app/tests/firmware.test.mjs` (7), Node total 52, `tests/fido2_test.py` (38;
   clientPIN/UV protocol 1/2, retry/lockout/power-cycle, malformed/blank PIN
   input without retry consumption, credential management/account picker
   (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`), reserved `u2f:` RP
@@ -2136,7 +2136,7 @@ erase). Saves PNGs to `tests/screenshots/` (gitignored) when run raw
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs   # 51 tests
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs   # 52 tests
 uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 9 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
