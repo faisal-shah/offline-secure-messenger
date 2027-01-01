@@ -221,9 +221,11 @@ Rules and edge cases:
   `PAIR_DENIED:busy`.
 - A ninth host is refused.
 - Reconnecting uses `AUTH_REQ`/challenge/HMAC response; stale, expired
-  (10 s), replayed or wrong-token responses are rejected as unpaired.
-  Re-pairing from the same host prompts on the device again and rotates both
-  the token and TOTP key.
+  (10 s), replayed or wrong-token responses are rejected. An expired
+  challenge leaves the host record on the device and the browser keeps the
+  pairing so reconnect can be retried; a `removed` or `unknown` response marks
+  the host unpaired. Re-pairing from the same host prompts on the device again
+  and rotates both the token and TOTP key.
 - Host names can be renamed from the Companion App with an authenticated
   `HOST_NAME` update.
 - Unpairing works from either side:

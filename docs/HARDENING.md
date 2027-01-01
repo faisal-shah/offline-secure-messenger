@@ -553,6 +553,23 @@ still need a coulomb-counter or power-profiler measurement.
     TOTP persistence and PIN cooldown persistence. Board A ended locked with
     PIN `123456`, no hosts/contacts/TOTP entries, `fw_slot=ota_1` (same 0.7.0
     dev image installed by the OTA cuts).
+- **Post-hardening validation (0.7.0 dev app 1,704,224 B / `0x1a0120`):**
+  - Standard simulator/browser suite passed all 12 groups: tooling 5.8 s,
+    node 0.3 s, bridge 2.8 s, builtin 100 in 4.7 s, touch 75 in 216.5 s,
+    storage 24 in 27.2 s, firmware_update 15 in 22.8 s, fuzz 5 in 14.5 s,
+    fido2 29 in 33.1 s, E2E 20 in 27.2 s, webui 24.2 s, authsite 3 in 2.8 s.
+    GCC static analysis passed 69 simulator + 26 firmware sources with 0
+    findings; dev firmware built at 1,704,224 B (`0x1a0120`).
+  - `tests/hardware_power_fault_test.py` with
+    `OSM_HARDWARE_POWER_FAULT_ERASE=1` passed **10/10 in 381.49 s** on
+    battery-free board A (serial `CC:68:C7:8D:F3:BC`, BLE `OSM-F3BC`, hub
+    `1-1.3` port 3) while board B stayed attached on port 1, using
+    serial/devpath target selection and a freshly recreated OS BLE bond (the
+    prior destructive erase removes board-side NVS bonds while BlueZ keeps
+    the old one, which causes GATT discovery to fail until re-paired). The
+    final destructive erase/PIN-setup recovery re-provisioned and left board A
+    locked with PIN `123456`; both boards ended locked on USJ with no
+    contacts/hosts and `corrupt=0`.
 - **0.6.2 release snapshot validation (dev build `d1701f8-dirty`, 1,648,592 B /
   `0x1927d0`, no eFuses burned, production never flashed):** all simulator,
   QEMU and gated hardware suites below passed. FIDO2 suite `tests/fido2_test.py`
