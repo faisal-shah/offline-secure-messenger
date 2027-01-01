@@ -770,29 +770,34 @@ RF/HID/resume checks and Authenticator resume), `storage` contains 40 tests
 rollback, locked-inbox clear/trim/handler-fail-closed preservation, inbound/
 contact-delete rollback fail-closed, missing device/hosts fail-closed,
 unprovisioned Setup pairing rejection, outbox reassignment, and outbox routing
-persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 42 tests
-(including firmware session/debug-buffer/low-power/USB-watchdog host tests and
-release-tool validation), Node contains 52 tests (including browser
+persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 43 tests
+(including firmware session/debug-buffer/low-power/USB-watchdog host tests,
+read-only hardware-console query retry after dropped USB-Serial responses and
+release-tool validation), Node contains 57 tests (including browser
 ACK-after-acceptance/rollback, old-link cleanup, shared-GATT replacement,
-Web Serial shutdown barriers and mid-envelope send cancellation), the `fido2`
-suite contains 40 tests, and `webui` includes
-the PWA offline-shell browser test
+Web Serial shutdown barriers, mid-envelope send cancellation, deferred
+disconnect flushing, deliberate-close cancellation, post-disconnect message
+ignore and invisible TOTP-title rejection), the `fido2` suite contains 40
+tests, and `webui` includes the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
-icon purposes, stalled-request cache fallback, offline reload, cache versioning
-and blocked-service-worker tolerance. 0.7.3 validation passed: `standard` all
-12 groups (tooling 42 in 7.2 s, Node 52 in 0.4 s, bridge 9 in 2.8 s, builtin
-100 + 33 screenshots in 4.4 s, touch 100 in 241.3 s, storage 39 in 46.7 s,
-firmware_update 17 in 24.4 s, fuzz 5 in 14.4 s, FIDO2 38 in 37.1 s, E2E 25
-in 29.6 s, webui 31.9 s, authsite 3 in 3.0 s), ASan/UBSan in 370.6 s (builtin
-100, touch/Home/Nearby 73 in 192.85 s, storage 39 in 64.37 s, 4 critical E2E
-in 17.91 s, firmware_update 17 in 28.02 s, fuzz 5 in 15.23 s, FIDO2 38 in
-46.35 s), GCC `-fanalyzer` over 69 simulator + 28 firmware sources with 0
-findings, and QEMU 128/128 across 3 boots (dev app 1,718,752 B / `0x1a39e0`;
-QEMU app 956,768 B / `0xe9960`). Hardware validation on the clean 0.7.3 dev
-build `7934ee1` passed features 3/3 in 231.66 s, BLE nearby responder 1/1 in
-90.29 s, USB composite 6/6 in 94.09 s and the two-board dual nearby tests
-3/3, leaving both boards locked with PIN `123456`; details (including the
-host-BlueZ role swap for the cross-connection test) are recorded in
+icon purposes, stalled-request cache fallback, offline reload, runtime
+`cache: no-store` bypass of cacheable HTTP headers, cache versioning and
+blocked-service-worker tolerance. 0.7.4 validation passed: `standard` all
+12 groups (tooling 43 in 6.94 s, Node 57 in 0.5 s, bridge 9 in 2.8 s, builtin
+100 + 33 screenshots in 4.6 s, touch 103 in 238.63 s, storage 40 in 46.41 s,
+firmware_update 19 in 30.20 s, fuzz 5 in 14.14 s, FIDO2 40 in 38.65 s, E2E 25
+in 29.21 s, webui 33.6 s, authsite 3 in 2.9 s), ASan/UBSan in 379.5 s
+(builtin 100, touch/Home/Nearby 76 in 195.52 s, storage 40 in 63.79 s, 4
+critical E2E in 17.62 s, firmware_update 19 in 34.09 s, fuzz 5 in 15.15 s,
+FIDO2 40 in 47.33 s), GCC `-fanalyzer` over 69 simulator + 28 firmware
+sources with 0 findings, and QEMU fresh-config 128/128 across 3 boots (dev
+app 1,719,840 B / `0x1a3e20`; QEMU app 957,200 B / `0xe9b10`). Hardware
+validation on the dev firmware build `363a1ab` (same firmware C in 0.7.4)
+passed features 3/3 in 240.93 s, BLE nearby responder 2/2 in 128.47 s
+(including BLE rename/GAP refresh), USB composite 6/6 in 93.64 s (including
+malformed CDC header resync) and the two-board dual nearby tests 3/3 in
+112.60 s, leaving both boards locked with PIN `123456`; details (including
+the host-BlueZ role setup) are recorded in
 [`docs/HARDENING.md`](docs/HARDENING.md).
 Recorded 0.6.2 validation results
 below are snapshots of the validated working tree for dev build

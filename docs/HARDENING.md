@@ -389,9 +389,9 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   ESP-IDF Xtensa GCC 14.2. Allocator-failure injection and stack-depth
   stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  Current 0.7.3 dev app is 1,718,752 B (`0x1a39e0`, 378,400 B / `0x5c620`,
-  ~18.0% free in each slot); the current QEMU profile app is 956,768 B
-  (`0xe9960`, 91,808 B / `0x166a0`, ~8.8% free in its 1 MB factory slot).
+  Current 0.7.4 dev app is 1,719,840 B (`0x1a3e20`, 377,312 B / `0x5c1e0`,
+  ~18.0% free in each slot); the current QEMU profile app is 957,200 B
+  (`0xe9b10`, 91,376 B / `0x164f0`, ~8.7% free in its 1 MB factory slot).
   The 0.6.2 release snapshot dev image was 1,648,592 B (`0x1927d0`),
   leaving `0x6d830` B (448,560 B / ~21.4%) free in each slot; the current
   locally built signed Secure Boot production image is 1,445,888 B
@@ -557,32 +557,40 @@ still need a coulomb-counter or power-profiler measurement.
     TOTP persistence and PIN cooldown persistence. Board A ended locked with
     PIN `123456`, no hosts/contacts/TOTP entries, `fw_slot=ota_1` (same 0.7.0
     dev image installed by the OTA cuts).
+- **0.7.4 validation (dev app 1,719,840 B / `0x1a3e20`, QEMU 957,200 B /
+  `0xe9b10`):** `./dev test standard --no-build` passed all 12 groups (tooling
+  43 in 6.94 s, Node 57 in 0.5 s, bridge 9 in 2.8 s, builtin 100 + 33
+  screenshots in 4.6 s, touch 103 in 238.63 s, storage 40 in 46.41 s,
+  firmware_update 19 in 30.20 s, fuzz 5 in 14.14 s, FIDO2 40 in 38.65 s, E2E 25
+  in 29.21 s, webui 33.6 s, authsite 3 in 2.9 s); `./dev test asan --no-build`
+  passed in 379.5 s (builtin 100, touch/Home/Nearby 76 in 195.52 s, storage 40
+  in 63.79 s, 4 critical E2E in 17.62 s, firmware_update 19 in 34.09 s, fuzz 5
+  in 15.15 s, FIDO2 40 in 47.33 s); GCC `-fanalyzer` passed 69 simulator + 28
+  firmware sources with 0 findings; QEMU fresh-config 128/128 checks across 3
+  boots (app 957,200 B / `0xe9b10`, 91,376 B / `0x164f0`, ~8.7% free). Gated
+  hardware validation on the dev firmware build `363a1ab` (same firmware C in
+  0.7.4; 1,719,840 B, boards on hub `1-1.3`, F3:BC on port 3, 06:38 on port
+  1) passed: `tests/firmware_features_test.py` 3/3 in 240.93 s,
+  `tests/firmware_nearby_test.py` 2/2 in 128.47 s (including BLE rename/GAP
+  refresh), `tests/usb_composite_hardware_test.py` 6/6 in 93.64 s (including
+  malformed CDC frame-header resync; USB OTA 1,719,840 B, `max_frame=1024`,
+  `window=32768`, stream 21.20 s, stream+verify/install 22.13 s, 75.9 KB/s)
+  and two-board `tests/firmware_nearby_dual_test.py` 3/3 in 112.60 s with
+  `OSM_SERIAL_A=...06:38`, `OSM_SERIAL_B=...F3:BC` (host BlueZ targets F3:BC;
+  06:38 stays untrusted). Two early feature runs hit dropped USB-Serial/JTAG
+  debug-console responses after read-only queries; `tools/osm_dev/hw_ui.py`
+  now retries idempotent read-only queries (three attempts; side-effecting
+  commands are never replayed), after which features passed 3/3. Both boards
+  were left locked with PIN `123456`, no eFuses burned and production never
+  flashed.
 - **0.7.3 validation (dev app 1,718,752 B / `0x1a39e0`, QEMU 956,768 B /
-  `0xe9960`):** `./dev test standard --no-build` passed all 12 groups (tooling
-  42 in 7.2 s, Node 52 in 0.4 s, bridge 9 in 2.8 s, builtin 100 + 33
-  screenshots in 4.4 s, touch 100 in 241.3 s, storage 39 in 46.7 s,
-  firmware_update 17 in 24.4 s, fuzz 5 in 14.4 s, FIDO2 38 in 37.1 s, E2E 25
-  in 29.6 s, webui 31.9 s, authsite 3 in 3.0 s); `./dev test asan --no-build`
-  passed in 370.6 s (builtin 100, touch/Home/Nearby 73 in 192.85 s, storage 39
-  in 64.37 s, 4 critical E2E in 17.91 s, firmware_update 17 in 28.02 s, fuzz 5
-  in 15.23 s, FIDO2 38 in 46.35 s); GCC `-fanalyzer` passed 69 simulator + 28
-  firmware sources with 0 findings; QEMU passed 128/128 checks across 3 boots
-  (app 956,768 B / `0xe9960`, 91,808 B / `0x166a0`, ~8.8% free). Gated
-  hardware validation on the clean 0.7.3 dev build `7934ee1` (1,718,752 B,
-  board F3:BC) passed: `tests/firmware_features_test.py` 3/3 in 231.66 s,
-  `tests/firmware_nearby_test.py` 1/1 in 90.29 s, and
-  `tests/usb_composite_hardware_test.py` 6/6 in 94.09 s (USB OTA 1,718,752 B,
-  `max_frame=1024`, `window=32768`, stream 21.07 s, stream+verify/install
-  21.99 s, 76.3 KB/s). Two-board `tests/firmware_nearby_dual_test.py` tests
-  1-2 passed on the first run; the cross-connection slot coexistence test
-  initially timed out connecting through host BlueZ because 06:38 was marked
-  Trusted and BlueZ's HOGP plugin auto-connected to its advertising HID
-  service. After `bluetoothctl untrust CC:68:C7:8D:06:3A`, the cross-connection
-  test passed in 30.34 s with roles swapped (`OSM_SERIAL_A=...06:38`,
-  `OSM_SERIAL_B=...F3:BC`) so the host connected to F3:BC; using 06:38 as the
-  host-connected target failed GATT service discovery with a stale host-side
-  bond, completing 3/3 dual-board coverage. Both boards were left locked with
-  PIN `123456`, no eFuses burned and production never flashed.
+  `0xe9960`):** historical snapshot: `./dev test standard --no-build` passed
+  all 12 groups (tooling 42 in 7.2 s, Node 52 in 0.4 s, touch 100 in 241.3 s,
+  storage 39, firmware_update 17, fuzz 5, FIDO2 38, E2E 25, webui 31.9 s);
+  ASan/UBSan in 370.6 s; static analyzer 0 findings; QEMU 128/128 (956,768 B /
+  `0xe9960`); hardware build `7934ee1` passed features 3/3 (231.66 s), BLE
+  nearby responder 1/1 (90.29 s), USB composite 6/6 (94.09 s) and two-board
+  dual nearby 3/3.
 - **0.7.2 validation (dev app 1,718,096 B / `0x1a3750`, QEMU 956,784 B /
   `0xe9970`):** `./dev test standard --no-build` passed all 12 groups (tooling
   36 in 6.7 s, Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33
