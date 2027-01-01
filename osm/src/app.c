@@ -113,6 +113,9 @@ static bool app_has_unsaved_draft(void);
 
 /* ---- FIDO2/U2F test-harness transport sinks (desktop simulator) ---- */
 #ifndef OSM_MCU_BUILD
+/* Test-only simulated transport failure: -1 = disabled, >=0 = allow that
+ * many report writes then fail subsequent ones. */
+static int s_test_fido_hid_fail_after = -1;
 static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
                             size_t *out_len)
 {
@@ -148,24 +151,28 @@ static void fido_emit_hex_line(const char *prefix, const uint8_t *data,
 }
 #endif
 
-static void fido_hid_send_report_cb(void *ctx,
+static bool fido_hid_send_report_cb(void *ctx,
                                     const uint8_t report[FIDO_HID_PACKET_SIZE])
 {
     (void)ctx;
 #ifndef OSM_MCU_BUILD
+    if (s_test_fido_hid_fail_after == 0) return false;
+    if (s_test_fido_hid_fail_after > 0) s_test_fido_hid_fail_after--;
     fido_emit_hex_line("CMD:FIDO_HID_OUT:", report, FIDO_HID_PACKET_SIZE);
+    return true;
 #else
-    (void)fw_fido_hid_send_report(report);
+    return fw_fido_hid_send_report(report);
 #endif
 }
 
-static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
+static bool fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 {
     (void)ctx;
 #ifndef OSM_MCU_BUILD
     fido_emit_hex_line("CMD:FIDO_BLE_OUT:", frag, len);
+    return true;
 #else
-    (void)fw_fido_ble_send_frag(frag, len);
+    return fw_fido_ble_send_frag(frag, len);
 #endif
 }
 
@@ -6219,6 +6226,23 @@ static void process_stdin_command(char *cmd)
             printf(":%s:%s\n", rpn_b64, ud_b64);
         }
         printf("CMD:FIDO_CREDS:END\n");
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEST_FAIL_FIDO_HID_SEND:", 28) == 0) {
+        const char *arg = cmd + 28;
+        bool ok = false;
+        if (strcmp(arg, "off") == 0) {
+            s_test_fido_hid_fail_after = -1;
+            ok = true;
+        } else {
+            char *end = NULL;
+            long n = strtol(arg, &end, 10);
+            if (end && *end == '\0' && n >= 0 && n <= 1000) {
+                s_test_fido_hid_fail_after = (int)n;
+                ok = true;
+            }
+        }
+        printf("CMD:%s:test_fail_fido_hid_send\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:FIDO_HID:", 13) == 0) {

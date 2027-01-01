@@ -29,6 +29,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_err.h"
 #include "esp_task_wdt.h"
 
@@ -120,6 +121,10 @@ static volatile bool s_adv_enabled = true;
  * (GAP/GATT callbacks) and the LVGL/app task (poll/send/stop). Critical
  * sections only copy or update plain fields; NimBLE calls stay outside. */
 static portMUX_TYPE s_slot_mux = portMUX_INITIALIZER_UNLOCKED;
+/* Serializes connection-parameter submissions from the app task with
+ * completion callbacks on the NimBLE host task so a completed old procedure
+ * cannot be mistaken for a newly armed request. */
+static SemaphoreHandle_t s_param_mux;
 
 void ble_store_config_init(void);
 
@@ -176,13 +181,17 @@ static bool queue_data_evt(uint8_t type, int slot, uint16_t conn_handle,
 
 static void request_conn_params(int slot)
 {
+    if (s_param_mux) xSemaphoreTake(s_param_mux, portMAX_DELAY);
     uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
     bool fast = false;
     taskENTER_CRITICAL(&s_slot_mux);
     bool proceed = ble_session_begin_params(&s_sessions, slot,
                                              &conn_handle, &fast);
     taskEXIT_CRITICAL(&s_slot_mux);
-    if (!proceed) return;
+    if (!proceed) {
+        if (s_param_mux) xSemaphoreGive(s_param_mux);
+        return;
+    }
 
     struct ble_gap_upd_params params;
     memset(&params, 0, sizeof(params));
@@ -206,11 +215,14 @@ static void request_conn_params(int slot)
     params.min_ce_len = 0;
     params.max_ce_len = 0;
     int rc = ble_gap_update_params(conn_handle, &params);
-    if (rc != 0) {
-        taskENTER_CRITICAL(&s_slot_mux);
-        ble_session_params_failed(&s_sessions, slot, conn_handle);
-        taskEXIT_CRITICAL(&s_slot_mux);
-    }
+    taskENTER_CRITICAL(&s_slot_mux);
+    if (rc == 0)
+        ble_session_params_submitted(&s_sessions, slot, conn_handle);
+    else
+        ble_session_params_failed(&s_sessions, slot, conn_handle,
+                                  rc == BLE_HS_EALREADY);
+    taskEXIT_CRITICAL(&s_slot_mux);
+    if (s_param_mux) xSemaphoreGive(s_param_mux);
     char msg[64];
     snprintf(msg, sizeof(msg), "BLE %s conn params rc=%d (slot %d)",
              fast ? "fast" : "low-power", rc, slot);
@@ -406,11 +418,13 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             uint16_t retry_handle = BLE_HS_CONN_HANDLE_NONE;
             bool retry_fast = false;
             bool retry = false;
+            if (s_param_mux) xSemaphoreTake(s_param_mux, portMAX_DELAY);
             taskENTER_CRITICAL(&s_slot_mux);
             retry = ble_session_conn_update(&s_sessions, slot, ch,
                                             event->conn_update.status,
                                             &retry_handle, &retry_fast);
             taskEXIT_CRITICAL(&s_slot_mux);
+            if (s_param_mux) xSemaphoreGive(s_param_mux);
             char msg[80];
             snprintf(msg, sizeof(msg),
                      "BLE conn update status=0x%x slot=%d retry=%d",
@@ -568,6 +582,14 @@ void transport_set_power_saving(transport_t *t, bool enabled, bool adv_enable)
     s_adv_enabled = adv_enable;
     if (changed && s_running)
         advertise();
+}
+
+void transport_refresh_device_name(transport_t *t)
+{
+    if (!t || !s_running) return;
+    const char *name = t->device_name[0] ? t->device_name : "OSM";
+    ble_svc_gap_device_name_set(name);
+    advertise();
 }
 
 /* ---- GATT server ---- */
@@ -802,6 +824,7 @@ void transport_init(transport_t *t, uint16_t port)
         s_evt_q = xQueueCreateStatic(BLE_EVT_QUEUE_LEN, sizeof(ble_evt_t),
                                      (uint8_t *)s_evt_storage, &s_evt_q_struct);
     if (!s_state_q) s_state_q = xQueueCreate(16, sizeof(ble_session_evt_t));
+    if (!s_param_mux) s_param_mux = xSemaphoreCreateMutex();
     __atomic_store_n(&s_state_dirty, false, __ATOMIC_RELEASE);
 }
 

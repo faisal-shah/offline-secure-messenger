@@ -78,9 +78,10 @@ static void put_be16(uint8_t *p, uint16_t v)
     p[1] = (uint8_t)v;
 }
 
-static void emit_report(const uint8_t report[FIDO_HID_PACKET_SIZE])
+static bool emit_report(const uint8_t report[FIDO_HID_PACKET_SIZE])
 {
-    if (s_send_report) s_send_report(s_send_ctx, report);
+    if (!s_send_report) return true;
+    return s_send_report(s_send_ctx, report);
 }
 
 static void send_message(uint32_t cid, uint8_t cmd,
@@ -94,7 +95,7 @@ static void send_message(uint32_t cid, uint8_t cmd,
     put_be16(pkt + 5, (uint16_t)len);
     size_t first = len < FIDO_HID_PACKET_SIZE - 7 ? len : FIDO_HID_PACKET_SIZE - 7;
     if (first) memcpy(pkt + 7, data, first);
-    emit_report(pkt);
+    if (!emit_report(pkt)) return;
 
     size_t off = first;
     uint8_t seq = 0;
@@ -105,7 +106,9 @@ static void send_message(uint32_t cid, uint8_t cmd,
         size_t chunk = len - off;
         if (chunk > FIDO_HID_PACKET_SIZE - 5) chunk = FIDO_HID_PACKET_SIZE - 5;
         memcpy(pkt + 5, data + off, chunk);
-        emit_report(pkt);
+        /* Abort the whole CTAPHID response on the first failed report; a
+         * partial continuation sequence is unusable by the host. */
+        if (!emit_report(pkt)) return;
         off += chunk;
         seq++;
     }

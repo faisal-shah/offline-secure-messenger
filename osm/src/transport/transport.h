@@ -142,6 +142,8 @@ void transport_set_callbacks(transport_t *t, transport_callbacks_t cbs);
 
 /* Set the device name exposed via BLE INFO / advertising */
 void transport_set_device_name(transport_t *t, const char *name);
+/* Backend hook to refresh GAP/scan-response name after a rename. */
+void transport_refresh_device_name(transport_t *t);
 
 /* Firmware NimBLE session diagnostics for dev console (returns false on
  * non-NimBLE backends). */

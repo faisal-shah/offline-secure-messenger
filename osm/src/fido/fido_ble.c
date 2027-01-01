@@ -43,9 +43,11 @@ static struct {
     uint8_t resp_cmd;
 } s_sink_ctx;
 
-static void send_frag(const uint8_t *frag, size_t len)
+static bool send_frag(const uint8_t *frag, size_t len)
 {
-    if (s_send && len > 0) s_send(s_send_ctx, frag, len);
+    if (!s_send) return true;
+    if (len == 0) return false;
+    return s_send(s_send_ctx, frag, len);
 }
 
 static void send_message(uint8_t stat, const uint8_t *data, size_t len)
@@ -60,7 +62,7 @@ static void send_message(uint8_t stat, const uint8_t *data, size_t len)
     frag[1] = (uint8_t)(len >> 8);
     frag[2] = (uint8_t)len;
     if (first) memcpy(frag + hdr, data, first);
-    send_frag(frag, hdr + first);
+    if (!send_frag(frag, hdr + first)) return;
 
     size_t off = first;
     uint8_t seq = 0;
@@ -70,7 +72,7 @@ static void send_message(uint8_t stat, const uint8_t *data, size_t len)
         if (chunk > cap) chunk = cap;
         frag[0] = seq & 0x7F;
         memcpy(frag + 1, data + off, chunk);
-        send_frag(frag, 1 + chunk);
+        if (!send_frag(frag, 1 + chunk)) return;
         off += chunk;
         seq = (uint8_t)((seq + 1) & 0x7F);
     }

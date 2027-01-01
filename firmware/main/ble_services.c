@@ -674,8 +674,25 @@ void ble_services_on_gap_event(const struct ble_gap_event *event)
             svc_conn_t *c = &s_conns[i];
             if (c->used && c->conn_handle == handle) {
                 if (c->link_confirmed) {
-                    /* Handle reused without a recorded disconnect: clear
-                     * stale per-link subscription/security flags. */
+                    /* Handle reused without a recorded disconnect: start a
+                     * fresh session epoch so queued FIDO fragments from the
+                     * old link cannot validate, and drop the stale FIDO
+                     * owner/pending state. */
+                    uint32_t old_gen = c->generation;
+                    s_conn_generation++;
+                    if (s_conn_generation == 0) s_conn_generation = 1;
+                    if (s_conn_generation == old_gen) {
+                        s_conn_generation++;
+                        if (s_conn_generation == 0) s_conn_generation = 1;
+                    }
+                    c->generation = s_conn_generation;
+                    if (s_fido_owner_handle == handle &&
+                        s_fido_owner_gen == old_gen) {
+                        s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+                        s_fido_owner_gen = 0;
+                        s_fido_owner_busy = false;
+                        s_fido_link_lost = true;
+                    }
                     c->boot_in_sub = false;
                     c->report_in_sub = false;
                     c->fido_status_sub = false;

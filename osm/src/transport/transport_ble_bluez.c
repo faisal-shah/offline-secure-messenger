@@ -662,3 +662,8 @@ void transport_set_power_saving(transport_t *t, bool enabled, bool advertise)
     (void)enabled;
     (void)advertise;
 }
+
+void transport_refresh_device_name(transport_t *t)
+{
+    (void)t;
+}

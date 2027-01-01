@@ -27,10 +27,12 @@ static bool g_disarm_on_restart_result;
 static bool g_nvs_present;
 static uint32_t g_nvs_value;
 static int g_phy_takeovers;
+static bool g_composite_ok = true;
+static uint32_t g_usj_intr_enabled;
 
 bool usb_composite_init(void)
 {
-    return true;
+    return g_composite_ok;
 }
 
 void esp_log_level_set(const char *tag, int level)
@@ -98,8 +100,19 @@ int64_t esp_timer_get_time(void)
 
 void usb_serial_jtag_ll_phy_enable_external(bool enable) { (void)enable; }
 void usb_serial_jtag_ll_phy_enable_pad(bool enable) { (void)enable; }
-void usb_serial_jtag_ll_disable_intr_mask(unsigned mask) { (void)mask; }
-void usb_serial_jtag_ll_clr_intsts_mask(unsigned mask) { (void)mask; }
+uint32_t usb_serial_jtag_ll_get_intr_ena_status(void)
+{
+    return g_usj_intr_enabled;
+}
+void usb_serial_jtag_ll_disable_intr_mask(uint32_t mask)
+{
+    g_usj_intr_enabled &= ~mask;
+}
+void usb_serial_jtag_ll_ena_intr_mask(uint32_t mask)
+{
+    g_usj_intr_enabled |= mask;
+}
+void usb_serial_jtag_ll_clr_intsts_mask(uint32_t mask) { (void)mask; }
 
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *out)
 {
@@ -196,6 +209,23 @@ int main(void)
     assert(g_restarts == restarts_before + 1);
     assert(!usb_mode_disarm());
     assert(g_phy_takeovers == 501);
+
+    /* Composite init failure in default-on mode must restore the USJ PHY and
+     * the exact interrupt-enable mask so the debug console remains usable. */
+    g_nvs_present = false;
+    g_usj_intr_enabled = 0x18u;
+    assert(usb_mode_boot_check());
+    assert(usb_mode_is_active() && !usb_mode_is_one_shot());
+    g_composite_ok = false;
+    assert(!usb_mode_start_after_app());
+    assert(!usb_mode_is_active());
+    assert(g_usj_intr_enabled == 0x18u);
+    /* A later successful start masks USJ interrupts while OTG owns the PHY. */
+    g_composite_ok = true;
+    assert(usb_mode_boot_check());
+    assert(usb_mode_start_after_app());
+    assert(usb_mode_is_active());
+    assert(g_usj_intr_enabled == 0u);
 
     printf("USB_MODE_TESTS_PASSED\n");
     return 0;

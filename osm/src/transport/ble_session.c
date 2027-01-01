@@ -151,6 +151,8 @@ bool ble_session_unsubscribe(ble_session_table_t *table, int slot,
         s->fast_applied = false;
         s->params_initialized = false;
         s->params_requested = false;
+        s->params_submitted = false;
+        s->params_retry = false;
         s->params_fast = false;
     }
     return notify;
@@ -254,8 +256,11 @@ void ble_session_set_fast(ble_session_table_t *table, int slot, bool enable)
      * request: its CONN_UPDATE records the actual applied mode and then asks
      * for a correction back to the desired mode. */
     if (s->params_requested && s->params_fast != enable &&
-        enable != s->fast_applied)
+        enable != s->fast_applied) {
         s->params_requested = false;
+        s->params_submitted = false;
+        s->params_retry = false;
+    }
 }
 
 bool ble_session_begin_params(ble_session_table_t *table, int slot,
@@ -267,19 +272,32 @@ bool ble_session_begin_params(ble_session_table_t *table, int slot,
     if (s->params_initialized && s->fast_applied == s->fast_desired)
         return false;
     s->params_requested = true;
+    s->params_submitted = false;
+    s->params_retry = false;
     s->params_fast = s->fast_desired;
     if (conn_handle) *conn_handle = s->conn_handle;
     if (fast) *fast = s->params_fast;
     return true;
 }
 
-void ble_session_params_failed(ble_session_table_t *table, int slot,
-                               uint16_t conn_handle)
+void ble_session_params_submitted(ble_session_table_t *table, int slot,
+                                  uint16_t conn_handle)
 {
     if (!table || !valid_slot(slot)) return;
     ble_session_slot_t *s = &table->slots[slot];
-    if (s->used && s->conn_handle == conn_handle)
-        s->params_requested = false;
+    if (s->used && s->conn_handle == conn_handle && s->params_requested)
+        s->params_submitted = true;
+}
+
+void ble_session_params_failed(ble_session_table_t *table, int slot,
+                               uint16_t conn_handle, bool procedure_active)
+{
+    if (!table || !valid_slot(slot)) return;
+    ble_session_slot_t *s = &table->slots[slot];
+    if (!s->used || s->conn_handle != conn_handle) return;
+    s->params_requested = false;
+    s->params_submitted = false;
+    if (procedure_active) s->params_retry = true;
 }
 
 bool ble_session_conn_update(ble_session_table_t *table, int slot,
@@ -289,9 +307,19 @@ bool ble_session_conn_update(ble_session_table_t *table, int slot,
     if (!table || !valid_slot(slot)) return false;
     ble_session_slot_t *s = &table->slots[slot];
     if (!s->used || s->conn_handle != conn_handle) return false;
-    bool had_request = s->params_requested;
-    s->params_requested = false;
-    if (status == 0) {
+    bool had_request = s->params_requested && s->params_submitted;
+    bool unissued = s->params_requested && !s->params_submitted;
+    if (s->params_requested) {
+        s->params_requested = false;
+        s->params_submitted = false;
+    }
+    if (unissued) {
+        /* A completion cannot satisfy a controller request that was never
+         * accepted by ble_gap_update_params(). Treat it as an old procedure
+         * completion and re-request the current desired mode. */
+        s->params_initialized = false;
+        s->params_retry = true;
+    } else if (status == 0) {
         if (had_request) {
             s->params_initialized = true;
             s->fast_applied = s->params_fast;
@@ -309,6 +337,10 @@ bool ble_session_conn_update(ble_session_table_t *table, int slot,
     else
         retry = had_request && s->params_fast != s->fast_desired &&
                 s->fast_applied != s->fast_desired;
+    if (s->params_retry || unissued) {
+        s->params_retry = false;
+        retry = true;
+    }
     if (retry) {
         if (retry_handle) *retry_handle = s->conn_handle;
         if (retry_fast) *retry_fast = s->fast_desired;

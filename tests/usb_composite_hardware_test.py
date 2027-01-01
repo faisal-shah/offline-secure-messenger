@@ -327,6 +327,16 @@ def test_cdc_protocol_v2_pairing_auth_totp_and_debug_mux(composite):
     assert any(d.startswith(b"OSM:DIAG:") for _, d in msgs), msgs
     assert ui.cmd("CMD:PING").startswith("CMD:PONG:")
 
+    # A malformed 6-byte CDC header (invalid length plus UUID) must be fully
+    # consumed before resynchronizing so the following valid frame parses.
+    bad_header = struct.pack("!IH", 1025, CHAR_UUID_RX)
+    ca.sock.sendall(bad_header + frame)
+    msgs = ca.poll_until(
+        lambda ms: any(d.startswith(b"OSM:DIAG:") for _, d in ms),
+        timeout=5.0)
+    assert any(d.startswith(b"OSM:DIAG:") for _, d in msgs), msgs
+    assert ui.cmd("CMD:PING").startswith("CMD:PONG:")
+
 
 @pytest.fixture(scope="module")
 def auth_site_url():

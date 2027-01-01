@@ -74,10 +74,22 @@ static void usb_mode_wd_cb(void *arg)
 /* Route the internal FSLS PHY back to USB-Serial/JTAG. RTCCNTL USB PHY mux
  * bits survive a software reset, so a dev boot after one-shot composite mode
  * must restore this before the USJ console can enumerate again. */
+static bool s_usj_irq_mask_saved;
+static uint32_t s_usj_irq_ena;
+
 static void usb_mode_restore_usj_phy(void)
 {
     usb_serial_jtag_ll_phy_enable_external(false);
     usb_serial_jtag_ll_phy_enable_pad(true);
+    if (s_usj_irq_mask_saved) {
+        /* Restore the exact USJ interrupt enables that were active before
+         * the OTG takeover so a failed composite init leaves the debug
+         * console functional instead of masked until reset. */
+        usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
+        usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
+        usb_serial_jtag_ll_ena_intr_mask(s_usj_irq_ena);
+        s_usj_irq_mask_saved = false;
+    }
 }
 
 static void usb_mode_takeover_phy(void)
@@ -85,6 +97,8 @@ static void usb_mode_takeover_phy(void)
     /* Route the internal FSLS PHY to the USB-OTG wrapper instead of USJ.
      * The shared pads must stay enabled (TinyUSB's PHY driver does not set
      * usb_pad_enable); gate off USJ interrupts so it cannot consume events. */
+    s_usj_irq_ena = usb_serial_jtag_ll_get_intr_ena_status();
+    s_usj_irq_mask_saved = true;
     usb_serial_jtag_ll_phy_enable_external(true);
     usb_serial_jtag_ll_phy_enable_pad(true);
     usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);

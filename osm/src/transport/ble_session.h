@@ -28,6 +28,8 @@ typedef struct {
     bool fast_applied;
     bool params_initialized;
     bool params_requested;
+    bool params_submitted;
+    bool params_retry;
     bool params_fast;
 } ble_session_slot_t;
 
@@ -112,8 +114,10 @@ bool ble_session_send_ok(const ble_session_table_t *table,
 void ble_session_set_fast(ble_session_table_t *table, int slot, bool enable);
 bool ble_session_begin_params(ble_session_table_t *table, int slot,
                               uint16_t *conn_handle, bool *fast);
+void ble_session_params_submitted(ble_session_table_t *table, int slot,
+                                  uint16_t conn_handle);
 void ble_session_params_failed(ble_session_table_t *table, int slot,
-                               uint16_t conn_handle);
+                               uint16_t conn_handle, bool procedure_active);
 bool ble_session_conn_update(ble_session_table_t *table, int slot,
                              uint16_t conn_handle, int status,
                              uint16_t *retry_handle, bool *retry_fast);

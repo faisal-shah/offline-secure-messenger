@@ -507,3 +507,98 @@ def test_hardware_nearby_responder_over_ble():
         except Exception:
             pass
         ui.close()
+
+
+def test_hardware_ble_rename_refreshes_advertisement_and_gap():
+    """Renaming on screen updates active advertising and GAP device name."""
+    pin = os.environ.get("OSM_HW_PIN", "123456")
+    ble_addr = os.environ.get("OSM_BLE_ADDR")
+    ui = wait_for_console(os.environ.get("OSM_PORT"), timeout=25.0,
+                          ready_timeout=15.0)
+    original = ""
+    renamed = False
+    try:
+        _unlock_if_needed(ui, pin)
+        original = ui.text("home_device_name")
+        assert original, "device name empty"
+        new_name = "Rn" + secrets.token_hex(3)
+
+        def rename(name: str) -> None:
+            if ui.ui_state()["screen"] != "HOME":
+                ui.swipe(160, 470, 160, 300, steps=10, step_ms=10)
+                ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
+                            timeout=8.0, desc="HOME before rename")
+            ui.tap_obj("home_app_settings")
+            ui.wait_for(lambda: ui.ui_state()["screen"] == "HOSTS",
+                        timeout=6.0, desc="Settings screen")
+            ui.tap_obj("hosts_tab_device")
+            ui.tap_obj("device_name_btn")
+            ui.wait_for(lambda: ui.ui_state()["modals"] == "1",
+                        timeout=5.0, desc="rename modal")
+            ui.open_textarea("device_name_input")
+            current = ui.text("device_name_input")
+            ui.backspace(len(current))
+            ui.type_text(name)
+            ui.tap_obj("device_name_save_btn")
+            ui.wait_for(lambda: ui.ui_state()["modals"] == "0",
+                        timeout=5.0, desc="rename saved")
+            assert ui.text("device_name_value") == name
+            ui.tap_obj("back_btn")
+            ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
+                        timeout=8.0, desc="HOME after rename")
+
+        async def verify(name: str) -> None:
+            from bleak import BleakClient, BleakScanner
+
+            def match(dev, adv):
+                if ble_addr and dev.address.upper() != ble_addr.upper():
+                    return False
+                if adv is not None and adv.local_name == name:
+                    return True
+                return not ble_addr and dev.name == name
+
+            dev = await BleakScanner.find_device_by_filter(match, timeout=8.0)
+            assert dev is not None, f"renamed device {name!r} not discovered"
+            client = BleakClient(dev)
+            await client.connect()
+            try:
+                raw = await client.read_gatt_char(
+                    "00002a00-0000-1000-8000-00805f9b34fb")
+                gap_name = bytes(raw).decode("utf-8", errors="replace").rstrip("\x00")
+                assert gap_name == name, (gap_name, name)
+            finally:
+                await client.disconnect()
+            await asyncio.sleep(0.4)
+
+        try:
+            rename(new_name)
+            renamed = True
+            asyncio.run(verify(new_name))
+        finally:
+            if original:
+                rename(original)
+                asyncio.run(verify(original))
+            renamed = False
+    finally:
+        if original and renamed:
+            try:
+                ui.swipe(160, 470, 160, 300, steps=10, step_ms=10)
+                ui.wait_for(lambda: ui.ui_state()["screen"] == "HOME",
+                            timeout=8.0, desc="HOME in rename cleanup")
+                ui.tap_obj("home_app_settings")
+                ui.wait_for(lambda: ui.ui_state()["screen"] == "HOSTS",
+                            timeout=6.0, desc="Settings in rename cleanup")
+                ui.tap_obj("hosts_tab_device")
+                ui.tap_obj("device_name_btn")
+                ui.open_textarea("device_name_input")
+                current = ui.text("device_name_input")
+                ui.backspace(len(current))
+                ui.type_text(original)
+                ui.tap_obj("device_name_save_btn")
+            except Exception:
+                pass
+        try:
+            ui.lock_device()
+        except Exception:
+            pass
+        ui.close()

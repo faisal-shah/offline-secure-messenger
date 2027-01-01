@@ -10,7 +10,7 @@
 /* CTAPHID transport: 64-byte report framing, channel allocation, request
  * reassembly, response fragmentation and dispatch to the FIDO core.
  * The transport is a singleton owned by the single app/UI task. */
-typedef void (*fido_hid_send_report_fn)(void *ctx,
+typedef bool (*fido_hid_send_report_fn)(void *ctx,
                                         const uint8_t report[FIDO_HID_PACKET_SIZE]);
 
 void fido_hid_init(fido_hid_send_report_fn send_report, void *ctx);

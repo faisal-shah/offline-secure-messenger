@@ -3257,6 +3257,7 @@ def test_fido_prompt_preserves_nearby_success_code_and_replaces_failure():
                 ("CMD:OK:peer_request", "CMD:ERR:"))
             assert any(l.startswith("CMD:OK:peer_request") for l in lvl), lvl
             wait_peer(sim, lambda s: s["prompt"] == "1", "nearby prompt")
+            wait_widget(sim, "peer_prompt_approve_btn", present=True)
             tap_widget(sim, "peer_prompt_approve_btn")
             wait_peer(sim, lambda s: s["prompt"] == "2" and
                       s["prompt_status"] == "0", "nearby success result")
@@ -3292,6 +3293,7 @@ def test_fido_prompt_preserves_nearby_success_code_and_replaces_failure():
                 ("CMD:OK:peer_request", "CMD:ERR:"))
             assert any(l.startswith("CMD:OK:peer_request") for l in lvl), lvl
             wait_peer(sim, lambda s: s["prompt"] == "1", "second nearby prompt")
+            wait_widget(sim, "peer_prompt_approve_btn", present=True)
             assert sim.command("CMD:PEER_SIM_REQLINK:0",
                                ("CMD:OK:", "CMD:ERR:"))
             tap_widget(sim, "peer_prompt_approve_btn")
@@ -3314,6 +3316,27 @@ def test_fido_prompt_preserves_nearby_success_code_and_replaces_failure():
             assert not any(l.startswith("CMD:ERR:") for l in lvl), lvl
         finally:
             pass
+
+
+def test_fido_hid_response_aborts_on_transport_report_failure():
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        payload = bytes(range(200))
+        # Allow the first report of a multi-report PING response, then fail.
+        assert any(l.startswith("CMD:OK:test_fail_fido_hid_send") for l in
+                   sim.command("CMD:TEST_FAIL_FIDO_HID_SEND:1",
+                               ("CMD:OK:", "CMD:ERR:")))
+        host.send(0x81, payload)
+        host.poll()
+        assert host.inbox == [], host.inbox
+        assert any(l.startswith("CMD:OK:test_fail_fido_hid_send") for l in
+                   sim.command("CMD:TEST_FAIL_FIDO_HID_SEND:off",
+                               ("CMD:OK:", "CMD:ERR:")))
+        # The transport recovers cleanly for the next complete response.
+        host.send(0x81, b"ok")
+        msg = host.wait(lambda m: m[0] == host.cid and m[1] == 0x81,
+                        timeout=3)
+        assert msg[2] == b"ok", msg[2]
 
 
 def test_fido_prompt_held_approve_cannot_authorize_replacement_request():

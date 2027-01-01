@@ -143,12 +143,14 @@ static void test_unsubscribe_resets_interval_policy(void)
     bool fast = false;
     assert(ble_session_begin_params(&t, slot, &h, &fast));
     assert(h == 12 && !fast);
+    ble_session_params_submitted(&t, slot, 12);
     uint16_t rh = 0;
     bool rf = false;
     assert(!ble_session_conn_update(&t, slot, 12, 0, &rh, &rf));
     ble_session_set_fast(&t, slot, true);
     assert(ble_session_begin_params(&t, slot, &h, &fast));
     assert(fast);
+    ble_session_params_submitted(&t, slot, 12);
     assert(!ble_session_conn_update(&t, slot, 12, 0, &rh, &rf));
     assert(t.slots[slot].fast_applied);
 
@@ -264,6 +266,7 @@ static void test_interval_policy_and_retries(void)
     assert(ble_session_begin_params(&t, s0, &handle, &fast));
     assert(handle == 20 && !fast);
     assert(!ble_session_begin_params(&t, s0, &handle, &fast));
+    ble_session_params_submitted(&t, s0, 20);
     uint16_t retry_h = 0;
     bool retry_fast = true;
     assert(!ble_session_conn_update(&t, s0, 20, 0, &retry_h, &retry_fast));
@@ -273,10 +276,12 @@ static void test_interval_policy_and_retries(void)
     ble_session_set_fast(&t, s0, true);
     assert(ble_session_begin_params(&t, s0, &handle, &fast));
     assert(handle == 20 && fast);
+    ble_session_params_submitted(&t, s0, 20);
     /* Slot 1 requests its own initial low-power parameters, independent of
      * the fast-link policy requested for slot 0. */
     assert(ble_session_begin_params(&t, s1, &handle, &fast));
     assert(handle == 21 && !fast);
+    ble_session_params_submitted(&t, s1, 21);
     assert(!ble_session_conn_update(&t, s1, 21, 0, &retry_h, &retry_fast));
     assert(!ble_session_conn_update(&t, s0, 20, 0, &retry_h, &retry_fast));
     assert(!ble_session_begin_params(&t, s0, &handle, &fast));
@@ -292,10 +297,12 @@ static void test_interval_policy_and_retries(void)
         bool f = true;
         assert(ble_session_begin_params(&t2, s, &h, &f));
         assert(h == 42 && !f);
+        ble_session_params_submitted(&t2, s, 42);
         /* No conn_update event ever arrives for that initial request. */
         ble_session_set_fast(&t2, s, true);
         assert(ble_session_begin_params(&t2, s, &h, &f));
         assert(h == 42 && f);
+        ble_session_params_submitted(&t2, s, 42);
         assert(!ble_session_conn_update(&t2, s, 42, 0, &retry_h, &retry_fast));
         assert(t2.slots[s].fast_applied);
         assert(!ble_session_begin_params(&t2, s, &h, &f));
@@ -310,6 +317,7 @@ static void test_interval_policy_and_retries(void)
         uint16_t h = 0;
         bool f = true;
         assert(ble_session_begin_params(&t3, s, &h, &f));
+        ble_session_params_submitted(&t3, s, 7);
         assert(!ble_session_conn_update(&t3, s, 7, 0, &retry_h, &retry_fast));
         ble_session_set_fast(&t3, s, true);
         assert(ble_session_begin_params(&t3, s, &h, &f));
@@ -327,22 +335,25 @@ static void test_interval_policy_and_retries(void)
         uint16_t h = 0;
         bool f = true;
         assert(ble_session_begin_params(&t4, s, &h, &f));
+        ble_session_params_submitted(&t4, s, 9);
         assert(!ble_session_conn_update(&t4, s, 9, 0, &retry_h, &retry_fast));
         ble_session_set_fast(&t4, s, true);
         assert(ble_session_begin_params(&t4, s, &h, &f));
         assert(f);
+        ble_session_params_submitted(&t4, s, 9);
         assert(!ble_session_conn_update(&t4, s, 9, 0x3b,
                                         &retry_h, &retry_fast));
         /* Failure did not mark fast applied, so a later trigger retries. */
         assert(ble_session_begin_params(&t4, s, &h, &f));
         assert(f);
+        ble_session_params_submitted(&t4, s, 9);
         assert(!ble_session_conn_update(&t4, s, 9, 0x3b,
                                         &retry_h, &retry_fast));
     }
 
-    /* A rejected overlapping request (EALREADY clears params_requested), then
-     * the concurrent procedure completes unsolicited: fast desired asks for a
-     * fresh fast request. */
+    /* A rejected overlapping request (EALREADY) leaves no submitted request;
+     * the concurrent procedure completes unsolicited and fast desired asks
+     * for a fresh fast request. */
     {
         ble_session_table_t t5;
         ble_session_init(&t5);
@@ -350,15 +361,74 @@ static void test_interval_policy_and_retries(void)
         uint16_t h = 0;
         bool f = true;
         assert(ble_session_begin_params(&t5, s, &h, &f));
+        ble_session_params_submitted(&t5, s, 11);
         assert(!ble_session_conn_update(&t5, s, 11, 0, &retry_h, &retry_fast));
         ble_session_set_fast(&t5, s, true);
         assert(ble_session_begin_params(&t5, s, &h, &f));
         assert(f);
-        ble_session_params_failed(&t5, s, 11);
+        ble_session_params_failed(&t5, s, 11, true);
         assert(ble_session_conn_update(&t5, s, 11, 0,
                                        &retry_h, &retry_fast));
-        assert(retry_h == 11);
+        assert(retry_h == 11 && retry_fast);
         assert(ble_session_begin_params(&t5, s, &h, &f));
+        assert(f);
+    }
+
+    /* EALREADY while low-power is still desired also retries after the old
+     * procedure completes instead of silently staying uninitialized. */
+    {
+        ble_session_table_t t5b;
+        ble_session_init(&t5b);
+        int s = ble_session_ensure(&t5b, 13);
+        uint16_t h = 0;
+        bool f = true;
+        assert(ble_session_begin_params(&t5b, s, &h, &f));
+        assert(!f);
+        ble_session_params_failed(&t5b, s, 13, true);
+        assert(ble_session_conn_update(&t5b, s, 13, 0,
+                                       &retry_h, &retry_fast));
+        assert(retry_h == 13 && !retry_fast);
+        assert(ble_session_begin_params(&t5b, s, &h, &f));
+        assert(!f);
+        ble_session_params_submitted(&t5b, s, 13);
+        assert(!ble_session_conn_update(&t5b, s, 13, 0,
+                                        &retry_h, &retry_fast));
+        assert(!t5b.slots[s].fast_applied);
+    }
+
+    /* A completion arriving before the controller accepted the request must
+     * not mark the desired mode applied; it triggers a retry. */
+    {
+        ble_session_table_t t7;
+        ble_session_init(&t7);
+        int s = ble_session_ensure(&t7, 14);
+        uint16_t h = 0;
+        bool f = false;
+        assert(ble_session_begin_params(&t7, s, &h, &f));
+        assert(!f);
+        /* No ble_session_params_submitted() before the completion. */
+        assert(ble_session_conn_update(&t7, s, 14, 0,
+                                       &retry_h, &retry_fast));
+        assert(retry_h == 14 && !retry_fast);
+        assert(!t7.slots[s].params_initialized);
+        assert(!t7.slots[s].fast_applied);
+        assert(ble_session_begin_params(&t7, s, &h, &f));
+        ble_session_params_submitted(&t7, s, 14);
+        assert(!ble_session_conn_update(&t7, s, 14, 0,
+                                        &retry_h, &retry_fast));
+        assert(t7.slots[s].params_initialized);
+
+        ble_session_table_t t7f;
+        ble_session_init(&t7f);
+        s = ble_session_ensure(&t7f, 15);
+        ble_session_set_fast(&t7f, s, true);
+        assert(ble_session_begin_params(&t7f, s, &h, &f));
+        assert(f);
+        assert(ble_session_conn_update(&t7f, s, 15, 0,
+                                       &retry_h, &retry_fast));
+        assert(retry_h == 15 && retry_fast);
+        assert(!t7f.slots[s].fast_applied);
+        assert(ble_session_begin_params(&t7f, s, &h, &f));
         assert(f);
     }
 
@@ -373,16 +443,19 @@ static void test_interval_policy_and_retries(void)
         bool f = true;
         assert(ble_session_begin_params(&t6, s, &h, &f));
         assert(h == 12 && !f);
+        ble_session_params_submitted(&t6, s, 12);
         assert(!ble_session_conn_update(&t6, s, 12, 0, &retry_h, &retry_fast));
         ble_session_set_fast(&t6, s, true);
         assert(ble_session_begin_params(&t6, s, &h, &f));
         assert(h == 12 && f);
+        ble_session_params_submitted(&t6, s, 12);
         ble_session_set_fast(&t6, s, false);
         assert(!ble_session_begin_params(&t6, s, &h, &f));
         assert(ble_session_conn_update(&t6, s, 12, 0, &retry_h, &retry_fast));
         assert(retry_h == 12 && !retry_fast);
         assert(ble_session_begin_params(&t6, s, &h, &f));
         assert(h == 12 && !f);
+        ble_session_params_submitted(&t6, s, 12);
         assert(!ble_session_conn_update(&t6, s, 12, 0, &retry_h, &retry_fast));
         assert(!t6.slots[s].fast_applied && t6.slots[s].params_initialized);
     }

@@ -29,7 +29,7 @@
 #define FIDO_BLE_ERR_BUSY         0x06
 #define FIDO_BLE_ERR_OTHER        0x7F
 
-typedef void (*fido_ble_send_fn)(void *ctx, const uint8_t *frag, size_t len);
+typedef bool (*fido_ble_send_fn)(void *ctx, const uint8_t *frag, size_t len);
 
 void fido_ble_init(uint16_t max_frag, fido_ble_send_fn send, void *ctx);
 void fido_ble_on_fragment(const uint8_t *frag, size_t len);

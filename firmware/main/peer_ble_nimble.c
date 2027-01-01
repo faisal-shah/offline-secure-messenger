@@ -787,24 +787,16 @@ static int peer_central_gap_event(struct ble_gap_event *event, void *arg)
         return 0;
     }
     case BLE_GAP_EVENT_REATTEMPT_COUNT: {
-        uint16_t handle = event->reattempt_cnt.conn_handle;
-        bool matches = false;
-        taskENTER_CRITICAL(&s_cen_mux);
-        if (attempt == s_attempt_id && s_connect_wanted &&
-            handle != BLE_HS_CONN_HANDLE_NONE &&
-            s_conn_handle == handle) {
-            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-            s_connect_wanted = false;
-            matches = true;
-        }
-        taskEXIT_CRITICAL(&s_cen_mux);
-        if (matches) {
-            s_chr_handle = 0;
-            s_read_inflight = false;
-            (void)peer_queue_ctrl_simple(PEER_EVT_DISCONNECTED, false, false,
-                                         attempt);
-            transport_ble_resume_advertising();
-        }
+        /* NimBLE automatically starts another connect attempt with the same
+         * callback/attempt token. Keep the initiator in its CONNECTING state
+         * and let the final CONNECT result (or app timeout/cancel) govern the
+         * outcome; treating this progress event as a disconnect would fail
+         * early while hidden retries keep the radio busy. */
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Nearby connect reattempt %u (attempt %u)",
+                 (unsigned)event->reattempt_cnt.count,
+                 (unsigned)attempt);
+        hal_log("Peer", msg);
         return 0;
     }
     case BLE_GAP_EVENT_DISCONNECT: {

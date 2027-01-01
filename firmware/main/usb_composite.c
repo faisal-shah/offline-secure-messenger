@@ -495,28 +495,32 @@ static void usb_osm_feed(transport_t *t, int slot,
             continue;
         }
 #endif
-        if (s_osm_rx_len < 4) {
-            size_t take = 4 - s_osm_rx_len;
+        if (s_osm_rx_len < 6) {
+            size_t take = 6 - s_osm_rx_len;
             if (take > got - pos) take = got - pos;
             memcpy(s_osm_rx + s_osm_rx_len, buf + pos, take);
             s_osm_rx_len += take;
             pos += take;
-            if (s_osm_rx_len < 4) continue;
+            if (s_osm_rx_len < 6) continue;
         }
         uint32_t msg_len = ((uint32_t)s_osm_rx[0] << 24) |
                            ((uint32_t)s_osm_rx[1] << 16) |
                            ((uint32_t)s_osm_rx[2] << 8) |
                            (uint32_t)s_osm_rx[3];
         if (msg_len == 0 || msg_len > USB_CDC_FRAME_MAX) {
+            /* Consume all six header bytes before resynchronizing so the
+             * UUID bytes cannot be misread as the next frame's length. */
             s_osm_rx_len = 0;
             continue;
         }
         size_t total = 6 + (size_t)msg_len;
-        size_t take = total - s_osm_rx_len;
-        if (take > got - pos) take = got - pos;
-        memcpy(s_osm_rx + s_osm_rx_len, buf + pos, take);
-        s_osm_rx_len += take;
-        pos += take;
+        if (s_osm_rx_len < total) {
+            size_t take = total - s_osm_rx_len;
+            if (take > got - pos) take = got - pos;
+            memcpy(s_osm_rx + s_osm_rx_len, buf + pos, take);
+            s_osm_rx_len += take;
+            pos += take;
+        }
         if (s_osm_rx_len == total)
             usb_osm_parse(t, slot);
     }
@@ -705,10 +709,18 @@ bool usb_osm_send_raw(transport_t *t, int slot, uint16_t char_uuid,
 
 bool usb_osm_can_send(transport_t *t, int slot, size_t wire_bytes)
 {
-    (void)wire_bytes;
     if (!t || slot < 0 || slot >= TRANSPORT_MAX_CLIENTS) return false;
-    return t->running && usb_composite_active() && s_osm_connected &&
-           t->clients[slot].state == CLIENT_CONNECTED;
+    if (!t->running || !usb_composite_active() || !s_osm_connected ||
+        t->clients[slot].state != CLIENT_CONNECTED)
+        return false;
+    if (!tud_mounted() || !tud_cdc_connected() || wire_bytes == 0)
+        return false;
+    /* Ensure the first fragment can be enqueued without sleeping in
+     * usb_osm_send_raw(); a stalled CDC host must not block the app task for
+     * every queued outbox entry on each poll. */
+    size_t need = 6u + TRANSPORT_MTU;
+    if (wire_bytes < need) need = wire_bytes;
+    return tud_cdc_write_available() >= need;
 }
 
 #else /* !CONFIG_OSM_USB_OTG || CONFIG_OSM_QEMU_TEST */
