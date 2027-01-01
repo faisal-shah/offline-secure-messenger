@@ -346,6 +346,8 @@ totp_err_t totp_parse_uri(const char *uri, totp_parsed_t *out)
     char buf[TOTP_MAX_URI_LEN + 1];
     memcpy(buf, start, len);
     buf[len] = '\0';
+    char dec[512];
+    memset(dec, 0, sizeof(dec));
 
     totp_err_t err = TOTP_OK;
     char issuer_param[TOTP_MAX_ISSUER_LEN];
@@ -436,7 +438,6 @@ totp_err_t totp_parse_uri(const char *uri, totp_parsed_t *out)
         goto done;
     }
 
-    char dec[512];
     const char *query = q + 1;
     while (*query) {
         const char *amp = strchr(query, '&');
@@ -547,6 +548,8 @@ done:
     crypto_wipe(account, sizeof(account));
     crypto_wipe(prefix_issuer, sizeof(prefix_issuer));
     crypto_wipe(issuer_param, sizeof(issuer_param));
+    crypto_wipe(buf, sizeof(buf));
+    crypto_wipe(dec, sizeof(dec));
     if (err != TOTP_OK) totp_parsed_wipe(out);
     return err;
 }
@@ -759,6 +762,35 @@ static bool jp_hex4(jp_t *j, uint32_t *out)
     return true;
 }
 
+static bool jp_append_utf8(char *out, size_t cap, size_t *n, uint32_t cp)
+{
+    char utf[4];
+    size_t ulen;
+    if (cp < 0x80) {
+        utf[0] = (char)cp;
+        ulen = 1;
+    } else if (cp < 0x800) {
+        utf[0] = (char)(0xC0 | (cp >> 6));
+        utf[1] = (char)(0x80 | (cp & 0x3F));
+        ulen = 2;
+    } else if (cp < 0x10000) {
+        utf[0] = (char)(0xE0 | (cp >> 12));
+        utf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf[2] = (char)(0x80 | (cp & 0x3F));
+        ulen = 3;
+    } else {
+        utf[0] = (char)(0xF0 | (cp >> 18));
+        utf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        utf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf[3] = (char)(0x80 | (cp & 0x3F));
+        ulen = 4;
+    }
+    if (*n + ulen >= cap) return false;
+    memcpy(out + *n, utf, ulen);
+    *n += ulen;
+    return true;
+}
+
 static bool jp_string(jp_t *j, char *out, size_t cap)
 {
     jp_ws(j);
@@ -788,29 +820,23 @@ static bool jp_string(jp_t *j, char *out, size_t cap)
             case 'u': {
                 uint32_t cp = 0;
                 if (!jp_hex4(j, &cp)) return false;
-                if (cp >= 0xD800 && cp <= 0xDFFF) return false;
-                if (cp == 0 || cp < 0x20 || cp == 0x7F) return false;
-                if (cp < 0x80) {
-                    c = (unsigned char)cp;
-                } else {
-                    char utf[4];
-                    size_t ulen;
-                    if (cp < 0x800) {
-                        utf[0] = (char)(0xC0 | (cp >> 6));
-                        utf[1] = (char)(0x80 | (cp & 0x3F));
-                        ulen = 2;
-                    } else {
-                        utf[0] = (char)(0xE0 | (cp >> 12));
-                        utf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                        utf[2] = (char)(0x80 | (cp & 0x3F));
-                        ulen = 3;
-                    }
-                    if (n + ulen >= cap) return false;
-                    memcpy(out + n, utf, ulen);
-                    n += ulen;
-                    continue;
+                if (cp >= 0xDC00 && cp <= 0xDFFF) return false;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    /* A high surrogate must be followed by an escaped low
+                     * surrogate (the JSON form emitted by ensure_ascii
+                     * encoders for non-BMP characters). */
+                    if (j->end - j->p < 6 || j->p[0] != '\\' ||
+                        j->p[1] != 'u')
+                        return false;
+                    j->p += 2;
+                    uint32_t lo = 0;
+                    if (!jp_hex4(j, &lo)) return false;
+                    if (lo < 0xDC00 || lo > 0xDFFF) return false;
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
                 }
-                break;
+                if (cp == 0 || cp < 0x20 || cp == 0x7F) return false;
+                if (!jp_append_utf8(out, cap, &n, cp)) return false;
+                continue;
             }
             default: return false;
             }

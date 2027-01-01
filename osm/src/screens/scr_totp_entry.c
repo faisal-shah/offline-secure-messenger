@@ -507,15 +507,28 @@ void scr_totp_entry_create(void)
     lv_obj_set_pos(dconfirm, 222, 96);
 }
 
-void scr_totp_entry_open(uint32_t entry_id)
+bool scr_totp_entry_open_ex(uint32_t entry_id, bool edit_mode)
 {
-    if (g_app.locked || !secure_storage_vault_ready()) return;
-    if (!totp_find(entry_id)) return;
+    if (g_app.locked || !secure_storage_vault_ready()) return false;
+    if (!totp_find(entry_id)) return false;
     s_entry_id = entry_id;
-    s_editing = false;
+    s_editing = edit_mode;
     memset(&s_live_cache, 0, sizeof(s_live_cache));
     app_navigate_to(SCR_TOTP_ENTRY);
     scr_totp_entry_refresh();
+    return true;
+}
+
+bool scr_totp_entry_open(uint32_t entry_id)
+{
+    return scr_totp_entry_open_ex(entry_id, false);
+}
+
+uint32_t scr_totp_entry_current_id(bool *editing)
+{
+    if (editing) *editing = s_editing;
+    return !g_app.locked && secure_storage_vault_ready() &&
+           s_entry_id && totp_find(s_entry_id) ? s_entry_id : 0;
 }
 
 void scr_totp_entry_leave(void)

@@ -943,7 +943,7 @@ flowchart LR
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 
-Local `./dev test` wraps the simulator, touch UI (73 tests, including nearby
+Local `./dev test` wraps the simulator, touch UI (91 tests, including nearby
 exchange), PWA/offline-shell browser test and other web UI flows,
 firmware-update, fuzz/soak, ASan/UBSan and ESP32-S3 QEMU suites; CI runs the
 deterministic web/simulator checks and

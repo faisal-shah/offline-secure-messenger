@@ -29,7 +29,8 @@ function utf8Len(text) {
 function hasControl(text) {
   for (const ch of text) {
     const cp = ch.codePointAt(0);
-    if (cp < 0x20 || cp === 0x7f) return true;
+    if (cp < 0x20 || cp === 0x7f ||
+        (cp >= 0xD800 && cp <= 0xDFFF)) return true;
   }
   return false;
 }

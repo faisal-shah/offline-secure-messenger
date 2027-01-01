@@ -171,8 +171,8 @@ static void delete_thread_yes_cb(lv_event_t *e)
     bool saved = messages_save();
     if (!saved) (void)messages_load();
     ui_busy_hide();
-    if (!saved) show_feedback("Storage error — conversation not deleted");
     scr_conversation_refresh();
+    if (!saved) show_feedback("Storage error — conversation not deleted");
 }
 
 static void delete_thread_no_cb(lv_event_t *e)
@@ -197,8 +197,8 @@ static void delete_msg_yes_cb(lv_event_t *e)
     bool saved = messages_save();
     if (!saved) (void)messages_load();
     ui_busy_hide();
-    if (!saved) show_feedback("Storage error — message not deleted");
     scr_conversation_refresh();
+    if (!saved) show_feedback("Storage error — message not deleted");
 }
 
 static void delete_msg_no_cb(lv_event_t *e)

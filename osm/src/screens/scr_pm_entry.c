@@ -429,9 +429,14 @@ static void send_field_by_index(uint32_t idx)
     }
     hal_hid_result_t res = hal_hid_type_text(field->value);
     if (res == HAL_HID_OK) {
+        size_t chars = 0;
+        for (const unsigned char *p = (const unsigned char *)field->value;
+             *p; p++) {
+            if ((*p & 0xC0u) != 0x80u) chars++;
+        }
         char msg[64];
         snprintf(msg, sizeof(msg), "Sent to keyboard (%u chars)",
-                 (unsigned)strlen(field->value));
+                 (unsigned)chars);
         set_status_msg(msg, UI_COL_GREEN_TXT);
         app_log("Passwords", "Field sent to keyboard");
     } else if (res == HAL_HID_NO_SINK) {
@@ -441,6 +446,9 @@ static void send_field_by_index(uint32_t idx)
         set_status_msg("Value too long for keyboard", UI_COL_RED);
     } else if (res == HAL_HID_ERR_EMPTY) {
         set_status_msg("Field is empty", UI_COL_RED);
+    } else if (res == HAL_HID_ERR_UNSUPPORTED) {
+        set_status_msg("Value has unsupported characters", UI_COL_RED);
+        app_log("Passwords", "HID send refused: unsupported characters");
     } else {
         set_status_msg("Keyboard send failed", UI_COL_RED);
     }
@@ -838,16 +846,24 @@ void scr_pm_entry_create(void)
     lv_obj_set_pos(dconfirm, 222, 94);
 }
 
-void scr_pm_entry_open(uint32_t entry_id, bool edit_mode)
+bool scr_pm_entry_open(uint32_t entry_id, bool edit_mode)
 {
-    if (!secure_storage_vault_ready() || g_app.locked) return;
-    if (!passwords_find(entry_id)) return;
+    if (!secure_storage_vault_ready() || g_app.locked) return false;
+    if (!passwords_find(entry_id)) return false;
     s_entry_id = entry_id;
     s_editing = edit_mode;
     s_edit_field_idx = -1;
     ui_keyboard_hide();
     app_navigate_to(SCR_PM_ENTRY);
     scr_pm_entry_refresh();
+    return true;
+}
+
+uint32_t scr_pm_entry_current_id(bool *editing)
+{
+    if (editing) *editing = s_editing;
+    return secure_storage_vault_ready() && !g_app.locked &&
+           s_entry_id && passwords_find(s_entry_id) ? s_entry_id : 0;
 }
 
 void scr_pm_entry_leave(void)

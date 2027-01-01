@@ -199,6 +199,34 @@ static void confirm_new_cb(lv_event_t *e)
     scr_key_exchange_refresh();
 }
 
+static void dismiss_cb(lv_event_t *e)
+{
+    (void)e;
+    if (current_pending_idx >= g_app.pending_key_count) return;
+    app_pending_key_remove(current_pending_idx);
+    if (!app_pending_keys_save()) {
+        app_log("KeyExchange", "Could not persist pending-key dismissal");
+        if (!app_pending_keys_load()) {
+            app_vault_fail_closed(
+                "Pending key rollback failed; locking fail-closed");
+            return;
+        }
+        current_pending_idx = 0;
+        g_app.storage_error = true;
+        scr_assign_key_refresh();
+        info_lbl_set_storage_error();
+        return;
+    }
+    current_pending_idx = 0;
+    ui_status_bar_refresh_all();
+    if (g_app.pending_key_count > 0) {
+        scr_assign_key_refresh();
+    } else {
+        app_navigate_to(SCR_CONTACTS);
+        scr_contacts_refresh();
+    }
+}
+
 static void later_cb(lv_event_t *e)
 {
     (void)e;
@@ -407,6 +435,12 @@ void scr_assign_key_refresh(void)
                                        show_new_contact_cb, NULL);
     ui_button_set_font(new_contact_btn, &lv_font_montserrat_16);
     ui_set_name(new_contact_btn, "assign_new_contact_btn");
+
+    /* Dismiss this pending key without assigning it (frees a queue slot). */
+    lv_obj_t *dismiss_btn = ui_button_create(contact_list, "Dismiss Key",
+                                             300, 46, 0x424242,
+                                             dismiss_cb, NULL);
+    ui_set_name(dismiss_btn, "assign_dismiss_btn");
 
     /* "Later" button */
     lv_obj_t *later_btn = ui_button_create(contact_list, "Later", 300, 46,

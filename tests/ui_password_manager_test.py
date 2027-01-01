@@ -13,6 +13,8 @@ transitions, rename/delete, persistence across process reload, and HID
 keyboard long-press sending with exact typed-text verification plus the
 no-keyboard feedback path.
 """
+import base64
+import json
 import os
 import shutil
 import sys
@@ -21,10 +23,13 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from osm_touch_helpers import OsmProc, start_ready, unlock_via_ui  # noqa: E402
+from osm_touch_helpers import (  # noqa: E402
+    OsmProc, make_peer_keys, start_ready, unlock_via_ui,
+)
 from pm_test_helpers import (  # noqa: E402
     add_field, create_entry, enter_edit_mode, hid_state, leave_edit_mode,
-    long_press_field, open_password_manager, pm_state, tap_visible,
+    long_press_field, open_password_manager, pm_ram_contains, pm_state,
+    tap_visible,
 )
 
 
@@ -387,6 +392,132 @@ def test_password_manager_lock_modal_wipe_and_swipe_home_cleanup():
         unlock_via_ui(o)
         open_password_manager(o)
         assert o.text("pm_entry_title:1") == "Vault Entry"
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_password_manager_ram_wipe_on_edit_delete():
+    """Shortened values/titles and deleted fields must not leave plaintext
+    tails in the in-memory vault array."""
+    work = tempfile.mkdtemp(prefix="osm_ui_pm_wipe_ram_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        open_password_manager(o)
+        create_entry(o, "ZZTitleTail987654")
+        enter_edit_mode(o)
+        add_field(o, "pm_type_password_btn", "ZZSecretTail123456")
+        leave_edit_mode(o)
+        assert pm_ram_contains(o, "ZZTitleTail987654")
+        assert pm_ram_contains(o, "ZZSecretTail123456")
+
+        # Shorten the value in place: old suffix must disappear from RAM.
+        enter_edit_mode(o)
+        tap_visible(o, "pm_field_edit:0")
+        o.open_textarea("pm_field_value_input")
+        o.backspace(len("ZZSecretTail123456"))
+        o.type_text("NewVal9")
+        o.tap_obj("pm_field_save_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert pm_ram_contains(o, "ZZSecretTail123456") is False
+        assert pm_ram_contains(o, "NewVal9")
+
+        # Shorten the entry title: old suffix must disappear from RAM.
+        o.tap_obj("pm_rename_entry_btn")
+        o.open_textarea("pm_rename_input")
+        o.backspace(len("ZZTitleTail987654"))
+        o.type_text("Title9")
+        o.tap_obj("pm_rename_save_btn")
+        assert o.ui_state()["modals"] == "0"
+        assert pm_ram_contains(o, "ZZTitleTail987654") is False
+        assert pm_ram_contains(o, "Title9")
+
+        # Delete the field: its value must be wiped from RAM.
+        tap_visible(o, "pm_field_delete:0")
+        assert pm_state(o)["fields"] == 0
+        assert pm_ram_contains(o, "NewVal9") is False
+        assert pm_ram_contains(o, "Title9")
+        o.screenshot("pm_ram_01_wiped")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_password_manager_hid_rejects_non_ascii_without_partial_typing():
+    """Firmware HID types US-ASCII only; the simulator must reject UTF-8
+    values with a clear status and emit nothing."""
+    work = tempfile.mkdtemp(prefix="osm_ui_pm_utf8_hid_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        fixture = json.dumps({
+            "version": 1,
+            "entries": [{
+                "id": 1,
+                "title": "Unicode",
+                "fields": [
+                    {"type": 2, "label": "Password", "value": "caf\u00e9"},
+                    {"type": 2, "label": "Password", "value": "plainASCII"},
+                ],
+            }],
+        }, ensure_ascii=False).encode("utf-8")
+        enc = base64.urlsafe_b64encode(fixture).decode("ascii").rstrip("=")
+        assert o.cmd(f"CMD:TEST_WRITE_VAULT:data_passwords.json:{enc}") == [
+            "CMD:OK:test_write_vault"]
+        assert o.cmd("CMD:LOCK") == ["CMD:OK:lock"]
+        unlock_via_ui(o)
+        open_password_manager(o)
+        o.tap_obj("pm_entry_row:1")
+        assert o.text("pm_field_value:0") == "café"
+        long_press_field(o, 0)
+        o.wait_for(lambda: o.text("pm_send_status") ==
+                   "Value has unsupported characters",
+                   desc="unsupported-character HID status")
+        st = hid_state(o)
+        assert st["count"] == 0 and st["typed"] == "", st
+        # Supported ASCII value still types normally (and reports chars).
+        assert o.cmd("CMD:HID_RESET") == ["CMD:OK:hid_reset"]
+        long_press_field(o, 1)
+        assert o.text("pm_send_status") == "Sent to keyboard (10 chars)"
+        assert hid_state(o)["typed"] == "plainASCII"
+        o.screenshot("pm_utf8_01_hid_error")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_password_manager_entry_kept_after_time_hosts_outbox_return():
+    work = tempfile.mkdtemp(prefix="osm_ui_pm_resume_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        # Queue an outbox envelope so the status-bar outbox badge is tappable.
+        assert o.cmd("CMD:ADD:QueuedPeer")[0].startswith("CMD:OK:add:")
+        assert o.state()["outbox"] == 1
+        open_password_manager(o)
+        create_entry(o, "Resume Entry")
+        enter_edit_mode(o)
+        add_field(o, "pm_type_username_btn", "alice")
+        # Stay in edit mode: entering Date & Time, Hosts and Outbox must not
+        # lose the selected entry or its edit context on Back.
+        for trigger, via in (("status_clock_btn", "TIME"),
+                             ("status_host_btn", "HOSTS"),
+                             ("status_outbox_badge", "OUTBOX")):
+            o.tap_obj(trigger)
+            o.wait_for(lambda v=via: o.ui_state()["screen"] == v,
+                       desc=f"{via} from PM entry")
+            o.tap_obj("back_btn")
+            o.wait_for(lambda: o.ui_state()["screen"] == "PM_ENTRY",
+                       desc=f"PM_ENTRY back from {via}")
+            assert o.text("pm_entry_title") == "Resume Entry"
+            assert o.text("pm_edit_field_value:0") == "alice"
+            assert o.find("pm_done_btn", name_only=True)
+            assert o.find("pm_edit_btn", name_only=True) is None
+        o.screenshot("pm_resume_01_back_to_entry")
     finally:
         if o:
             o.cleanup()

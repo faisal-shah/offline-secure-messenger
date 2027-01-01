@@ -57,7 +57,9 @@ The PIN wraps the device's random vault key together with the device root.
 After a PIN exists the device always boots **locked** and requires the PIN to
 unlock; a successful unlock opens the **Home** app launcher.
 
-- **Wrong PIN:** an error appears immediately. Five wrong attempts start a
+- **Wrong PIN:** an error appears immediately. A blank or partial PIN (fewer
+  than 6 digits) is rejected locally with `Enter 6-12 digits` and does not
+  count as a failed attempt. Five wrong attempts start a
   30 s cooldown; each further wrong attempt doubles the cooldown up to 5
   minutes. The counter and cooldown persist across reboot. After 1-4 failures
   the lock screen shows `N failed attempt(s) - X left before lockout`; while a
@@ -189,9 +191,10 @@ modal, the wake overlay or a busy/update/FIDO prompt do not navigate.
   survive restarts. A host sync updates the clock and
   refreshes the Date & Time fields unless you have an unsaved edit in progress
   (typed input or toggled AM/PM, even after the keyboard has been closed), so
-  it cannot overwrite work you are about to save. Save applies your edited
-  time; leaving without saving and reopening the screen picks up the synced
-  clock. An unset clock shows `--:--`.
+  it cannot overwrite work you are about to save. Typing also survives the
+  screen turning off and waking. Save applies your edited time; leaving
+  without saving and reopening the screen picks up the synced clock. An unset
+  clock shows `--:--`.
 
 ## 4. Pairing with the Companion App
 
@@ -256,7 +259,9 @@ Rules and edge cases:
 5. When the device receives an unknown peer key, **Assign Key** opens (or use
    the status-bar pending-keys badge, which shows the pending count). The
    Assign Key header badge shows `N/8 keys`; assign the key to the pending
-   contact or create a new contact from it. The contact becomes **established**.
+   contact, create a new contact from it, or tap **Dismiss Key** to drop it
+   without assigning (freeing a queue slot). An assigned contact becomes
+   **established**.
    Near-full/full capacity guidance appears in the Assign Key info line
    (`Pending key queue 7/8 (1 left) - assign or dismiss keys.` or `Pending key
    queue full (8/8) - assign or dismiss keys before new keys can arrive.`) and
@@ -482,9 +487,15 @@ the status bar host indicator (lands on **Hosts**). The header has Back
   delete the entry. Tap **Done** to return to view mode. In view mode,
   long-press a field row (or its send icon) to type its value as HID keyboard
   input; the status line reports `Sent to keyboard (N chars)` or
-  `No keyboard connected`. HID output requires an unlocked vault and a
-  connected keyboard sink: BLE HOGP over a bonded/encrypted link or the USB
-  composite HID keyboard interface (both are sent when both are ready).
+  `No keyboard connected`. Only printable US-ASCII characters (plus newline,
+  carriage return and tab) can be sent; a value containing other Unicode
+  characters is refused with `Value has unsupported characters` before any
+  keystroke is sent. HID output requires an unlocked vault and a connected
+  keyboard sink: BLE HOGP over a bonded/encrypted link or the USB composite
+  HID keyboard interface (both are sent when both are ready). Opening an
+  entry, checking the status-bar clock or host indicator (Date & Time or
+  Device & Hosts), and returning with **Back** reopens the same entry in the
+  same view/edit state; the Authenticator entry behaves the same way.
   Locking wipes password data and any typed-text record from RAM; factory
   erase deletes saved entries as part of erasing internal storage. Capacity is
   16 entries: the list shows `Password Manager 15/16 (1 left) - delete unused

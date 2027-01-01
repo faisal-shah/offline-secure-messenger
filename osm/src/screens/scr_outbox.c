@@ -4,6 +4,7 @@
  * after confirmation. Envelope payloads are never decrypted or displayed.
  */
 #include "scr_outbox.h"
+#include "scr_entry_resume.h"
 #include "scr_contacts.h"
 #include "scr_inbox.h"
 #include "scr_conversation.h"
@@ -31,6 +32,7 @@ static lv_obj_t *remove_prompt;
 static uint8_t remove_msg_id[TRANSPORT_ACK_ID_LEN];
 static bool remove_target_valid;
 static screen_id_t back_screen = SCR_CONTACTS;
+static scr_entry_resume_t back_resume;
 
 static void refresh_other_screen(screen_id_t scr)
 {
@@ -42,6 +44,10 @@ static void back_cb(lv_event_t *e)
     (void)e;
     screen_id_t target = back_screen;
     if (target == SCR_OUTBOX || target >= SCR_COUNT) target = SCR_CONTACTS;
+    if (scr_entry_resume_go(&back_resume, target)) {
+        ui_status_bar_refresh_all();
+        return;
+    }
     app_navigate_to(target);
     refresh_other_screen(target);
     ui_status_bar_refresh_all();
@@ -421,7 +427,10 @@ void scr_outbox_refresh_if_active(void)
 
 void scr_outbox_open(screen_id_t back)
 {
-    if (back != SCR_OUTBOX && back < SCR_COUNT) back_screen = back;
+    if (back != SCR_OUTBOX && back < SCR_COUNT) {
+        back_screen = back;
+        scr_entry_resume_capture(&back_resume, back);
+    }
     remove_target_valid = false;
     if (remove_modal) ui_modal_close(remove_modal);
     scr_outbox_refresh();

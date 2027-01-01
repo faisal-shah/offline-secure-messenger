@@ -94,7 +94,8 @@ def release_profiles(files: dict[str, Path]) -> list[str]:
     for profile in PROFILES:
         present = [
             name
-            for name in (*staged_release_files(profile), staged_elf_file(profile))
+            for name in (*staged_release_files(profile), staged_elf_file(profile),
+                         staged_package_file(profile))
             if name in files
         ]
         required = staged_release_files(profile)

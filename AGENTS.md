@@ -118,7 +118,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `tools/ci/` | `stage_web.py`, `stage_firmware.py`, `pack_firmware.py`, `firmware_assets.py`, `gen_update_keys.py`, `build_release_catalog.py` (stable GitHub Releases → Pages schema 2 catalog; requires release `SHA256SUMS` and an entry per package), `make_release.py` (requires `vX.Y.Z` tag matching `VERSION`, emits FIDO upgrade note), `build_product_guide.py` (renders `docs/product-guide.html` + `docs/guide-assets/` to `docs/OSM-Product-Guide.pdf` via headless Chrome); `tools/udev/99-osm-esp32s3.rules`. |
 | `.github/workflows/` | `ci.yml` (web/node/bridge, simulator quick+firmware_update+fuzz, firmware dev/prod builds+signing, tag Release publication + catalog workflow dispatch), `catalog.yml` (master/main push + dispatch: stage web app, fetch stable GitHub Releases, verify SHA256SUMS, publish Pages), and `soak.yml` (scheduled fuzz/reconnect soak). |
 | `osm/src/` | Shared C11 app/UI/crypto/data/transport compiled by both simulator and firmware: `main.c` (desktop main + stdin `CMD:` protocol), `app.c/.h` (state, routing, transport poll, lock/erase flow, diagnostics JSON, nearby wiring/CMD hooks), `peer.c/.h` (direct nearby BLE contact-exchange state machine, fixed 104-byte wire frame, validation, commit/rollback, timeouts, simulator hooks), `crypto.c/.h` + `tweetnacl.*`, `fw_update.c/.h`, `fw_update_pubkey.h`, `version.c/.h`. |
-| `osm/src/screens/` | LVGL 9 screens/widgets: `scr_home` (Apps launcher tiles, live 12-hour clock, unread badge, bottom-edge swipe return), `scr_contacts` (header `back_btn` to Home, 88x44 outlined `nearby_btn` with Wi-Fi icon + **Nearby** label, and `add_contact_btn`), `scr_nearby` (Nearby Devices scan/result list with stable rows + `nearby_action_btn` and global top-layer `peer_prompt_*` request/result modal with labeled **Deny**/**Approve**/**OK**), `scr_conversation` (near-full message banner, draft preserved at full), `scr_inbox`, `scr_key_exchange`, `scr_assign_key` (pending-key capacity warning), `scr_hosts` (Device/Settings/Hosts tabs: Device capacity card + entries, Settings Change PIN + brightness + SCREEN TIMEOUT + TIME UTC offset row/modal, pairing/lock/reset controls, Hosts capacity hint refreshed in place on pair/unpair), `scr_passwords` (encrypted entry list + capacity warning), `scr_pm_entry`, `scr_totp` (TOTP list + capacity warning), `scr_totp_entry`, `scr_fido` (Security Key status/capacity/FIDO PIN/credential list + delete/reset modals), `scr_fido_prompt` (top-layer UP/account-picker prompts), `scr_setup`, `scr_lock` (12-hour clock, near/full waiting line, `lock_attempt_warning`, live cooldown in `lock_error`), `scr_safe`, `scr_sd`, `scr_outbox` (summary capacity warning), `scr_diag` (capacity card; label colors updated only when changed), `scr_time` (12-hour `H:MM` entry + AM/PM toggle, dirty-edit guard; local display uses the stored UTC offset), `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar, `ui_format_clock_12h`, tap guard + bottom-edge Home swipe). App screens are created on demand by `app_navigate_to()` and the previous screen is wiped/destroyed on the next LVGL timer tick (`scr_*_destroy()` resets static widget pointers; status bars unregister on delete); top-layer pairing/update/FIDO/nearby prompts stay global (the update, FIDO and nearby overlays are created on first use). |
+| `osm/src/screens/` | LVGL 9 screens/widgets: `scr_home` (Apps launcher tiles, live 12-hour clock, unread badge, bottom-edge swipe return), `scr_contacts` (header `back_btn` to Home, 88x44 outlined `nearby_btn` with Wi-Fi icon + **Nearby** label, and `add_contact_btn`), `scr_nearby` (Nearby Devices scan/result list with stable rows + `nearby_action_btn` and global top-layer `peer_prompt_*` request/result modal with labeled **Deny**/**Approve**/**OK**), `scr_conversation` (near-full message banner, draft preserved at full), `scr_inbox`, `scr_key_exchange`, `scr_assign_key` (pending-key capacity warning + **Dismiss Key** with save rollback), `scr_hosts` (Device/Settings/Hosts tabs: Device capacity card + entries, Settings Change PIN + brightness + SCREEN TIMEOUT + TIME UTC offset row/modal, pairing/lock/reset controls, Hosts capacity hint refreshed in place on pair/unpair), `scr_passwords` (encrypted entry list + capacity warning), `scr_pm_entry` (entry context resume), `scr_totp` (TOTP list + capacity warning), `scr_totp_entry` (entry context resume), `scr_entry_resume.h` (captures PM/Authenticator entry ID + edit mode before navigating via status-bar clock/host/outbox and reopens it on Back), `scr_fido` (Security Key status/capacity/FIDO PIN/credential list + delete/reset modals), `scr_fido_prompt` (top-layer UP/account-picker prompts), `scr_setup`, `scr_lock` (12-hour clock, near/full waiting line, `lock_attempt_warning`, live cooldown in `lock_error`, local blank/partial PIN rejection `Enter 6-12 digits` without consuming an attempt), `scr_safe`, `scr_sd`, `scr_outbox` (summary capacity warning), `scr_diag` (capacity card; label colors updated only when changed), `scr_time` (12-hour `H:MM` entry + AM/PM toggle, dirty-edit guard preserved across host sync and screen wake; local display uses the stored UTC offset), `scr_update`, plus `ui_common.c/.h` (metrics, keyboard, modals, status bar, `ui_format_clock_12h`, tap guard + bottom-edge Home swipe). App screens are created on demand by `app_navigate_to()` and the previous screen is wiped/destroyed on the next LVGL timer tick (`scr_*_destroy()` resets static widget pointers; status bars unregister on delete); top-layer pairing/update/FIDO/nearby prompts stay global (the update, FIDO and nearby overlays are created on first use). |
 | `osm/src/data/`, `security/` | `device.c` (`data_device.json` incl. brightness + `screen_dim_ms`/`screen_off_ms`), `contacts.c`, `messages.c`, `identity.c`, `locked_inbox.c`, `passwords.c` (vault-tier password entries, fail-closed JSON), `totp_store.c` (vault-tier `data_totp.json` entries, fail-closed JSON); `totp.c` (RFC 6238/4226 TOTP, Base32, otpauth URI parser, AES-GCM provisioning crypto via mbedTLS); `lock.c` (PIN KDF/wrap/backoff/auto-lock + `lock_change_pin` atomic rewrap/rollback), `secure_storage.c` (`OSM2` chunked encryption with streaming writer/reader and line reader), `json_stream.c/.h` (buffered JSON fragment emitter shared by streaming stores). |
 | `osm/src/fido/` | FIDO2/U2F core: `fido.c/.h` (CTAP2/U2F commands, clientPIN/UV protocol 1/2, credential management, account picker state, UP prompts), `fido_cbor.c`, `fido_crypto.c`, `fido_x509.c` (self-attestation), `fido_store.c` (vault credential store + separate `data_fido_counters.dat`), `fido_pin.c/.h` (independent FIDO PIN verifier/retry/lockout/key agreement), `fido_hid.c`/`fido_ble.c` transports. |
 | `osm/src/transport/` | `transport.h` (5 client slots: 4 BLE + 1 USB CDC), `transport_common.c` (fragmentation/ACK/broadcast/routing + raw stream dispatch), `transport_tcp.c`, `transport_ble_bluez.c`, `ble_session.c/.h` (pure BLE session/generation/MTU/interval policy state machine shared with host tests), plus firmware-only `transport_ble_nimble.c` (`0xFE06` binary firmware stream characteristic, MTU-sized writes, 4/8 KiB window). |
@@ -126,7 +126,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
 | `osm/` | Desktop simulator CMake (`CMakeLists.txt`), LVGL/LittleFS submodules, `osm/README.md`, `osm/DESIGN.md`. Build dirs: `osm/build*` (gitignored). |
 | `firmware/` | ESP-IDF v5.5.5 project: `main/` (`main.c`, `debug_ui.c/.h` incl. `CMD:PEER_STATE`, `usb_mode.c/.h`, `usb_composite.c/.h`, `ble_services.c/.h`, `peer_ble_nimble.c/.h` [0xFE10/0xFE11 nearby GATT server + central scan/connect/read polling]), `fido_transport_esp.c/.h`, `low_power.c/.h`, `qemu_test.c/.h`, `transport_qemu.c/.h`, board HALs `hal_*_esp.c`, `hal_storage_flash.c`, `Kconfig.projbuild`, `idf_component.yml`, `CMakeLists.txt`; `components/osm_board/` (ST77922 QSPI display, ST7123 touch, I2C reset, WS2812); `sdkconfig*.defaults` (NimBLE peripheral+central+observer+GATT client enabled); `partitions*.csv`; `firmware/README.md`. |
 | `companion-app/` | Static no-build web app: `index.html` (manifest/apple-touch-icon links), `styles.css`, `app.js` (best-effort `./sw.js` registration after boot), `protocol.js`, `transports.js` (Web Bluetooth, Web Serial CDC, local bridge), `firmware.js`, `totp.js`, `manifest.webmanifest` (standalone, relative start/scope, three icon entries: 192 `any`, 512 `any`, 512 `maskable`), `sw.js` (`SHELL_VERSION` manual versioned shell cache, network-first with 3 s `AbortController` timeout/cache fallback, update/activate/claim + old-cache purge, no firmware/API caching), `icons/icon-192.png` + `icon-512.png`; vendored `vendor/jsQR.js` (jsQR 1.4.0, Apache-2.0 + license/README); `run_local.py` (127.0.0.1 static server allowlisting the 14 staged files + TCP simulator bridge); `README.md`; `tests/` (`protocol.test.mjs`, `firmware.test.mjs`, `totp.test.mjs`, `bridge_api_test.py`, `ui_test.py` incl. mock Web Serial CDC pairing/TOTP/OTA, `totp_ui_test.py`, `pwa_test.py` offline-shell/cache-boundary/cache-version test wired into `webui` as `pwa-webui`, stalls a shell request to verify cache fallback, checks manifest link/icon purposes, offline reload, cache versioning and blocked-SW tolerance, `make_qr_fixtures.py`, generated `fixtures/*.png`). Persistent state key `localStorage["osm.companion.v1"]`; Cache Storage holds only versioned static shell assets. |
-| `tests/` | `e2e_test.py` (20 consolidated TCP protocol/adversarial/lock/SD tests), `storage_data_test.py` (20 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping/fail-closed, current-writer device-field/KDF-floor, and storage-fault rollback tests), `protocol_v2_test.py` + `proto_v2_helpers.py` (3 encrypted pairing/auth/replay/locked tests), `usb_cdc_client.py` + `usb_cdc_client_test.py` (6 framing/mux tests), `ui_nearby_test.py` (11 nearby-exchange touch/protocol tests: initiator scan/list/connect/back/Home-swipe/cancel; responder approve/deny/status-only responses/duplicates/pending-key prompt/name suffixes/self/malformed/storage rollback; scan/response/prompt timeouts, connect/discovery/disconnect failures; RSSI/name updates during held touch; contacts-full/lock/restart/persistence; modal/keyboard/Setup/unprovisioned busy; pairing-busy/firmware-update-busy/screen-off wake; requester-disconnect approval liveness; auto-lock not postponed; simulator `CMD:PEER_SIM_*` hooks with `OSM_PEER_*` timeout overrides), `ui_touch_test.py` (38 touch UI test functions; touch suite totals 73 with Home/Nearby/PM/TOTP/protocol v2/USB CDC — 9 work-queue tests cover unified 12h clock/Date & Time/restart, Change PIN validation/cooldown/reboot/rollback, persisted screen timeout settings + transitions/wake, Settings UTC offset view/edit/validation/cancel/host-sync refresh/persistence (`test_clock_sync_from_companion`), lock warnings/cooldown/reboot/expiry/recovery, and 3 capacity visibility suites; plus storage-failure rollback of contact delete/device name/brightness/timeouts and safe-mode Retry/confirmed erase), `ui_home_test.py` (2 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` + `fido2_helpers.py` (29 FIDO2/U2F tests incl. clientPIN protocol 1/2, retry/lockout/power-cycle, credential management/account picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`), counter store, missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, Security Key UI with credential-ID delete, corrupt PIN/counter, prior protocol/crypto/CTAPHID/BLE framings/prompts), `usb_hid_helpers.py`, `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (6 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (7 tests), `fw_update_test.py` (14), `fuzz_soak_test.py` (5), `dev_tool_test.py` (24), `ble_session_host_test.c` + `ble_session_test.py` (pure BLE session/MTU/generation/per-slot interval policy host tests), `osm_touch_helpers.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py` (3 tests: original Home/Security Key/PM/TOTP + work-queue clock/Change PIN/timeouts/capacity + lock warnings/cooldown/reboot/expiry), `firmware_nearby_test.py` (BLE responder exchange/prompt/status-only frames/duplicate `EXISTS`/terminal-slot reuse on same connection/pending ATT busy/deny/self/malformed/disconnect/lock-unreachable over 0xFE10/0xFE11), `firmware_nearby_dual_test.py` (3 tests on two real boards: real central/responder deny/approve/matching codes/EXISTS/established contacts; responder hub power cut mid-prompt plus contact persistence across cold power cycles; host BlueZ + board A simultaneous cross-connection response slots), `hardware_power_fault_test.py` (serial/devpath target selection on multi-board benches), `usb_composite_hardware_test.py`, `ble_hid_hardware_test.py`, `auth_site_hardware_test.py`; screenshots in gitignored `tests/screenshots/`. |
+| `tests/` | `e2e_test.py` (23 consolidated TCP protocol/adversarial/lock/SD tests), `storage_data_test.py` (26 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping/fail-closed, current-writer device-field/KDF-floor, and storage-fault rollback tests), `protocol_v2_test.py` + `proto_v2_helpers.py` (3 encrypted pairing/auth/replay/locked tests), `usb_cdc_client.py` + `usb_cdc_client_test.py` (6 framing/mux tests), `ui_nearby_test.py` (12 nearby-exchange touch/protocol tests: initiator scan/list/connect/back/Home-swipe/cancel; responder approve/deny/status-only responses/duplicates/pending-key prompt/name suffixes/self/malformed/storage rollback; scan/response/prompt timeouts, connect/discovery/disconnect failures; RSSI/name updates during held touch; contacts-full/lock/restart/persistence; modal/keyboard/Setup/unprovisioned busy; pairing-busy/firmware-update-busy/screen-off wake; requester-disconnect approval liveness; auto-lock not postponed; simulator `CMD:PEER_SIM_*` hooks with `OSM_PEER_*` timeout overrides), `ui_touch_test.py` (50 touch UI test functions; touch suite totals 91 with Home/Nearby/PM/TOTP/protocol v2/USB CDC — 9 work-queue tests cover unified 12h clock/Date & Time/restart, Change PIN validation/cooldown/reboot/rollback, persisted screen timeout settings + transitions/wake, Settings UTC offset view/edit/validation/cancel/host-sync refresh/persistence (`test_clock_sync_from_companion`), lock warnings/cooldown/reboot/expiry/recovery, and 3 capacity visibility suites; plus storage-failure rollback of contact delete/device name/brightness/timeouts, blank/short PIN local validation, wake preserving dirty Date & Time edits, conversation delete feedback after refresh, add-contact rollback refresh, pending-key Dismiss Key rollback/refill and safe-mode Retry/confirmed erase), `ui_home_test.py` (3 Home launcher tile/swipe/clock/badge tests), `fido2_test.py` + `fido2_helpers.py` (32 FIDO2/U2F tests incl. clientPIN protocol 1/2, retry/lockout/power-cycle, credential management/account picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`), counter store, missing-counter fail-closed, PIN-save storage fault, reset PIN-first order, Security Key UI with credential-ID delete, corrupt PIN/counter, prior protocol/crypto/CTAPHID/BLE framings/prompts), `usb_hid_helpers.py`, `ui_password_manager_test.py` + `password_manager_data_test.py` + `pm_test_helpers.py` (9 tests), `ui_totp_test.py` + `totp_data_test.py` + `totp_protocol_test.py` + `totp_test_helpers.py` (8 tests), `fw_update_test.py` (15), `fuzz_soak_test.py` (5), `dev_tool_test.py` (26), `ble_session_host_test.c` + `ble_session_test.py` (pure BLE session/MTU/generation/per-slot interval policy host tests), `osm_touch_helpers.py`; hardware-gated `firmware_ui_test.py`, `firmware_storage_test.py`, `firmware_webapp_test.py`, `firmware_ota_test.py`, `firmware_recovery_test.py`, `firmware_features_test.py` (3 tests: original Home/Security Key/PM/TOTP + work-queue clock/Change PIN/timeouts/capacity + lock warnings/cooldown/reboot/expiry), `firmware_nearby_test.py` (BLE responder exchange/prompt/status-only frames/duplicate `EXISTS`/terminal-slot reuse on same connection/pending ATT busy/deny/self/malformed/disconnect/lock-unreachable over 0xFE10/0xFE11), `firmware_nearby_dual_test.py` (3 tests on two real boards: real central/responder deny/approve/matching codes/EXISTS/established contacts; responder hub power cut mid-prompt plus contact persistence across cold power cycles; host BlueZ + board A simultaneous cross-connection response slots), `hardware_power_fault_test.py` (serial/devpath target selection on multi-board benches), `usb_composite_hardware_test.py`, `ble_hid_hardware_test.py`, `auth_site_hardware_test.py`; screenshots in gitignored `tests/screenshots/`. |
 | `docs/` | `DEVELOPMENT.md` (full CLI/hardware workflow), `ARCHITECTURE.md` (runtime/security/protocol v2/update/outbox/web/CI diagrams), `FIRMWARE_UPDATE.md` (dedicated binary firmware data plane, windowed flow control, transport limits), `USB_OTG_COMPOSITE.md` (USB composite CDC/HID/FIDO, one-shot activation/recovery, Web Serial, host harnesses), `USER_GUIDE.md` (end-user behavior/limits), `OSM-Product-Guide.pdf` (17-page visual product guide generated from `product-guide.html` + `guide-assets/`, opening with a conceptual architecture diagram, hostile-host threat-model page and target production hardware security architecture page, then a four-page Alice ↔ Bob copy/paste walkthrough with realistic phone-screen captures), `WORK_QUEUE.md` (completed user-facing work queue with validation coverage), `PRODUCTION_PROVISIONING.md`, `OWNERSHIP.md`, `HARDENING.md`, `DECISIONS.md`, `SECURITY_ROADMAP.md`, `PASSWORD_MANAGER_EXPLORATION.md`, `FIDO2_TOKEN_EXPLORATION.md`, `TOTP_AUTHENTICATOR_EXPLORATION.md`; `docs/media/`. |
 | Root metadata | `VERSION` (`0.7.1`), `SECURITY_VERSION` (`1`), `README.md`, `AGENTS.md`, `LICENSE`, `COMPETITIVE_ANALYSIS.md`; gitignored runtime files `osm_data.img`, `device_root.bin`, `sdcard/`, `screenshots/` can appear in the repo cwd when running the simulator directly. |
 
@@ -329,7 +329,7 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   `CMD:SIM_IDLE`) and `OSM_PEER_*` timeout env overrides; firmware NimBLE
   central/observer/GATT client roles are enabled within the 4-connection
   budget and `debug_ui` exposes `CMD:PEER_STATE`. `tests/ui_nearby_test.py`
-  (11 tests) covers the shared state/UI; gated `tests/firmware_nearby_test.py`
+  (12 tests) covers the shared state/UI; gated `tests/firmware_nearby_test.py`
   drives the real 0xFE10/0xFE11 responder over BLE and the debug console, and
   the gated two-board `tests/firmware_nearby_dual_test.py` drives board A's
   real central against board B's responder plus host BlueZ as a simultaneous
@@ -861,6 +861,10 @@ old session). Desktop simulator tests set `OSM_AUTO_PAIR=1` (or
   identity, contacts, messages, hosts and SD mirror are untouched. Desktop-only
   `CMD:TEST_FAIL_STORAGE:data_lock.json:write:io` arms one save failure for
   rollback tests.
+- **Lock-screen input validation:** the unlock button rejects a blank or
+  partial PIN (not 6–12 digits) locally with `Enter 6-12 digits` (or the
+  active cooldown message) without calling `lock_unlock()` or consuming a
+  failed-attempt/cooldown increment.
 - **Lock-screen warning/countdown:** `scr_lock_refresh()` calls
   `lock_failed_attempts()`, `lock_cooldown_remaining_s()` and
   `lock_next_cooldown_seconds()` read-only: 1–4 failures show amber
@@ -1314,7 +1318,11 @@ old session). Desktop simulator tests set `OSM_AUTO_PAIR=1` (or
   pairing, HELLO and unlock (and via the Key Exchange `Resend key` button), so
   a pending key cannot be stranded if the app missed it; `app_outbox_enqueue`
   dedupes identical key envelopes and retargets them to the active host.
-  `app_contact_kex_state()` derives user-facing stages from outbox presence:
+  Assign Key also offers **Dismiss Key** (`assign_dismiss_btn`): it removes the
+  current pending entry, persists with load/fail-closed rollback on save
+  failure (showing the storage error), and returns to Contacts when the queue
+  becomes empty. `app_contact_kex_state()` derives user-facing stages from
+  outbox presence:
   `APP_KEX_QUEUED` ("Key queued (not sent)"), `APP_KEX_SENDING` ("Sending
   key...") and `APP_KEX_AWAITING_REPLY` ("Waiting for key reply"); both the
   Contacts row (`contact_status:<name>`) and Key Exchange screen (`kex_step`)
@@ -1800,14 +1808,14 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   `tests/fuzz_soak_test.py` (5; parser + device FW/protocol + random header
   mutation fuzz, random malformed stream frames, TOTP URI parser fuzz,
   reconnect soak, lock cooldown persists across reboot),
-  `companion-app/tests/firmware.test.mjs` (7), `tests/fido2_test.py` (29;
+  `companion-app/tests/firmware.test.mjs` (7), `tests/fido2_test.py` (32;
   clientPIN/UV protocol 1/2, retry/lockout/power-cycle, credential
   management/account picker (`0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`),
   counter store separation, missing-counter fail-closed, PIN-save storage
   fault, reset PIN-first order, Security Key list/PIN/delete-by-credential-ID/reset UI,
   corrupt PIN/counter, prior protocol/crypto/framing/prompts),
-  `tests/ui_nearby_test.py` (11 nearby-exchange tests), `tests/ui_touch_test.py`
-  (38 test functions; touch suite totals 73 with Home/Nearby/PM/TOTP/protocol
+  `tests/ui_nearby_test.py` (12 nearby-exchange tests), `tests/ui_touch_test.py`
+  (50 test functions; touch suite totals 91 with Home/Nearby/PM/TOTP/protocol
   v2/USB CDC; 9 work-queue tests cover unified 12h
   clock/Date & Time/restart, Change PIN validation/cooldown/reboot/rollback,
   persisted screen timeout settings + dim/off/wake/restart, lock
@@ -1816,19 +1824,23 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   passwords/authenticator; also locked-state transport/SD stop+restore,
   legacy locked-inbox display via `CMD:TEST_LOCKED_INBOX`, erase-all-data
   cancel/confirm, microSD untouched, fresh Setup with new desktop random ID,
-  screen dim/off/wake behavior, tap release/slop guard, safe-mode
-  Retry/confirmed erase),
-  `tests/ui_home_test.py` (2; Home launcher tiles, bottom-edge swipe-up return
+  screen dim/off/wake behavior, tap release/slop guard, blank/short PIN local
+  validation, wake preserving dirty Date & Time edits, conversation delete
+  feedback, add-contact rollback refresh, pending-key Dismiss Key rollback and
+  safe-mode Retry/confirmed erase),
+  `tests/ui_home_test.py` (3; Home launcher tiles, bottom-edge swipe-up return
   and rejection on non-edge/partial/keyboard/modal swipes, Back-to-Home, Lock
   tile, live 12-hour clock/unread badge), `tests/ui_password_manager_test.py` +
-  `tests/password_manager_data_test.py` (6; entry/field CRUD, view/edit,
-  persistence, long-press HID typing/no-keyboard, lock wipe, at-rest
-  encryption, corrupt-store fail-closed/recovery and factory erase),
+  `tests/password_manager_data_test.py` (9; entry/field CRUD, view/edit,
+  persistence, long-press HID typing/no-keyboard, UTF-8 rejection without
+  partial typing, RAM wipe on edit/delete via `CMD:PM_RAM_CONTAINS`, entry
+  resume after Date & Time/Hosts/Outbox, lock wipe, at-rest encryption,
+  corrupt-store fail-closed/recovery and factory erase),
   `tests/ui_totp_test.py` + `tests/totp_data_test.py` +
-  `tests/totp_protocol_test.py` (7; RFC 6238 vectors, otpauth/Base32 parser,
-  live codes/countdown, rename/delete, companion provisioning protocol
-  success/denial/locked/unreachable/full, encrypted at-rest wipe/fail-closed/
-  erase), web UI test flows (`ui_test.py`, `totp_ui_test.py`, `pwa_test.py`;
+  `tests/totp_protocol_test.py` (8; RFC 6238 vectors, otpauth/Base32 parser,
+  live codes/countdown, rename/delete, entry resume after Date & Time,
+  companion provisioning protocol success/denial/locked/unreachable/full,
+  encrypted at-rest wipe/fail-closed/erase), web UI test flows (`ui_test.py`, `totp_ui_test.py`, `pwa_test.py`;
   locked-device disconnect/refused-bridge/unlock-reconnect coverage).
 
 ## Building & Running
@@ -1971,8 +1983,8 @@ Preferred unified runner (isolated artifacts, no repo churn):
 ```bash
 ./dev test                  # standard: tooling,node,bridge,builtin,touch,storage,firmware_update,fuzz,fido2,e2e,webui,authsite
 ./dev test quick            # tooling,node,bridge,builtin,fido2
-./dev test storage          # 12 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping tests
-./dev test firmware_update  # 14 signed firmware update protocol/policy/UI tests
+./dev test storage          # 26 OSM2 multi-chunk/corruption/SD-adoption/JSON-escaping tests
+./dev test firmware_update  # 15 signed firmware update protocol/policy/UI tests
 ./dev test fuzz             # 5 fuzz/soak/lock-cooldown regressions
 ./dev test asan             # sanitizer build + builtin/touch/storage/critical E2E/fw-update/fuzz/fido2
 ./dev test webui            # browser UI + TOTP/QR + PWA offline shell (pwa-webui)
@@ -1998,7 +2010,7 @@ validates exit code, results, BMP sizes, exact screenshot set and persistence.
 
 ```bash
 SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with cryptography --no-project \
-    pytest tests/e2e_test.py -v          # 20 tests (~25 s)
+    pytest tests/e2e_test.py -v          # 23 tests (~25 s)
 ```
 
 Covers KEX, encryption, fragmentation, offline queue/ACK/reconnect, adversarial
@@ -2013,7 +2025,7 @@ fallback. `TcpClient` performs pairing automatically on connect
 (`OSM_AUTO_PAIR=1`); e2e processes inherit `OSM_AUTO_UNLOCK_PIN=123456` and
 `OSM_SD_DISABLE=1` unless a test overrides them (lock/SD tests do). Reconnect
 tests reuse the same `TcpClient` (token via HELLO) so host identity persists.
-`tests/storage_data_test.py` (20 tests) covers multi-chunk OSM2
+`tests/storage_data_test.py` (26 tests) covers multi-chunk OSM2
 roundtrip, SD mirror adoption without rewriting the card, six tamper/truncate/
 append/reorder variants rejected with internal fallback, leftover `.tmp`/`.bak`
 handling, corrupt device/host/legacy locked-inbox files failing closed, JSON
@@ -2033,7 +2045,7 @@ SDL_VIDEODRIVER=dummy uv run --with pytest --with pynacl --with cryptography \
     tests/password_manager_data_test.py tests/ui_totp_test.py \
     tests/totp_data_test.py tests/totp_protocol_test.py \
     tests/protocol_v2_test.py tests/usb_cdc_client_test.py \
-    -v                                         # 73 tests
+    -v                                         # 91 tests
 ```
 
 Drives real LVGL pointer path (`CMD:TAP`/`SWIPE`/`TOUCH_*` at widget rects,
@@ -2074,8 +2086,8 @@ erase). Saves PNGs to `tests/screenshots/` (gitignored) when run raw
 ### Web app tests
 
 ```bash
-node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs   # 47 tests
-uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 7 bridge API tests
+node --test companion-app/tests/protocol.test.mjs companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs   # 49 tests
+uv run --with pytest --no-project pytest companion-app/tests/bridge_api_test.py -q   # 9 bridge API tests
 SDL_VIDEODRIVER=dummy uv run --with playwright --with pynacl --with pillow \
     --no-project python companion-app/tests/ui_test.py
 SDL_VIDEODRIVER=dummy uv run --with playwright --with cryptography --with pillow \
@@ -2114,7 +2126,7 @@ companion-app/tests/firmware.test.mjs companion-app/tests/totp.test.mjs`.
 ### Tooling tests (`tests/dev_tool_test.py` + `tests/ble_session_test.py`)
 
 ```bash
-./dev test tooling       # 25 tests: CLI/session lifecycle/udev/firmware/catalog/release/docs + BLE session host tests
+./dev test tooling       # 27 tests: CLI/session lifecycle/udev/firmware/catalog/release/docs + BLE session host tests
 ```
 
 Covers CLI help/argument validation, session helpers and a live isolated

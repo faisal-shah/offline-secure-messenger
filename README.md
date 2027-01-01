@@ -760,15 +760,17 @@ battery-free 0.7.0 bench rerun passed 9/9 with the destructive test skipped),
 `tests/auth_site_hardware_test.py` (`OSM_HARDWARE_AUTH_SITE_TEST=1`) and
 `tests/firmware_recovery_test.py` (`OSM_HARDWARE_RECOVERY_TEST=1` and
 destructive `OSM_HARDWARE_RECOVERY_ERASE=1`); see `docs/DEVELOPMENT.md` for
-their setup and side effects. The simulator `touch` suite contains 62
+their setup and side effects. The simulator `touch` suite contains 91
 tests (including unified 12-hour clock entry, Change PIN, persisted screen
-timeouts, lock warning/countdown, capacity visibility and storage-failure UI
-rollbacks), `storage` contains 20 tests (lock pending-save/clean-unlock skip,
+timeouts, lock warning/countdown, capacity visibility, storage-failure UI
+rollbacks, Password Manager RF/HID/resume checks and Authenticator resume),
+`storage` contains 26 tests (lock pending-save/clean-unlock skip,
 contact-delete/pairing/host-rename/setup rollback and outbox routing
-persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 25 tests
-(including pure `ble_session.c` host tests), Node contains 47 tests (including
-browser ACK-after-acceptance/rollback and old-link cleanup), the `fido2` suite
-contains 29 tests, and `webui` includes the PWA offline-shell browser test
+persistence via `CMD:TEST_FAIL_STORAGE`), `tooling` contains 27 tests
+(including pure `ble_session.c` host tests and release-tool validation), Node
+contains 49 tests (including browser ACK-after-acceptance/rollback and
+old-link cleanup), the `fido2` suite contains 32 tests, and `webui` includes
+the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning
 and blocked-service-worker tolerance. Recorded 0.6.2 validation results below

@@ -5,6 +5,7 @@
  * approval prompt.
  */
 #include "scr_hosts.h"
+#include "scr_entry_resume.h"
 #include "scr_diag.h"
 #include "scr_sd.h"
 #include "scr_outbox.h"
@@ -100,6 +101,7 @@ static int pair_press_action;
 static char pair_press_id[HOST_ID_LEN];
 
 static screen_id_t back_screen = SCR_CONTACTS;
+static scr_entry_resume_t back_resume;
 
 static void refresh_other_screen(screen_id_t scr)
 {
@@ -111,6 +113,7 @@ static void back_cb(lv_event_t *e)
     (void)e;
     screen_id_t target = back_screen;
     if (target == SCR_HOSTS || target >= SCR_COUNT) target = SCR_CONTACTS;
+    if (scr_entry_resume_go(&back_resume, target)) return;
     app_navigate_to(target);
     refresh_other_screen(target);
 }
@@ -1890,7 +1893,10 @@ void scr_hosts_refresh_if_active(void)
 
 static void hosts_open_tab(screen_id_t back, int tab)
 {
-    if (back != SCR_HOSTS) back_screen = back;
+    if (back != SCR_HOSTS) {
+        back_screen = back;
+        scr_entry_resume_capture(&back_resume, back);
+    }
     hosts_select_tab(tab);
     scr_hosts_refresh();
     app_navigate_to(SCR_HOSTS);

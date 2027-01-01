@@ -139,6 +139,9 @@ def fetch_url(url: str, token: str | None = None) -> bytes:
         return resp.read()
 
 
+MAX_RELEASE_PAGES = 100
+
+
 def fetch_releases(
     api_url: str,
     repository: str,
@@ -146,28 +149,35 @@ def fetch_releases(
     *,
     opener: Callable[[urllib.request.Request], object] | None = None,
 ) -> list[dict]:
-    url = f"{api_url.rstrip('/')}/repos/{repository}/releases?per_page=100"
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/vnd.github+json",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        if opener is not None:
-            with opener(req) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        else:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(
-            f"GitHub releases request failed: HTTP {exc.code} for {url}"
-        ) from exc
-    if not isinstance(data, list):
-        raise RuntimeError("GitHub releases response was not a JSON list")
-    return data
+    releases: list[dict] = []
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        url = (f"{api_url.rstrip('/')}/repos/{repository}/releases"
+               f"?per_page=100&page={page}")
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            if opener is not None:
+                with opener(req) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            else:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(
+                f"GitHub releases request failed: HTTP {exc.code} for {url}"
+            ) from exc
+        if not isinstance(data, list):
+            raise RuntimeError("GitHub releases response was not a JSON list")
+        releases.extend(data)
+        if len(data) < 100:
+            return releases
+    raise RuntimeError(
+        f"GitHub releases pagination exceeded {MAX_RELEASE_PAGES} pages")
 
 
 def select_stable_releases(releases: list[dict]) -> list[dict]:

@@ -213,6 +213,26 @@ test("raw Base32 input defaults, optional metadata and limits", () => {
     /Not an otpauth/);
   assert.equal(validateTotpEntry(parseTotpInput({ text: "JBSWY3DPEHPK3PXP" }).entry).ok, true);
   assert.equal(maskTotpSecret({ secret: "JBSWY3DPEHPK3PXP" }).includes("JBSWY3DP"), false);
+  // Non-BMP emoji are valid UTF-8 and pass through JSON literally; lone
+  // surrogates cannot be encoded by the device's JSON parser and are rejected.
+  const emoji = parseTotpInput({
+    text: "JBSWY3DPEHPK3PXP", name: "📱 Phone", issuer: "ACME 📱",
+  });
+  assert.equal(emoji.ok, true, emoji.error);
+  assert.equal(emoji.entry.title, "📱 Phone");
+  assert.equal(/\\u[dD][89a-fA-F][0-9a-fA-F]{2}/
+    .test(buildTotpProvisionPlaintext(emoji.entry)), false);
+  for (const bad of ["\ud800", "ACME \udfff"]) {
+    assert.match(parseTotpInput({
+      text: "JBSWY3DPEHPK3PXP", name: bad,
+    }).error, /Title must be/);
+    assert.match(parseTotpInput({
+      text: "JBSWY3DPEHPK3PXP", issuer: bad, account: "alice",
+    }).error, /without control chars/);
+    assert.match(parseTotpInput({
+      text: "JBSWY3DPEHPK3PXP", account: bad,
+    }).error, /without control chars/);
+  }
 });
 
 test("protocol parses TOTP ACK/error envelopes safely", () => {

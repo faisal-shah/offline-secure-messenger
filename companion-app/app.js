@@ -774,6 +774,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         try { old.conn.close(); } catch {}
       }
       runtime.set(dev.id, { conn, link, status: "connected", sent: new Set(), ackTimers: new Map() });
+      totpStatusByDevice.delete(dev.id);
       modal?.close(false);
       renderAll();
       setTimeout(async () => {
@@ -1105,14 +1106,15 @@ function disconnectDevice(dev) {
   if (r?.conn) {
     const conn = r.conn;
     try { conn.close(); } catch {}
-    handleConnectionClosed(dev.id, conn);
+    handleConnectionClosed(dev.id, conn, "user");
   } else if (r) {
     r.status = "disconnected";
+    setTotpStatus("", false, dev.id);
     renderAll();
   }
 }
 
-function handleConnectionClosed(deviceId, conn) {
+function handleConnectionClosed(deviceId, conn, reason = "lost") {
   const r = runtime.get(deviceId);
   if (!r) return;
   if (conn && r.conn && r.conn !== conn) return;
@@ -1124,8 +1126,12 @@ function handleConnectionClosed(deviceId, conn) {
     try { conn.close(); } catch { /* already closed */ }
   }
   rejectPendingTotp(deviceId, "Connection lost before the OSM device confirmed the entry.");
-  setTotpStatus("Connection lost. Unlock the OSM device and reconnect.", true,
-                deviceId);
+  if (reason === "user") {
+    setTotpStatus("", false, deviceId);
+  } else {
+    setTotpStatus("Connection lost. Unlock the OSM device and reconnect.", true,
+                  deviceId);
+  }
   for (const timer of r.ackTimers?.values() || []) clearTimeout(timer);
   r.ackTimers?.clear();
   r.conn = null;
@@ -1183,7 +1189,7 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       return true;
     }
     case "locked": {
-      handleConnectionClosed(deviceId, conn);
+      handleConnectionClosed(deviceId, conn, "locked");
       showToast("OSM device locked. Unlock it on the device, then reconnect.",
                 "error");
       return true;
@@ -1285,6 +1291,7 @@ function markUnpaired(deviceId, reason, notify = true) {
     try { conn.close(); } catch {}
   }
   rejectPendingTotp(deviceId, "This device is no longer paired.");
+  totpStatusByDevice.delete(deviceId);
   const pendingUnpair = pendingUnpairs.get(deviceId);
   if (pendingUnpair) pendingUnpair(true);
   renderAll();
@@ -1461,6 +1468,7 @@ async function unpairDevice(deviceId) {
   }
   rejectPendingTotp(deviceId,
     "This device was unpaired before it confirmed the authenticator entry.");
+  totpStatusByDevice.delete(deviceId);
   runtime.delete(deviceId);
   renderAll();
   showToast(confirmed
@@ -1508,6 +1516,7 @@ function confirmRemoveLocal(dev) {
       }
       rejectPendingTotp(dev.id,
         "This device was removed before it confirmed the authenticator entry.");
+      totpStatusByDevice.delete(dev.id);
       runtime.delete(dev.id);
       renderAll();
     },
@@ -2341,13 +2350,20 @@ async function handleTotpQrFile(file) {
   }
 }
 
+function silentTotpError(message) {
+  const err = new Error(message);
+  err.silent = true;
+  return err;
+}
+
 function rejectPendingTotp(deviceId, message) {
   const pending = pendingTotp.get(deviceId);
-  if (!pending) return;
-  clearTimeout(pending.timer);
-  pendingTotp.delete(deviceId);
   totpSendTokens.delete(deviceId);
-  pending.reject(new Error(message));
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingTotp.delete(deviceId);
+    pending.reject(silentTotpError(message));
+  }
   updateTotpSendButton();
 }
 
@@ -2393,14 +2409,15 @@ async function sendTotpProvision(dev, entry) {
   });
   if (!dev.paired || runtime.get(dev.id) !== r ||
       r.status !== "connected" || r.conn !== conn) {
-    throw new Error("Connection lost before the OSM device confirmed the entry.");
+    throw silentTotpError(
+      "Connection lost before the OSM device confirmed the entry.");
   }
   return new Promise((resolve, reject) => {
     const existing = pendingTotp.get(dev.id);
     if (existing) {
       clearTimeout(existing.timer);
       pendingTotp.delete(dev.id);
-      existing.reject(new Error("Superseded by a new provisioning request."));
+      existing.reject(silentTotpError("Superseded by a new provisioning request."));
     }
     const pending = { entry, resolve, reject, timer: null };
     pending.timer = setTimeout(() => {
@@ -2448,9 +2465,14 @@ async function onTotpSendClick() {
                   targetId);
     showToast(`Authenticator entry #${result.entryId} saved on ${dev.name}.`);
   } catch (err) {
-    const message = err?.message || "Provisioning failed.";
-    setTotpStatus(message, true, targetId);
-    showToast(`${dev.name}: ${message}`, "error");
+    // Connection close, unpair/removal, replacement and supersession already
+    // update or clear the per-device status; do not let their pending-send
+    // rejection microtask overwrite the parent-owned status or emit a toast.
+    if (!err?.silent) {
+      const message = err?.message || "Provisioning failed.";
+      setTotpStatus(message, true, targetId);
+      showToast(`${dev.name}: ${message}`, "error");
+    }
   } finally {
     if (totpSendTokens.get(targetId) === token)
       totpSendTokens.delete(targetId);

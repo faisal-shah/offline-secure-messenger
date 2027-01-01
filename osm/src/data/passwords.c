@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #define PASSWORDS_FILE "data_passwords.json"
 #define PASSWORDS_VERSION 1u
@@ -438,6 +439,18 @@ static uint32_t alloc_entry_id(void)
     return 0;
 }
 
+/* Wipe the whole destination buffer before replacing a text field so a
+ * shorter replacement never leaves the previous suffix in RAM. */
+static void wipe_copy(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return;
+    if (src && (uintptr_t)src >= (uintptr_t)dst &&
+        (uintptr_t)src < (uintptr_t)dst + cap)
+        return;
+    crypto_wipe(dst, cap);
+    snprintf(dst, cap, "%s", src ? src : "");
+}
+
 pm_entry_t *passwords_add(const char *title)
 {
     if (!pm_valid_title(title)) return NULL;
@@ -447,9 +460,9 @@ pm_entry_t *passwords_add(const char *title)
     uint32_t id = alloc_entry_id();
     if (id == 0) return NULL;
     pm_entry_t *e = &g_app.passwords[g_app.password_count];
-    memset(e, 0, sizeof(*e));
+    crypto_wipe(e, sizeof(*e));
     e->id = id;
-    snprintf(e->title, sizeof(e->title), "%s", title);
+    wipe_copy(e->title, sizeof(e->title), title);
     g_app.password_count++;
     if (!passwords_save()) {
         rollback_after_save_failure();
@@ -464,7 +477,7 @@ bool passwords_rename(uint32_t id, const char *title)
     pm_entry_t *e = passwords_find(id);
     if (!e) return false;
     if (strcmp(e->title, title) == 0) return true;
-    snprintf(e->title, sizeof(e->title), "%s", title);
+    wipe_copy(e->title, sizeof(e->title), title);
     if (!passwords_save()) {
         rollback_after_save_failure();
         return false;
@@ -479,8 +492,8 @@ bool passwords_delete(uint32_t id)
         for (uint32_t k = i; k + 1 < g_app.password_count; k++)
             g_app.passwords[k] = g_app.passwords[k + 1];
         g_app.password_count--;
-        memset(&g_app.passwords[g_app.password_count], 0,
-               sizeof(pm_entry_t));
+        crypto_wipe(&g_app.passwords[g_app.password_count],
+                    sizeof(pm_entry_t));
         if (!passwords_save()) {
             rollback_after_save_failure();
             return false;
@@ -504,10 +517,11 @@ bool passwords_add_field(uint32_t id, pm_field_type_t type,
         return false;
     snprintf(resolved, sizeof(resolved), "%s", src_label);
     pm_field_t *f = &e->fields[e->field_count];
-    memset(f, 0, sizeof(*f));
+    crypto_wipe(f, sizeof(*f));
     f->type = (uint8_t)type;
-    snprintf(f->label, sizeof(f->label), "%s", resolved);
-    snprintf(f->value, sizeof(f->value), "%s", value);
+    wipe_copy(f->label, sizeof(f->label), resolved);
+    wipe_copy(f->value, sizeof(f->value), value);
+    crypto_wipe(resolved, sizeof(resolved));
     e->field_count++;
     if (!passwords_save()) {
         rollback_after_save_failure();
@@ -530,8 +544,9 @@ bool passwords_update_field(uint32_t id, uint32_t idx,
         !field_value_valid(value))
         return false;
     snprintf(resolved, sizeof(resolved), "%s", src_label);
-    snprintf(f->label, sizeof(f->label), "%s", resolved);
-    snprintf(f->value, sizeof(f->value), "%s", value);
+    wipe_copy(f->label, sizeof(f->label), resolved);
+    wipe_copy(f->value, sizeof(f->value), value);
+    crypto_wipe(resolved, sizeof(resolved));
     if (!passwords_save()) {
         rollback_after_save_failure();
         return false;
@@ -546,7 +561,7 @@ bool passwords_delete_field(uint32_t id, uint32_t idx)
     for (uint32_t k = idx; k + 1 < e->field_count; k++)
         e->fields[k] = e->fields[k + 1];
     e->field_count--;
-    memset(&e->fields[e->field_count], 0, sizeof(pm_field_t));
+    crypto_wipe(&e->fields[e->field_count], sizeof(pm_field_t));
     if (!passwords_save()) {
         rollback_after_save_failure();
         return false;

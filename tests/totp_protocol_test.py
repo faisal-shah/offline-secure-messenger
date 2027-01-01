@@ -8,6 +8,7 @@
 """TOTP RFC vectors, URL parser and authenticated provisioning protocol tests
 on the desktop simulator."""
 import base64
+import json
 import os
 import shutil
 import sys
@@ -279,6 +280,59 @@ def test_totp_provisioning_auth_locked_errors_and_full():
                     p.disconnect()
                 except Exception:
                     pass
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_totp_provisioning_accepts_non_bmp_unicode_and_escapes():
+    work = tempfile.mkdtemp(prefix="osm_totp_unicode_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=True)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+
+        # Literal UTF-8 non-BMP text (browser JSON.stringify output).
+        emoji = totp_entry(title="📱 Phone", issuer="ACME 📱",
+                           account="📱@example.com")
+        assert provision_entry(o, ca, emoji) == "OSM:TOTP_OK:1"
+        assert provision_entry(o, ca, emoji) == "OSM:TOTP_OK:1"
+        assert totp_state(o)["entries"] == 1
+
+        # JSON surrogate-pair escapes (ensure_ascii=True encoders).
+        escaped_entry = totp_entry(title="📞 Desk", issuer="ACME 📞",
+                                   account="desk@example.com")
+        obj = {k: escaped_entry[k] for k in (
+            "v", "title", "issuer", "account", "secret", "algorithm",
+            "digits", "period")}
+        escaped = json.dumps(obj, separators=(",", ":"), ensure_ascii=True)
+        assert "\\ud83d\\udcde" in escaped
+        env = encrypt_totp_envelope(ca.totp_key, ca.host_id, ca.device_id,
+                                    escaped_entry, plaintext=escaped)
+        assert send_totp_envelope(ca, env) == "OSM:TOTP_OK:2"
+        assert totp_state(o)["entries"] == 2
+
+        # Lone/malformed surrogates remain rejected.
+        for bad_title in (
+            r'"title":"\ud83d"',
+            r'"title":"\udcde"',
+            r'"title":"\ud83dX"',
+            r'"title":"\ud83d\u0041"',
+        ):
+            bad = totp_plaintext(totp_entry()).replace(
+                '"title":"ACME"', bad_title)
+            assert '"title":"ACME"' not in bad
+            env = encrypt_totp_envelope(ca.totp_key, ca.host_id, ca.device_id,
+                                        totp_entry(), plaintext=bad)
+            assert send_totp_envelope(ca, env) == "OSM:TOTP_ERR:invalid", bad
+        assert totp_state(o)["entries"] == 2
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
         if o:
             o.cleanup()
         shutil.rmtree(work, ignore_errors=True)

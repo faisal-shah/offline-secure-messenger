@@ -4975,6 +4975,31 @@ static void process_stdin_command(char *cmd)
                secure_storage_vault_ready() ? 1 : 0);
         fflush(stdout);
     }
+    else if (strncmp(cmd, "CMD:PM_RAM_CONTAINS:", 20) == 0) {
+        /* Desktop regression hook: report whether a caller-supplied plaintext
+         * fragment still exists anywhere in the password-manager RAM array
+         * (used to verify secure wipe after edit/delete without exposing
+         * surrounding secrets). */
+        uint8_t needle[128];
+        size_t nlen = 0;
+        bool ok = crypto_b64url_decode(cmd + 20, needle, sizeof(needle),
+                                       &nlen) && nlen > 0;
+        int found = 0;
+        if (ok) {
+            const uint8_t *hay = (const uint8_t *)g_app.passwords;
+            size_t hlen = sizeof(g_app.passwords);
+            for (size_t i = 0; i + nlen <= hlen; i++) {
+                if (memcmp(hay + i, needle, nlen) == 0) {
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        crypto_wipe(needle, sizeof(needle));
+        if (!ok) printf("CMD:ERR:pm_ram_contains\n");
+        else printf("CMD:OK:pm_ram_contains:%d\n", found);
+        fflush(stdout);
+    }
     else if (strcmp(cmd, "CMD:TOTP_STATE") == 0) {
         /* Counts only — never exposes secrets, titles or issuer/account. */
         printf("CMD:OK:totp_state:entries=%u,locked=%d,vault=%d\n",

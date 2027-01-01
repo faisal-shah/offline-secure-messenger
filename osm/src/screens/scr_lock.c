@@ -116,11 +116,22 @@ static void pin_changed_cb(lv_event_t *e)
 static void unlock_attempt_cb(lv_event_t *e)
 {
     (void)e;
+    const char *typed = pin_ta ? lv_textarea_get_text(pin_ta) : "";
+    if (!lock_pin_valid_format(typed)) {
+        /* A blank/partial PIN is a local input error, not a wrong-PIN
+         * attempt: reject it without consuming the persisted failure budget. */
+        if (lock_cooldown_remaining_s() > 0) {
+            set_cooldown_error(lock_cooldown_remaining_s());
+        } else {
+            s_cooldown_msg = false;
+            set_error("Enter 6-12 digits");
+        }
+        scr_lock_refresh();
+        return;
+    }
     char pin[LOCK_PIN_MAX_LEN + 1];
-    snprintf(pin, sizeof(pin), "%s",
-             pin_ta ? lv_textarea_get_text(pin_ta) : "");
+    snprintf(pin, sizeof(pin), "%s", typed);
     bool slow = lock_has_pin() && !lock_is_corrupt() &&
-                lock_pin_valid_format(pin) &&
                 lock_cooldown_remaining_s() == 0;
     if (slow) {
         lock_set_progress_callback(ui_busy_progress, NULL);

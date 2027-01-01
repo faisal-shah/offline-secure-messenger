@@ -88,7 +88,14 @@ Back from the list returns to Home (or Device & Hosts when opened there).
 - New debug/introspection hooks (desktop `!OSM_MCU_BUILD` only):
   `CMD:HID_STATE` (`available=,sink=,count=,typed_b64=,len=`),
   `CMD:HID_CONNECT:0|1`, `CMD:HID_RESET`, `CMD:PM_STATE`
-  (`entries=,fields=,locked=,vault=`). `OSM_SIM_HID=0` starts the simulator
+  (`entries=,fields=,locked=,vault=`), `CMD:PM_RAM_CONTAINS:<b64url>`
+  (checks whether a fragment still exists in the RAM array after edit/delete
+  secure wiping). Both simulator and firmware HID paths validate the full
+  string before typing: printable US-ASCII plus `\n`/`\r`/`\t` is accepted,
+  any other byte returns `HAL_HID_ERR_UNSUPPORTED` and the UI shows
+  `Value has unsupported characters` with no partial keystrokes. Password
+  entries/fields are replaced through a wipe-before-copy helper and removed
+  slots are zeroed with `crypto_wipe`. `OSM_SIM_HID=0` starts the simulator
   with no fake keyboard attached.
 
 ## 3. HID keyboard HAL

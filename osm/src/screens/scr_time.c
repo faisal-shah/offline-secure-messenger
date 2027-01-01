@@ -17,6 +17,7 @@
 #include "scr_pm_entry.h"
 #include "scr_hosts.h"
 #include "scr_fido.h"
+#include "scr_entry_resume.h"
 #include "ui_common.h"
 #include "../hal/hal_time.h"
 #include <stdio.h>
@@ -33,6 +34,7 @@ static lv_obj_t *save_btn;
 static bool s_time_pm;
 static bool s_time_dirty;
 static screen_id_t back_screen = SCR_CONTACTS;
+static scr_entry_resume_t back_resume;
 
 static const char *const WEEKDAYS[] =
     { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -161,6 +163,7 @@ static void back_cb(lv_event_t *e)
 {
     (void)e;
     screen_id_t target = back_screen;
+    if (scr_entry_resume_go(&back_resume, target)) return;
     app_navigate_to(target);
     app_refresh_screen(target);
     if (target >= SCR_COUNT)
@@ -329,17 +332,25 @@ void scr_time_refresh(void)
 {
     if (!status_bar) return;
     update_display();
-    fill_inputs();
-    if (hal_time_is_set())
-        set_message("Tap a field to edit, then Save", UI_COL_MUTED);
-    else
-        set_message("Set date and time, or sync from Companion App", UI_COL_MUTED);
+    /* Preserve unsaved edits across wake/screen refresh; only reload fields
+     * from the clock when the user has not modified them. */
+    if (!s_time_dirty) {
+        fill_inputs();
+        if (hal_time_is_set())
+            set_message("Tap a field to edit, then Save", UI_COL_MUTED);
+        else
+            set_message("Set date and time, or sync from Companion App",
+                        UI_COL_MUTED);
+    }
     ui_status_bar_refresh_all();
 }
 
 void scr_time_open(screen_id_t back)
 {
-    if (back != SCR_TIME) back_screen = back;
+    if (back != SCR_TIME) {
+        back_screen = back;
+        scr_entry_resume_capture(&back_resume, back);
+    }
     scr_time_refresh();
     app_navigate_to(SCR_TIME);
     scr_time_refresh();

@@ -56,6 +56,11 @@ const char *hal_hid_sink_name(void)
     return "simulator";
 }
 
+static bool hid_char_supported(unsigned char c)
+{
+    return (c >= 0x20 && c <= 0x7E) || c == '\n' || c == '\r' || c == '\t';
+}
+
 hal_hid_result_t hal_hid_type_text(const char *text)
 {
     if (!hal_hid_available()) return HAL_HID_NO_SINK;
@@ -63,6 +68,13 @@ hal_hid_result_t hal_hid_type_text(const char *text)
     size_t len = strlen(text);
     if (len > HAL_HID_MAX_TYPE_LEN || s_recorded_len + len >= sizeof(s_recorded))
         return HAL_HID_ERR_TOO_LONG;
+    /* Match the firmware US-ASCII keyboard contract: validate the whole
+     * string before appending anything so unsupported characters never
+     * produce partial output. */
+    for (size_t i = 0; i < len; i++) {
+        if (!hid_char_supported((unsigned char)text[i]))
+            return HAL_HID_ERR_UNSUPPORTED;
+    }
     memcpy(s_recorded + s_recorded_len, text, len);
     s_recorded_len += len;
     s_recorded[s_recorded_len] = '\0';

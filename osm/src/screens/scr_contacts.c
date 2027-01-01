@@ -89,7 +89,16 @@ static void add_contact_confirm_cb(lv_event_t *e)
         contacts_delete(cid);
         if (!contacts_save()) {
             app_log("Contacts", "Contact rollback not persisted; reloading");
-            (void)contacts_load();
+            if (!contacts_load()) {
+                ui_busy_hide();
+                app_vault_fail_closed(
+                    "Contact rollback reload failed; locking fail-closed");
+                return;
+            }
+            /* The contact added before the failed key queue is still on disk
+             * and now restored in RAM; keep the visible list in sync. */
+            scr_contacts_refresh();
+            ui_status_bar_refresh_all();
         }
         ui_busy_hide();
         lv_label_set_text(name_error_lbl,

@@ -32,6 +32,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -150,8 +151,8 @@ def build_package(image: bytes, *, version: str, build: str, board: str,
                   flags: int = 0) -> bytes:
     if not image:
         raise ValueError("image is empty")
-    if secure_version < 0 or secure_version > 0xffffffff:
-        raise ValueError("secure_version out of range")
+    if secure_version < 1 or secure_version > 0xffffffff:
+        raise ValueError("secure_version must be between 1 and 4294967295")
     image_hash = hashlib.sha512(image).digest()
     prefix = struct.pack(
         HDR_FMT, MAGIC, 1, len(image), secure_version, flags,
@@ -249,9 +250,13 @@ def main() -> int:
         seed = load_signing_key(args.key_file, args.key_env, args.dev_key)
         secure_version = (args.secure_version if args.secure_version is not None
                           else _read_security_version())
-        blob = build_package(
-            args.image.read_bytes(), version=args.version, build=args.build,
-            board=args.board, seed=seed, secure_version=secure_version)
+        try:
+            blob = build_package(
+                args.image.read_bytes(), version=args.version, build=args.build,
+                board=args.board, seed=seed, secure_version=secure_version)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         args.output.write_bytes(blob)
         print(json.dumps({
             "output": str(args.output),
@@ -290,6 +295,10 @@ def main() -> int:
         blob = args.package.read_bytes()
         pub = None
         if args.pubkey_hex:
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", args.pubkey_hex):
+                print("error: --pubkey-hex must be 64 hex characters",
+                      file=sys.stderr)
+                return 2
             try:
                 pub = bytes.fromhex(args.pubkey_hex)
             except ValueError:

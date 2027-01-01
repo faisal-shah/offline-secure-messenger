@@ -13,6 +13,7 @@ live simulator over the local bridge, locked denial, and device verification."""
 import base64
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -347,6 +348,68 @@ def main():
             wait_text(page, "#totp-status", "Saved on device (entry #4).")
             assert totp_state(sim)["entries"] == 4
             print("PASS: locked-device unreachable, unlock reconnect and ACK")
+
+            # Intentional Disconnect must not surface lock/unlock error text in
+            # the Authenticator status, and reconnecting clears old status.
+            page.locator("#dev-connect-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Offline'",
+                timeout=5000)
+            assert page.locator("#totp-status").inner_text() == ""
+            assert "Unlock the OSM device" not in \
+                page.locator("#panel-totp").inner_text()
+            page.locator("#dev-connect-btn").click()
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            assert page.locator("#totp-status").inner_text() == ""
+
+            # Unpairing and re-pairing the same device must not bring back a
+            # stale per-device Authenticator status message.
+            page.locator("#tab-device").click()
+            page.locator("#unpair-btn").click()
+            page.locator(".modal-card button:has-text('Unpair device')").click()
+            page.wait_for_function(
+                "document.querySelectorAll('.device-item').length === 0",
+                timeout=5000)
+            page.locator(".sim-row button").first.click()
+            sim.wait_for(lambda: sim.find("pair_approve_btn", name_only=True),
+                         desc="re-pair prompt after unpair")
+            sim.tap_obj("pair_approve_btn")
+            page.wait_for_selector(".device-item.selected", timeout=5000)
+            page.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=5000)
+            page.locator("#tab-totp").click()
+            assert page.locator("#totp-status").inner_text() == ""
+            print("PASS: intentional disconnect and unpair clear stale TOTP status")
+
+            # Disconnecting while a provisioning send is still awaiting the
+            # device response must keep the status clear: the rejected pending
+            # promise must not write "Connection lost..." or an error toast
+            # after the parent already handled the intentional disconnect.
+            page.locator("#totp-input").fill("JBSWY3DPEHPK3PXP")
+            page.locator("#totp-name-input").fill("Pending Test")
+            page.wait_for_selector("#totp-preview:not(.hidden)", timeout=3000)
+            os.kill(sim.p.pid, signal.SIGSTOP)
+            try:
+                page.locator("#totp-send-btn").click()
+                wait_text(page, "#totp-status", "Encrypting and sending")
+                page.wait_for_function(
+                    "document.querySelector('#totp-send-btn').textContent"
+                    ".includes('Sending')", timeout=5000)
+                time.sleep(0.25)
+                page.locator("#dev-connect-btn").click()
+                page.wait_for_function(
+                    "document.getElementById('dev-state').textContent"
+                    " === 'Offline'", timeout=5000)
+                time.sleep(0.25)
+                assert page.locator("#totp-status").inner_text() == ""
+                assert "Connection lost" not in \
+                    page.locator("#toast").inner_text()
+            finally:
+                os.kill(sim.p.pid, signal.SIGCONT)
+            print("PASS: pending TOTP disconnect keeps status clear")
 
             # Confirm the provisioned entries actually appear on the device UI.
             open_settings_app(sim)

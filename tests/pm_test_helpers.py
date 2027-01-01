@@ -131,3 +131,13 @@ def hid_state(o):
         "typed": typed,
         "len": int(d["len"]),
     }
+
+
+def pm_ram_contains(o, text):
+    """Return True if the exact UTF-8 bytes still exist in PM RAM."""
+    raw = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    for line in o.cmd(f"CMD:PM_RAM_CONTAINS:{encoded}"):
+        if line.startswith("CMD:OK:pm_ram_contains:"):
+            return line.endswith(":1")
+    raise AssertionError(f"unexpected PM_RAM_CONTAINS response for {text!r}")

@@ -238,6 +238,34 @@ def test_authenticator_shows_companion_provisioned_metadata_and_algorithms():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_totp_entry_survives_date_time_return():
+    work = tempfile.mkdtemp(prefix="osm_ui_totp_resume_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        open_authenticator(o)
+        totp_add_raw(o, "Resume Code", TOTP_OK_SECRET)
+        o.tap_obj("totp_entry_row:1")
+        assert o.ui_state()["screen"] == "TOTP_ENTRY"
+        o.tap_obj("totp_edit_btn")
+        assert o.find("totp_rename_entry_btn", name_only=True)
+        o.tap_obj("status_clock_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "TIME",
+                   desc="TIME from TOTP entry")
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "TOTP_ENTRY",
+                   desc="TOTP_ENTRY back from TIME")
+        assert o.text("totp_entry_title") == "Resume Code"
+        assert o.find("totp_rename_entry_btn", name_only=True)
+        assert_totp_text_matches(o, "totp_code", TOTP_OK_SECRET, digits=6,
+                                 period=30)
+        o.screenshot("totp_ui_12_resume_entry")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def test_totp_entry_lock_wipe_and_swipe_home_cleanup():
     work = tempfile.mkdtemp(prefix="osm_ui_totp_wipe_")
     o = o2 = None

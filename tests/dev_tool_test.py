@@ -401,6 +401,16 @@ def test_fw_pack_keygen_and_inspect_safety(tmp_path):
          "--version", "0.2.0", "--dev-key"])
     res = run(["inspect", str(pkg)], check=False)
     assert res.returncode == 2 and "requires --pubkey-hex" in res.stderr
+    for bad_pub in ("abcd", "aa" * 33, "aa " + "bb" * 31):
+        res = run(["inspect", str(pkg), "--pubkey-hex", bad_pub], check=False)
+        assert res.returncode == 2, bad_pub
+        assert "must be 64 hex characters" in res.stderr, bad_pub
+    zero_pkg = tmp_path / "zero-sec.osmfw"
+    res = run(["pack", "--image", str(img), "--output", str(zero_pkg),
+               "--version", "0.2.0", "--dev-key", "--secure-version", "0"],
+              check=False)
+    assert res.returncode == 2 and "secure_version must be" in res.stderr
+    assert not zero_pkg.exists()
     res = run(["inspect", str(pkg), "--dev-key"])
     import json
     meta = json.loads(res.stdout)
@@ -999,6 +1009,60 @@ def test_make_release_validates_tag_version_and_notes(tmp_path):
         assert res.returncode == 2, (tag, res.stdout, res.stderr)
         assert needle in res.stderr, (tag, res.stderr)
         assert not bad_out.exists(), tag
+
+    # A production package staged without its required production images must
+    # not be silently dropped from the release.
+    partial = tmp_path / "partial_prod"
+    partial.mkdir()
+    for name in (*staged_release_files("dev"), staged_package_file("dev"),
+                 staged_package_file("prod")):
+        (partial / name).write_bytes(b"asset")
+    res = subprocess.run(
+        [sys.executable, str(REPO / "tools" / "ci" / "make_release.py"),
+         "--tag", f"v{version}", "--staged", str(partial),
+         "--out", str(tmp_path / "bad_prod")],
+        cwd=REPO, text=True, capture_output=True, timeout=60)
+    assert res.returncode == 2, (res.stdout, res.stderr)
+    assert "incomplete production firmware assets" in res.stderr, res.stderr
+    assert not (tmp_path / "bad_prod").exists()
+
+
+def test_release_catalog_paginates_release_pages():
+    import io
+    import build_release_catalog as brc
+
+    def release(tag, prerelease):
+        return {
+            "tag_name": tag, "draft": False, "prerelease": prerelease,
+            "published_at": "2026-12-20T00:00:00Z", "assets": [],
+        }
+
+    page1 = [release(f"v1.0.{i}", True) for i in range(100)]
+    page2 = [release("v1.2.3", False), release("v1.2.4", True)]
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    requested: list[tuple[str, str | None]] = []
+
+    def opener(req):
+        requested.append((req.full_url, req.get_header("Authorization")))
+        data = page2 if "page=2" in req.full_url else page1
+        return Response(json.dumps(data).encode("utf-8"))
+
+    releases = brc.fetch_releases(
+        "https://api.example", "o/r", "secret-token", opener=opener)
+    assert len(releases) == 102
+    assert len(requested) == 2
+    assert requested[0][0].endswith("releases?per_page=100&page=1")
+    assert requested[1][0].endswith("releases?per_page=100&page=2")
+    assert all(h == "Bearer secret-token" for _, h in requested)
+    assert [r["tag_name"] for r in brc.select_stable_releases(releases)] == [
+        "v1.2.3"]
 
 
 def test_release_catalog_builds_only_stable_releases(tmp_path):

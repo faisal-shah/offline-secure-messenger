@@ -3158,6 +3158,23 @@ def test_lock_attempt_warnings_cooldown_countdown_reboot_and_recovery():
         assert o.find("lock_attempt_warning", name_only=True) is None
         assert lock_state_fields(o)["failed"] == 0
 
+        # Blank/partial PIN input is validated locally and must not consume
+        # the persisted failed-attempt budget or trigger cooldown.
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: o.text("lock_error") == "Enter 6-12 digits",
+                   desc="blank PIN validation message")
+        st = lock_state_fields(o)
+        assert st["failed"] == 0 and st["cooldown"] == 0, st
+        o.open_textarea("lock_pin_input")
+        o.type_text("12345")
+        o.tap_obj("unlock_btn")
+        o.wait_for(lambda: o.text("lock_error") == "Enter 6-12 digits",
+                   desc="short PIN validation message")
+        st = lock_state_fields(o)
+        assert st["failed"] == 0 and st["cooldown"] == 0, st
+        assert o.find("lock_attempt_warning", name_only=True) is None
+        o.backspace(5)
+
         for attempt in range(1, 5):
             o.open_textarea("lock_pin_input")
             o.type_text("000000")
@@ -4120,3 +4137,178 @@ def test_auth_req_clears_orphaned_pairing_prompt():
         _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)
 
+
+
+def test_time_screen_wake_preserves_unsaved_edits(monkeypatch):
+    """Waking the display refreshes live chrome but must not reload/clear
+    unsaved Date & Time fields or the AM/PM toggle."""
+    monkeypatch.setenv("OSM_SCREEN_POWER", "1")
+    monkeypatch.setenv("OSM_SCREEN_DIM_MS", "1000")
+    monkeypatch.setenv("OSM_SCREEN_OFF_MS", "2000")
+    work = tempfile.mkdtemp(prefix="osm_ui_time_wake_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work, open_contacts=False)
+        o.tap_obj("home_app_time")
+        o.wait_for(lambda: o.ui_state().get("screen") == "TIME",
+                   desc="TIME from Home tile")
+        original_ampm = o.text("time_ampm_btn")
+        toggled = "PM" if original_ampm == "AM" else "AM"
+        o.open_textarea("time_input")
+        o.backspace(5)
+        o.type_text("7:45")
+        o.tap_obj("time_ampm_btn")
+        assert o.text("time_ampm_btn") == toggled
+        # Let the screen power off with the unsaved edit in place.
+        o.wait_for(lambda: o.diag()["screen"] == "off", timeout=6.0,
+                   desc="screen off with unsaved Date & Time edit")
+        o.tap(160, 120)  # consumed by the wake overlay
+        o.wait_for(lambda: o.diag()["screen"] == "on", timeout=2.0,
+                   desc="wake from off")
+        assert o.ui_state()["screen"] == "TIME"
+        assert o.text("time_input") == "7:45", o.text("time_input")
+        assert o.text("time_ampm_btn") == toggled
+        assert o.text("date_input") != ""
+        o.screenshot("time_wake_01_dirty_preserved")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_conversation_delete_storage_failure_feedback_visible():
+    work = tempfile.mkdtemp(prefix="osm_ui_del_fail_feedback_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        o.cmd(f"CMD:ADD_CONTACT:Bob:2:{base64.b64encode(peer_pk).decode()}")
+        o.cmd("CMD:SEND:Bob:first message")
+        o.cmd("CMD:SEND:Bob:second message")
+        o.tap_obj("contact_name:Bob")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+
+        # Failed message delete keeps the message and leaves visible feedback.
+        o.tap_obj("first message", name_only=False)
+        assert o.ui_state()["modals"] == "1"
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_messages.json:write:io")
+        o.tap_obj("msg_delete_btn")
+        o.wait_for(lambda: o.find("conversation_feedback", name_only=True),
+                   desc="message delete failure feedback visible")
+        assert "Storage error" in (o.text("conversation_feedback") or "")
+        assert len(o.state()["messages"]) == 2
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
+        # Failed thread delete likewise surfaces feedback and preserves data.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_messages.json:write:io")
+        o.tap_obj("delete_thread_btn")
+        o.tap_obj("thread_delete_btn")
+        o.wait_for(lambda: o.find("conversation_feedback", name_only=True),
+                   desc="thread delete failure feedback visible")
+        assert "Storage error" in (o.text("conversation_feedback") or "")
+        assert len(o.state()["messages"]) == 2
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.screenshot("del_fail_01_feedback")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_contact_add_rollback_reload_refreshes_visible_list():
+    work = tempfile.mkdtemp(prefix="osm_ui_add_rollback_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+        o.type_text("RollbackKeep")
+        # Outbox save fails first, then the contact rollback delete save fails
+        # too (skip the initial successful contacts save): contacts_load()
+        # restores the just-saved contact and the visible list must match.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io:1:1")
+        o.tap_obj("modal_ok_btn")
+        o.wait_for(lambda: "key not queued" in
+                   (o.text("contact_name_error") or ""),
+                   desc="add contact queue error after rollback save failure")
+        st = o.state()
+        assert [c["name"] for c in st["contacts"]] == ["RollbackKeep"], st
+        assert o.ui_state()["modals"] == "1"
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("modal_cancel_btn")
+        o.wait_for(lambda: o.find("contact_row:RollbackKeep",
+                                  name_only=True),
+                   desc="restored contact visible in list")
+        o.screenshot("contacts_rollback_01_visible")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_assign_key_dismiss_rollback_and_frees_queue_slot():
+    work = tempfile.mkdtemp(prefix="osm_ui_assign_dismiss_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+
+        _, key1 = make_peer_keys()
+        key1_b64 = base64.b64encode(key1).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{key1_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 1, desc="first pending key")
+        assert o.ui_state()["screen"] == "ASSIGN_KEY"
+
+        # A failed dismissal save rolls back and shows a storage error.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_pending_keys.json:write:io")
+        o.tap_obj("assign_dismiss_btn")
+        o.wait_for(lambda: "Storage error" in (o.text("assign_info") or ""),
+                   desc="dismiss storage error")
+        st = o.state()
+        assert st["pending_keys"] == [key1_b64], st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+
+        # Dismissing the only pending key removes it and returns to Contacts.
+        o.tap_obj("assign_dismiss_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
+                   desc="contacts after dismissing last key")
+        st = o.state()
+        assert st["pending"] == 0 and st["pending_keys"] == [], st
+        assert o.find("pending_keys_badge", name_only=True) is None
+
+        # Fill the queue to 8, dismiss one, and verify a ninth key is accepted.
+        keys = []
+        for i in range(8):
+            _, pk = make_peer_keys()
+            keys.append(base64.b64encode(pk).decode())
+            ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{keys[-1]}".encode())
+            o.wait_for(lambda n=i + 1: o.state()["pending"] == n,
+                       desc=f"pending key {i + 1}")
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   desc="ASSIGN_KEY full")
+        assert "Pending key queue full (8/8)" in (o.text("assign_info") or "")
+        assert o.find("assign_dismiss_btn", name_only=True)
+        o.tap_obj("assign_dismiss_btn")
+        o.wait_for(lambda: o.state()["pending"] == 7,
+                   desc="dismissed one pending key")
+        st = o.state()
+        assert st["pending_keys"] == keys[1:], st
+        assert "7/8" in (o.text("assign_info") or "")
+
+        _, key9 = make_peer_keys()
+        key9_b64 = base64.b64encode(key9).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{key9_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 8,
+                   desc="ninth key accepted after dismissal")
+        st = o.state()
+        assert key9_b64 in st["pending_keys"], st
+        o.screenshot("assign_dismiss_01_refilled")
+    finally:
+        if ca:
+            ca.disconnect()
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)

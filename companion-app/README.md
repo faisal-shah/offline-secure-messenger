@@ -72,6 +72,10 @@ OSM hardware screen.
   pairing, reconnect, TOTP provisioning and signed OTA exactly like BLE; USB
   HID keyboard and FIDO HID interfaces are separate USB functions on the same
   cable.
+- **Authenticator provisioning status:** the per-device status line is
+  memory-only and is cleared on intentional disconnect, unpair, local removal
+  and successful re-pair/reconnect so stale errors or confirmations do not
+  carry over to a new session.
 - **Recipient-tagged queue:** ciphertext received from the OSM (`OSM:MSG` /
   `OSM:KEY`) is shown with the contact it is addressed to and a Copy button
   that copies the canonical envelope (`OSM:MSG:<cipher>` / `OSM:KEY:<key>`).
