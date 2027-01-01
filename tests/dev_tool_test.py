@@ -1263,11 +1263,29 @@ def test_hw_ui_usb_tty_scanning_and_dynamic_candidates(tmp_path):
                                    str(sysfs / "class" / "tty"))
     assert ident and ident["vid"] == 0x303a and ident["pid"] == 0x8053
     assert ident["serial"] == "SER-COMP" and ident["interface"] == 4
-    cands = hw_ui.candidate_ttys(identity=ident,
-                                 sysfs_root=str(sysfs / "class" / "tty"),
+    root = str(sysfs / "class" / "tty")
+    cands = hw_ui.candidate_ttys(identity=ident, sysfs_root=root,
                                  tty_glob=tty_glob)
-    # Composite identity is matched first, then USJ fallback is included.
-    assert [Path(c).name for c in cands] == ["ttyACM1", "ttyACM0"], cands
+    # An identified board never falls back to a different physical device.
+    assert [Path(c).name for c in cands] == ["ttyACM1"], cands
+    # A stale port hint now owned by another board is ignored too.
+    cands = hw_ui.candidate_ttys(port_hint=str(devdir / "ttyACM0"),
+                                 identity=ident, sysfs_root=root,
+                                 tty_glob=tty_glob)
+    assert [Path(c).name for c in cands] == ["ttyACM1"], cands
+    # USB mode switches (USJ <-> composite) change PID/serial but keep the
+    # physical USB devpath, so that board remains reachable after re-enum.
+    switched = {"vid": 0x303A, "pid": 0x1001, "serial": "SER-CHANGED",
+                "devpath": "1-1.4", "interface": None}
+    cands = hw_ui.candidate_ttys(identity=switched, sysfs_root=root,
+                                 tty_glob=tty_glob)
+    assert [Path(c).name for c in cands] == ["ttyACM1"], cands
+    # A disconnected board with no match yields no candidates rather than
+    # silently driving the other attached board.
+    gone = {"vid": 0x303A, "pid": 0x1001, "serial": "SER-GONE",
+            "devpath": "1-9.9", "interface": None}
+    assert hw_ui.candidate_ttys(identity=gone, sysfs_root=root,
+                                tty_glob=tty_glob) == []
 
     monkeypatch = pytest.MonkeyPatch()
     try:

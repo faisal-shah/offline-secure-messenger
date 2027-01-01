@@ -136,37 +136,57 @@ def candidate_ttys(port_hint: str | None = None,
                    tty_glob: str = DEFAULT_TTY_GLOB) -> list[str]:
     """Ordered tty candidates for opening/reopening a debug console.
 
-    Explicit ports are tried first; after re-enumeration the board's stored
-    VID/PID + serial/devpath/interface identity is matched dynamically, then
-    any OSM USJ port is tried as a fallback.
+    Explicit ports are tried first. When a USB identity is known (for example
+    across a reboot), only ttys on that physical device are returned: exact
+    VID/PID/serial/devpath/interface matches first, then same-devpath matches
+    for USB mode switches whose descriptor differs (USJ vs composite). This
+    never falls back to an unrelated board on a multi-board bench.
     """
     out: list[str] = []
+    infos = scan_osm_ttys(sysfs_root, tty_glob)
 
     def add(path: str | None) -> None:
         if path and path not in out and os.path.exists(path):
             out.append(path)
 
-    if port_hint:
-        add(port_hint)
-        if not identity:
-            identity = usb_info_for_tty(port_hint, sysfs_root)
-    infos = scan_osm_ttys(sysfs_root, tty_glob)
     if identity:
-        matches = []
+        if port_hint and os.path.exists(port_hint):
+            hint = usb_info_for_tty(port_hint, sysfs_root)
+            same_dev = (
+                hint is not None and (
+                    (identity.get("devpath") and hint.get("devpath") == identity["devpath"])
+                    or (identity.get("serial") and hint.get("serial") == identity["serial"])))
+            if hint is None or same_dev:
+                add(port_hint)
+        exact, same_devpath = [], []
         for info in infos:
-            if info["vid"] != identity.get("vid") or info["pid"] != identity.get("pid"):
+            if info["vid"] != identity.get("vid"):
+                continue
+            if info["pid"] != identity.get("pid"):
                 continue
             if identity.get("serial") and info.get("serial") != identity["serial"]:
                 continue
             if identity.get("interface") is not None and info.get("interface") != identity["interface"]:
                 continue
-            matches.append(info)
-        matches.sort(key=lambda i: (
-            0 if identity.get("serial") else 1,
-            0 if i.get("devpath") == identity.get("devpath") else 1,
-            i["tty"]))
-        for info in matches:
-            add(info["tty"])
+            if identity.get("devpath") and info.get("devpath") != identity["devpath"]:
+                continue
+            exact.append(info)
+        if identity.get("devpath"):
+            for info in infos:
+                if info["vid"] != identity.get("vid"):
+                    continue
+                if info.get("devpath") == identity["devpath"]:
+                    same_devpath.append(info)
+        for group in (exact, same_devpath):
+            group.sort(key=lambda i: (
+                0 if identity.get("serial") and i.get("serial") == identity["serial"] else 1,
+                i["tty"]))
+            for info in group:
+                add(info["tty"])
+        return out
+
+    if port_hint:
+        add(port_hint)
     for info in infos:
         if info["pid"] in OSM_USJ_PIDS:
             add(info["tty"])
