@@ -69,8 +69,19 @@ static void assign_to_contact_cb(lv_event_t *e)
     app_pending_key_remove(current_pending_idx);
     if (!app_pending_keys_save()) {
         app_log("KeyExchange", "Could not persist pending-key removal");
+        /* Roll the contact assignment back so the pending key and contact
+         * state stay consistent; both must commit or neither does. */
+        snprintf(c->public_key, sizeof(c->public_key), "%s", old_pubkey);
+        c->status = old_status;
+        if (!contacts_save()) {
+            app_log("KeyExchange", "Rollback contact save failed; reloading");
+            (void)contacts_load();
+        }
         (void)app_pending_keys_load();
+        ui_busy_hide();
+        scr_assign_key_refresh();
         info_lbl_set_storage_error();
+        return;
     }
     ui_busy_hide();
 
@@ -164,8 +175,19 @@ static void confirm_new_cb(lv_event_t *e)
     app_pending_key_remove(current_pending_idx);
     if (!app_pending_keys_save()) {
         app_log("KeyExchange", "Could not persist pending-key removal");
+        /* Remove the just-created contact again so contact and pending-key
+         * state stay consistent; both must commit or neither does. */
+        contacts_delete(c->id);
+        if (!contacts_save()) {
+            app_log("KeyExchange", "Rollback contact save failed; reloading");
+            (void)contacts_load();
+        }
         (void)app_pending_keys_load();
         g_app.storage_error = true;
+        ui_busy_hide();
+        lv_label_set_text(new_contact_error_lbl,
+                          "Storage error - key not assigned");
+        return;
     }
     ui_busy_hide();
 

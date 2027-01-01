@@ -1,9 +1,11 @@
+#include "../text_util.h"
 #include "contacts.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_storage.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_log.h"
 #include "../hal/hal_coop.h"
+#include "../json_flat.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -15,6 +17,7 @@ bool contact_valid_name(const char *name)
     if (!name) return false;
     size_t len = strlen(name);
     if (len == 0 || len >= MAX_NAME_LEN) return false;
+    if (!osm_utf8_valid(name, len)) return false;
     bool visible = false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)name[i];
@@ -24,14 +27,76 @@ bool contact_valid_name(const char *name)
     return visible;
 }
 
-static bool contacts_doc_valid(const char *buf, size_t len)
+static bool contacts_copy_string(const json_flat_field_t *f, char *out,
+                                 size_t cap)
 {
-    if (!buf || len < 2) return false;
-    size_t i = 0;
-    while (i < len && (unsigned char)buf[i] <= ' ') i++;
-    size_t j = len;
-    while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
-    return i < j && buf[i] == '[' && buf[j - 1] == ']';
+    if (!f || !out || cap == 0 || f->type != JSON_FLAT_STRING ||
+        f->value_len >= cap)
+        return false;
+    memcpy(out, f->value, f->value_len);
+    out[f->value_len] = '\0';
+    return true;
+}
+
+static bool contacts_parse_record_cb(void *ctx,
+                                     const json_flat_field_t *fields,
+                                     size_t field_count)
+{
+    (void)ctx;
+    if (field_count != 5) return false;
+    contact_t rec;
+    memset(&rec, 0, sizeof(rec));
+    bool have_id = false, have_name = false, have_status = false;
+    bool have_unread = false, have_pubkey = false;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
+            if (have_id || !json_flat_to_u32(f, &rec.id) || rec.id == 0)
+                return false;
+            have_id = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "name", 4) == 0) {
+            if (have_name ||
+                !contacts_copy_string(f, rec.name, sizeof(rec.name)) ||
+                !contact_valid_name(rec.name))
+                return false;
+            have_name = true;
+        } else if (f->key_len == 6 && memcmp(f->key, "status", 6) == 0) {
+            uint32_t st = 0;
+            if (have_status || !json_flat_to_u32(f, &st) ||
+                st > CONTACT_ESTABLISHED)
+                return false;
+            rec.status = (contact_status_t)st;
+            have_status = true;
+        } else if (f->key_len == 6 && memcmp(f->key, "unread", 6) == 0) {
+            if (have_unread || !json_flat_to_u32(f, &rec.unread_count))
+                return false;
+            have_unread = true;
+        } else if (f->key_len == 6 && memcmp(f->key, "pubkey", 6) == 0) {
+            if (have_pubkey ||
+                !contacts_copy_string(f, rec.public_key,
+                                      sizeof(rec.public_key)))
+                return false;
+            if (rec.public_key[0]) {
+                uint8_t raw[CRYPTO_PUBKEY_BYTES];
+                if (!crypto_b64_to_pubkey(rec.public_key, raw)) return false;
+            }
+            have_pubkey = true;
+        } else {
+            return false;
+        }
+    }
+    if (!have_id || !have_name || !have_status || !have_unread ||
+        !have_pubkey)
+        return false;
+    if (g_app.contact_count >= MAX_CONTACTS) return false;
+    for (uint32_t i = 0; i < g_app.contact_count; i++) {
+        if (g_app.contacts[i].id == rec.id) return false;
+        if (strcmp(g_app.contacts[i].name, rec.name) == 0) return false;
+    }
+    if (rec.id >= g_app.next_contact_id)
+        g_app.next_contact_id = rec.id + 1;
+    g_app.contacts[g_app.contact_count++] = rec;
+    return true;
 }
 
 bool contacts_load(void)
@@ -46,78 +111,13 @@ bool contacts_load(void)
         hal_log("Contacts", "Contact file unreadable/corrupt; failing closed");
         return false;
     }
-    if (!contacts_doc_valid(buf, len)) {
-        secure_storage_free(buf, len);
-        hal_log("Contacts", "Contact file malformed; failing closed");
-        return false;
-    }
-
-    /* Simple JSON-ish parser — one contact per line block */
-
-    const char *p = buf;
-    while (g_app.contact_count < MAX_CONTACTS) {
-        hal_cooperate();
-        const char *id_str = strstr(p, "\"id\":");
-        if (!id_str) break;
-
-        contact_t *c = &g_app.contacts[g_app.contact_count];
-        memset(c, 0, sizeof(*c));
-
-        sscanf(id_str, "\"id\":%u", &c->id);
-
-        const char *name_str = strstr(id_str, "\"name\":\"");
-        if (name_str) {
-            name_str += 8;
-            const char *end = strchr(name_str, '"');
-            if (end) {
-                size_t nlen = end - name_str;
-                if (nlen >= MAX_NAME_LEN) nlen = MAX_NAME_LEN - 1;
-                memcpy(c->name, name_str, nlen);
-            }
-        }
-
-        const char *status_str = strstr(id_str, "\"status\":");
-        if (status_str) {
-            int st = 0;
-            if (sscanf(status_str, "\"status\":%d", &st) == 1 &&
-                st >= CONTACT_PENDING_SENT && st <= CONTACT_ESTABLISHED)
-                c->status = (contact_status_t)st;
-        }
-
-        const char *unread_str = strstr(id_str, "\"unread\":");
-        if (unread_str) sscanf(unread_str, "\"unread\":%u", &c->unread_count);
-
-        const char *pk_str = strstr(id_str, "\"pubkey\":\"");
-        if (pk_str) {
-            pk_str += 10;
-            const char *end = strchr(pk_str, '"');
-            if (end) {
-                size_t klen = end - pk_str;
-                if (klen >= MAX_KEY_LEN) klen = MAX_KEY_LEN - 1;
-                memcpy(c->public_key, pk_str, klen);
-            }
-        }
-
-        if (!contact_valid_name(c->name)) {
-            p = id_str + 5;
-            continue;
-        }
-
-        if (c->id >= g_app.next_contact_id)
-            g_app.next_contact_id = c->id + 1;
-
-        g_app.contact_count++;
-
-        p = id_str + 5;
-    }
-
-    bool bad_entries = (g_app.contact_count == 0 && strstr(buf, "\"id\":") != NULL);
+    bool ok = json_flat_parse_array(buf, len, contacts_parse_record_cb, NULL);
     secure_storage_free(buf, len);
-
-    if (bad_entries) {
+    if (!ok) {
+        memset(g_app.contacts, 0, sizeof(g_app.contacts));
         g_app.contact_count = 0;
         g_app.next_contact_id = 1;
-        hal_log("Contacts", "Contact file contained no valid entries; failing closed");
+        hal_log("Contacts", "Contact file malformed; failing closed");
         return false;
     }
     return true;

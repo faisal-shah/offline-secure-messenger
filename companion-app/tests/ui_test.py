@@ -93,17 +93,28 @@ def install_mock_serial(ctx, sim_port):
           this._session = null;
           this._seq = 0;
           this._closed = true;
+          this._portOpen = false;
           this._controller = null;
           this._pollAbort = null;
         }
         getInfo() { return { usbVendorId: 0x303A, usbProductId: 0x8053 }; }
         async open() {
-          const res = await fetch('/api/connect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ port: simPort }),
-          });
-          if (!res.ok) throw new DOMException('Failed to open serial port', 'NetworkError');
+          if (this._portOpen)
+            throw new DOMException('The port is already open.', 'InvalidStateError');
+          this._portOpen = true;
+          let res;
+          try {
+            res = await fetch('/api/connect', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ port: simPort }),
+            });
+            if (!res.ok)
+              throw new DOMException('Failed to open serial port', 'NetworkError');
+          } catch (e) {
+            this._portOpen = false;
+            throw e;
+          }
           const data = await res.json();
           this._session = data.session;
           this._seq = 0;
@@ -170,6 +181,7 @@ def install_mock_serial(ctx, sim_port):
         }
         async close() {
           this._closed = true;
+          this._portOpen = false;
           try { this._pollAbort?.abort(); } catch {}
           try { this._controller?.close(); } catch {}
           const session = this._session;
@@ -368,6 +380,26 @@ def main():
             time.sleep(0.3)
             assert_eq(page.locator(".queue-card").count(), 1)
             assert "Could not save local data" in page.locator("#toast").inner_text()
+            # Queue dismiss and browser host rename must also roll back on a
+            # local save failure instead of claiming success.
+            page.locator(".queue-card button[title='Remove from queue']").click()
+            page.wait_for_function(
+                "document.getElementById('toast').textContent.includes('Could not save local data')",
+                timeout=2000)
+            assert_eq(page.locator(".queue-card").count(), 1)
+            page.locator("#host-settings-btn").click()
+            page.wait_for_selector("#host-name-input")
+            page.locator("#host-name-input").fill("Unsaved Host")
+            page.locator(".modal-card button:has-text('Save name')").click()
+            page.wait_for_function(
+                "document.querySelector('.modal-error').textContent.includes('Could not save the browser name')",
+                timeout=2000)
+            assert page.locator(".modal-overlay").count() == 1
+            assert_eq(page.locator("#host-name-chip").inner_text(), "Desk Browser")
+            page.keyboard.press("Escape")
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=2000)
+            time.sleep(0.2)
+            assert_eq(sim_a.state()["hosts"][0]["name"], "Desk Browser")
             page.evaluate("""() => {
               Storage.prototype.setItem = window.__origSetItem;
               delete window.__origSetItem;
@@ -791,6 +823,20 @@ def main():
             page_usb.wait_for_function(
                 "document.getElementById('dev-state').textContent === 'Connected'",
                 timeout=5000)
+            assert_eq(len(sim_a.state()["hosts"]), 1)
+            assert sim_a.state()["hosts"][0]["connected"]
+
+            # Disconnect then immediately reconnect in the same task while the
+            # previous Web Serial port shutdown is still draining: the new
+            # connect must await the port close before calling open().
+            page_usb.evaluate("""() => {
+              const btn = document.getElementById('dev-connect-btn');
+              btn.click();
+              btn.click();
+            }""")
+            page_usb.wait_for_function(
+                "document.getElementById('dev-state').textContent === 'Connected'",
+                timeout=6000)
             assert_eq(len(sim_a.state()["hosts"]), 1)
             assert sim_a.state()["hosts"][0]["connected"]
 

@@ -367,6 +367,10 @@ static peer_commit_result_t peer_commit_contact(
             size_t keep = base;
             if (keep + slen >= sizeof(unique))
                 keep = sizeof(unique) - 1 - slen;
+            /* Never split a UTF-8 code point when truncating for the suffix. */
+            while (keep > 0 &&
+                   ((unsigned char)peer_name[keep] & 0xC0u) == 0x80u)
+                keep--;
             while (keep > 0 &&
                    (peer_name[keep - 1] == ' ' || peer_name[keep - 1] == '('))
                 keep--;
@@ -455,8 +459,11 @@ static const char *peer_status_message(int status)
 static void peer_fail(const char *msg, bool disconnect)
 {
     if (disconnect) peer_platform_disconnect();
+    if (s_scanning) {
+        peer_platform_stop_scan();
+        s_scanning = false;
+    }
     s_state = PEER_STATE_FAILED;
-    s_scanning = false;
     snprintf(s_error, sizeof(s_error), "%s", msg ? msg : "Exchange failed");
     s_result_name[0] = '\0';
     s_result_id[0] = '\0';
@@ -822,7 +829,13 @@ void peer_on_remote_request(const uint8_t *data, size_t len)
         peer_bump_generation();
         return;
     }
-    if (!existing && g_app.contact_count >= MAX_CONTACTS) {
+    /* A same-name PENDING_SENT contact holding our own-key placeholder is
+     * upgraded in place without consuming a contact slot. */
+    contact_t *same_name = existing ? NULL : contacts_find_by_name(name);
+    bool upgrade_pending = same_name &&
+                           same_name->status == CONTACT_PENDING_SENT &&
+                           peer_is_own_placeholder_key(same_name->public_key);
+    if (!existing && !upgrade_pending && g_app.contact_count >= MAX_CONTACTS) {
         peer_send_response_status(PEER_STATUS_FULL, req.nonce);
         return;
     }
@@ -836,10 +849,7 @@ void peer_on_remote_request(const uint8_t *data, size_t len)
     memcpy(s_prompt_nonce, req.nonce, 8);
     s_prompt_result[0] = '\0';
     s_prompt_code[0] = '\0';
-    contact_t *same = existing ? NULL : contacts_find_by_name(name);
-    bool upgrade_pending = same && same->status == CONTACT_PENDING_SENT &&
-                           peer_is_own_placeholder_key(same->public_key);
-    s_prompt_name_conflict = same != NULL && !upgrade_pending;
+    s_prompt_name_conflict = same_name != NULL && !upgrade_pending;
     s_prompt_deadline = hal_get_ms() +
         peer_env_ms("OSM_PEER_PROMPT_TIMEOUT_MS", PEER_PROMPT_TIMEOUT_MS);
     peer_send_response_status(PEER_STATUS_PENDING, req.nonce);
@@ -973,6 +983,7 @@ bool app_peer_prompt_approve(void)
                     "Nearby approval aborted: requester disconnected");
             return false;
         }
+        (void)app_nearby_reconcile_contact(saved, s_prompt_key);
         peer_prompt_set_result(PEER_STATUS_OK, saved, false);
         app_log("Peer",
                 "Nearby approval saved locally only (rollback save failed)");
@@ -1122,6 +1133,12 @@ bool app_peer_connect_candidate(uint32_t index)
     if (s_state != PEER_STATE_SCANNING && s_state != PEER_STATE_SCAN_DONE)
         return false;
     if (index >= s_candidate_count) return false;
+    if (s_scanning) {
+        /* Stop discovery before any early rejection so an aborted connect
+         * never leaves the BLE scanner running behind a FAILED state. */
+        peer_platform_stop_scan();
+        s_scanning = false;
+    }
     if (g_app.locked || !g_app.identity.valid) return false;
     if (fw_update_is_active()) {
         peer_fail("Firmware update in progress", false);
@@ -1139,8 +1156,6 @@ bool app_peer_connect_candidate(uint32_t index)
         peer_fail("Bluetooth unavailable", false);
         return false;
     }
-    if (s_scanning) peer_platform_stop_scan();
-    s_scanning = false;
     s_selected_index = index;
     s_state = PEER_STATE_CONNECTING;
     s_error[0] = '\0';

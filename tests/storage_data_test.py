@@ -19,6 +19,7 @@ passwords and TOTP entries.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import shutil
 import sys
@@ -534,6 +535,206 @@ def test_corrupt_locked_inbox_fails_closed_discards_on_unlock(tmp_path):
             _kill_proc(o)
 
 
+
+# ---- strict fail-closed fixtures for hosts/identity/vault stores -------------
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _setup_baseline(base: Path) -> None:
+    base.mkdir()
+    o = _start_ready(str(base), sd=False)
+    _kill_proc(o)
+
+
+def test_partial_and_malformed_device_stores_fail_closed(tmp_path):
+    base = tmp_path / "base"
+    _setup_baseline(base)
+
+    valid_host = {
+        "id": "host-12345678", "name": "Laptop",
+        "token": "aa" * 16, "totp_key": "bb" * 32, "paired": 1700000000,
+    }
+    host_cases = {
+        "partial_second": (
+            json.dumps([valid_host, {"id": "host-2", "name": "Bad"}]).encode()
+        ),
+        "field_bleed": (
+            b'[{"id":"host-a","name":"A"},'
+            b'{"id":"host-b","name":"B","token":"' + b"aa" * 16 +
+            b'","totp_key":"' + b"bb" * 32 + b'","paired":1}]'
+        ),
+        "duplicate_id": json.dumps([valid_host, dict(valid_host, name="Other")]).encode(),
+        "extra_field": json.dumps([dict(valid_host, extra=1)]).encode(),
+        "trailing_garbage": json.dumps([valid_host]).encode() + b" junk",
+    }
+    for label, raw in host_cases.items():
+        work = tmp_path / f"hosts_{label}"
+        shutil.copytree(base, work)
+        o = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            assert _has(o.cmd(f"CMD:TEST_WRITE:data_hosts.json:{_b64url(raw)}"),
+                        "CMD:OK:test_write"), label
+        finally:
+            _kill_proc(o)
+        img_before = (work / "osm_data.img").read_bytes()
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            assert o2.ui_state()["screen"] == "LOCK", label
+            rec = o2.cmd("CMD:RECOVERY_STATE")
+            assert _has(rec, "available=1") and _has(rec, "storage=1"), (label, rec)
+            assert o2.state()["hosts"] == [], label
+        finally:
+            o2.stop()
+        assert (work / "osm_data.img").read_bytes() == img_before, label
+
+    inbox_raw = (b'[\n  {"env":"OSM:MSG:OK","host":"host-1","ts":1},\n'
+                 b'  {"env":"OSM:MSG:BAD","host":"host-1"}\n]\n')
+    work = tmp_path / "inbox_partial"
+    shutil.copytree(base, work)
+    o = _spawn(str(work), sd=False, auto_unlock=None)
+    try:
+        assert _has(o.cmd(f"CMD:TEST_WRITE:data_locked_inbox.json:{_b64url(inbox_raw)}"),
+                    "CMD:OK:test_write")
+    finally:
+        _kill_proc(o)
+    o2 = _spawn(str(work), sd=False, auto_unlock=None)
+    try:
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "inbox=1") and _has(rec, "available=0"), rec
+        ls = o2.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1") and _has(ls, "inbox=0"), ls
+        assert _has(o2.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+        rec = o2.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "inbox=0"), rec
+    finally:
+        o2.stop()
+
+
+def test_partial_and_malformed_vault_stores_fail_closed(tmp_path):
+    base = tmp_path / "base"
+    _setup_baseline(base)
+    pub_b64 = base64.b64encode(bytes(32)).decode()
+    priv_b64 = base64.b64encode(bytes(32)).decode()
+    pk_b64 = base64.b64encode(bytes(32)).decode()
+    cases = [
+        ("contacts_missing_pubkey", "data_contacts.json",
+         b'[{"id":1,"name":"A","status":2,"unread":0,"pubkey":""},'
+         b'{"id":2,"name":"B","status":2,"unread":0}]'),
+        ("contacts_bad_utf8", "data_contacts.json",
+         b'[{"id":1,"name":"Bad\xff","status":2,"unread":0,"pubkey":""}]'),
+        ("messages_missing_fields", "data_messages.json",
+         b'{"rev":1,"messages":[\n  {"id":1}\n]}\n'),
+        ("messages_duplicate_id", "data_messages.json",
+         b'{"rev":1,"messages":[\n'
+         b'  {"id":1, "cid":1, "dir":0, "ts":1, "text":"a"},\n'
+         b'  {"id":1, "cid":1, "dir":0, "ts":2, "text":"b"}\n'
+         b']}\n'),
+        ("pending_partial", "data_pending_keys.json",
+         b'[{"pubkey":"' + pk_b64.encode() +
+         b'","received":1},{"pubkey":"notbase64","received":2}]'),
+        ("outbox_missing_id", "data_outbox.json",
+         b'[\n  {"uuid":1,"data":"OSM:MSG:AAAA","host":""}\n]\n'),
+        ("identity_mismatched_keys", "data_identity.json",
+         json.dumps({"pubkey": pub_b64, "privkey": priv_b64}).encode()),
+        ("identity_missing_colon", "data_identity.json",
+         b'{"pubkey" "' + pub_b64.encode() + b'","privkey":"' +
+         priv_b64.encode() + b'"}'),
+    ]
+    for label, filename, raw in cases:
+        work = tmp_path / label
+        shutil.copytree(base, work)
+        o = _spawn(str(work), sd=False, auto_unlock=PIN)
+        try:
+            assert _has(o.cmd(f"CMD:TEST_WRITE_VAULT:{filename}:{_b64url(raw)}"),
+                        "CMD:OK:test_write_vault"), label
+        finally:
+            _kill_proc(o)
+        o2 = _spawn(str(work), sd=False, auto_unlock=PIN)
+        try:
+            assert o2.ui_state()["screen"] == "LOCK", label
+            rec = o2.cmd("CMD:RECOVERY_STATE")
+            assert _has(rec, "available=1") and _has(rec, "storage=1"), (label, rec)
+            ls = o2.cmd("CMD:LOCK_STATE")
+            assert _has(ls, "locked=1") and _has(ls, "pin=1"), (label, ls)
+        finally:
+            o2.stop()
+
+
+def test_clock_save_failure_rolls_back_in_memory_time(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("chmod cannot block writes as root")
+    work = tmp_path / "clock"
+    work.mkdir()
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=str(work), open_contacts=False)
+        o.tap_obj("status_clock_btn")
+        assert o.ui_state()["screen"] == "TIME"
+        o.open_textarea("date_input")
+        o.backspace(10)
+        o.type_text("2031-07-04")
+        o.open_textarea("time_input")
+        o.backspace(5)
+        o.type_text("9:45")
+        if o.text("time_ampm_btn") != "AM":
+            o.tap_obj("time_ampm_btn")
+        before = o.clock()["epoch"]
+        os.chmod(work, 0o555)
+        try:
+            o.tap_obj("time_save_btn")
+            assert o.text("time_message") == "Invalid date or time"
+            clk = o.clock()
+            assert abs(clk["epoch"] - before) <= 5, clk
+            assert "2031-07-04" not in clk["local"], clk
+            assert not (work / "device_clock.json").exists()
+        finally:
+            os.chmod(work, 0o755)
+        o.tap_obj("time_save_btn")
+        assert o.text("time_message") == "Clock updated"
+        assert o.clock()["local"].startswith("2031-07-04T09:45")
+    finally:
+        if o:
+            _kill_proc(o)
+
+
+def test_messages_sd_mirror_not_committed_on_internal_save_failure(tmp_path):
+    work = tmp_path / "sd_rollback"
+    work.mkdir()
+    o = None
+    try:
+        o = _start_ready(str(work), sd=True)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True), ca.last_error
+        ca, _sk, _pk = _pair_and_establish(o, ca)
+        ca.disconnect()
+        assert _has(o.cmd("CMD:SEND:Peer:keep-sd"), "CMD:OK:send:Peer:")
+        sd_path = work / "sdcard" / "osm_messages.dat"
+        assert sd_path.is_file()
+        sd_before = sd_path.read_bytes()
+
+        _arm(o, "data_messages.json:write:io")
+        assert _has(o.cmd("CMD:DELETE:Peer"), "CMD:ERR:delete_failed:Peer")
+        st = o.state()
+        assert any(c["name"] == "Peer" for c in st["contacts"])
+        assert any(m["text"] == "keep-sd" for m in st["messages"])
+        assert sd_path.read_bytes() == sd_before
+        _kill_proc(o)
+        o = None
+
+        o2 = _spawn(str(work), sd=True, auto_unlock=PIN)
+        try:
+            st = o2.state()
+            assert any(c["name"] == "Peer" for c in st["contacts"])
+            assert any(m["text"] == "keep-sd" for m in st["messages"])
+        finally:
+            o2.stop()
+    finally:
+        if o:
+            _kill_proc(o)
+
+
 # ---- JSON escaping / Unicode / control characters ---------------------------
 
 def test_json_escaping_unicode_and_control_roundtrip(tmp_path):
@@ -830,7 +1031,8 @@ def test_setup_identity_failure_rolls_back_and_allows_retry(tmp_path):
                    timeout=10.0, desc="identity save error")
         assert o.ui_state()["screen"] == "SETUP", o.ui_state()
         st = o.cmd("CMD:LOCK_STATE")
-        assert _has(st, "pin=0"), st
+        assert _has(st, "pin=0") and _has(st, "locked=0"), st
+        assert _has(st, "transport=1"), st
 
         # Retry after storage recovers: the rolled-back vault config can be
         # recreated and the same modal fields finish setup.

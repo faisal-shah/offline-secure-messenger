@@ -83,8 +83,13 @@ async function networkFirstShell(request, cacheKey) {
       } catch {
         /* Cache writes can fail in private mode/quota; still serve network. */
       }
+      return response;
     }
-    return response;
+    /* An HTTP error from the server is still a failed shell fetch; prefer
+     * the cached working shell over serving an error page. */
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(cacheKey);
+    return cached || response;
   } catch (error) {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(cacheKey);

@@ -78,6 +78,10 @@ class SiteHandler(BaseHTTPRequestHandler):
         delay = self.server.delay_paths.get(path)
         if delay:
             time.sleep(delay)
+        status = self.server.status_paths.get(path)
+        if status:
+            self._send(status, b"server error", "text/plain; charset=utf-8")
+            return
         prefix = self.server.prefix
 
         if path in ("/api/devices", f"{prefix}/api/devices"):
@@ -192,6 +196,7 @@ def main():
         server.prefix = PREFIX
         server.requests = []
         server.delay_paths = {}
+        server.status_paths = {}
         server.firmware_manifest = json.dumps(manifest).encode()
         server.firmware_files = firmware_files
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -401,6 +406,21 @@ def main():
             assert "timeout-probe" not in cached_css
             assert elapsed < 5.0, elapsed
             print("PASS: stalled shell request falls back to cache")
+
+            # 5c) HTTP error responses (503) from the server also fall back to
+            #     the cached shell instead of replacing it with an error page.
+            server.status_paths[f"{PREFIX}/app.js"] = 503
+            server.status_paths[f"{PREFIX}/index.html"] = 503
+            cached_js = page.evaluate(
+                "() => fetch('./app.js', { cache: 'no-store' }).then((r) => r.text())")
+            assert cached_js == (site / "app.js").read_text(encoding="utf-8")
+            page.reload(wait_until="load")
+            page.wait_for_function(
+                "document.getElementById('dev-name')?.textContent === 'Offline Device'",
+                timeout=5000)
+            assert page.title() == "OSM Companion"
+            server.status_paths.clear()
+            print("PASS: HTTP error shell responses fall back to cache")
 
             # 6) Update shell + bump service worker version; old cache must be
             #    deleted and the offline shell must serve the new content.

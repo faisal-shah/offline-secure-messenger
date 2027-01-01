@@ -252,7 +252,6 @@ static void update_timeout_widgets(lv_obj_t *lbl, lv_obj_t *bar,
     lv_label_set_text_fmt(lbl, "Expires in %us", (unsigned)remain_s);
     uint32_t pct = (uint32_t)(((uint64_t)remain_ms * 100u) / total);
     lv_bar_set_value(bar, (int32_t)pct, LV_ANIM_OFF);
-    app_note_activity();
 }
 
 void scr_fido_prompt_show(const char *action, const char *rp,

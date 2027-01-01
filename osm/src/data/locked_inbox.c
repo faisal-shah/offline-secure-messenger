@@ -4,6 +4,7 @@
 #include "locked_inbox.h"
 #include "../crypto.h"
 #include "../json_stream.h"
+#include "../json_flat.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
 #include "../hal/hal_coop.h"
@@ -47,6 +48,74 @@ static bool valid_host_text(const char *s)
     return s && valid_host_range(s, strlen(s));
 }
 
+typedef struct {
+    locked_inbox_entry_t *out;
+} locked_parse_ctx_t;
+
+static bool locked_inbox_parse_record(void *ctx,
+                                      const json_flat_field_t *fields,
+                                      size_t field_count)
+{
+    locked_parse_ctx_t *pctx = (locked_parse_ctx_t *)ctx;
+    if (!pctx || !pctx->out || field_count != 3) return false;
+    locked_inbox_entry_t rec;
+    memset(&rec, 0, sizeof(rec));
+    bool have_env = false, have_host = false, have_ts = false;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 3 && memcmp(f->key, "env", 3) == 0) {
+            if (have_env || f->type != JSON_FLAT_STRING ||
+                !valid_envelope_range(f->value, f->value_len) ||
+                f->value_len >= sizeof(rec.envelope))
+                return false;
+            memcpy(rec.envelope, f->value, f->value_len);
+            rec.envelope[f->value_len] = '\0';
+            have_env = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "host", 4) == 0) {
+            if (have_host || f->type != JSON_FLAT_STRING ||
+                !valid_host_range(f->value, f->value_len) ||
+                f->value_len >= sizeof(rec.host_id))
+                return false;
+            memcpy(rec.host_id, f->value, f->value_len);
+            rec.host_id[f->value_len] = '\0';
+            have_host = true;
+        } else if (f->key_len == 2 && memcmp(f->key, "ts", 2) == 0) {
+            int64_t ts = 0;
+            if (have_ts || !json_flat_to_i64(f, &ts)) return false;
+            rec.ts = (time_t)ts;
+            have_ts = true;
+        } else {
+            return false;
+        }
+    }
+    if (!have_env || !have_host || !have_ts) return false;
+    *pctx->out = rec;
+    return true;
+}
+
+static const char *trim_line_span(const char *line, size_t len, size_t *out_len,
+                                  bool *trailing_comma)
+{
+    const char *s = line;
+    const char *e = line + len;
+    while (s < e && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n'))
+        s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' ||
+                     e[-1] == '\n'))
+        e--;
+    bool comma = false;
+    if (e > s && e[-1] == ',') {
+        comma = true;
+        e--;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' ||
+                         e[-1] == '\n'))
+            e--;
+    }
+    *out_len = (size_t)(e - s);
+    *trailing_comma = comma;
+    return s;
+}
+
 bool locked_inbox_load(void)
 {
     g_app.locked_inbox_count = 0;
@@ -71,86 +140,70 @@ bool locked_inbox_load(void)
     }
     secure_storage_line_reader_t lr;
     secure_storage_line_reader_init(&lr, r);
-    bool read_err = false, line_overflow = false;
-    bool have_first = false;
-    char first_ch = '\0', last_ch = '\0';
-    bool saw_env = false;
+    bool read_err = false, malformed = false;
+    bool started = false, closed = false, after_object = false;
+    bool prev_comma = false;
     for (;;) {
         size_t len = 0;
         int rr = secure_storage_line_reader_next(&lr, line, cap, &len);
         if (rr == 0) break;
         if (rr == -1) { read_err = true; break; }
-        if (rr == -2) { line_overflow = true; break; }
-        for (size_t i = 0; i < len; i++) {
-            unsigned char c = (unsigned char)line[i];
-            if (c <= ' ') continue;
-            if (!have_first) { first_ch = (char)c; have_first = true; }
-            last_ch = (char)c;
-        }
-        if (strstr(line, "\"env\":")) saw_env = true;
-        if (g_app.locked_inbox_count >= MAX_LOCKED_INBOX) continue;
-
-        const char *line_end = line + len;
-        const char *env_tag = strstr(line, "\"env\":\"");
-        if (!env_tag) continue;
-        const char *env_str = env_tag + 7;
-        const char *env_end = memchr(env_str, '"',
-                                     (size_t)(line_end - env_str));
-        if (!env_end) continue;
-        const char *host_tag = strstr(env_end, "\"host\":\"");
-        if (!host_tag || host_tag >= line_end) continue;
-        const char *host_str = host_tag + 8;
-        const char *host_end = memchr(host_str, '"',
-                                      (size_t)(line_end - host_str));
-        if (!host_end) continue;
-        size_t elen = (size_t)(env_end - env_str);
-        size_t hlen = (size_t)(host_end - host_str);
-        if (!valid_envelope_range(env_str, elen) ||
-            !valid_host_range(host_str, hlen))
+        if (rr == -2) { malformed = true; break; }
+        bool had_comma = false;
+        size_t tlen = 0;
+        const char *p = trim_line_span(line, len, &tlen, &had_comma);
+        if (tlen == 0) {
+            if (had_comma) { malformed = true; break; }
             continue;
-        const char *ts_str = strstr(host_end, "\"ts\":");
-        if (ts_str && ts_str >= line_end) ts_str = NULL;
-        locked_inbox_entry_t *e =
-            &g_app.locked_inbox[g_app.locked_inbox_count];
-        memset(e, 0, sizeof(*e));
-        memcpy(e->envelope, env_str, elen);
-        e->envelope[elen] = '\0';
-        memcpy(e->host_id, host_str, hlen);
-        e->host_id[hlen] = '\0';
-        if (ts_str) {
-            long long ts_ll = 0;
-            if (sscanf(ts_str, "\"ts\":%lld", &ts_ll) == 1)
-                e->ts = (time_t)ts_ll;
         }
-        g_app.locked_inbox_count++;
+        if (!started) {
+            if (had_comma || tlen != 1 || p[0] != '[') {
+                malformed = true;
+                break;
+            }
+            started = true;
+            continue;
+        }
+        if (closed) { malformed = true; break; }
+        if (p[0] == ']') {
+            if (tlen != 1 || had_comma || (after_object && prev_comma)) {
+                malformed = true;
+                break;
+            }
+            closed = true;
+            continue;
+        }
+        if (after_object && !prev_comma) { malformed = true; break; }
+        if (g_app.locked_inbox_count >= MAX_LOCKED_INBOX) {
+            malformed = true;
+            break;
+        }
+        locked_inbox_entry_t rec;
+        locked_parse_ctx_t ctx = { .out = &rec };
+        if (!json_flat_parse_object(p, tlen, locked_inbox_parse_record, &ctx)) {
+            malformed = true;
+            break;
+        }
+        g_app.locked_inbox[g_app.locked_inbox_count++] = rec;
+        after_object = true;
+        prev_comma = had_comma;
     }
-    if (!read_err && !line_overflow)
+    if (!read_err && !malformed)
         read_err = !secure_storage_reader_finish(r);
     secure_storage_line_reader_wipe(&lr);
     crypto_wipe(line, cap);
     free(line);
     secure_storage_reader_close(r);
 
-    if (read_err) {
+    if (read_err || malformed || !started || !closed ||
+        (after_object && prev_comma)) {
+        memset(g_app.locked_inbox, 0, sizeof(g_app.locked_inbox));
         g_app.locked_inbox_count = 0;
         g_app.locked_inbox_corrupt = true;
         g_app.storage_error = true;
-        hal_log("Lock", "Locked inbox unreadable/corrupt; refusing overwrite");
-        return false;
-    }
-    bool doc_ok = have_first && first_ch == '[' && last_ch == ']';
-    if (line_overflow || !doc_ok) {
-        g_app.locked_inbox_count = 0;
-        g_app.locked_inbox_corrupt = true;
-        g_app.storage_error = true;
-        hal_log("Lock", "Locked inbox malformed; refusing overwrite");
-        return false;
-    }
-    if (g_app.locked_inbox_count == 0 && saw_env) {
-        g_app.locked_inbox_count = 0;
-        g_app.locked_inbox_corrupt = true;
-        g_app.storage_error = true;
-        hal_log("Lock", "Locked inbox contained no valid entries; refusing overwrite");
+        hal_log("Lock", read_err
+                ? "Locked inbox unreadable/corrupt; refusing overwrite"
+                : "Locked inbox malformed; refusing overwrite");
         return false;
     }
     return true;

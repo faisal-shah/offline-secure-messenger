@@ -159,11 +159,25 @@ static bool read_head(cbor_reader_t *r, uint8_t *major, uint8_t *ai,
         *value = *ai;
         return true;
     }
-    if (*ai == 24) return read_n(r, 1, value);
-    if (*ai == 25) return read_n(r, 2, value);
-    if (*ai == 26) return read_n(r, 4, value);
-    if (*ai == 27) return read_n(r, 8, value);
-    return false; /* 28-30 reserved, 31 indefinite rejected */
+    bool ok = false;
+    if (*ai == 24) ok = read_n(r, 1, value);
+    else if (*ai == 25) ok = read_n(r, 2, value);
+    else if (*ai == 26) ok = read_n(r, 4, value);
+    else if (*ai == 27) ok = read_n(r, 8, value);
+    else return false; /* 28-30 reserved, 31 indefinite rejected */
+    if (!ok) return false;
+    /* CTAP2 uses deterministic CBOR (preferred serialization). Reject
+     * non-minimal integer/length encodings: besides being non-canonical,
+     * they let the same map key appear twice with different raw bytes and
+     * bypass duplicate-key rejection. Major 7 float/simple payloads are
+     * not length-like values. */
+    if (*major <= 6) {
+        if (*ai == 24 && *value < 24u) return false;
+        if (*ai == 25 && *value <= 0xFFu) return false;
+        if (*ai == 26 && *value <= 0xFFFFu) return false;
+        if (*ai == 27 && *value <= 0xFFFFFFFFULL) return false;
+    }
+    return true;
 }
 
 bool cbor_read_item(cbor_reader_t *r, cbor_item_t *item)

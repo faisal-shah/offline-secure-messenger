@@ -1,9 +1,11 @@
 /* Device identity (globally unique ID + user name) and paired-host storage. */
+#include "../text_util.h"
 #include "../app.h"
 #include "../hal/hal_id.h"
 #include "../hal/hal_rng.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_time.h"
+#include "../json_flat.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +73,7 @@ bool device_valid_name(const char *name, size_t max_len)
     if (!name) return false;
     size_t len = strlen(name);
     if (len == 0 || len > max_len) return false;
+    if (!osm_utf8_valid(name, len)) return false;
     bool visible = false;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)name[i];
@@ -420,6 +423,93 @@ bool hosts_save(void)
     return ok;
 }
 
+typedef struct {
+    bool have_id;
+    bool have_name;
+    bool have_token;
+    bool have_totp;
+    bool have_paired;
+    char id[HOST_ID_LEN];
+    char name[MAX_NAME_LEN];
+    char token[HOST_TOKEN_LEN];
+    char totp_key[HOST_TOTP_KEY_LEN];
+    int64_t paired;
+} host_record_t;
+
+static bool copy_field_string(const json_flat_field_t *f, char *out,
+                              size_t cap, size_t max_len)
+{
+    if (!f || !out || cap == 0 || f->type != JSON_FLAT_STRING ||
+        f->value_len == 0 || f->value_len > max_len || f->value_len >= cap)
+        return false;
+    memcpy(out, f->value, f->value_len);
+    out[f->value_len] = '\0';
+    return true;
+}
+
+static bool hosts_parse_record_cb(void *ctx, const json_flat_field_t *fields,
+                                  size_t field_count)
+{
+    (void)ctx;
+    if (field_count != 5) return false;
+    host_record_t rec;
+    memset(&rec, 0, sizeof(rec));
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
+            if (rec.have_id ||
+                !copy_field_string(f, rec.id, sizeof(rec.id),
+                                   sizeof(rec.id) - 1) ||
+                !valid_host_id(rec.id))
+                return false;
+            rec.have_id = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "name", 4) == 0) {
+            if (rec.have_name ||
+                !copy_field_string(f, rec.name, sizeof(rec.name),
+                                   MAX_NAME_LEN - 1) ||
+                !device_valid_name(rec.name, MAX_NAME_LEN - 1))
+                return false;
+            rec.have_name = true;
+        } else if (f->key_len == 5 && memcmp(f->key, "token", 5) == 0) {
+            if (rec.have_token ||
+                !copy_field_string(f, rec.token, sizeof(rec.token),
+                                   sizeof(rec.token) - 1) ||
+                !valid_token(rec.token))
+                return false;
+            rec.have_token = true;
+        } else if (f->key_len == 8 && memcmp(f->key, "totp_key", 8) == 0) {
+            if (rec.have_totp ||
+                !copy_field_string(f, rec.totp_key, sizeof(rec.totp_key),
+                                   sizeof(rec.totp_key) - 1) ||
+                !valid_totp_key(rec.totp_key))
+                return false;
+            rec.have_totp = true;
+        } else if (f->key_len == 6 && memcmp(f->key, "paired", 6) == 0) {
+            if (rec.have_paired || !json_flat_to_i64(f, &rec.paired) ||
+                rec.paired < 0)
+                return false;
+            rec.have_paired = true;
+        } else {
+            return false;
+        }
+    }
+    if (!rec.have_id || !rec.have_name || !rec.have_token ||
+        !rec.have_totp || !rec.have_paired)
+        return false;
+    if (g_app.host_count >= MAX_PAIRED_HOSTS) return false;
+    for (uint32_t i = 0; i < g_app.host_count; i++) {
+        if (strcmp(g_app.hosts[i].host_id, rec.id) == 0) return false;
+    }
+    paired_host_t *h = &g_app.hosts[g_app.host_count++];
+    memset(h, 0, sizeof(*h));
+    snprintf(h->host_id, sizeof(h->host_id), "%s", rec.id);
+    snprintf(h->host_name, sizeof(h->host_name), "%s", rec.name);
+    snprintf(h->token, sizeof(h->token), "%s", rec.token);
+    snprintf(h->totp_key, sizeof(h->totp_key), "%s", rec.totp_key);
+    h->paired_at = (time_t)rec.paired;
+    return true;
+}
+
 void hosts_load(void)
 {
     g_app.host_count = 0;
@@ -436,88 +526,13 @@ void hosts_load(void)
         return;
     }
 
-    const char *p = buf;
-    while (g_app.host_count < MAX_PAIRED_HOSTS) {
-        const char *id_str = strstr(p, "\"id\":\"");
-        if (!id_str) break;
-        id_str += 6;
-        const char *id_end = strchr(id_str, '"');
-        if (!id_end) break;
-        char hid[HOST_ID_LEN] = "";
-        size_t hlen = (size_t)(id_end - id_str);
-        if (hlen >= sizeof(hid)) hlen = sizeof(hid) - 1;
-        memcpy(hid, id_str, hlen);
-
-        const char *name_key = strstr(id_end, "\"name\":\"");
-        const char *tok_key = strstr(id_end, "\"token\":\"");
-        if (!name_key || !tok_key) break;
-
-        char hname[MAX_NAME_LEN] = "";
-        const char *np = name_key + 8;
-        const char *nend = strchr(np, '"');
-        if (!nend) break;
-        size_t nlen = (size_t)(nend - np);
-        if (nlen >= sizeof(hname)) nlen = sizeof(hname) - 1;
-        memcpy(hname, np, nlen);
-
-        char tok[HOST_TOKEN_LEN] = "";
-        const char *tp = tok_key + 9;
-        const char *tend = strchr(tp, '"');
-        if (!tend) break;
-        size_t tlen = (size_t)(tend - tp);
-        if (tlen >= sizeof(tok)) tlen = sizeof(tok) - 1;
-        memcpy(tok, tp, tlen);
-
-        /* Bound optional field searches to this record. */
-        const char *next_id = strstr(tend + 1, "\"id\":\"");
-        const char *limit = next_id ? next_id : buf + len;
-        char totp[HOST_TOTP_KEY_LEN] = "";
-        const char *tkey = strstr(tend, "\"totp_key\":\"");
-        if (tkey && tkey < limit) {
-            tkey += 12;
-            const char *tkend = strchr(tkey, '"');
-            if (!tkend || tkend > limit) tkey = NULL;
-            else {
-                size_t tklen = (size_t)(tkend - tkey);
-                if (tklen < sizeof(totp)) {
-                    memcpy(totp, tkey, tklen);
-                    totp[tklen] = '\0';
-                }
-            }
-        }
-
-        if (valid_host_id(hid) && valid_token(tok) &&
-            valid_totp_key(totp) &&
-            device_valid_name(hname, MAX_NAME_LEN - 1)) {
-            paired_host_t *h = &g_app.hosts[g_app.host_count++];
-            memset(h, 0, sizeof(*h));
-            snprintf(h->host_id, sizeof(h->host_id), "%s", hid);
-            snprintf(h->host_name, sizeof(h->host_name), "%s", hname);
-            snprintf(h->token, sizeof(h->token), "%s", tok);
-            snprintf(h->totp_key, sizeof(h->totp_key), "%s", totp);
-            const char *paired_key = strstr(tend, "\"paired\":");
-            if (paired_key && paired_key < limit) {
-                long long paired_ll = 0;
-                if (sscanf(paired_key, "\"paired\":%lld", &paired_ll) == 1)
-                    h->paired_at = (time_t)paired_ll;
-            }
-        }
-        p = id_end + 1;
-    }
-    bool empty_array = len > 2;
-    for (size_t i = 0; i < len; i++) {
-        char ch = buf[i];
-        if (ch == '[' || ch == ']' || ch == ',' || ch == '\n' ||
-            ch == '\r' || ch == ' ' || ch == '\t')
-            continue;
-        empty_array = false;
-        break;
-    }
+    bool ok = json_flat_parse_array(buf, len, hosts_parse_record_cb, NULL);
     secure_storage_free(buf, len);
-    if (g_app.host_count == 0 && len > 2 && !empty_array) {
+    if (!ok) {
+        g_app.host_count = 0;
         s_hosts_file_corrupt = true;
         g_app.storage_corrupt = true;
         g_app.storage_error = true;
-        app_log("Hosts", "Hosts file has no valid entries — failing closed");
+        app_log("Hosts", "Hosts file malformed — failing closed");
     }
 }

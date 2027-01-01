@@ -44,14 +44,25 @@ static void clock_load(void)
     fclose(f);
     buf[n] = '\0';
     long long offset = 0;
-    int tz = 0, tz_set = 0;
-    if (sscanf(buf, "{\"offset\":%lld,\"tz_min\":%d,\"tz_set\":%d}",
-               &offset, &tz, &tz_set) == 3 &&
-        offset >= -4102444800LL && offset <= 4102444800LL &&
-        tz >= -840 && tz <= 840 && (tz_set == 0 || tz_set == 1)) {
-        s_epoch_offset = (time_t)offset;
-        s_tz_override_min = tz;
-        s_tz_override_set = tz_set != 0;
+    int tz = 0, tz_set = 0, consumed = 0;
+    if (sscanf(buf, "{\"offset\":%lld,\"tz_min\":%d,\"tz_set\":%d}%n",
+               &offset, &tz, &tz_set, &consumed) == 3 &&
+        consumed > 0) {
+        bool trailing_ok = true;
+        for (size_t i = (size_t)consumed; i < n; i++) {
+            char c = buf[i];
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+                trailing_ok = false;
+                break;
+            }
+        }
+        if (trailing_ok &&
+            offset >= -4102444800LL && offset <= 4102444800LL &&
+            tz >= -840 && tz <= 840 && (tz_set == 0 || tz_set == 1)) {
+            s_epoch_offset = (time_t)offset;
+            s_tz_override_min = tz;
+            s_tz_override_set = tz_set != 0;
+        }
     }
 }
 
@@ -96,9 +107,13 @@ bool hal_time_set_epoch(time_t epoch)
 {
     clock_load();
     if (epoch < HAL_TIME_MIN_EPOCH || epoch >= HAL_TIME_MAX_EPOCH) return false;
+    time_t previous_offset = s_epoch_offset;
     s_epoch_offset = epoch - time(NULL);
-    if (!clock_save())
+    if (!clock_save()) {
+        s_epoch_offset = previous_offset;
         hal_log("Time", "Could not persist clock state");
+        return false;
+    }
     return true;
 }
 

@@ -483,6 +483,11 @@ export function encodeUsbCdcFrame(uuid, payload) {
   return frame;
 }
 
+/* SerialPort is exclusive: disconnect() shuts the port down asynchronously.
+ * Track the in-flight shutdown per port so an immediate reconnect cannot call
+ * port.open() while the previous link is still closing it. */
+const serialPortShutdowns = new WeakMap();
+
 export class WebSerialLink {
   constructor(port, label = "") {
     this.port = port;
@@ -505,6 +510,10 @@ export class WebSerialLink {
 
   async connect() {
     if (!this.port) throw new Error("USB serial port is unavailable");
+    const priorShutdown = serialPortShutdowns.get(this.port);
+    if (priorShutdown) {
+      try { await priorShutdown; } catch { /* previous close errors */ }
+    }
     if (this.closed) throw new Error("USB connection was cancelled.");
     try {
       await this.port.open({ baudRate: 115200 });
@@ -563,7 +572,7 @@ export class WebSerialLink {
   async _startShutdown() {
     if (this._shutdownPromise) return this._shutdownPromise;
     this.closed = true;
-    this._shutdownPromise = (async () => {
+    const shutdown = (async () => {
       if (this.reader) {
         try { await this.reader.cancel(); } catch { /* already closed */ }
       }
@@ -584,7 +593,15 @@ export class WebSerialLink {
         try { await this.port.close(); } catch { /* already closed */ }
       }
     })();
-    return this._shutdownPromise;
+    this._shutdownPromise = shutdown;
+    if (this.port) {
+      serialPortShutdowns.set(this.port, shutdown);
+      shutdown.finally(() => {
+        if (serialPortShutdowns.get(this.port) === shutdown)
+          serialPortShutdowns.delete(this.port);
+      }).catch(() => {});
+    }
+    return shutdown;
   }
 
   async _writeFrame(uuid, bytes) {

@@ -726,12 +726,36 @@ def test_nearby_contacts_full_lock_restart_and_storage_rollback():
         o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
                    desc="contacts after retry")
 
-        # Fill remaining contacts to MAX_CONTACTS (32).
-        for i in range(31):
+        # Fill remaining contacts to MAX_CONTACTS (32), including one
+        # PENDING_SENT placeholder that can be upgraded in place.
+        for i in range(30):
             lines = o.cmd(f"CMD:ADD:Fill{i:02d}")
             assert any(l.startswith("CMD:OK:add:") for l in lines), (i, lines)
+        out_before_pend = o.state()["outbox"]
+        lines = o.cmd("CMD:ADD:PendFull")
+        assert any(l.startswith("CMD:OK:add:PendFull:") for l in lines), lines
+        assert o.state()["outbox"] == out_before_pend + 1
         contacts = o.state()["contacts"]
         assert len(contacts) == 32, len(contacts)
+
+        # Same-name placeholder upgrade needs no new slot, so it is allowed
+        # even while 32/32 contacts are used.
+        _, up_pk = make_peer_keys()
+        up_pub = b64_pub(up_pk)
+        o.cmd(f"CMD:PEER_SIM_REQUEST:PendFull:OSM-777700001111:{up_pub}")
+        wait_peer(o, lambda s: s["prompt"] == 1,
+                  desc="placeholder upgrade allowed at full")
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 2 and s["prompt_status"] == 0,
+                  desc="placeholder upgraded at full")
+        st = o.state()
+        assert len(st["contacts"]) == 32
+        pf = [c for c in st["contacts"] if c["name"] == "PendFull"]
+        assert len(pf) == 1 and pf[0]["status"] == "ESTABLISHED"
+        assert pf[0]["pubkey"] == up_pub
+        assert st["outbox"] == out_before_pend
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 0, desc="dismiss upgrade")
 
         # Responder full: new peer gets FULL without a prompt; existing peer
         # (same pubkey) still succeeds idempotently.
@@ -1112,6 +1136,38 @@ def test_nearby_reconciles_pending_keys_and_upgrades_pending_contact():
         assert hp[0]["pubkey"] == k3_pub
         o.tap_obj("peer_prompt_approve_btn")
         wait_peer(o, lambda s: s["prompt"] == 0, desc="dismiss host peer")
+
+        # Local-only success (OK publication failed and rollback save also
+        # failed) must still reconcile pending keys and queued key envelopes.
+        lines = o.cmd("CMD:ADD:LocalOnly")
+        assert any(l.startswith("CMD:OK:add:LocalOnly:") for l in lines), lines
+        _, k4 = make_peer_keys()
+        k4_pub = b64_pub(k4)
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + k4_pub.encode())
+        o.wait_for(lambda: o.state()["pending_keys"] == [k4_pub],
+                   timeout=4.0, desc="local-only pending key")
+        assert o.state()["outbox"] >= 1
+        o.cmd(f"CMD:PEER_SIM_REQUEST:LocalOnly:OSM-dddd11112222:{k4_pub}")
+        wait_peer(o, lambda s: s["prompt"] == 1, desc="local-only prompt")
+        # Fail the commit's rollback save (second contacts write), then break
+        # OK response publication so the approval takes the local-only path.
+        assert "CMD:OK:test_fail_storage" in "\n".join(
+            o.cmd("CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io:1:1"))
+        assert "CMD:OK:peer_resp_fail" in "\n".join(
+            o.cmd("CMD:PEER_SIM_RESP_FAIL:1"))
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 2 and s["prompt_status"] == 0,
+                  desc="local-only success")
+        st = o.state()
+        lo = [c for c in st["contacts"] if c["name"] == "LocalOnly"]
+        assert len(lo) == 1 and lo[0]["status"] == "ESTABLISHED"
+        assert lo[0]["pubkey"] == k4_pub
+        assert st["pending_keys"] == []
+        assert st["outbox"] == 0
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.cmd("CMD:PEER_SIM_RESP_FAIL:0")
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 0, desc="dismiss local-only")
     finally:
         if ca:
             try:

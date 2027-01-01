@@ -1168,6 +1168,22 @@ def test_anonymous_kex_pending_dedup_outbound_metadata_and_persistence(tmp_path)
         wait_until_count(ca, lambda d: d.startswith(b"OSM:DIAG:"), 1)
         assert parse_state(osm)["pending"] == 1
 
+        # Alternate base64 spellings of the same key (unpadded and with
+        # nonzero unused trailing bits) must not bypass duplicate detection.
+        canon = base64.b64encode(pk1)
+        unpadded = canon.rstrip(b"=")
+        alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        idx = alphabet.index(canon[42])
+        altered = canon[:42] + bytes([alphabet[idx | 1]])
+        assert base64.b64decode(altered + b"=") == pk1
+        for alias in (unpadded, altered):
+            ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + alias)
+        ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+        wait_until_count(ca, lambda d: d.startswith(b"OSM:DIAG:"), 1)
+        st = parse_state(osm)
+        assert st["pending"] == 1
+        assert st["pending_keys"] == [canon.decode()]
+
         sk2, pk2 = make_peer_keypair()
         ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + base64.b64encode(pk2))
         st = wait_state(osm, lambda s: s["pending"] == 2, desc="second pending")

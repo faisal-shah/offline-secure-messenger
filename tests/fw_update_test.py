@@ -803,6 +803,36 @@ def test_fw_update_duplicate_offset_and_mid_transfer_lock_abort():
     finally:
         cleanup(o, ca, work)
 
+def test_fw_update_unpair_mid_transfer_still_notifies_and_cleans_up():
+    work = tempfile.mkdtemp(prefix="osm_fw_unpair_")
+    o = ca = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "Laptop")
+        assert ca.connect(pair=True, timeout=5)
+        blob, image, _ = make_package(version="0.2.1", build="unpair")
+        start_update_prompt(ca, pending, blob)
+        o.tap_obj("update_install_btn")
+        poll_until(ca, pending, lambda d: d.startswith(b"OSM:FW_READY:"),
+                   desc="ready before unpair")
+        ca.send_stream_frame(0, image[:1000])
+        wait_for_stream_ack(ca, pending, 0, 1000)
+
+        # Unpairing clears the app session while the TCP connection remains
+        # open; the pending update must still restore link state and notify
+        # the still-connected peer that the transfer failed.
+        o.cmd(f"CMD:UNPAIR_HOST:{ca.host_id}")
+        err = poll_until(ca, pending,
+                         lambda d: d.startswith(b"OSM:FW_ERROR:"),
+                         timeout=4.0, desc="FW_ERROR after unpair")
+        assert err == b"OSM:FW_ERROR:disconnected", err
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin"))
+        assert not os.path.exists(os.path.join(work, "fw_slot_image.bin.tmp"))
+    finally:
+        cleanup(o, ca, work)
+
+
 def _start_failing_update(monkeypatch, env_name, env_value):
     work = tempfile.mkdtemp(prefix="osm_fw_fail_")
     monkeypatch.setenv(env_name, str(env_value))

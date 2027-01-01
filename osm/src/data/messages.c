@@ -1,6 +1,7 @@
 #include "messages.h"
 #include "../crypto.h"
 #include "../json_stream.h"
+#include "../json_flat.h"
 #include "../data/contacts.h"
 #include "../security/secure_storage.h"
 #include "../hal/hal_storage.h"
@@ -57,127 +58,154 @@ static int hex_nibble(char c)
     return -1;
 }
 
-static void messages_parse_hash(const char *line, size_t line_len,
-                                uint8_t out[16])
+static bool msg_skip_ws(const char **p, const char *end)
 {
-    memset(out, 0, 16);
-    static const char key[] = "\"ch\":\"";
-    const size_t klen = sizeof(key) - 1;
-    const char *end = line + line_len;
-    const char *txt = strstr(line, "\"text\":");
-    if (txt && txt < end) end = txt;
-    const char *hit = strstr(line, key);
-    if (!hit || hit + klen > end) return;
-    const char *val = hit + klen;
-    if ((size_t)(end - val) < 33 || val[32] != '"') return;
-    for (size_t i = 0; i < 16; i++) {
-        int hi = hex_nibble(val[i * 2]);
-        int lo = hex_nibble(val[i * 2 + 1]);
-        if (hi < 0 || lo < 0) { memset(out, 0, 16); return; }
-        out[i] = (uint8_t)((hi << 4) | lo);
-    }
-}
-
-static uint32_t messages_revision_of(const char *buf)
-{
-    if (!buf) return 0;
-    const char *p = strstr(buf, "\"rev\":");
-    if (!p) return 0;
-    p += 6;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p < '0' || *p > '9') return 0;
-    uint64_t v = 0;
-    while (*p >= '0' && *p <= '9') {
-        uint32_t d = (uint32_t)(*p - '0');
-        if (v > (uint64_t)((UINT32_MAX - d) / 10)) return 0;
-        v = v * 10 + d;
-        p++;
-    }
-    return (uint32_t)v;
-}
-
-/* ---- Streaming JSON save/load --------------------------------------------
- * The OSM2 chunk writer/reader streams 4 KiB plaintext chunks, so neither
- * save nor load needs a full-file heap copy (256 messages could be >550 KiB).
- * Records stay one JSON line each, with an optional "ch" SHA-512/128 hex
- * ciphertext digest for replay dedupe; the reader authenticates every chunk
- * before load succeeds. */
-
-static bool messages_parse_record(const char *line, size_t line_len,
-                                  message_t *m)
-{
-    memset(m, 0, sizeof(*m));
-    const char *id_str = strstr(line, "\"id\":");
-    if (!id_str) return false;
-    unsigned id = 0;
-    if (sscanf(id_str, "\"id\":%u", &id) != 1) return false;
-    m->id = id;
-
-    const char *cid_str = strstr(id_str, "\"cid\":");
-    if (cid_str) {
-        unsigned cid = 0;
-        if (sscanf(cid_str, "\"cid\":%u", &cid) == 1) m->contact_id = cid;
-    }
-    const char *dir_str = strstr(id_str, "\"dir\":");
-    if (dir_str) {
-        int d = 0;
-        if (sscanf(dir_str, "\"dir\":%d", &d) == 1 &&
-            (d == MSG_SENT || d == MSG_RECEIVED))
-            m->direction = (msg_direction_t)d;
-    }
-    const char *ts_str = strstr(id_str, "\"ts\":");
-    if (ts_str) {
-        long long ts_ll = 0;
-        if (sscanf(ts_str, "\"ts\":%lld", &ts_ll) == 1)
-            m->timestamp = (time_t)ts_ll;
-    }
-    const char *txt_str = strstr(id_str, "\"text\":\"");
-    if (txt_str) {
-        const char *p = txt_str + 8;
-        const char *end = line + line_len;
-        size_t j = 0;
-        while (p < end && j + 1 < MAX_TEXT_LEN) {
-            if (*p == '\\' && p + 1 < end) {
-                p++;
-                char c = *p++;
-                if (c == 'n') c = '\n';
-                else if (c == 'r') c = '\r';
-                else if (c == 't') c = '\t';
-                else if (c == 'u') {
-                    if (p + 4 > end) break;
-                    int h0 = hex_nibble(p[0]), h1 = hex_nibble(p[1]);
-                    int h2 = hex_nibble(p[2]), h3 = hex_nibble(p[3]);
-                    if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) break;
-                    unsigned cp = ((unsigned)h0 << 12) | ((unsigned)h1 << 8) |
-                                  ((unsigned)h2 << 4) | (unsigned)h3;
-                    p += 4;
-                    if (cp == 0 || cp >= 0x80) continue;
-                    c = (char)cp;
-                }
-                m->plaintext[j++] = c;
-            } else if (*p == '"') {
-                break;
-            } else {
-                m->plaintext[j++] = *p++;
-            }
-        }
-        m->plaintext[j] = '\0';
-    }
-    messages_parse_hash(line, line_len, m->ct_hash);
+    while (*p < end && (**p == ' ' || **p == '\t' || **p == '\r' ||
+                        **p == '\n'))
+        (*p)++;
     return true;
 }
 
-/* Parse already-open stream (optionally after the header line has been
- * consumed by the caller). Resets g_app message state on entry. */
+static bool msg_expect_char(const char **p, const char *end, char c)
+{
+    msg_skip_ws(p, end);
+    if (*p >= end || **p != c) return false;
+    (*p)++;
+    return true;
+}
+
+static bool msg_expect_key(const char **p, const char *end, const char *key)
+{
+    msg_skip_ws(p, end);
+    size_t n = strlen(key);
+    if ((size_t)(end - *p) < n + 2) return false;
+    if (**p != '"' || (*p)[n + 1] != '"' ||
+        memcmp(*p + 1, key, n) != 0)
+        return false;
+    *p += n + 2;
+    return msg_expect_char(p, end, ':');
+}
+
+static bool messages_parse_header(const char *line, size_t len,
+                                  uint32_t *rev_out)
+{
+    if (!line || len == 0) return false;
+    const char *p = line;
+    const char *end = line + len;
+    if (!msg_expect_char(&p, end, '{')) return false;
+    if (!msg_expect_key(&p, end, "rev")) return false;
+    msg_skip_ws(&p, end);
+    if (p >= end || *p < '0' || *p > '9') return false;
+    uint64_t rev = 0;
+    while (p < end && *p >= '0' && *p <= '9') {
+        rev = rev * 10u + (uint64_t)(*p - '0');
+        if (rev > UINT32_MAX) return false;
+        p++;
+    }
+    if (!msg_expect_char(&p, end, ',')) return false;
+    if (!msg_expect_key(&p, end, "messages")) return false;
+    if (!msg_expect_char(&p, end, '[')) return false;
+    msg_skip_ws(&p, end);
+    if (p != end) return false;
+    if (rev_out) *rev_out = (uint32_t)rev;
+    return true;
+}
+
+typedef struct {
+    message_t *out;
+} msg_record_ctx_t;
+
+static bool messages_parse_record_cb(void *ctx,
+                                     const json_flat_field_t *fields,
+                                     size_t field_count)
+{
+    msg_record_ctx_t *rctx = (msg_record_ctx_t *)ctx;
+    if (!rctx || !rctx->out) return false;
+    message_t rec;
+    memset(&rec, 0, sizeof(rec));
+    bool have_id = false, have_cid = false, have_dir = false;
+    bool have_ts = false, have_text = false, have_ch = false;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
+            if (have_id || !json_flat_to_u32(f, &rec.id) || rec.id == 0)
+                return false;
+            have_id = true;
+        } else if (f->key_len == 3 && memcmp(f->key, "cid", 3) == 0) {
+            if (have_cid || !json_flat_to_u32(f, &rec.contact_id))
+                return false;
+            have_cid = true;
+        } else if (f->key_len == 3 && memcmp(f->key, "dir", 3) == 0) {
+            uint32_t dir = 0;
+            if (have_dir || !json_flat_to_u32(f, &dir) ||
+                (dir != MSG_SENT && dir != MSG_RECEIVED))
+                return false;
+            rec.direction = (msg_direction_t)dir;
+            have_dir = true;
+        } else if (f->key_len == 2 && memcmp(f->key, "ts", 2) == 0) {
+            int64_t ts = 0;
+            if (have_ts || !json_flat_to_i64(f, &ts)) return false;
+            rec.timestamp = (time_t)ts;
+            have_ts = true;
+        } else if (f->key_len == 2 && memcmp(f->key, "ch", 2) == 0) {
+            if (have_ch || f->type != JSON_FLAT_STRING ||
+                f->value_len != 32)
+                return false;
+            for (size_t k = 0; k < 16; k++) {
+                int hi = hex_nibble(f->value[k * 2]);
+                int lo = hex_nibble(f->value[k * 2 + 1]);
+                if (hi < 0 || lo < 0) return false;
+                rec.ct_hash[k] = (uint8_t)((hi << 4) | lo);
+            }
+            have_ch = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "text", 4) == 0) {
+            if (have_text ||
+                !json_flat_decode_string(f, rec.plaintext,
+                                         sizeof(rec.plaintext), NULL))
+                return false;
+            have_text = true;
+        } else {
+            return false;
+        }
+    }
+    if (!have_id || !have_cid || !have_dir || !have_ts || !have_text)
+        return false;
+    *rctx->out = rec;
+    return true;
+}
+
+static const char *messages_trim_line(const char *line, size_t len,
+                                      size_t *out_len, bool *trailing_comma)
+{
+    const char *s = line;
+    const char *e = line + len;
+    while (s < e && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n'))
+        s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' ||
+                     e[-1] == '\n'))
+        e--;
+    bool comma = false;
+    if (e > s && e[-1] == ',') {
+        comma = true;
+        e--;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' ||
+                         e[-1] == '\n'))
+            e--;
+    }
+    *out_len = (size_t)(e - s);
+    *trailing_comma = comma;
+    return s;
+}
+
+/* Parse already-open stream. Resets g_app message state on entry. */
 static bool messages_parse_stream(secure_storage_line_reader_t *s,
-                                  bool header_done, uint32_t *rev_out)
+                                  uint32_t *rev_out)
 {
     const size_t cap = MESSAGES_LINE_MAX;
     char *line = malloc(cap);
     if (!line) { g_app.storage_error = true; return false; }
-    bool saw_header = header_done;
-    bool saw_close = false;
-    bool saw_id_line = false;
+    bool started = false, closed = false, after_record = false;
+    bool prev_comma = false;
     uint32_t rev = 0;
     bool ok = true;
     for (;;) {
@@ -185,31 +213,51 @@ static bool messages_parse_stream(secure_storage_line_reader_t *s,
         int rr = secure_storage_line_reader_next(s, line, cap, &len);
         if (rr == 0) break;
         if (rr < 0) { ok = false; break; }
-        const char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '\0') continue;
-        if (!saw_header) {
-            if (*p != '{' || !strstr(line, "\"messages\":")) { ok = false; break; }
-            rev = messages_revision_of(line);
-            saw_header = true;
+        bool had_comma = false;
+        size_t tlen = 0;
+        const char *p = messages_trim_line(line, len, &tlen, &had_comma);
+        if (tlen == 0) {
+            if (had_comma) { ok = false; break; }
             continue;
         }
-        if (saw_close) { ok = false; break; }
-        if (strstr(line, "\"id\":")) {
-            saw_id_line = true;
-            if (g_app.message_count < MAX_MESSAGES) {
-                message_t *m = &g_app.messages[g_app.message_count];
-                if (!messages_parse_record(line, len, m)) { ok = false; break; }
-                if (m->id >= g_app.next_message_id)
-                    g_app.next_message_id = m->id + 1;
-                g_app.message_count++;
+        if (!started) {
+            if (had_comma || !messages_parse_header(p, tlen, &rev)) {
+                ok = false;
+                break;
             }
-        } else if (strstr(line, "]}")) {
-            saw_close = true;
+            started = true;
+            continue;
         }
+        if (closed) { ok = false; break; }
+        if (p[0] == ']') {
+            if (tlen != 2 || p[1] != '}' || had_comma ||
+                (after_record && prev_comma)) {
+                ok = false;
+                break;
+            }
+            closed = true;
+            continue;
+        }
+        if (after_record && !prev_comma) { ok = false; break; }
+        if (g_app.message_count >= MAX_MESSAGES) { ok = false; break; }
+        message_t rec;
+        msg_record_ctx_t ctx = { .out = &rec };
+        if (!json_flat_parse_object(p, tlen, messages_parse_record_cb, &ctx)) {
+            ok = false;
+            break;
+        }
+        for (uint32_t i = 0; i < g_app.message_count; i++) {
+            if (g_app.messages[i].id == rec.id) { ok = false; break; }
+        }
+        if (!ok) break;
+        if (rec.id >= g_app.next_message_id)
+            g_app.next_message_id = rec.id + 1;
+        g_app.messages[g_app.message_count++] = rec;
+        after_record = true;
+        prev_comma = had_comma;
     }
-    if (ok && (!saw_header || !saw_close)) ok = false;
-    if (ok && g_app.message_count == 0 && saw_id_line) ok = false;
+    if (ok && (!started || !closed || (after_record && prev_comma)))
+        ok = false;
     if (ok) ok = secure_storage_reader_finish(s->r);
     crypto_wipe(line, cap);
     free(line);
@@ -239,7 +287,7 @@ static bool messages_stream_open_parse(bool on_sd, const char *name,
     secure_storage_line_reader_t st;
     secure_storage_line_reader_init(&st, r);
     messages_reset_state();
-    bool ok = messages_parse_stream(&st, false, rev_out);
+    bool ok = messages_parse_stream(&st, rev_out);
     secure_storage_line_reader_wipe(&st);
     secure_storage_reader_close(r);
     if (!ok) messages_reset_state();
@@ -259,12 +307,7 @@ static bool messages_sd_read_header(uint32_t *rev_out)
     int rr = secure_storage_line_reader_next(&lr, line, sizeof(line), &len);
     bool ok = false;
     if (rr == 1) {
-        const char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '{' && strstr(line, "\"messages\":")) {
-            *rev_out = messages_revision_of(line);
-            ok = true;
-        }
+        ok = messages_parse_header(line, len, rev_out);
     }
     crypto_wipe(line, sizeof(line));
     secure_storage_line_reader_wipe(&lr);
@@ -445,36 +488,41 @@ static bool messages_save_impl(bool write_sd)
     size_t total = count.total;
     secure_storage_writer_t *wi =
         secure_storage_writer_open(SEC_TIER_VAULT, MESSAGES_FILE, total);
-    int internal_err = wi ? 0 : secure_storage_last_error();
+    if (!wi) {
+        int internal_err = secure_storage_last_error();
+        g_app.storage_error = true;
+        if (internal_err == LFS_ERR_NOSPC) g_app.storage_full = true;
+        return false;
+    }
     bool sd = write_sd && hal_sd_is_mounted();
     secure_storage_writer_t *ws = sd
         ? secure_storage_writer_open_sd(MESSAGES_SD_FILE, total) : NULL;
-    if (!wi) {
-        g_app.storage_error = true;
-        if (internal_err == LFS_ERR_NOSPC) g_app.storage_full = true;
-    }
-    if (!wi && !ws) {
-        if (ws) secure_storage_writer_abort(ws);
-        return false;
-    }
+    if (sd && !ws)
+        hal_log("SD", "Message archive write failed to open");
     msg_write_sink_t sink = {
-        .wi = wi, .ws = ws, .ok_i = wi != NULL, .ok_s = ws != NULL,
+        .wi = wi, .ws = ws, .ok_i = true, .ok_s = ws != NULL,
     };
     if (!messages_emit_json(rev, msg_file_write, &sink)) {
         sink.ok_i = false;
         sink.ok_s = false;
     }
-    bool wrote_internal = wi ? secure_storage_writer_finish(wi) : false;
-    if (wi) internal_err = secure_storage_last_error();
-    bool wrote_sd = ws ? secure_storage_writer_finish(ws) : false;
+    bool wrote_internal = secure_storage_writer_finish(wi);
+    int internal_err = wrote_internal ? 0 : secure_storage_last_error();
     if (!wrote_internal) {
+        /* Never let the SD mirror commit a newer revision than internal
+         * storage: callers treat this save as failed and may roll RAM back,
+         * and a newer SD copy would resurrect that rolled-back state. */
+        if (ws) secure_storage_writer_abort(ws);
         g_app.storage_error = true;
         if (internal_err == LFS_ERR_NOSPC) g_app.storage_full = true;
+        hal_log("SD", "Skipped message archive update after internal save failure");
+        return false;
     }
+    bool wrote_sd = ws ? secure_storage_writer_finish(ws) : false;
     if (sd && !wrote_sd)
         hal_log("SD", "Message archive write failed");
-    if (wrote_internal || wrote_sd) g_app.message_revision = rev;
-    return wrote_internal;
+    g_app.message_revision = rev;
+    return true;
 }
 
 bool messages_make_ciphertext(uint32_t contact_id, const char *plaintext,

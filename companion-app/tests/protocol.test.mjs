@@ -49,6 +49,9 @@ test("parse metadata and data envelopes", () => {
   assert.equal(key.recipient, "Living Room");
   assert.equal(key.copyText, "OSM:KEY:UFVCS0VZ");
   assert.equal(parseEnvelope("OSM:UNPAIRED:host-1:removed").reason, "removed");
+  assert.equal(parseEnvelope("OSM:UNPAIRED::removed").type, "invalid");
+  assert.equal(parseEnvelope("OSM:UNPAIRED:host-1").type, "invalid");
+  assert.equal(parseEnvelope("OSM:UNPAIRED:host 1:removed").type, "invalid");
   assert.deepEqual(parseEnvelope("OSM:PAIR_DENIED:locked"),
     { type: "pair_denied", reason: "locked" });
   assert.deepEqual(parseEnvelope("OSM:PAIR_DENIED:denied"),

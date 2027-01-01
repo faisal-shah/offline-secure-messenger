@@ -241,8 +241,11 @@ static void fail_update(const char *code, const char *fmt, ...)
     vsnprintf(msg, sizeof(msg), fmt ? fmt : "Update failed", ap);
     va_end(ap);
 
-    bool was_sending = session_valid(s_fw.client_idx);
-    transport_set_fast_link(&g_app.transport, s_fw.client_idx, false);
+    int notify_idx = s_fw.client_idx;
+    bool can_notify = notify_idx >= 0 && notify_idx < TRANSPORT_MAX_CLIENTS &&
+                      g_app.transport.clients[notify_idx].state == CLIENT_CONNECTED;
+    if (notify_idx >= 0)
+        transport_set_fast_link(&g_app.transport, notify_idx, false);
     hal_ota_abort();
     release_ring();
     s_fw.state = FW_ST_ERROR;
@@ -251,11 +254,11 @@ static void fail_update(const char *code, const char *fmt, ...)
     snprintf(s_fw.error_message, sizeof(s_fw.error_message), "%s", msg);
     s_fw.last_activity_ms = hal_get_ms();
     scr_update_show_error(msg);
-    if (was_sending) {
+    if (can_notify) {
         char env[128];
         snprintf(env, sizeof(env), "OSM:FW_ERROR:%s",
                  s_fw.error_code[0] ? s_fw.error_code : "failed");
-        app_send_to_client(s_fw.client_idx, env);
+        app_send_to_client(notify_idx, env);
     }
     app_log("Update", msg);
 }
@@ -687,7 +690,6 @@ static void start_prepared_transfer(uint32_t now)
 {
     if (s_fw.state != FW_ST_PREPARING) return;
     if (!session_valid(s_fw.client_idx)) {
-        s_fw.client_idx = -1;
         fail_update("disconnected", "Update cancelled: connection lost.");
         return;
     }
@@ -772,9 +774,7 @@ void fw_update_on_disconnect(int client_idx)
     if (client_idx != s_fw.client_idx) return;
     if (s_fw.state == FW_ST_PROMPT || s_fw.state == FW_ST_PREPARING ||
         s_fw.state == FW_ST_RECEIVING) {
-        /* Disable sending since the client is going away; show error so the
-         * user knows why the prompt/progress disappeared. */
-        s_fw.client_idx = -1;
+        /* Show error so the user knows why the prompt/progress disappeared. */
         fail_update("disconnected", "Update cancelled: connection lost.");
     }
 }
@@ -814,7 +814,6 @@ void fw_update_tick(uint32_t now)
     }
     if (s_fw.state == FW_ST_PROMPT) {
         if (!session_valid(s_fw.client_idx)) {
-            s_fw.client_idx = -1;
             fail_update("disconnected", "Update cancelled: connection lost.");
             return;
         }
@@ -822,7 +821,6 @@ void fw_update_tick(uint32_t now)
             fail_update("timeout", "Update request timed out.");
     } else if (s_fw.state == FW_ST_RECEIVING) {
         if (!session_valid(s_fw.client_idx)) {
-            s_fw.client_idx = -1;
             fail_update("disconnected", "Update cancelled: connection lost.");
             return;
         }

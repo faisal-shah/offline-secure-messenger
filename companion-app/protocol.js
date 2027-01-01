@@ -290,7 +290,12 @@ export function parseEnvelope(payload) {
   }
   if (payload.startsWith("OSM:UNPAIRED:")) {
     const parts = payload.slice("OSM:UNPAIRED:".length).split(":");
-    return { type: "unpaired", hostId: parts[0] || "", reason: parts[1] || "unknown" };
+    if (parts.length !== 2 || !parts[0] || parts[0].length > 39 ||
+        !/^[A-Za-z0-9_-]+$/.test(parts[0]) ||
+        !/^[a-z_]+$/.test(parts[1] || "")) {
+      return { type: "invalid", raw: payload };
+    }
+    return { type: "unpaired", hostId: parts[0], reason: parts[1] };
   }
   if (payload.startsWith("OSM:PAIR_DENIED:")) {
     return { type: "pair_denied", reason: payload.slice("OSM:PAIR_DENIED:".length) };

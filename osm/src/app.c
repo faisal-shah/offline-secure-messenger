@@ -35,6 +35,7 @@
 #include "hal/hal_boot_guard.h"
 #include "fw_update.h"
 #include "json_stream.h"
+#include "json_flat.h"
 #include "hal/hal_ota.h"
 #include "security/secure_storage.h"
 #include "security/lock.h"
@@ -899,7 +900,11 @@ bool app_pairing_approve(void)
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++) {
         if (g_app.client_sessions[i].state == CLIENT_SESS_PAIR_PROMPT) {
             bool ok = pair_approve_session(i);
-            if (ok) app_pairing_show_next();
+            /* Always re-evaluate the prompt queue: a terminal failure (hosts
+             * full, invalid/crypto failure, denied session) must close or
+             * advance the modal; a retryable failure leaves this session in
+             * PAIR_PROMPT so the prompt stays up for another attempt. */
+            app_pairing_show_next();
             return ok;
         }
     }
@@ -1883,8 +1888,11 @@ bool app_setup_device_pin(const char *pin)
     if (!lock_create_vault(pin)) return false;
     if (!identity_save(&g_app.identity)) {
         if (lock_discard_config()) {
+            /* Stay on Setup in the same unlocked/no-PIN state as boot so the
+             * user can retry; never set locked without quiescing transport
+             * and microSD. */
             app_log("Lock", "Setup failed: identity not saved; vault rolled back");
-            g_app.locked = true;
+            g_app.locked = false;
         } else {
             app_vault_fail_closed(
                 "Setup failed: identity not saved; rollback failed");
@@ -2093,9 +2101,14 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
         return true;
     }
 
-    /* Check for duplicate — is this pubkey already on a contact? */
+    /* Check for duplicate by decoded key bytes: base64 has alternate
+     * padded/unpadded spellings and unused trailing bits, so string
+     * comparison would let the same key fill the pending queue repeatedly. */
     for (uint32_t i = 0; i < g_app.contact_count; i++) {
-        if (strcmp(g_app.contacts[i].public_key, pubkey_b64) == 0) {
+        uint8_t known[CRYPTO_PUBKEY_BYTES];
+        if (g_app.contacts[i].public_key[0] &&
+            crypto_b64_to_pubkey(g_app.contacts[i].public_key, known) &&
+            memcmp(known, peer_pubkey, sizeof(known)) == 0) {
             app_log("CA->OSM", "KEX pubkey already known, ignoring");
             return true;
         }
@@ -2103,7 +2116,9 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
 
     /* Check for duplicate in pending queue */
     for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
-        if (strcmp(g_app.pending_keys[i].pubkey_b64, pubkey_b64) == 0) {
+        uint8_t known[CRYPTO_PUBKEY_BYTES];
+        if (crypto_b64_to_pubkey(g_app.pending_keys[i].pubkey_b64, known) &&
+            memcmp(known, peer_pubkey, sizeof(known)) == 0) {
             /* A previous attempt may have queued the key in RAM but failed to
              * persist it; ACK only once the save succeeds. */
             if (!app_pending_keys_save()) {
@@ -3012,8 +3027,13 @@ static bool app_erase_impl(bool recovery)
     bool sd_was_mounted = hal_sd_is_mounted();
     bool transport_was_active = s_transport_active || g_app.transport.running;
     bool transport_stopped = true;
-    if (transport_was_active)
+    if (transport_was_active) {
+        /* Clear app-side sessions with the same quiesce order as lock so a
+         * refused erase (UNCHANGED) cannot leave stale AUTHED sessions behind
+         * after the transport is stopped and restarted. */
+        app_clear_client_sessions_for_lock();
         transport_stopped = transport_stop(&g_app.transport);
+    }
     s_transport_active = false;
     if (!transport_stopped) {
         ui_busy_hide();
@@ -3026,12 +3046,15 @@ static bool app_erase_impl(bool recovery)
         if (sd_was_mounted && hal_sd_mount())
             s_sd_resume_on_unlock = true;
         if (transport_was_active && !g_app.locked) {
+            app_clear_client_sessions_for_lock();
             if (transport_start(&g_app.transport)) {
                 s_transport_active = true;
             } else {
                 app_log("Lock", "Transport restart failed after erase refusal");
             }
         }
+        ui_status_bar_refresh_all();
+        scr_hosts_refresh_if_active();
         ui_busy_hide();
         app_log("Lock", recovery ? "Recovery erase unavailable; storage unchanged"
                                  : "Factory erase unavailable; storage unchanged");
@@ -3499,6 +3522,111 @@ bool app_outbox_save(void)
     return true;
 }
 
+typedef struct {
+    outbox_entry_t *out;
+} outbox_parse_ctx_t;
+
+static bool outbox_parse_record_cb(void *ctx,
+                                   const json_flat_field_t *fields,
+                                   size_t field_count)
+{
+    outbox_parse_ctx_t *pctx = (outbox_parse_ctx_t *)ctx;
+    if (!pctx || !pctx->out || field_count != 4) return false;
+    uint32_t uuid = 0;
+    bool have_uuid = false, have_id = false, have_data = false;
+    bool have_host = false;
+    const json_flat_field_t *data_f = NULL;
+    const json_flat_field_t *host_f = NULL;
+    const json_flat_field_t *id_f = NULL;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 4 && memcmp(f->key, "uuid", 4) == 0) {
+            if (have_uuid || !json_flat_to_u32(f, &uuid) || uuid > 0xFFFFu)
+                return false;
+            have_uuid = true;
+        } else if (f->key_len == 2 && memcmp(f->key, "id", 2) == 0) {
+            if (have_id || f->type != JSON_FLAT_STRING || f->value_len != 16)
+                return false;
+            id_f = f;
+            have_id = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "data", 4) == 0) {
+            if (have_data || f->type != JSON_FLAT_STRING) return false;
+            data_f = f;
+            have_data = true;
+        } else if (f->key_len == 4 && memcmp(f->key, "host", 4) == 0) {
+            if (have_host || f->type != JSON_FLAT_STRING) return false;
+            host_f = f;
+            have_host = true;
+        } else {
+            return false;
+        }
+    }
+    if (!have_uuid || !have_id || !have_data || !have_host)
+        return false;
+    if (data_f->value_len == 0 || data_f->value_len >= MAX_CIPHER_LEN)
+        return false;
+    for (size_t i = 0; i < data_f->value_len; i++) {
+        unsigned char ch = (unsigned char)data_f->value[i];
+        if (ch < 0x21 || ch > 0x7e || ch == '"' || ch == '\\')
+            return false;
+    }
+    if (host_f->value_len >= HOST_ID_LEN) return false;
+    for (size_t i = 0; i < host_f->value_len; i++) {
+        unsigned char ch = (unsigned char)host_f->value[i];
+        if (!(isalnum(ch) || ch == '-' || ch == '_')) return false;
+    }
+    uint8_t msg_id[TRANSPORT_ACK_ID_LEN];
+    transport_compute_msg_id((const uint8_t *)data_f->value,
+                             data_f->value_len, msg_id);
+    static const char hex[] = "0123456789abcdef";
+    char id_hex[TRANSPORT_ACK_ID_LEN * 2 + 1];
+    for (size_t k = 0; k < TRANSPORT_ACK_ID_LEN; k++) {
+        id_hex[k * 2] = hex[msg_id[k] >> 4];
+        id_hex[k * 2 + 1] = hex[msg_id[k] & 0x0f];
+    }
+    id_hex[TRANSPORT_ACK_ID_LEN * 2] = '\0';
+    if (memcmp(id_f->value, id_hex, TRANSPORT_ACK_ID_LEN * 2) != 0)
+        return false;
+
+    outbox_entry_t *e = pctx->out;
+    memset(e, 0, sizeof(*e));
+    e->char_uuid = (uint16_t)uuid;
+    memcpy(e->data, data_f->value, data_f->value_len);
+    e->data[data_f->value_len] = '\0';
+    if (host_f->value_len) {
+        memcpy(e->host_id, host_f->value, host_f->value_len);
+        e->host_id[host_f->value_len] = '\0';
+    }
+    e->acked = false;
+    e->sent = false;
+    if (!hosts_find_by_id(e->host_id)) e->host_id[0] = '\0';
+    memcpy(e->msg_id, msg_id, sizeof(e->msg_id));
+    return true;
+}
+
+static const char *outbox_trim_span(const char *line, size_t len,
+                                    size_t *out_len, bool *trailing_comma)
+{
+    const char *s = line;
+    const char *e = line + len;
+    while (s < e && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n'))
+        s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' ||
+                     e[-1] == '\n'))
+        e--;
+    bool comma = false;
+    if (e > s && e[-1] == ',') {
+        comma = true;
+        e--;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' ||
+                         e[-1] == '\n'))
+            e--;
+    }
+    *out_len = (size_t)(e - s);
+    *trailing_comma = comma;
+    return s;
+}
+
 bool app_outbox_load(void)
 {
     g_app.outbox_count = 0;
@@ -3518,101 +3646,67 @@ bool app_outbox_load(void)
     }
     secure_storage_line_reader_t lr;
     secure_storage_line_reader_init(&lr, r);
-    bool read_err = false, line_overflow = false;
-    bool have_first = false;
-    char first_ch = '\0', last_ch = '\0';
-    bool saw_uuid = false;
+    bool read_err = false, malformed = false;
+    bool started = false, closed = false, after_object = false;
+    bool prev_comma = false;
     for (;;) {
         size_t len = 0;
         int rr = secure_storage_line_reader_next(&lr, line, cap, &len);
         if (rr == 0) break;
         if (rr == -1) { read_err = true; break; }
-        if (rr == -2) { line_overflow = true; break; }
-        for (size_t i = 0; i < len; i++) {
-            unsigned char c = (unsigned char)line[i];
-            if (c <= ' ') continue;
-            if (!have_first) { first_ch = (char)c; have_first = true; }
-            last_ch = (char)c;
+        if (rr == -2) { malformed = true; break; }
+        bool had_comma = false;
+        size_t tlen = 0;
+        const char *p = outbox_trim_span(line, len, &tlen, &had_comma);
+        if (tlen == 0) {
+            if (had_comma) { malformed = true; break; }
+            continue;
         }
-        if (strstr(line, "\"uuid\":")) saw_uuid = true;
-        if (g_app.outbox_count >= MAX_OUTBOX) continue;
-
-        const char *entry = strstr(line, "\"uuid\":");
-        if (!entry) continue;
-        const char *line_end = line + len;
-        unsigned int uuid_val = 0;
-        if (sscanf(entry, "\"uuid\":%u", &uuid_val) != 1 ||
-            uuid_val > 0xFFFF)
-            continue;
-        const char *data_tag = strstr(entry, "\"data\":\"");
-        const char *host_tag = strstr(entry, "\"host\":\"");
-        if (!data_tag || data_tag >= line_end ||
-            !host_tag || host_tag >= line_end)
-            continue;
-        const char *data_start = data_tag + 8;
-        const char *data_end = memchr(data_start, '"',
-                                      (size_t)(line_end - data_start));
-        const char *host_start = host_tag + 8;
-        const char *host_end = memchr(host_start, '"',
-                                      (size_t)(line_end - host_start));
-        if (!data_end || !host_end) continue;
-        size_t dlen = (size_t)(data_end - data_start);
-        size_t hlen = (size_t)(host_end - host_start);
-        if (dlen == 0 || dlen >= MAX_CIPHER_LEN ||
-            hlen >= sizeof(g_app.outbox[0].host_id))
-            continue;
-        bool host_ok = true;
-        for (size_t i = 0; i < hlen; i++) {
-            unsigned char ch = (unsigned char)host_start[i];
-            if (!(isalnum(ch) || ch == '-' || ch == '_')) {
-                host_ok = false;
+        if (!started) {
+            if (had_comma || tlen != 1 || p[0] != '[') {
+                malformed = true;
                 break;
             }
+            started = true;
+            continue;
         }
-        if (!host_ok) continue;
-        bool data_ok = true;
-        for (size_t i = 0; i < dlen; i++) {
-            unsigned char ch = (unsigned char)data_start[i];
-            if (ch < 0x21 || ch > 0x7e || ch == '"' || ch == '\\') {
-                data_ok = false;
+        if (closed) { malformed = true; break; }
+        if (p[0] == ']') {
+            if (tlen != 1 || had_comma || (after_object && prev_comma)) {
+                malformed = true;
                 break;
             }
+            closed = true;
+            continue;
         }
-        if (!data_ok) continue;
-
-        outbox_entry_t *e = &g_app.outbox[g_app.outbox_count];
-        memset(e, 0, sizeof(*e));
-        e->char_uuid = (uint16_t)uuid_val;
-        memcpy(e->data, data_start, dlen);
-        e->data[dlen] = '\0';
-        if (hlen) memcpy(e->host_id, host_start, hlen);
-        e->host_id[hlen] = '\0';
-        e->acked = false;
-        e->sent = false;
-        if (!hosts_find_by_id(e->host_id)) e->host_id[0] = '\0';
-        transport_compute_msg_id((const uint8_t *)e->data, dlen, e->msg_id);
+        if (after_object && !prev_comma) { malformed = true; break; }
+        if (g_app.outbox_count >= MAX_OUTBOX) {
+            malformed = true;
+            break;
+        }
+        outbox_parse_ctx_t ctx = { .out = &g_app.outbox[g_app.outbox_count] };
+        if (!json_flat_parse_object(p, tlen, outbox_parse_record_cb, &ctx)) {
+            malformed = true;
+            break;
+        }
         g_app.outbox_count++;
+        after_object = true;
+        prev_comma = had_comma;
     }
-    if (!read_err && !line_overflow)
+    if (!read_err && !malformed)
         read_err = !secure_storage_reader_finish(r);
     secure_storage_line_reader_wipe(&lr);
     crypto_wipe(line, cap);
     free(line);
     secure_storage_reader_close(r);
 
-    if (read_err) {
+    if (read_err || malformed || !started || !closed ||
+        (after_object && prev_comma)) {
+        memset(g_app.outbox, 0, sizeof(g_app.outbox));
         g_app.outbox_count = 0;
-        app_log("Outbox", "Outbox file unreadable/corrupt; failing closed");
-        return false;
-    }
-    bool doc_ok = have_first && first_ch == '[' && last_ch == ']';
-    if (line_overflow || !doc_ok) {
-        g_app.outbox_count = 0;
-        app_log("Outbox", "Outbox file malformed; failing closed");
-        return false;
-    }
-    if (g_app.outbox_count == 0 && saw_uuid) {
-        app_log("Outbox", "Outbox contained no valid entries; failing closed");
+        app_log("Outbox", read_err
+                ? "Outbox file unreadable/corrupt; failing closed"
+                : "Outbox file malformed; failing closed");
         return false;
     }
     char logbuf[48];
@@ -3907,6 +4001,47 @@ bool app_nearby_reconcile_contact(const char *saved_name,
     return ok;
 }
 
+static bool pending_key_parse_cb(void *ctx,
+                                 const json_flat_field_t *fields,
+                                 size_t field_count)
+{
+    (void)ctx;
+    if (field_count != 2) return false;
+    pending_key_t rec;
+    memset(&rec, 0, sizeof(rec));
+    bool have_pub = false, have_received = false;
+    int64_t received = 0;
+    for (size_t i = 0; i < field_count; i++) {
+        const json_flat_field_t *f = &fields[i];
+        if (f->key_len == 6 && memcmp(f->key, "pubkey", 6) == 0) {
+            if (have_pub || f->type != JSON_FLAT_STRING ||
+                f->value_len == 0 ||
+                f->value_len >= sizeof(rec.pubkey_b64))
+                return false;
+            memcpy(rec.pubkey_b64, f->value, f->value_len);
+            rec.pubkey_b64[f->value_len] = '\0';
+            uint8_t raw[CRYPTO_PUBKEY_BYTES];
+            if (!crypto_b64_to_pubkey(rec.pubkey_b64, raw)) return false;
+            have_pub = true;
+        } else if (f->key_len == 8 && memcmp(f->key, "received", 8) == 0) {
+            if (have_received || !json_flat_to_i64(f, &received))
+                return false;
+            have_received = true;
+        } else {
+            return false;
+        }
+    }
+    if (!have_pub || !have_received) return false;
+    if (g_app.pending_key_count >= MAX_PENDING_KEYS) return false;
+    for (uint32_t i = 0; i < g_app.pending_key_count; i++) {
+        if (strcmp(g_app.pending_keys[i].pubkey_b64, rec.pubkey_b64) == 0)
+            return false;
+    }
+    rec.received_at = (time_t)received;
+    g_app.pending_keys[g_app.pending_key_count++] = rec;
+    return true;
+}
+
 bool app_pending_keys_load(void)
 {
     g_app.pending_key_count = 0;
@@ -3918,63 +4053,12 @@ bool app_pending_keys_load(void)
         app_log("PendingKeys", "Pending key file unreadable/corrupt; failing closed");
         return false;
     }
-    bool doc_ok = false;
-    {
-        size_t i = 0;
-        while (i < len && (unsigned char)buf[i] <= ' ') i++;
-        size_t j = len;
-        while (j > i && (unsigned char)buf[j - 1] <= ' ') j--;
-        doc_ok = i < j && buf[i] == '[' && buf[j - 1] == ']';
-    }
-    if (!doc_ok) {
-        secure_storage_free(buf, len);
-        app_log("PendingKeys", "Pending key file malformed; failing closed");
-        return false;
-    }
-
-    const char *p = buf;
-    while (g_app.pending_key_count < MAX_PENDING_KEYS) {
-        hal_cooperate();
-        const char *pk_str = strstr(p, "\"pubkey\":\"");
-        if (!pk_str) break;
-        pk_str += 10;
-        const char *end = strchr(pk_str, '"');
-        if (!end) break;
-
-        size_t klen = (size_t)(end - pk_str);
-        char pk_tmp[MAX_KEY_LEN];
-        uint8_t raw_pub[CRYPTO_PUBKEY_BYTES];
-        if (klen >= sizeof(pk_tmp)) {
-            p = end + 1;
-            continue;
-        }
-        memcpy(pk_tmp, pk_str, klen);
-        pk_tmp[klen] = '\0';
-        if (!crypto_b64_to_pubkey(pk_tmp, raw_pub)) {
-            p = end + 1;
-            continue;
-        }
-        pending_key_t *pk = &g_app.pending_keys[g_app.pending_key_count];
-        memset(pk, 0, sizeof(*pk));
-        memcpy(pk->pubkey_b64, pk_tmp, klen + 1);
-
-        const char *line_end = strchr(end, '\n');
-        const char *ts_str = strstr(pk_str, "\"received\":");
-        if (ts_str && (!line_end || ts_str < line_end)) {
-            long long ts_ll = 0;
-            if (sscanf(ts_str, "\"received\":%lld", &ts_ll) == 1)
-                pk->received_at = (time_t)ts_ll;
-        }
-
-        g_app.pending_key_count++;
-        p = end + 1;
-    }
-    bool bad_entries = (g_app.pending_key_count == 0 &&
-                        strstr(buf, "\"pubkey\":") != NULL);
+    bool ok = json_flat_parse_array(buf, len, pending_key_parse_cb, NULL);
     secure_storage_free(buf, len);
-    if (bad_entries) {
+    if (!ok) {
+        memset(g_app.pending_keys, 0, sizeof(g_app.pending_keys));
         g_app.pending_key_count = 0;
-        app_log("PendingKeys", "Pending key file contained no valid keys; failing closed");
+        app_log("PendingKeys", "Pending key file malformed; failing closed");
         return false;
     }
     return true;
@@ -4572,6 +4656,31 @@ static void process_stdin_command(char *cmd)
             }
         }
         printf("CMD:%s:test_write\n", ok ? "OK" : "ERR");
+        fflush(stdout);
+    }
+    else if (strncmp(cmd, "CMD:TEST_WRITE_VAULT:", 21) == 0) {
+        /* Desktop test harness only: atomically replace a vault-tier file
+         * with base64url-decoded test content for malformed fixture tests. */
+        const char *rest = cmd + 21;
+        const char *sep = strchr(rest, ':');
+        bool ok = false;
+        if (sep && sep > rest && (size_t)(sep - rest) < 64) {
+            char name[64];
+            memcpy(name, rest, (size_t)(sep - rest));
+            name[sep - rest] = '\0';
+            if (!strchr(name, '/') && !strstr(name, "..")) {
+                uint8_t raw[8192];
+                size_t raw_len = 0;
+                if (crypto_b64url_decode(sep + 1, raw, sizeof(raw),
+                                         &raw_len) &&
+                    secure_storage_write(SEC_TIER_VAULT, name, raw,
+                                         raw_len)) {
+                    ok = true;
+                }
+                crypto_wipe(raw, sizeof(raw));
+            }
+        }
+        printf("CMD:%s:test_write_vault\n", ok ? "OK" : "ERR");
         fflush(stdout);
     }
     else if (strncmp(cmd, "CMD:TEST_LOCKED_INBOX:", 22) == 0) {

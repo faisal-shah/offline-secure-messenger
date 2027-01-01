@@ -295,13 +295,16 @@ function currentDevice() {
 
 /* ---- Runtime connection state ---- */
 const runtime = new Map(); // deviceId -> { conn, link, status, sent:Set }
-let pendingUnpairResolve = null;
+const pendingUnpairs = new Map();
 
 /* ---- Authenticator provisioning state (memory only, never persisted) ---- */
 let totpPreview = null;
-let totpSendingDeviceId = null;
+const totpSendTokens = new Map();
 let totpQrDecodeSeq = 0;
 const pendingTotp = new Map();
+function totpBusy(deviceId) {
+  return totpSendTokens.has(deviceId) || pendingTotp.has(deviceId);
+}
 
 /* ---- Firmware update state ---- */
 let selectedFirmware = null;
@@ -724,6 +727,13 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
       deviceId = dev.id;
       const old = runtime.get(dev.id);
       if (old?.conn && old.conn !== conn) {
+        rejectPendingTotp(dev.id,
+          "Connection replaced before the OSM device confirmed the entry.");
+        if (updateSession && updateSession.deviceId === dev.id &&
+            updateSession.conn === old.conn && !updateSession.done &&
+            !updateSession.failed) {
+          failFirmwareUpdate(updateSession, "Connection replaced during firmware update.");
+        }
         old.sent?.clear();
         for (const pending of old.ackTimers?.values() || []) clearTimeout(pending);
         old.ackTimers?.clear();
@@ -785,8 +795,12 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
           fail("The OSM already has the maximum of 8 paired hosts.");
           return true;
         case "unpaired":
-          if (msg.hostId && msg.hostId !== state.host.id) {
+          if (msg.hostId !== state.host.id) {
             fail("Unexpected response from the OSM device.");
+            return true;
+          }
+          if (msg.reason === "expired") {
+            fail("Authentication timed out. Try connecting again.");
             return true;
           }
           if (existing) markUnpaired(existing.id, msg.reason, false);
@@ -847,9 +861,29 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
   });
 }
 
+class ChooserCancelledError extends Error {}
+
+async function pickBluetoothDevice() {
+  try {
+    return await requestBluetoothDevice();
+  } catch (e) {
+    if (e?.name === "NotFoundError") throw new ChooserCancelledError("cancelled");
+    throw e;
+  }
+}
+
+async function pickSerialPort() {
+  try {
+    return await requestSerialPort();
+  } catch (e) {
+    if (e?.name === "NotFoundError") throw new ChooserCancelledError("cancelled");
+    throw e;
+  }
+}
+
 function reportPairingError(e) {
   if (!e) return;
-  if (e.name === "NotFoundError") return; // chooser dismissed
+  if (e instanceof ChooserCancelledError) return; // chooser dismissed
   if (e.message === "Pairing cancelled.") return;
   showToast(e.message || "Pairing failed.", "error");
 }
@@ -862,7 +896,7 @@ async function pairNewBluetooth() {
   }
   let btDevice;
   try {
-    btDevice = await requestBluetoothDevice();
+    btDevice = await pickBluetoothDevice();
   } catch (e) {
     reportPairingError(e);
     return;
@@ -891,7 +925,7 @@ async function acquireSerialPort() {
     const free = ports.filter((port) => !inUse.has(port));
     if (free.length === 1) return free[0];
   }
-  return requestSerialPort();
+  return pickSerialPort();
 }
 
 async function pairNewUsb() {
@@ -902,7 +936,7 @@ async function pairNewUsb() {
   }
   let port;
   try {
-    port = await requestSerialPort();
+    port = await pickSerialPort();
   } catch (e) {
     reportPairingError(e);
     return;
@@ -963,7 +997,7 @@ async function repairDevice(dev) {
       }
       if (!btDevice) {
         if (!isWebBluetoothSupported()) throw new Error("Web Bluetooth is not available.");
-        btDevice = await requestBluetoothDevice();
+        btDevice = await pickBluetoothDevice();
       }
       await performPairing({
         link: new WebBluetoothLink(btDevice),
@@ -1016,7 +1050,7 @@ async function connectDevice(dev) {
       }
       if (!btDevice) {
         if (!isWebBluetoothSupported()) throw new Error("Web Bluetooth is not available in this browser.");
-        btDevice = await requestBluetoothDevice();
+        btDevice = await pickBluetoothDevice();
       }
       label = btDevice.name || dev.name;
       btId = btDevice.id;
@@ -1144,17 +1178,18 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
       return true;
     }
     case "unpaired":
+      if (msg.hostId !== state.host.id) return true;
       /* "ok" confirms this browser's own unpair request; unpairDevice()
        * removes the local record and reports success itself. */
       if (msg.reason === "ok") {
-        if (msg.hostId === state.host.id && pendingUnpairResolve) {
-          const resolve = pendingUnpairResolve;
-          pendingUnpairResolve = null;
-          resolve(true);
-        }
+        const resolve = pendingUnpairs.get(deviceId);
+        if (resolve) resolve(true);
         return true;
       }
-      if (msg.hostId && msg.hostId !== state.host.id) return true;
+      /* "expired" is a stale AUTH_RESPONSE challenge timeout; the device
+       * still keeps this host record, so keep the pairing and let the user
+       * reconnect instead of wiping the token/TOTP key. */
+      if (msg.reason === "expired") return true;
       return markUnpaired(deviceId, msg.reason);
     case "fw_ready":
     case "fw_ack":
@@ -1176,13 +1211,26 @@ function handleEnvelope(deviceId, conn, msg, msgId) {
 function markUnpaired(deviceId, reason, notify = true) {
   const dev = findDevice(deviceId);
   if (!dev) return false;
+  const prevPaired = dev.paired;
+  const prevToken = dev.token;
+  const prevTotp = dev.totpKey;
   dev.paired = false;
   dev.token = "";
   dev.totpKey = "";
   const saved = saveState();
+  if (!saved) {
+    dev.paired = prevPaired;
+    dev.token = prevToken;
+    dev.totpKey = prevTotp;
+  }
   const r = runtime.get(deviceId);
   if (r?.conn) {
     const conn = r.conn;
+    if (updateSession && updateSession.deviceId === deviceId &&
+        updateSession.conn === conn && !updateSession.done &&
+        !updateSession.failed) {
+      failFirmwareUpdate(updateSession, "Device unpaired during firmware update.");
+    }
     r.conn = null;
     r.link = null;
     r.status = "disconnected";
@@ -1191,9 +1239,13 @@ function markUnpaired(deviceId, reason, notify = true) {
   rejectPendingTotp(deviceId, "This device is no longer paired.");
   renderAll();
   if (notify) {
-    showToast(reason === "removed"
-      ? "Unpaired on the OSM device."
-      : "The OSM no longer recognizes this browser.", "error");
+    if (!saved) {
+      showToast("Could not save the unpair status in this browser.", "error");
+    } else {
+      showToast(reason === "removed"
+        ? "Unpaired on the OSM device."
+        : "The OSM no longer recognizes this browser.", "error");
+    }
   }
   return saved;
 }
@@ -1228,7 +1280,11 @@ async function flushOutbox(deviceId) {
     if (!dev.paired) break;
     r.sent.add(item.id);
     try {
-      await r.conn.sendEnvelope(item.envelope, { msgId: item.msgId });
+      const sentMsgId = await r.conn.sendEnvelope(item.envelope, { msgId: item.msgId });
+      if (/^[0-9a-f]{16}$/.test(sentMsgId) && item.msgId !== sentMsgId) {
+        item.msgId = sentMsgId;
+        saveState();
+      }
     } catch (err) {
       r.sent.delete(item.id);
       const conn = r.conn;
@@ -1301,19 +1357,19 @@ async function unpairDevice(deviceId) {
     try {
       confirmed = await new Promise((resolve) => {
         let timer = setTimeout(() => {
-          if (pendingUnpairResolve === done) pendingUnpairResolve = null;
+          if (pendingUnpairs.get(deviceId) === done)
+            pendingUnpairs.delete(deviceId);
           resolve(false);
         }, 2000);
         const done = (ok) => {
           clearTimeout(timer);
+          if (pendingUnpairs.get(deviceId) === done)
+            pendingUnpairs.delete(deviceId);
           resolve(ok);
         };
-        pendingUnpairResolve = done;
+        pendingUnpairs.set(deviceId, done);
         r.conn.sendEnvelope(buildUnpairEnvelope(state.host.id))
-          .catch(() => {
-            if (pendingUnpairResolve === done) pendingUnpairResolve = null;
-            done(false);
-          });
+          .catch(() => done(false));
       });
     } catch { /* device offline or link failed */ }
   }
@@ -1322,12 +1378,21 @@ async function unpairDevice(deviceId) {
   }
   rejectPendingTotp(deviceId,
     "This device was unpaired before it confirmed the authenticator entry.");
+  const prevDevices = state.devices;
+  const prevSelected = selectedDeviceId;
   runtime.delete(deviceId);
-  state.devices = state.devices.filter((d) => d.id !== deviceId);
+  state.devices = prevDevices.filter((d) => d.id !== deviceId);
   if (selectedDeviceId === deviceId) {
     selectedDeviceId = state.devices[0]?.id || null;
   }
-  saveState();
+  if (!saveState()) {
+    state.devices = prevDevices;
+    selectedDeviceId = prevSelected;
+    state.selectedDeviceId = prevSelected;
+    renderAll();
+    showToast("Could not save the unpair in this browser. The device record was kept.", "error");
+    return;
+  }
   renderAll();
   showToast(confirmed
     ? "Unpaired from the OSM device."
@@ -1361,12 +1426,20 @@ function confirmRemoveLocal(dev) {
     confirmLabel: "Remove device",
     danger: true,
     onConfirm: async () => {
+      const prevDevices = state.devices;
+      const prevSelected = selectedDeviceId;
+      state.devices = prevDevices.filter((d) => d.id !== dev.id);
+      if (selectedDeviceId === dev.id) selectedDeviceId = state.devices[0]?.id || null;
+      if (!saveState()) {
+        state.devices = prevDevices;
+        selectedDeviceId = prevSelected;
+        state.selectedDeviceId = prevSelected;
+        renderAll();
+        return;
+      }
       rejectPendingTotp(dev.id,
         "This device was removed before it confirmed the authenticator entry.");
-      state.devices = state.devices.filter((d) => d.id !== dev.id);
-      if (selectedDeviceId === dev.id) selectedDeviceId = state.devices[0]?.id || null;
       runtime.delete(dev.id);
-      saveState();
       renderAll();
     },
   });
@@ -1424,8 +1497,14 @@ function openHostSettings() {
             input.focus();
             return;
           }
+          const previousName = state.host.name;
           state.host.name = name;
-          saveState();
+          if (!saveState()) {
+            state.host.name = previousName;
+            error.textContent = "Could not save the browser name in this browser.";
+            input.focus();
+            return;
+          }
           renderHostChip();
           close();
           for (const dev of state.devices) {
@@ -1975,7 +2054,7 @@ function updateTotpSendButton() {
   const dev = currentDevice();
   const r = dev ? runtime.get(dev.id) : null;
   const connected = !!(dev && dev.paired && r?.status === "connected" && r.conn);
-  const busy = !!(dev && totpSendingDeviceId === dev.id);
+  const busy = !!(dev && totpBusy(dev.id));
   el.totpSendBtn.disabled = !(totpPreview && connected && !busy);
   let title = "";
   if (!totpPreview) title = "Enter a valid otpauth URI or Base32 secret first";
@@ -2120,7 +2199,7 @@ function rejectPendingTotp(deviceId, message) {
   if (!pending) return;
   clearTimeout(pending.timer);
   pendingTotp.delete(deviceId);
-  if (totpSendingDeviceId === deviceId) totpSendingDeviceId = null;
+  totpSendTokens.delete(deviceId);
   pending.reject(new Error(message));
   updateTotpSendButton();
 }
@@ -2130,9 +2209,10 @@ function handleTotpResponse(deviceId, msg) {
   if (pending) {
     clearTimeout(pending.timer);
     pendingTotp.delete(deviceId);
-    if (totpSendingDeviceId === deviceId) totpSendingDeviceId = null;
+    totpSendTokens.delete(deviceId);
     updateTotpSendButton();
   }
+  const viewThisDevice = selectedDeviceId === deviceId && activeTab === "totp";
   if (msg.type === "totp_ok") {
     if (pending) {
       pending.resolve({ entry: pending.entry, entryId: msg.entryId });
@@ -2145,7 +2225,7 @@ function handleTotpResponse(deviceId, msg) {
   if (pending) {
     pending.reject(new Error(message));
   } else {
-    setTotpStatus(message, true);
+    if (viewThisDevice) setTotpStatus(message, true);
     showToast(message, "error");
   }
 }
@@ -2175,7 +2255,7 @@ async function sendTotpProvision(dev, entry) {
     pending.timer = setTimeout(() => {
       if (pendingTotp.get(dev.id) !== pending) return;
       pendingTotp.delete(dev.id);
-      if (totpSendingDeviceId === dev.id) totpSendingDeviceId = null;
+      totpSendTokens.delete(dev.id);
       updateTotpSendButton();
       reject(new Error("Timed out waiting for the OSM device."));
     }, 15000);
@@ -2184,7 +2264,7 @@ async function sendTotpProvision(dev, entry) {
       if (pendingTotp.get(dev.id) !== pending) return;
       clearTimeout(pending.timer);
       pendingTotp.delete(dev.id);
-      if (totpSendingDeviceId === dev.id) totpSendingDeviceId = null;
+      totpSendTokens.delete(dev.id);
       updateTotpSendButton();
       reject(new Error(err?.message || "Could not send provisioning envelope."));
     });
@@ -2201,19 +2281,24 @@ async function onTotpSendClick() {
     return;
   }
   const entry = totpPreview;
-  totpSendingDeviceId = dev.id;
+  const targetId = dev.id;
+  const token = {};
+  totpSendTokens.set(targetId, token);
   setTotpStatus("Encrypting and sending to the OSM device…");
   updateTotpSendButton();
+  const viewThisDevice = () => selectedDeviceId === targetId && activeTab === "totp";
   try {
     const result = await sendTotpProvision(dev, entry);
-    setTotpStatus(`Saved on device (entry #${result.entryId}).`);
-    showToast(`Authenticator entry #${result.entryId} saved on the OSM device.`);
+    if (viewThisDevice())
+      setTotpStatus(`Saved on device (entry #${result.entryId}).`);
+    showToast(`Authenticator entry #${result.entryId} saved on ${dev.name}.`);
   } catch (err) {
     const message = err?.message || "Provisioning failed.";
-    setTotpStatus(message, true);
-    showToast(message, "error");
+    if (viewThisDevice()) setTotpStatus(message, true);
+    showToast(`${dev.name}: ${message}`, "error");
   } finally {
-    if (totpSendingDeviceId === dev.id) totpSendingDeviceId = null;
+    if (totpSendTokens.get(targetId) === token)
+      totpSendTokens.delete(targetId);
     updateTotpSendButton();
   }
 }
@@ -2491,8 +2576,15 @@ function renderQueue() {
       onClick: () => {
         const devNow = currentDevice();
         if (!devNow) return;
-        devNow.fromDevice = devNow.fromDevice.filter((x) => x.id !== item.id);
-        saveState();
+        const prev = devNow.fromDevice;
+        devNow.fromDevice = prev.filter((x) => x.id !== item.id);
+        if (!saveState()) {
+          devNow.fromDevice = prev;
+          renderSidebarDevices();
+          renderQueue();
+          updateQueueBadge();
+          return;
+        }
         renderSidebarDevices();
         renderQueue();
         updateQueueBadge();
@@ -2549,8 +2641,18 @@ function renderOutbox() {
       onClick: () => {
         const devNow = currentDevice();
         if (!devNow) return;
-        devNow.toDevice = devNow.toDevice.filter((x) => x.id !== item.id);
-        saveState();
+        const prev = devNow.toDevice;
+        devNow.toDevice = prev.filter((x) => x.id !== item.id);
+        if (!saveState()) {
+          devNow.toDevice = prev;
+          renderOutbox();
+          return;
+        }
+        const rNow = runtime.get(devNow.id);
+        const timer = rNow?.ackTimers?.get(item.id);
+        if (timer) clearTimeout(timer);
+        rNow?.ackTimers?.delete(item.id);
+        rNow?.sent?.delete(item.id);
         renderOutbox();
       },
     });

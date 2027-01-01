@@ -1031,6 +1031,11 @@ static uint8_t cp_get_token(uint8_t proto, uint64_t sub,
     } else {
         if (!req->have_perms) return FIDO_CTAP2_ERR_MISSING_PARAMETER;
         if (req->perms == 0) return FIDO_CTAP1_ERR_INVALID_PARAMETER;
+        const uint64_t known_perms = FIDO_PIN_PERM_MC | FIDO_PIN_PERM_GA |
+                                     FIDO_PIN_PERM_CM | FIDO_PIN_PERM_BE |
+                                     FIDO_PIN_PERM_LBW | FIDO_PIN_PERM_ACFG;
+        if ((req->perms & ~known_perms) != 0)
+            return FIDO_CTAP1_ERR_INVALID_PARAMETER;
         if (req->perms & (FIDO_PIN_PERM_BE | FIDO_PIN_PERM_LBW |
                           FIDO_PIN_PERM_ACFG))
             return FIDO_CTAP2_ERR_UNAUTHORIZED_PERMISSION;
@@ -1342,6 +1347,7 @@ bool fido_pin_reset_and_save(void)
     s_storage_fault = false;
     s_mismatch = 0;
     s_auth_blocked = false;
+    keys_clear_all();
     tokens_reset_all();
     bool ok = fido_pin_save();
     if (!ok) s_storage_fault = true;

@@ -538,6 +538,76 @@ def test_assign_key_later_badge_and_new_contact():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_assign_key_rolls_back_when_pending_key_save_fails():
+    work = tempfile.mkdtemp(prefix="osm_ui_assign_rollback_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect()
+        assert "CMD:OK:add:RollPeer" in "\n".join(o.cmd("CMD:ADD:RollPeer"))
+        own_pub = osm_pubkey(o)
+        _, peer_pk = make_peer_keys()
+        peer_b64 = base64.b64encode(peer_pk).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 1, desc="pending key")
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   desc="assign screen")
+
+        # Assigning an existing contact: contact save commits first, then the
+        # pending-key removal save fails; both must roll back together.
+        o.cmd("CMD:TEST_FAIL_STORAGE:data_pending_keys.json:write:io")
+        o.tap_obj("assign:RollPeer")
+        o.wait_for(lambda: "Storage error" in (o.text("assign_info") or ""),
+                   desc="assign storage error")
+        st = o.state()
+        rp = [c for c in st["contacts"] if c["name"] == "RollPeer"]
+        assert len(rp) == 1 and rp[0]["status"] == "PENDING_SENT", rp
+        assert rp[0]["pubkey"] == own_pub, rp
+        assert st["pending_keys"] == [peer_b64], st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("assign:RollPeer")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
+                   desc="assign retry succeeds")
+        st = o.state()
+        rp = [c for c in st["contacts"] if c["name"] == "RollPeer"]
+        assert len(rp) == 1 and rp[0]["status"] == "ESTABLISHED", rp
+        assert rp[0]["pubkey"] == peer_b64 and st["pending_keys"] == []
+
+        # Creating a new contact from a pending key rolls back on the same
+        # pending-key persistence failure and keeps the modal retryable.
+        _, peer2_pk = make_peer_keys()
+        peer2_b64 = base64.b64encode(peer2_pk).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{peer2_b64}".encode())
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY" and
+                   o.state()["pending"] == 1, desc="second pending key")
+        o.tap_obj("assign_new_contact_btn")
+        o.open_textarea("assign_contact_name_input")
+        o.type_text("NewRoll")
+        o.cmd("CMD:TEST_FAIL_STORAGE:data_pending_keys.json:write:io")
+        o.tap_obj("assign_create_btn")
+        o.wait_for(lambda: "Storage error" in (o.text("assign_new_error") or ""),
+                   desc="new contact storage error")
+        assert o.ui_state()["modals"] == "1"
+        st = o.state()
+        assert all(c["name"] != "NewRoll" for c in st["contacts"]), st
+        assert st["pending_keys"] == [peer2_b64], st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+        o.tap_obj("assign_create_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "KEY_EXCHANGE",
+                   desc="new contact retry succeeds")
+        st = o.state()
+        nr = [c for c in st["contacts"] if c["name"] == "NewRoll"]
+        assert len(nr) == 1 and nr[0]["status"] == "PENDING_RECEIVED", nr
+        assert nr[0]["pubkey"] == peer2_b64 and st["pending_keys"] == []
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # Messaging: on-screen keyboard, crypto round-trip, inbox, offline queue+ACK
 # ---------------------------------------------------------------------------
@@ -1375,8 +1445,11 @@ def test_outbox_screen_details_and_drop():
 def test_erase_all_device_data_release_flow():
     work = tempfile.mkdtemp(prefix="osm_ui_erase_")
     o = o2 = None
+    keep_host = None
     try:
         o = start_ready("Alice", work_dir=work)
+        keep_host = TcpClient(o.port, "KeepHost")
+        assert keep_host.connect(pair=True), keep_host.last_error
         _, peer_pk = make_peer_keys()
         pk_b64 = base64.b64encode(peer_pk).decode()
         old_id = o.device_info()["id"]
@@ -1424,6 +1497,9 @@ def test_erase_all_device_data_release_flow():
                 assert o.device_info()["id"] == old_id
                 assert len(o.state()["contacts"]) >= 1
                 assert os.path.isfile(os.path.join(work, "osm_data.img"))
+                st_after = o.state()
+                assert any(h["name"] == "KeepHost" for h in st_after["hosts"])
+                assert not any(h["connected"] for h in st_after["hosts"]), st_after
                 ca = TcpClient(o.port, "EraseProbe")
                 assert ca.connect(pair=False)
                 ca.disconnect()
@@ -1462,10 +1538,64 @@ def test_erase_all_device_data_release_flow():
         assert o2.ui_state()["screen"] == "HOME"
         assert o2.state()["contacts"] == []
     finally:
+        if keep_host:
+            try:
+                keep_host.disconnect()
+            except Exception:
+                pass
         if o:
             o.cleanup()
         if o2:
             o2.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_queued_pairing_prompt_closes_after_full_rejection():
+    work = tempfile.mkdtemp(prefix="osm_ui_hosts_queue_")
+    o = None
+    clients = []
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=True)
+        for i in range(7):
+            c = TcpClient(o.port, f"Seed{i}")
+            assert c.connect(pair=True), c.last_error
+            c.disconnect()
+        assert len(o.state()["hosts"]) == 7
+        o.cmd("CMD:AUTO_PAIR:0")
+        c8 = TcpClient(o.port, "QueuedA")
+        c9 = TcpClient(o.port, "QueuedB")
+        clients.extend([c8, c9])
+        assert c8.connect(pair=False)
+        assert c9.connect(pair=False)
+        c8.pair_request()
+        c9.pair_request()
+        o.wait_for(lambda: o.text("pair_host_name") == "QueuedA",
+                   desc="first queued pairing prompt")
+        o.tap_obj("pair_approve_btn")
+        assert c8._wait_auth(b"OSM:PAIR_OK2:", 3.0)
+        assert len(o.state()["hosts"]) == 8
+        o.wait_for(lambda: o.text("pair_host_name") == "QueuedB",
+                   desc="second queued pairing prompt")
+        o.tap_obj("pair_approve_btn")
+        full = c9.poll_until(
+            lambda ms: any(d.startswith(b"OSM:PAIR_FULL") for _, d in ms),
+            timeout=3.0)
+        assert full, "second queued host did not receive PAIR_FULL"
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True) is None,
+                   timeout=3.0,
+                   desc="pairing prompt hidden after full rejection")
+        assert len(o.state()["hosts"]) == 8
+    finally:
+        for c in clients:
+            try:
+                c.disconnect()
+            except Exception:
+                pass
+        if o:
+            try:
+                o.cleanup()
+            except Exception:
+                pass
         shutil.rmtree(work, ignore_errors=True)
 
 

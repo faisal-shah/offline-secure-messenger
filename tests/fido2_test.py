@@ -1228,6 +1228,11 @@ def test_ctap2_rejects_duplicate_cbor_keys_and_invalid_utf8():
         dup_key = b"\xa2\x01\x58\x20" + bytes(32) + b"\x01\x58\x20" + bytes(32)
         status, _, _ = ctap2_call(host, sim, 0x01, dup_key, action=None)
         assert status == 0x12
+        # Same duplicate key with a non-minimal (non-canonical) encoding.
+        noncanon = (b"\xa2\x18\x01\x58\x20" + bytes(32) +
+                    b"\x01\x58\x20" + bytes(32))
+        status, _, _ = ctap2_call(host, sim, 0x01, noncanon, action=None)
+        assert status == 0x12
         status, _, _ = ctap2_call(host, sim, 0x01, b"\xa1\x01\x61\xff",
                                   action=None)
         assert status == 0x12
@@ -1463,6 +1468,27 @@ def test_ui_presence_prompt_touch_approve_cancel_and_lock():
         o.cmd("CMD:UNLOCK:123456")
         lines = o.cmd("CMD:FIDO_STATE")
         assert any("unlocked=1" in l and "creds=1" in l for l in lines), lines
+
+        # Locking resets HID channel state; allocate a fresh CID for the test.
+        init_lines = o.cmd("CMD:FIDO_HID:" + hid_packets(
+            0xFFFFFFFF, 0x86, b"12345678")[0].hex())
+        init_reports = extract_prefixed(init_lines, "CMD:FIDO_HID_OUT:")
+        init_msg = decode_hid_messages(init_reports)[0]
+        cid = struct.unpack(">I", init_msg[2][8:12])[0]
+
+        # A visible FIDO prompt must not reset the vault auto-lock timer every
+        # second through its countdown refresh.
+        assert "CMD:OK:auto_lock:1" in "\n".join(o.cmd("CMD:SET_AUTO_LOCK:1"))
+        mc2 = make_credential_req(rp_id="auto-lock.example", user_id=b"u2",
+                                  user_name="bob", rk=True)
+        msgs = ui_send_cbor(0x01, mc2)
+        assert not msgs
+        o.wait_for(lambda: o.find("fido_approve_btn", name_only=True),
+                   desc="FIDO prompt for auto-lock check")
+        assert "CMD:OK:sim_idle:59000" in "\n".join(o.cmd("CMD:SIM_IDLE:59000"))
+        o.wait_for(lambda: o.state()["locked"] == 1, timeout=4.0,
+                   desc="auto-lock during FIDO prompt countdown")
+        assert o.find("fido_approve_btn", name_only=True) is None
     finally:
         if o:
             try:
@@ -1568,6 +1594,12 @@ def test_ctap2_clientpin_pin_spec_and_uv_assertion():
             st, _ = pin.call({1: 2, 2: 9, 3: ka, 6: b"\0" * 16,
                               9: bad_perm})
             assert st == 0x40, (hex(bad_perm), hex(st))
+        # Reserved/unknown permission bits are rejected instead of silently
+        # masked into a zero-permission token.
+        for bad_perm in (0x40, 0x80, 0x100):
+            st, _ = pin.call({1: 2, 2: 9, 3: ka, 6: b"\0" * 16,
+                              9: bad_perm})
+            assert st == 0x02, (hex(bad_perm), hex(st))
         assert pin.get_token("1234", 0x01)[0] == 0x14  # rpId required for mc
         st, legacy = pin.get_token("1234")
         assert st == 0 and len(legacy) == 32
