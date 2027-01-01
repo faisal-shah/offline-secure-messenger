@@ -136,11 +136,12 @@ def candidate_ttys(port_hint: str | None = None,
                    tty_glob: str = DEFAULT_TTY_GLOB) -> list[str]:
     """Ordered tty candidates for opening/reopening a debug console.
 
-    Explicit ports are tried first. When a USB identity is known (for example
-    across a reboot), only ttys on that physical device are returned: exact
-    VID/PID/serial/devpath/interface matches first, then same-devpath matches
-    for USB mode switches whose descriptor differs (USJ vs composite). This
-    never falls back to an unrelated board on a multi-board bench.
+    An explicit port hint restricts the search to that port only. When a USB
+    identity is known (for example across a reboot), only ttys on that
+    physical device are returned: exact VID/PID/serial/devpath/interface
+    matches first, then same-devpath matches for USB mode switches whose
+    descriptor differs (USJ vs composite). An explicit hint never falls back
+    to an unrelated board on a multi-board bench.
     """
     out: list[str] = []
     infos = scan_osm_ttys(sysfs_root, tty_glob)
@@ -186,13 +187,12 @@ def candidate_ttys(port_hint: str | None = None,
         return out
 
     if port_hint:
-        add(port_hint)
+        # Explicit port selection must not silently drift to another board
+        # when the requested node is missing or still resetting.
+        return [port_hint]
     for info in infos:
         if info["pid"] in OSM_USJ_PIDS:
             add(info["tty"])
-    if not out and port_hint and not os.path.exists(port_hint):
-        # Let the caller produce a clear open error/diagnostic.
-        out.append(port_hint)
     return out
 
 

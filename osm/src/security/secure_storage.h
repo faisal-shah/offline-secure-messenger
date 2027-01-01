@@ -62,6 +62,7 @@ typedef enum {
     SEC_TEST_OP_ANY = 0,
     SEC_TEST_OP_WRITE = 1,
     SEC_TEST_OP_REMOVE = 2,
+    SEC_TEST_OP_READ = 3,
 } sec_test_op_t;
 
 void secure_storage_test_fail_next(const char *name, sec_test_op_t op,

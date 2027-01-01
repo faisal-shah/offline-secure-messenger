@@ -31,6 +31,9 @@
 #include "hal/hal_time.h"
 #include "hal/hal_log.h"
 #include "screens/scr_update.h"
+#include "screens/scr_hosts.h"
+#include "screens/scr_fido_prompt.h"
+#include "fido/fido.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -321,6 +324,11 @@ static void handle_begin(int client_idx, const char *b64, size_t b64_len)
     }
     if (!hal_ota_supported()) {
         app_send_to_client(client_idx, "OSM:FW_DENIED:unsupported");
+        return;
+    }
+    if (scr_hosts_pair_prompt_visible() || fido_user_presence_pending() ||
+        scr_fido_prompt_visible()) {
+        app_send_to_client(client_idx, "OSM:FW_DENIED:busy");
         return;
     }
     uint8_t raw[FW_UPDATE_HEADER_SIZE];

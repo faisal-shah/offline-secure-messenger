@@ -40,11 +40,22 @@ static void back_cb(lv_event_t *e)
 
 static void assign_to_contact_cb(lv_event_t *e)
 {
-    uint32_t contact_idx = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
-    if (contact_idx >= g_app.contact_count) return;
+    uint32_t contact_id = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
     if (current_pending_idx >= g_app.pending_key_count) return;
 
-    contact_t *c = &g_app.contacts[contact_idx];
+    /* Rows are rebuilt on contact changes, but revalidate by stable contact ID
+     * and status so a stale button cannot overwrite an already-established
+     * contact key (e.g. after a nearby upgrade while this screen was open). */
+    contact_t *c = contacts_find_by_id(contact_id);
+    if (!c) {
+        scr_assign_key_refresh();
+        return;
+    }
+    if (c->status != CONTACT_PENDING_SENT) {
+        current_pending_idx = 0;
+        scr_assign_key_refresh();
+        return;
+    }
     const char *pubkey = g_app.pending_keys[current_pending_idx].pubkey_b64;
     char old_pubkey[MAX_KEY_LEN];
     snprintf(old_pubkey, sizeof(old_pubkey), "%s", c->public_key);
@@ -370,6 +381,12 @@ void scr_assign_key_create(void)
     lv_obj_set_pos(new_contact_ok_btn, 222, 132);
 }
 
+void scr_assign_key_refresh_if_active(void)
+{
+    if (g_app.current_screen == SCR_ASSIGN_KEY)
+        scr_assign_key_refresh();
+}
+
 void scr_assign_key_refresh(void)
 {
     if (!contact_list) return;
@@ -427,7 +444,7 @@ void scr_assign_key_refresh(void)
         lv_obj_set_style_shadow_width(btn, 0, 0);
         lv_obj_set_style_pad_left(btn, 10, 0);
         lv_obj_add_event_cb(btn, assign_to_contact_cb, LV_EVENT_CLICKED,
-                            (void *)(uintptr_t)i);
+                            (void *)(uintptr_t)c->id);
         ui_set_name_fmt(btn, "assign:%s", c->name);
 
         lv_obj_t *ico = lv_label_create(btn);

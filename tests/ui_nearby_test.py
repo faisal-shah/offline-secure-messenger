@@ -1179,6 +1179,128 @@ def test_nearby_reconciles_pending_keys_and_upgrades_pending_contact():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_nearby_upgrade_pending_blocks_stale_assign_key():
+    work = tempfile.mkdtemp(prefix="osm_ui_nearby_assign_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=True)
+        ca = TcpClient(o.port, "Host")
+        assert ca.connect(pair=True), ca.last_error
+
+        # Pending contact + incoming host key opens Assign Key with a row.
+        lines = o.cmd("CMD:ADD:Target")
+        assert any(l.startswith("CMD:OK:add:Target:") for l in lines), lines
+        _, k1 = make_peer_keys()
+        k1_pub = b64_pub(k1)
+        ca.send_message(CHAR_UUID_RX, b"OSM:KEY:" + k1_pub.encode())
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   timeout=4.0, desc="assign key screen")
+        o.wait_for(lambda: o.find("assign:Target", name_only=True) is not None,
+                   desc="assign Target row")
+
+        # A nearby exchange upgrades Target to an established contact with
+        # k2 while the Assign Key screen is open behind the prompt. The stale
+        # assign row must be removed and the established key must not be
+        # overwritten with pending key k1.
+        _, k2 = make_peer_keys()
+        k2_pub = b64_pub(k2)
+        o.cmd(f"CMD:PEER_SIM_REQUEST:Target:OSM-201020102010:{k2_pub}")
+        wait_peer(o, lambda s: s["prompt"] == 1, desc="upgrade prompt")
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 2 and
+                  s["prompt_status"] == 0, desc="upgrade approved")
+        assert o.find("assign:Target", name_only=True) is None
+        assert o.state()["pending_keys"] == [k1_pub]
+        target = [c for c in o.state()["contacts"] if c["name"] == "Target"]
+        assert len(target) == 1 and target[0]["status"] == "ESTABLISHED"
+        assert target[0]["pubkey"] == k2_pub
+
+        # Keep the Assign Key screen from being influenced by the result.
+        o.tap_obj("peer_prompt_approve_btn")
+        wait_peer(o, lambda s: s["prompt"] == 0, desc="dismiss result")
+        assert o.ui_state()["screen"] == "ASSIGN_KEY"
+        assert o.find("assign:Target", name_only=True) is None
+        assert o.state()["pending_keys"] == [k1_pub]
+    finally:
+        if ca:
+            try:
+                ca.disconnect()
+            except Exception:
+                pass
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_nearby_rollback_reload_failure_fails_closed():
+    work = tempfile.mkdtemp(prefix="osm_ui_nearby_rollback_")
+    o = None
+    try:
+        o = start_ready("Bob", work_dir=work, auto_pair=True)
+        _, k = make_peer_keys()
+        o.cmd(f"CMD:PEER_SIM_REQUEST:FailRoll:OSM-313131313131:{b64_pub(k)}")
+        wait_peer(o, lambda s: s["prompt"] == 1, desc="rollback prompt")
+        # Requester link fails after commit so the responder tries to roll the
+        # contact back. The rollback delete save fails (skip the initial commit
+        # save) and its reload read fails too: the only safe outcome is lock.
+        assert any(l.startswith("CMD:OK:peer_resp_fail")
+                   for l in o.cmd("CMD:PEER_SIM_RESP_FAIL:1"))
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io:1:1"))
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:read:io:0:1"))
+        o.tap_obj("peer_prompt_approve_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="fail-closed lock screen")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert any("locked=1" in l for l in ls), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert any("available=1" in l and "storage=1" in l for l in rec), rec
+        assert o.state()["contacts"] == []
+        st = peer_state(o)
+        assert st["prompt"] == 0 and st["state"] == 0, st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_nearby_cleanup_outbox_reload_failure_fails_closed():
+    work = tempfile.mkdtemp(prefix="osm_ui_nearby_cleanup_fail_")
+    o = None
+    try:
+        o = start_ready("Bob", work_dir=work, auto_pair=True)
+        assert any(l.startswith("CMD:OK:add:Pending")
+                   for l in o.cmd("CMD:ADD:Pending"))
+        assert o.state()["outbox"] == 1
+        _, k = make_peer_keys()
+        o.cmd(f"CMD:PEER_SIM_REQUEST:Pending:OSM-414141414141:{b64_pub(k)}")
+        wait_peer(o, lambda s: s["prompt"] == 1, desc="cleanup prompt")
+        # The nearby upgrade queues cleanup of the pending contact's key
+        # envelope; failing its outbox save and rollback load must fail closed
+        # instead of showing a success modal while locked.
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io"))
+        assert any(l.startswith("CMD:OK:test_fail_storage") for l in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:read:io"))
+        o.tap_obj("peer_prompt_approve_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="fail-closed lock screen")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert any("locked=1" in l for l in ls), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert any("available=1" in l and "storage=1" in l for l in rec), rec
+        st = peer_state(o)
+        assert st["prompt"] == 0 and st["state"] == 0, st
+        assert o.state()["contacts"] == []
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+    finally:
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def test_nearby_passive_wake_rate_limit(monkeypatch):
     monkeypatch.setenv("OSM_SCREEN_POWER", "1")
     monkeypatch.setenv("OSM_SCREEN_DIM_MS", "150")

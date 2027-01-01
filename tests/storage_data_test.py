@@ -1458,3 +1458,158 @@ def test_outbox_routing_is_persisted_before_sending(tmp_path):
         if ca:
             ca.disconnect()
         _kill_proc(o)
+
+
+def test_locked_inbox_clear_remove_failure_rewrites_empty_and_never_replays(tmp_path):
+    work = tmp_path / "inbox_remove_fail"
+    work.mkdir()
+    o = o2 = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
+        assert _has(o.cmd("CMD:TEST_LOCKED_INBOX:2"),
+                    "CMD:OK:test_locked_inbox")
+        assert o.state().get("inbox") == 2
+        # Removing the file fails; the clear path must still persist an empty
+        # queue atomically instead of leaving processed entries for replay.
+        _arm(o, "data_locked_inbox.json:remove:io")
+        assert _has(o.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+        assert o.state()["inbox"] == 0
+        _kill_proc(o)
+        o = None
+
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            ls = o2.cmd("CMD:LOCK_STATE")
+            assert _has(ls, "locked=1") and _has(ls, "inbox=0"), ls
+            rec = o2.cmd("CMD:RECOVERY_STATE")
+            assert _has(rec, "inbox=0") and _has(rec, "available=0"), rec
+            assert _has(o2.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+            assert o2.state()["inbox"] == 0
+        finally:
+            o2.stop()
+            o2 = None
+    finally:
+        _kill_proc(o2)
+        _kill_proc(o)
+
+
+def test_locked_inbox_clear_total_failure_fails_closed(tmp_path):
+    work = tmp_path / "inbox_clear_fail"
+    work.mkdir()
+    o = o2 = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        assert _has(o.cmd("CMD:LOCK"), "CMD:OK:lock")
+        assert _has(o.cmd("CMD:TEST_LOCKED_INBOX:2"),
+                    "CMD:OK:test_locked_inbox")
+        # Both remove and the empty-rewrite fallback fail: unlock must not
+        # proceed with an unlockable inbox whose entries would replay.
+        _arm(o, "data_locked_inbox.json:any:io:0:2")
+        res = o.cmd(f"CMD:UNLOCK:{PIN}")
+        assert _has(res, "CMD:ERR:unlock_failed"), res
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1") and _has(ls, "transport=0"), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        assert o.ui_state().get("screen") == "LOCK"
+        _kill_proc(o)
+        o = None
+
+        # After storage recovers, a reboot can unlock and clear normally.
+        o2 = _spawn(str(work), sd=False, auto_unlock=None)
+        try:
+            assert _has(o2.cmd(f"CMD:UNLOCK:{PIN}"), "CMD:OK:unlock")
+            assert o2.state()["inbox"] == 0
+        finally:
+            o2.stop()
+            o2 = None
+    finally:
+        _kill_proc(o2)
+        _kill_proc(o)
+
+
+def test_contact_delete_outbox_reload_failure_does_not_restore_after_lock(tmp_path):
+    work = tmp_path / "delete_outbox_reload_fail"
+    work.mkdir()
+    o = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        _, peer_pk = make_peer_keys()
+        assert _has(o.cmd(
+            "CMD:ADD_CONTACT:SecretPeer:2:" +
+            base64.b64encode(peer_pk).decode()), "CMD:OK:add_contact")
+        assert _has(o.cmd("CMD:SEND:SecretPeer:TOP-SECRET-PLAINTEXT"),
+                    "CMD:OK:send:SecretPeer:")
+        st = o.state()
+        assert st["outbox"] == 1 and st["messages"], st
+
+        # Messages are persisted as removed first; then outbox persist fails
+        # and the outbox reload also fails, so the storage boundary fails
+        # closed and wipes vault RAM. The delete caller must not restore its
+        # plaintext message/outbox backups after the lock.
+        _arm(o, "data_outbox.json:write:io")
+        _arm(o, "data_outbox.json:read:io")
+        res = o.cmd("CMD:DELETE:SecretPeer")
+        assert _has(res, "CMD:ERR:delete_failed:SecretPeer"), res
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert _has(ls, "locked=1"), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert _has(rec, "available=1") and _has(rec, "storage=1"), rec
+        st = o.state()
+        assert st["messages"] == [] and st["contacts"] == [], st
+        assert st["outbox"] == 0 and st["locked"] == 1, st
+        lines = o.state_lines()
+        assert not any("TOP-SECRET-PLAINTEXT" in line for line in lines), lines
+    finally:
+        _kill_proc(o)
+
+
+def test_unpair_reassigns_outbox_across_outbox_write_failure(tmp_path):
+    work = tmp_path / "unpair_outbox"
+    work.mkdir()
+    o = None
+    host_a = host_b = None
+    try:
+        o = _start_ready(str(work), sd=False)
+        host_a, _sk, _pk = _pair_and_establish(o)
+        host_b = TcpClient(o.port, "Phone")
+        assert host_b.connect(pair=True), host_b.last_error
+        st = o.state()
+        assert len(st["hosts"]) == 2
+
+        assert _has(o.cmd(f"CMD:SET_ACTIVE_HOST:{host_a.host_id}"),
+                    "CMD:OK:set_active_host")
+        # Send while host A will not ACK so the outbox entry remains targeted
+        # at A, then fail every outbox persistence write across the unpair.
+        assert _has(o.cmd("CMD:SEND:Peer:reroute"), "CMD:OK:send:Peer:")
+        assert o.state()["outbox"] == 1
+        _arm(o, "data_outbox.json:write:io:0:100000")
+        assert _has(o.cmd(f"CMD:UNPAIR_HOST:{host_a.host_id}"),
+                    "CMD:OK:unpair_host")
+        st = o.state()
+        assert len(st["hosts"]) == 1 and st["active_host"] == host_b.host_id
+        # While the write keeps failing, nothing must be stranded to host A;
+        # host B must not receive the envelope until routing persists.
+        time.sleep(0.3)
+        assert not any(d.startswith(b"OSM:MSG:")
+                       for _, d in host_b.poll(timeout=0.3))
+        st = o.state()
+        assert st["outbox"] == 1, st
+
+        # Once storage recovers, the persisted stale host id is normalized
+        # (or the cleared in-memory routing assigned) to active host B and
+        # the envelope is delivered + ACKed.
+        assert _has(o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR"),
+                    "CMD:OK:test_fail_storage")
+        msgs = host_b.poll_until(
+            lambda ms: any(d.startswith(b"OSM:MSG:") for _, d in ms),
+            timeout=3.0)
+        assert any(d.startswith(b"OSM:MSG:") for _, d in msgs), msgs
+        o.wait_for(lambda: o.state()["outbox"] == 0, desc="outbox ACKed")
+    finally:
+        if host_a:
+            host_a.disconnect()
+        if host_b:
+            host_b.disconnect()
+        _kill_proc(o)

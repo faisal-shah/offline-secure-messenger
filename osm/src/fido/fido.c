@@ -89,6 +89,12 @@ static bool s_storage_error;
 static uint32_t s_up_timeout_ms = FIDO_UP_TIMEOUT_DEFAULT_MS;
 static fido_ui_show_fn s_show_ui;
 static fido_ui_hide_fn s_hide_ui;
+static fido_ui_refresh_fn s_refresh_ui;
+
+static void notify_ui_refresh(void)
+{
+    if (s_refresh_ui) s_refresh_ui();
+}
 
 /* Single-threaded app/UI task owns all FIDO state. */
 static FIDO_EXT_RAM_BSS uint8_t s_tx[FIDO_MAX_RESPONSE + 2];
@@ -171,6 +177,7 @@ static uint8_t reset_all_state(void)
     bool pin_ok = cred_ok && fido_pin_reset_and_save();
     if (cred_ok && pin_ok) {
         storage_flag(true);
+        notify_ui_refresh();
         return FIDO_CTAP2_OK;
     }
     storage_flag(false);
@@ -560,6 +567,7 @@ static uint8_t build_make_credential_body(const fido_pending_t *p,
         return FIDO_CTAP2_ERR_PROCESSING;
     }
     storage_flag(true);
+    notify_ui_refresh();
 
     cbor_writer_t w;
     cbor_writer_init(&w, s_tx + 1, FIDO_MAX_RESPONSE - 1);
@@ -914,6 +922,7 @@ static void pending_finish_approved(void)
         else u2f_send(&sink, FIDO_SW_CONDITIONS_NOT_SATISFIED, 0);
     }
     pending_wipe();
+    notify_ui_refresh();
 }
 
 /* ---- CTAP2 command handlers ---- */
@@ -1507,6 +1516,7 @@ static void handle_client_pin(const fido_sink_t *sink,
         ctap2_send_body(sink, FIDO_CTAP2_OK, out_len);
     else
         ctap2_error(sink, status);
+    notify_ui_refresh();
 }
 
 /* ---- credential management (0x0A) ---- */
@@ -1719,6 +1729,7 @@ static bool store_delete_credential(uint32_t idx)
     storage_flag(true);
     ga_next_clear();
     cm_clear();
+    notify_ui_refresh();
     return true;
 }
 
@@ -2032,6 +2043,7 @@ static uint8_t cm_sub_update_user(const cm_req_t *req)
         return FIDO_CTAP2_ERR_PROCESSING;
     }
     storage_flag(true);
+    notify_ui_refresh();
     return FIDO_CTAP2_OK;
 }
 
@@ -2115,10 +2127,12 @@ uint32_t fido_up_timeout_ms(void)
     return s_up_timeout_ms;
 }
 
-void fido_set_ui_hooks(fido_ui_show_fn show, fido_ui_hide_fn hide)
+void fido_set_ui_hooks(fido_ui_show_fn show, fido_ui_hide_fn hide,
+                       fido_ui_refresh_fn refresh)
 {
     s_show_ui = show;
     s_hide_ui = hide;
+    s_refresh_ui = refresh;
 }
 
 void fido_on_transport_reset(const void *origin)

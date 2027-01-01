@@ -12,6 +12,7 @@
 #include "app.h"
 #include "hal/hal_time.h"
 #include "screens/ui_common.h"
+#include "lp_stats.h"
 
 #include "esp_heap_caps.h"
 #include "esp_pm.h"
@@ -22,6 +23,7 @@
 #include "lvgl.h"
 #include "misc/lv_timer_private.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,20 +43,6 @@
 #else
 #define LP_USJ_NO_AUTO_LS CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION
 #endif
-
-typedef struct {
-    uint32_t entries;
-    uint32_t exits;
-    uint32_t zero_exits;
-    uint64_t expected_us;
-    uint64_t actual_us;
-    uint32_t expected_max_us;
-    uint32_t min_us;
-    uint32_t max_us;
-    uint32_t ge1ms;
-    uint32_t ge5ms;
-    uint32_t ge10ms;
-} lp_counters_t;
 
 typedef struct {
     uint32_t magic;
@@ -96,18 +84,6 @@ typedef struct {
     uint32_t heap_after;
 } lp_result_t;
 
-static volatile uint32_t s_entries;
-static volatile uint32_t s_exits;
-static volatile uint32_t s_zero_exits;
-static volatile uint64_t s_expected_us;
-static volatile uint64_t s_actual_us;
-static volatile uint32_t s_expected_max_us;
-static volatile uint32_t s_min_us = UINT32_MAX;
-static volatile uint32_t s_max_us;
-static volatile uint32_t s_ge1ms;
-static volatile uint32_t s_ge5ms;
-static volatile uint32_t s_ge10ms;
-
 enum {
     LP_IDLE = 0,
     LP_ON_PHASE,
@@ -133,31 +109,14 @@ static esp_timer_handle_t s_safety_timer;
 static esp_err_t lp_sleep_enter_cb(int64_t sleep_time_us, void *arg)
 {
     (void)arg;
-    uint32_t expected = sleep_time_us > 0 ? (uint32_t)sleep_time_us : 0;
-    s_entries++;
-    s_expected_us += (uint64_t)expected;
-    if (expected > s_expected_max_us) s_expected_max_us = expected;
+    lp_stats_enter(sleep_time_us);
     return ESP_OK;
 }
 
 static esp_err_t lp_sleep_exit_cb(int64_t slept_us, void *arg)
 {
     (void)arg;
-    uint32_t d = slept_us > 0
-                     ? (slept_us > (int64_t)UINT32_MAX ? UINT32_MAX
-                                                       : (uint32_t)slept_us)
-                     : 0;
-    s_exits++;
-    if (d == 0) {
-        s_zero_exits++;
-        return ESP_OK;
-    }
-    s_actual_us += (uint64_t)d;
-    if (s_min_us == UINT32_MAX || d < s_min_us) s_min_us = d;
-    if (d > s_max_us) s_max_us = d;
-    if (d >= 1000u) s_ge1ms++;
-    if (d >= 5000u) s_ge5ms++;
-    if (d >= 10000u) s_ge10ms++;
+    lp_stats_exit(slept_us);
     return ESP_OK;
 }
 #endif
@@ -166,20 +125,7 @@ static void lp_safety_arm(uint64_t timeout_us);
 
 static lp_counters_t lp_snapshot(void)
 {
-    lp_counters_t c;
-    memset(&c, 0, sizeof(c));
-    c.entries = s_entries;
-    c.exits = s_exits;
-    c.zero_exits = s_zero_exits;
-    c.expected_us = s_expected_us;
-    c.actual_us = s_actual_us;
-    c.expected_max_us = s_expected_max_us;
-    c.min_us = (s_exits > s_zero_exits && s_min_us != UINT32_MAX) ? s_min_us : 0;
-    c.max_us = s_max_us;
-    c.ge1ms = s_ge1ms;
-    c.ge5ms = s_ge5ms;
-    c.ge10ms = s_ge10ms;
-    return c;
+    return lp_stats_snapshot();
 }
 
 static void lp_counters_delta(const lp_counters_t *now, const lp_counters_t *base,
@@ -206,17 +152,7 @@ static void lp_counters_delta(const lp_counters_t *now, const lp_counters_t *bas
 
 void low_power_reset_stats(void)
 {
-    s_entries = 0;
-    s_exits = 0;
-    s_zero_exits = 0;
-    s_expected_us = 0;
-    s_actual_us = 0;
-    s_expected_max_us = 0;
-    s_min_us = UINT32_MAX;
-    s_max_us = 0;
-    s_ge1ms = 0;
-    s_ge5ms = 0;
-    s_ge10ms = 0;
+    lp_stats_reset();
 }
 
 bool low_power_serial_quiet(void)

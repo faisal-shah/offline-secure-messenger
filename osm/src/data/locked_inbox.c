@@ -251,6 +251,23 @@ static bool locked_inbox_emit(json_stream_write_fn write, void *ctx,
     return o.ok;
 }
 
+static bool persist_empty_inbox(void)
+{
+    if (!secure_storage_exists(SEC_TIER_DEVICE, LOCKED_INBOX_FILE))
+        return true;
+    if (secure_storage_remove(SEC_TIER_DEVICE, LOCKED_INBOX_FILE))
+        return true;
+    /* If remove fails, atomically replacing with a valid empty list still
+     * prevents a reboot from replaying already-processed envelopes. */
+    static const char empty[] = "[\n]\n";
+    if (secure_storage_write(SEC_TIER_DEVICE, LOCKED_INBOX_FILE,
+                             empty, sizeof(empty) - 1)) {
+        hal_log("Lock", "Locked inbox emptied by rewrite after remove failure");
+        return true;
+    }
+    return false;
+}
+
 bool locked_inbox_save(void)
 {
     if (g_app.locked_inbox_corrupt) {
@@ -259,9 +276,7 @@ bool locked_inbox_save(void)
         return false;
     }
     if (g_app.locked_inbox_count == 0) {
-        if (!secure_storage_exists(SEC_TIER_DEVICE, LOCKED_INBOX_FILE))
-            return true;
-        if (!secure_storage_remove(SEC_TIER_DEVICE, LOCKED_INBOX_FILE)) {
+        if (!persist_empty_inbox()) {
             g_app.storage_error = true;
             return false;
         }
@@ -304,16 +319,16 @@ bool locked_inbox_add(const char *host_id, const char *envelope)
     return true;
 }
 
-void locked_inbox_clear(void)
+bool locked_inbox_clear(void)
 {
-    memset(g_app.locked_inbox, 0, sizeof(g_app.locked_inbox));
+    crypto_wipe(g_app.locked_inbox, sizeof(g_app.locked_inbox));
     g_app.locked_inbox_count = 0;
-    if (secure_storage_exists(SEC_TIER_DEVICE, LOCKED_INBOX_FILE) &&
-        !secure_storage_remove(SEC_TIER_DEVICE, LOCKED_INBOX_FILE)) {
+    if (!persist_empty_inbox()) {
         g_app.locked_inbox_corrupt = true;
         g_app.storage_error = true;
-        hal_log("Lock", "Could not remove locked inbox file");
-        return;
+        hal_log("Lock", "Could not clear locked inbox file");
+        return false;
     }
     g_app.locked_inbox_corrupt = false;
+    return true;
 }

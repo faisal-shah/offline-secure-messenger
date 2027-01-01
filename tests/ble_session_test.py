@@ -44,6 +44,55 @@ def test_ble_session_state_machine_host_units():
         assert qrun.returncode == 0, qrun.stdout + qrun.stderr
         assert "TRANSPORT_QEMU_TESTS_PASSED" in qrun.stdout, qrun.stdout
 
+        dex = Path(tmp) / "debug_ui_resp_host_test"
+        dcmd = [
+            "gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            f"-I{ROOT / 'firmware' / 'main'}",
+            str(ROOT / "firmware" / "main" / "debug_ui_resp.c"),
+            str(ROOT / "tests" / "debug_ui_resp_host_test.c"),
+            "-o", str(dex),
+        ]
+        dbuild = subprocess.run(dcmd, capture_output=True, text=True)
+        assert dbuild.returncode == 0, dbuild.stdout + dbuild.stderr
+        drun = subprocess.run([str(dex)], capture_output=True, text=True,
+                             timeout=10)
+        assert drun.returncode == 0, drun.stdout + drun.stderr
+        assert "DEBUG_UI_RESP_TESTS_PASSED" in drun.stdout, drun.stdout
+
+        mocks = ROOT / "tests" / "mocks"
+        lpex = Path(tmp) / "lp_stats_host_test"
+        lpcmd = [
+            "gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-pthread",
+            f"-I{mocks}", f"-I{ROOT / 'firmware' / 'main'}",
+            str(mocks / "mock_rtos.c"),
+            str(ROOT / "firmware" / "main" / "lp_stats.c"),
+            str(ROOT / "tests" / "lp_stats_host_test.c"),
+            "-o", str(lpex),
+        ]
+        lpbuild = subprocess.run(lpcmd, capture_output=True, text=True)
+        assert lpbuild.returncode == 0, lpbuild.stdout + lpbuild.stderr
+        lprun = subprocess.run([str(lpex)], capture_output=True, text=True,
+                               timeout=30)
+        assert lprun.returncode == 0, lprun.stdout + lprun.stderr
+        assert "LP_STATS_TESTS_PASSED" in lprun.stdout, lprun.stdout
+
+        umex = Path(tmp) / "usb_mode_host_test"
+        umcmd = [
+            "gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-pthread",
+            f"-I{mocks / 'usb_mode'}", f"-I{mocks}",
+            f"-I{ROOT / 'firmware' / 'main'}",
+            str(mocks / "mock_rtos.c"),
+            str(ROOT / "firmware" / "main" / "usb_mode.c"),
+            str(mocks / "usb_mode" / "usb_mode_host_test.c"),
+            "-o", str(umex),
+        ]
+        umbuild = subprocess.run(umcmd, capture_output=True, text=True)
+        assert umbuild.returncode == 0, umbuild.stdout + umbuild.stderr
+        umrun = subprocess.run([str(umex)], capture_output=True, text=True,
+                               timeout=30)
+        assert umrun.returncode == 0, umrun.stdout + umrun.stderr
+        assert "USB_MODE_TESTS_PASSED" in umrun.stdout, umrun.stdout
+
 
 if __name__ == "__main__":
     sys.exit(subprocess.call([sys.executable, "-m", "pytest", __file__, "-q"]))

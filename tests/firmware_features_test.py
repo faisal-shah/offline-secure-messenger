@@ -551,6 +551,10 @@ def test_work_queue_clock_change_pin_timeouts_and_capacity():
         ui.tap_obj("hosts_tab_device")
         warn = ui.text("device_capacity_warning") or ""
         assert "Full: Contacts 32/32" in warn, warn
+        # Full-capacity state query must still return a complete newline-
+        # terminated line (the debug response buffer reserve covers it).
+        state_resp = ui.cmd("CMD:STATE")
+        assert state_resp.startswith("CMD:STATE:contacts=32,"), state_resp
         ui.tap_obj_scroll("diag_btn", top=132, bottom=476)
         ui.wait_for(lambda: ui.ui_state().get("screen") == "DIAG",
                     timeout=5.0, desc="DIAG capacity")

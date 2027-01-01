@@ -7,6 +7,9 @@ import shutil
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+PROTECTED_SOURCE_DIRS = (
+    "firmware", "osm", "companion-app", "tools", "tests", "docs", ".github",
+)
 WEB_FILES = (
     "index.html",
     "styles.css",
@@ -48,12 +51,17 @@ def main(argv: list[str] | None = None) -> int:
     if not source.is_dir():
         parser.error(f"source directory not found: {source}")
 
-    # Never wipe the repository, the source tree, or an ancestor of either.
+    # Never wipe the repository, the source tree, another source tree, or an
+    # ancestor of any of them.
     for protected in (REPO_ROOT, source):
         if out == protected or out in protected.parents:
             parser.error(f"refusing to stage into protected directory: {out}")
     if source in out.parents:
         parser.error(f"output directory must be outside the source tree: {out}")
+    for name in PROTECTED_SOURCE_DIRS:
+        protected = REPO_ROOT / name
+        if out == protected or protected in out.parents:
+            parser.error(f"refusing to stage into protected directory: {out}")
 
     missing = [name for name in WEB_FILES if not (source / name).is_file()]
     if missing:

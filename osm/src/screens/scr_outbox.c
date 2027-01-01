@@ -152,6 +152,7 @@ static void remove_confirm_cb(lv_event_t *e)
     uint8_t id[TRANSPORT_ACK_ID_LEN];
     memcpy(id, remove_msg_id, sizeof(id));
     bool removed = app_outbox_remove(id);
+    if (g_app.locked) return;
     if (!removed) {
         bool still_queued = false;
         for (uint32_t i = 0; i < g_app.outbox_count; i++) {

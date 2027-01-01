@@ -80,7 +80,7 @@ Useful variations:
 ./dev up --headless --no-open # no windows; drive via tests/bridge only
 ./dev up --no-web             # simulators only
 ./dev up --port-base 19204    # explicit TCP port range
-./dev up --web-port 8899      # explicit web port
+./dev up --web-port 8899      # explicit web port (must not equal a simulator port; incompatible with --no-web)
 ```
 
 Commands for a background (or any) session:
@@ -158,7 +158,7 @@ brand-new Setup flow.
     failure (`CMD:OK:test_fail_storage`), so the next Change PIN save returns
     an error and restores the previous salt/nonce/wrap/iterations/failure
     state before a retry succeeds (see `tests/ui_touch_test.py`). Use
-    `CMD:TEST_FAIL_STORAGE:<file>:<write|remove|any>:<io|nospc>[:skip[:count]]`
+    `CMD:TEST_FAIL_STORAGE:<file>:<write|remove|read|any>:<io|nospc>[:skip[:count]]`
     to compose up to four storage rules and `CMD:TEST_FAIL_STORAGE:CLEAR` to
     reset them.
 
@@ -216,7 +216,7 @@ exposes the stored offset and its `UTC+`/`UTC-` + `HH:MM` editor; Save
 persists via `app_set_utc_offset_minutes()` and rolls back on failure.
 `CMD:DIAG` JSON includes `screen_dim_ms`/`screen_off_ms`.
 Desktop-only test hooks include
-`CMD:TEST_FAIL_STORAGE:<file>:<write|remove|any>:<io|nospc>[:skip[:count]]`
+`CMD:TEST_FAIL_STORAGE:<file>:<write|remove|read|any>:<io|nospc>[:skip[:count]]`
 (arms up to four secure-storage write/remove failure rules,
 `CMD:OK:test_fail_storage`; `CMD:TEST_FAIL_STORAGE:CLEAR` clears them),
 `CMD:TEST_CORRUPT:<file>`,
@@ -251,16 +251,16 @@ simulator hooks are `CMD:PEER_STATE`, `CMD:PEER_SIM_FOUND:<name>:<rssi>[:<comple
 
 | Suite | Coverage |
 |---|---|
-| `tooling` | 27 tests (`tests/dev_tool_test.py` + `tests/ble_session_test.py`): CLI, simulator CLI, session lifecycle, USB tty scanning/dynamic candidates, udev rule, firmware helpers/flash, `.osmfw` tools, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`, pagination, and token-authenticated API asset downloads with cross-host redirect auth stripping), static web staging, static-analysis helpers, docs/version snapshot consistency and pure BLE session/MTU/generation/per-slot interval-policy host tests |
+| `tooling` | 33 tests (`tests/dev_tool_test.py` + `tests/ble_session_test.py`): CLI, simulator CLI, session lifecycle/ownership and web-port validation, USB tty scanning/dynamic candidates, udev rule, firmware helpers/flash/probe cache, QEMU marker counts, `.osmfw` tools, release tag/version guard and notes, release catalog builder (including mandatory `SHA256SUMS`, pagination, token-authenticated API asset downloads with cross-host redirect auth stripping, header SHA-512/size/OTA-slot validation and atomic out-dir/publication guards), static web/firmware staging guards, static-analysis helpers, docs/version snapshot consistency, and host tests for BLE session/MTU/generation/interval policy, transport-qemu, debug response buffer, low-power stats and USB-mode watchdog boundary races |
 | `node` | 49 tests: 34 protocol/transport (incl. ACK-after-acceptance/rollback/ordering and old-link cleanup) + 7 firmware-package/catalog + 8 TOTP/RFC/QR unit tests (`node --test protocol.test.mjs firmware.test.mjs totp.test.mjs`) |
 | `bridge` | 9 local bridge HTTP API tests (static allowlist, validation, origin/host checks, session cap, overflow) |
 | `builtin` | 100 built-in simulator checks + 33 screenshots, size/set persistence validation |
-| `touch` | 92 tests: 50 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync/wake dirty-edit guard and restart persistence + Settings TIME UTC offset row/modal sign+HH:MM edit, validation, cancel, host-sync refresh and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + storage-failure rollback and visible feedback for contact add/delete/device name/brightness/timeouts/conversation delete + blank/short-unlock local validation + pending-key Dismiss Key rollback/refill + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/legacy locked inbox/passwords/authenticator + locked transport/SD stop+restore/legacy inbox fixture + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 3 Home launcher (tiles/swipe/clock/badge/modal blocking) + 12 nearby exchange (initiator scan/list/connect/back/cancel/Home swipe + responder approve/deny/status-only responses/duplicates/EXISTS/pending-key prompt/suffixes/self/malformed/storage rollback/requester-disconnect approval/prompt-generation guard/publish-failure rollback/local-only fallback/pending-key and pending-contact reconciliation + scan/response/prompt timeout/connect/service/disconnect/link-lost failures + contacts-full/lock/restart + RSSI/name updates during held touch and scan completion + modal/keyboard/Setup/unprovisioned busy + pairing-busy/firmware-update-busy/screen-off wake + auto-lock not postponed + passive-wake rate limit + result persistence/auto-dismiss) + 9 password-manager (UI/HID ASCII validation/RAM wipe/entry resume/lock-wipe + encrypted data) + 9 TOTP authenticator/protocol/data/RFC/entry-resume/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
-| `storage` | 31 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/legacy locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips, lock pending-save/clean-unlock skip, contact delete rollback, pairing/host-rename rollback, setup rollback/fail-closed, and outbox persist-routing-before-send |
-| `firmware_update` | 15 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal and whole-KB progress) |
+| `touch` | 98 tests: 53 touch-driven device UI suites (all screens/flows + unified 12-hour clock/Date & Time entry + host-sync/wake dirty-edit guard and restart persistence + Settings TIME UTC offset row/modal sign+HH:MM edit, validation, cancel, host-sync refresh and restart persistence + Change PIN validation/cooldown/reboot persistence/failed-save rollback + storage-failure rollback and visible feedback for contact add/delete/device name/brightness/timeouts/conversation delete + send/rename rollback fail-closed + incoming pending-key modal/draft preservation + blank/short-unlock local validation + pending-key Dismiss Key rollback/refill + persisted screen timeout settings and dim/off/wake transitions + lock attempt warnings/cooldown countdown/reboot/expiry/recovery + capacity visibility for contacts/messages/outbox/hosts/pending keys/legacy locked inbox/passwords/authenticator + locked transport/SD stop+restore/legacy inbox fixture + brightness + screen power + erase-all-data/recovery erase + tap release/slop guard + safe-mode Retry/erase) + 3 Home launcher (tiles/swipe/clock/badge/modal blocking) + 14 nearby exchange (initiator scan/list/connect/back/cancel/Home swipe + responder approve/deny/status-only responses/duplicates/EXISTS/pending-key prompt/suffixes/self/malformed/storage rollback/stale Assign Key row/rollback and cleanup reload fail-closed/requester-disconnect approval/prompt-generation guard/publish-failure rollback/local-only fallback/pending-key and pending-contact reconciliation + scan/response/prompt timeout/connect/service/disconnect/link-lost failures + contacts-full/lock/restart + RSSI/name updates during held touch and scan completion + modal/keyboard/Setup/unprovisioned busy + pairing-busy/firmware-update-busy/screen-off wake + auto-lock not postponed + passive-wake rate limit + result persistence/auto-dismiss) + 9 password-manager (UI/HID ASCII validation/RAM wipe/entry resume/lock-wipe + encrypted data) + 9 TOTP authenticator/protocol/data/RFC/entry-resume/lock-wipe + protocol v2 (3) + USB CDC client/multiplexer (6) suites |
+| `storage` | 35 tests (`tests/storage_data_test.py`): multi-chunk OSM2 roundtrip/SD adoption, tamper/truncate/append/reorder rejection, `.tmp`/`.bak` handling, corrupt device/host/legacy locked-inbox fail-closed behavior, required current-writer device fields and KDF-iteration floor fail-closed, JSON escaping/Unicode/control roundtrips, lock pending-save/clean-unlock skip, contact delete rollback and reload-fail-closed RAM wipe, pairing/host-rename rollback, setup rollback/fail-closed, locked-inbox clear rewrite/fail-closed, outbox persist-routing-before-send, and outbox reassignment across write failure |
+| `firmware_update` | 16 signed firmware update protocol/security/UI tests (`tests/fw_update_test.py`, including binary window pipelining/client isolation, frame-gap rejection, duplicate-offset/mid-transfer lock abort, approval/mid-transfer low-battery refusal, whole-KB progress, and pairing/FIDO prompt mutual exclusion) |
 | `fuzz` | 5 deterministic parser/protocol/random-header/stream-frame/TOTP-URI fuzz, reconnect soak and lock-cooldown persistence tests |
 | `e2e` | 25 consolidated TCP protocol / adversarial / lock / SD integration tests (locked boot/device unreachable, transport/SD stop+restore, explicit eject preserved, legacy locked inbox, Companion guidance, stale auth nonce expired response, send without valid peer key fails closed, low-order X25519 key rejection, invalid-UTF-8 message drop) |
-| `fido2` | 37 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, malformed `pinHashEnc` not consuming retries, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), reserved `u2f:` CTAP2 RP prefix rejection, multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset credential-first order preserving PIN/credentials on failed credential save, corrupt PIN/counter fail-closed behavior, Security Key UI (blank/short current PIN without retry, delete by credential ID), pairing/FIDO prompt mutual exclusion, BLE reassembly timeout, and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
+| `fido2` | 38 FIDO2/U2F tests (`tests/fido2_test.py`): CTAP2 clientPIN/UV protocol 1/2, retry/lockout/power-cycle rules, malformed `pinHashEnc` not consuming retries, credential management (command `0x0A` only; `0x41` returns `INVALID_COMMAND` `0x01`; RP-restricted tokens), reserved `u2f:` CTAP2 RP prefix rejection, multi-account picker, counter-store separation, mandatory missing-counter fail-closed, PIN-save storage fault, reset credential-first order preserving PIN/credentials on failed credential save, corrupt PIN/counter fail-closed behavior, Security Key UI (host CM refresh/stale-modal close, blank/short current PIN without retry, delete by credential ID), pairing/FIDO/firmware-update prompt mutual exclusion, nearby success-code retention, BLE reassembly timeout, and prior protocol/crypto/CTAPHID/BLE framing/UP-prompt coverage |
 | `webui` | Playwright browser flows against live simulators (pairing, messages, signed firmware update, Authenticator provisioning/QR) plus `pwa-webui`: `companion-app/tests/pwa_test.py` (prints `PWA TEST PASSED` on success) covering manifest link/three icon entries and `any`/`maskable` purposes, service-worker registration/shell cache boundary (version read dynamically from `sw.js`), stalled shell-request timeout fallback to cache, offline reload with localStorage queue, catalog-refresh network update and package passthrough, version bump/cache invalidation and blocked/unavailable service workers |
 | `authsite` | Local password/TOTP/WebAuthn test site browser flows with Playwright virtual authenticator (`tests/auth_site_test.py`) |
 | `asan` | ASan/UBSan build: built-in + touch/Home + storage + critical SD/lock/validation E2E subset + firmware update + fuzz + FIDO2 |
@@ -345,7 +345,8 @@ pull requests and `workflow_dispatch`:
   protocol/firmware/TOTP/QR tests and bridge API tests.
 - `simulator`: runs `./dev test quick storage firmware_update fuzz`, then
   `python3 tools/ci/static_analysis.py --scope simulator --build-dir osm/build`
-  (GCC `-fanalyzer` over the first-party simulator C sources).
+  (real `-c` compilation with GCC `-fanalyzer` over the first-party simulator
+  C sources; `-fsyntax-only` is not used because it skips the analyzer).
 - `firmware`: builds ESP-IDF v5.5.5 dev firmware, runs
   `python3 tools/ci/static_analysis.py --scope firmware --build-dir firmware/build`
   over the first-party firmware C sources, stages images and packs
@@ -363,10 +364,11 @@ pull requests and `workflow_dispatch`:
   static app, runs `tools/ci/build_release_catalog.py` to list stable GitHub
   Releases (`vX.Y.Z`, non-draft/non-prerelease), download each
   `osm_firmware-<profile>.osmfw`, require the release `SHA256SUMS` asset and a
-  matching checksum entry for every package, verify it, copy it under
-  `firmware/releases/<tag>/` and write
-  `firmware/manifest.json` (schema 2, newest release first), then deploys
-  GitHub Pages. The Companion App's **Check latest** flow lists all stable
+  matching checksum entry for every package, verify its header (board,
+  version, SHA-512 of the image, nonzero image size within the 2 MB OTA slot),
+  copy it under `firmware/releases/<tag>/` and atomically replace
+  `firmware/manifest.json` (schema 2, newest release first; failed refreshes
+  leave the previous catalog intact), then deploys GitHub Pages. The Companion App's **Check latest** flow lists all stable
   releases for the device's board/update key and defaults to the newest; local
   and owner-signed custom builds still use **Choose file**. GitHub release
   asset downloads do not send CORS headers, so the Pages workflow makes

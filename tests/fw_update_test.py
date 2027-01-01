@@ -397,6 +397,161 @@ def test_fw_update_deny_cancel_and_retry():
         cleanup(o, ca, work)
 
 
+def test_fw_update_prompt_mutual_exclusion_with_pairing_and_fido():
+    sys.path.insert(0, os.path.join(REPO, "tests"))
+    from fido2_helpers import cbor_encode, decode_hid_messages, hid_packets
+
+    class MiniHid:
+        def __init__(self, o):
+            self.o = o
+            self.msgs = []
+            pkt = hid_packets(0xFFFFFFFF, 0x86, bytes(range(8)))[0]
+            self._ingest(self.o.cmd("CMD:FIDO_HID:" + pkt.hex()))
+            msg = self._take(lambda m: m[1] == 0x86)
+            assert msg, self.msgs
+            self.cid = struct.unpack(">I", msg[2][8:12])[0]
+
+        def _ingest(self, lines):
+            reports = [bytes.fromhex(l[len("CMD:FIDO_HID_OUT:"):])
+                       for l in lines if l.startswith("CMD:FIDO_HID_OUT:")]
+            self.msgs.extend(decode_hid_messages(reports))
+
+        def _take(self, pred):
+            for i, m in enumerate(self.msgs):
+                if pred(m):
+                    return self.msgs.pop(i)
+            return None
+
+        def _drain(self):
+            self.o.p.stdin.write(b"CMD:FIDO_STATE\n")
+            self.o.p.stdin.flush()
+            lines = self.o._read_until(
+                lambda s: s.startswith("CMD:FIDO_STATE:"), timeout=2.0)
+            self._ingest(lines)
+
+        def send_make_cred(self, rp_id):
+            req = {
+                1: bytes(range(32)),
+                2: {"id": rp_id, "name": rp_id},
+                3: {"id": b"user1", "name": "alice",
+                    "displayName": "Alice"},
+                4: [{"type": "public-key", "alg": -7}],
+                7: {"rk": True},
+            }
+            for pkt in hid_packets(self.cid, 0x90,
+                                   bytes([0x01]) + cbor_encode(req)):
+                self._ingest(self.o.cmd("CMD:FIDO_HID:" + pkt.hex()))
+
+        def wait_resp(self, timeout=3.0):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                msg = self._take(lambda m: m[0] == self.cid and
+                                 m[1] in (0x90, 0xBF))
+                if msg:
+                    return msg
+                self._drain()
+                time.sleep(0.02)
+            raise AssertionError(("FIDO response timeout", self.msgs))
+
+    work = tempfile.mkdtemp(prefix="osm_fw_prompt_excl_")
+    o = ca = ca2 = None
+    pending = []
+    try:
+        o = start_ready("Alice", work_dir=work, auto_pair=False)
+        pending2 = []
+        ca = TcpClient(o.port, "HostA")
+        assert ca.connect(pair=False, timeout=5)
+        ca.pair_request(host_name="HostA")
+        deadline = time.time() + 4
+        while time.time() < deadline and not o.find(
+                "pair_approve_btn", name_only=True):
+            time.sleep(0.02)
+        assert o.find("pair_approve_btn", name_only=True)
+        o.tap_obj("pair_approve_btn")
+        assert ca._wait_auth(b"OSM:PAIR_OK2:", 3.0), ca.last_error
+        blob, image, _ = make_package(version="0.2.1")
+
+        # Firmware update request while a pairing prompt is open: denied busy
+        # and the pairing prompt remains untouched.
+        ca2 = TcpClient(o.port, "HostB")
+        assert ca2.connect(pair=False, timeout=5)
+        ca2.pair_request(host_name="HostB")
+        deadline = time.time() + 4
+        while time.time() < deadline and not o.find(
+                "pair_approve_btn", name_only=True):
+            time.sleep(0.02)
+        assert o.find("pair_approve_btn", name_only=True)
+        begin_update(ca, blob)
+        denied = poll_until(ca, pending,
+                            lambda d: d.startswith((b"OSM:FW_DENIED:",
+                                                    b"OSM:FW_STATUS:")),
+                            desc="FW_BEGIN while pairing prompt")
+        assert denied == b"OSM:FW_DENIED:busy", denied
+        assert o.find("pair_approve_btn", name_only=True)
+        assert o.find("update_card") is None
+        o.tap_obj("pair_deny_btn")
+        o.wait_for(lambda: o.find("pair_approve_btn", name_only=True) is None,
+                   desc="pair prompt closed")
+        ca2.disconnect()
+        ca2 = None
+
+        # Firmware update request while a FIDO prompt is open: denied busy
+        # and the FIDO prompt stays visible.
+        hid = MiniHid(o)
+        hid.send_make_cred("fido-prompt.example")
+        o.wait_for(lambda: o.find("fido_approve_btn", name_only=True),
+                   desc="FIDO prompt before update")
+        begin_update(ca, blob)
+        denied = poll_until(ca, pending,
+                            lambda d: d.startswith((b"OSM:FW_DENIED:",
+                                                    b"OSM:FW_STATUS:")),
+                            desc="FW_BEGIN while FIDO prompt")
+        assert denied == b"OSM:FW_DENIED:busy", denied
+        assert o.find("fido_approve_btn", name_only=True)
+        assert o.find("update_card") is None
+        assert any(l.startswith("CMD:OK:fido_up:deny")
+                   for l in o.cmd("CMD:FIDO_UP:deny"))
+        o.wait_for(lambda: o.find("fido_approve_btn", name_only=True) is None,
+                   desc="FIDO prompt closed")
+
+        # Start a firmware update prompt, then attempt pairing and a FIDO
+        # request: both must fail busy/error without stacking over the prompt.
+        start_update_prompt(ca, pending, blob)
+        assert o.find("update_card", name_only=True)
+        ca2 = TcpClient(o.port, "HostC")
+        assert ca2.connect(pair=False, timeout=5)
+        ca2.pair_request(host_name="HostC")
+        denied = poll_until(ca2, pending2,
+                            lambda d: d.startswith(b"OSM:PAIR_DENIED:"),
+                            desc="PAIR2 while update prompt")
+        assert denied == b"OSM:PAIR_DENIED:busy", denied
+        assert o.find("update_card", name_only=True)
+        assert o.find("pair_approve_btn", name_only=True) is None
+        ca2.disconnect()
+        ca2 = None
+
+        hid.send_make_cred("during-update.example")
+        msg = hid.wait_resp()
+        assert msg[1] == 0x90 and msg[2] == b"\x27", \
+            (msg[1], msg[2].hex())
+        assert o.find("update_card", name_only=True)
+        assert o.find("fido_approve_btn", name_only=True) is None
+
+        o.tap_obj("update_cancel_btn")
+        denied = poll_until(ca, pending,
+                            lambda d: d == b"OSM:FW_DENIED:user",
+                            desc="update cancel")
+        assert denied == b"OSM:FW_DENIED:user"
+        assert o.find("update_card") is None
+    finally:
+        if ca2:
+            try:
+                ca2.disconnect()
+            except Exception:
+                pass
+        cleanup(o, ca, work)
+
+
 def test_fw_update_rejects_bad_signature_and_tamper():
     work = tempfile.mkdtemp(prefix="osm_fw_bad_")
     o = ca = None

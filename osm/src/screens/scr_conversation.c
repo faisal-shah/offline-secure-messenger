@@ -125,10 +125,17 @@ static void send_reply_cb(lv_event_t *e)
     }
     if (!app_send_encrypted_msg(c->name, ciphertext)) {
         /* Outbox save failed; undo the history entry so the bubble does not
-         * claim an unsent message was sent. */
+         * claim an unsent message was sent. If the rollback cannot be
+         * persisted, the on-disk history would keep the ghost message, so
+         * fail closed instead of returning to an inconsistent unlocked UI. */
         messages_delete_by_id(msg_id);
-        if (!messages_save())
-            app_log("Messages", "Rollback save failed after outbox error");
+        if (!messages_save()) {
+            crypto_wipe(ciphertext, sizeof(ciphertext));
+            ui_busy_hide();
+            app_vault_fail_closed(
+                "Message rollback failed after outbox error; locking fail-closed");
+            return;
+        }
         crypto_wipe(ciphertext, sizeof(ciphertext));
         ui_busy_hide();
         show_feedback("Storage error — message not queued");

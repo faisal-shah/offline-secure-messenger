@@ -35,6 +35,7 @@ static lv_obj_t *pin_error_lbl;
 static bool s_pin_change_mode;
 static uint8_t s_delete_cred_id[FIDO_CRED_ID_LEN];
 static bool s_delete_valid;
+static uint8_t s_row_cred_ids[FIDO_MAX_CREDENTIALS][FIDO_CRED_ID_LEN];
 
 static void ta_clear(lv_obj_t *ta)
 {
@@ -151,9 +152,18 @@ static void delete_confirm_cb(lv_event_t *e)
 static void credential_delete_cb(lv_event_t *e)
 {
     int32_t idx = (int32_t)(intptr_t)lv_event_get_user_data(e);
-    fido_credential_t *c = fido_store_get((uint32_t)idx);
-    if (!c || !c->used) return;
-    memcpy(s_delete_cred_id, c->cred_id, sizeof(s_delete_cred_id));
+    if (idx < 0 || idx >= FIDO_MAX_CREDENTIALS) return;
+    uint8_t bound_id[FIDO_CRED_ID_LEN];
+    memcpy(bound_id, s_row_cred_ids[idx], sizeof(bound_id));
+    fido_credential_t *c =
+        fido_store_find_by_id(bound_id, sizeof(bound_id));
+    if (!c || !c->used) {
+        crypto_wipe(bound_id, sizeof(bound_id));
+        scr_fido_refresh();
+        return;
+    }
+    memcpy(s_delete_cred_id, bound_id, sizeof(s_delete_cred_id));
+    crypto_wipe(bound_id, sizeof(bound_id));
     s_delete_valid = true;
     char user[160];
     format_user_label(c, user, sizeof(user));
@@ -620,6 +630,7 @@ static void rebuild_body(const fido_state_t *st)
         lv_obj_set_style_text_font(rpname, &lv_font_montserrat_10, 0);
         ui_set_name_fmt(rpname, "fido_cred_rpname:%u", (unsigned)i);
 
+        memcpy(s_row_cred_ids[i], c->cred_id, FIDO_CRED_ID_LEN);
         lv_obj_t *del = ui_icon_button_create(row, LV_SYMBOL_TRASH, 44, 44,
                                               UI_COL_RED,
                                               credential_delete_cb,
@@ -635,6 +646,13 @@ void scr_fido_refresh(void)
     ui_status_bar_refresh(status_bar);
     fido_state_t st;
     fido_get_state(&st);
+    if (s_delete_valid &&
+        !fido_store_find_by_id(s_delete_cred_id, sizeof(s_delete_cred_id))) {
+        clear_delete_target();
+        if (delete_error_lbl) lv_label_set_text(delete_error_lbl, "");
+        ui_modal_close(delete_modal);
+    }
+    crypto_wipe(s_row_cred_ids, sizeof(s_row_cred_ids));
 
     if (g_app.locked || !st.loaded || !secure_storage_vault_ready()) {
         ta_clear(pin_current_input);
@@ -670,6 +688,7 @@ void scr_fido_destroy(void)
     }
     status_bar = NULL;
     body = NULL;
+    crypto_wipe(s_row_cred_ids, sizeof(s_row_cred_ids));
     clear_delete_target();
     delete_modal = NULL;
     delete_text_lbl = NULL;

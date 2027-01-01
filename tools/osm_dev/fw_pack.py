@@ -247,17 +247,35 @@ def main() -> int:
 
     args = ap.parse_args()
     if args.cmd == "pack":
-        seed = load_signing_key(args.key_file, args.key_env, args.dev_key)
-        secure_version = (args.secure_version if args.secure_version is not None
-                          else _read_security_version())
+        try:
+            seed = load_signing_key(args.key_file, args.key_env, args.dev_key)
+            secure_version = (args.secure_version if args.secure_version is not None
+                              else _read_security_version())
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        try:
+            image = args.image.read_bytes()
+        except OSError as exc:
+            print(f"error: cannot read image {args.image}: {exc}", file=sys.stderr)
+            return 2
+        if len(image) > 0x200000:
+            print(f"error: image is {len(image)} bytes, exceeding the "
+                  "2 MiB OTA slot limit", file=sys.stderr)
+            return 2
         try:
             blob = build_package(
-                args.image.read_bytes(), version=args.version, build=args.build,
+                image, version=args.version, build=args.build,
                 board=args.board, seed=seed, secure_version=secure_version)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        args.output.write_bytes(blob)
+        try:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_bytes(blob)
+        except OSError as exc:
+            print(f"error: cannot write {args.output}: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps({
             "output": str(args.output),
             "bytes": len(blob),

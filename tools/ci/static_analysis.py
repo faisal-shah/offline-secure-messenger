@@ -23,6 +23,7 @@ import json
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -37,7 +38,7 @@ BUILD_HINTS = {
 EXCLUDED = {"tweetnacl.c"}
 
 
-def analyzer_command(entry: dict) -> list[str]:
+def analyzer_command(entry: dict, output: str | Path) -> list[str]:
     src = Path(entry["file"]).resolve()
     args = shlex.split(entry["command"])
     cmd: list[str] = []
@@ -61,11 +62,15 @@ def analyzer_command(entry: dict) -> list[str]:
             continue
         cmd.append(arg)
         i += 1
+    # GCC only runs the analyzer when actually compiling to an object file.
+    # -fsyntax-only silently skips -fanalyzer and reports zero findings.
     cmd += [
-        "-fsyntax-only",
         "-fanalyzer",
         "-Wno-analyzer-too-complex",
         "-fdiagnostics-color=never",
+        "-c",
+        "-o",
+        str(output),
         str(src),
     ]
     return cmd
@@ -132,30 +137,33 @@ def main() -> int:
         return 2
 
     failures: list[tuple[Path, str]] = []
-    for src in sorted(selected):
-        rel = src.relative_to(REPO)
-        entry = selected[src]
-        try:
-            res = subprocess.run(
-                analyzer_command(entry),
-                cwd=entry["directory"],
-                text=True,
-                capture_output=True,
-                timeout=180,
-            )
-        except subprocess.TimeoutExpired:
-            failures.append((rel, "analyzer timed out after 180 s"))
-            continue
-        except OSError as exc:
-            failures.append((rel, f"could not run compiler: {exc}"))
-            continue
-        analyzer_lines = [
-            line for line in res.stderr.splitlines()
-            if "-Wanalyzer-" in line
-        ]
-        if res.returncode != 0 or analyzer_lines:
-            detail = res.stderr.strip() or f"exit status {res.returncode}"
-            failures.append((rel, detail))
+    with tempfile.TemporaryDirectory(prefix="osm-static-analysis-") as tmp:
+        tmp_dir = Path(tmp)
+        for index, src in enumerate(sorted(selected)):
+            rel = src.relative_to(REPO)
+            entry = selected[src]
+            obj = tmp_dir / f"{index:04d}-{src.stem}.o"
+            try:
+                res = subprocess.run(
+                    analyzer_command(entry, obj),
+                    cwd=entry["directory"],
+                    text=True,
+                    capture_output=True,
+                    timeout=180,
+                )
+            except subprocess.TimeoutExpired:
+                failures.append((rel, "analyzer timed out after 180 s"))
+                continue
+            except OSError as exc:
+                failures.append((rel, f"could not run compiler: {exc}"))
+                continue
+            analyzer_lines = [
+                line for line in res.stderr.splitlines()
+                if "-Wanalyzer-" in line
+            ]
+            if res.returncode != 0 or analyzer_lines:
+                detail = res.stderr.strip() or f"exit status {res.returncode}"
+                failures.append((rel, detail))
 
     if failures:
         for rel, detail in failures:

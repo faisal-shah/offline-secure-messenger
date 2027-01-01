@@ -97,7 +97,9 @@ uint32_t fido_up_timeout_ms(void);
 typedef void (*fido_ui_show_fn)(const char *action, const char *rp,
                                 const char *account);
 typedef void (*fido_ui_hide_fn)(void);
-void fido_set_ui_hooks(fido_ui_show_fn show, fido_ui_hide_fn hide);
+typedef void (*fido_ui_refresh_fn)(void);
+void fido_set_ui_hooks(fido_ui_show_fn show, fido_ui_hide_fn hide,
+                       fido_ui_refresh_fn refresh);
 void fido_on_transport_reset(const void *origin);
 
 /* Load/wipe the credential store after vault unlock/lock. */

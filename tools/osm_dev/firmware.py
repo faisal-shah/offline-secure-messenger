@@ -182,9 +182,10 @@ echo "QEMU_VERSION=$(qemu-system-xtensa --version 2>&1 | head -1 || true)"
         if "=" in line:
             key, val = line.split("=", 1)
             info_map[key.strip()] = val.strip()
-    _IDF_PROBE_CACHE = info_map
     if info_map.get("EXPORT") == "FAIL":
+        _IDF_PROBE_CACHE = {}
         return None
+    _IDF_PROBE_CACHE = info_map
     return info_map
 
 
@@ -788,6 +789,80 @@ def qemu_firmware(
         return 130
 
 
+QEMU_EXPECTED_CHECKS = 128
+QEMU_EXPECTED_PHASES = ("PHASE1_PASS", "PHASE2_PASS", "PHASE3_PASS")
+_QEMU_MARKER_RE = re.compile(
+    r"OSM_QEMU_TEST:(PHASE[123]_PASS|RESULT:(PASS|FAIL))"
+    r"(?:\s+pass=(\d+)\s+fail=(\d+))?"
+)
+
+
+class QemuTestTracker:
+    """Parse and validate OSM_QEMU_TEST phase/result markers and counts."""
+
+    def __init__(self) -> None:
+        self.result_seen = False
+        self.result_line = ""
+        self.result_error: str | None = None
+        self.phase_counts: dict[str, int] = {}
+        self.phase_errors: list[str] = []
+
+    def feed(self, line: str) -> bool:
+        if "OSM_QEMU_TEST:" not in line:
+            return False
+        m = _QEMU_MARKER_RE.search(line)
+        if not m:
+            return False
+        token = m.group(1)
+        pass_s, fail_s = m.group(3), m.group(4)
+        if token.startswith("PHASE"):
+            if pass_s is None or fail_s is None:
+                self.phase_errors.append(f"{token} marker missing pass/fail counts")
+            else:
+                passed, failed = int(pass_s), int(fail_s)
+                if failed != 0:
+                    self.phase_errors.append(
+                        f"{token} reported fail={failed}")
+                elif passed <= 0:
+                    self.phase_errors.append(
+                        f"{token} reported pass=0 checks")
+                else:
+                    self.phase_counts[token] = passed
+            return False
+        self.result_seen = True
+        self.result_line = line.strip()
+        status = m.group(2)
+        if pass_s is None or fail_s is None:
+            self.result_error = "result marker missing pass/fail counts"
+            return True
+        passed, failed = int(pass_s), int(fail_s)
+        if status != "PASS":
+            self.result_error = (
+                f"QEMU reported RESULT:{status} pass={passed} fail={failed}")
+        elif failed != 0:
+            self.result_error = (
+                f"QEMU result marker reported fail={failed} with pass={passed}")
+        elif passed != QEMU_EXPECTED_CHECKS:
+            self.result_error = (
+                f"expected {QEMU_EXPECTED_CHECKS} checks, got pass={passed} "
+                f"fail={failed}")
+        return True
+
+    def validation_error(self) -> str | None:
+        if self.result_error:
+            return self.result_error
+        if self.phase_errors:
+            return "; ".join(self.phase_errors)
+        missing = [p for p in QEMU_EXPECTED_PHASES if p not in self.phase_counts]
+        if missing:
+            return f"passed marker but missing phase evidence: {missing}"
+        total = sum(self.phase_counts[p] for p in QEMU_EXPECTED_PHASES)
+        if total != QEMU_EXPECTED_CHECKS:
+            return (f"phase check counts sum to {total}, expected "
+                    f"{QEMU_EXPECTED_CHECKS}: {self.phase_counts}")
+        return None
+
+
 def qemu_test_firmware(
     *, build: bool = True, timeout: float = 180.0, fresh_config: bool = False,
 ) -> int:
@@ -822,10 +897,7 @@ def qemu_test_firmware(
     assert proc.stdout is not None
     started = time.monotonic()
     deadline = started + timeout
-    result_seen = False
-    result_ok = False
-    result_line = ""
-    phase_markers: set[str] = set()
+    tracker = QemuTestTracker()
     partial = ""
     try:
         with open(log_path, "w", encoding="utf-8") as log_file:
@@ -847,20 +919,12 @@ def qemu_test_firmware(
                         print(line, flush=True)
                         log_file.write(line + "\n")
                         log_file.flush()
-                        m = re.search(r"OSM_QEMU_TEST:(PHASE[123]_PASS|RESULT:PASS|RESULT:FAIL)", line)
-                        if m:
-                            token = m.group(1)
-                            if token.startswith("PHASE"):
-                                phase_markers.add(token)
-                            else:
-                                result_seen = True
-                                result_ok = token == "RESULT:PASS"
-                                result_line = line.strip()
-                    if result_seen:
+                        tracker.feed(line)
+                    if tracker.result_seen:
                         break
                 elif proc.poll() is not None:
                     break
-                if result_seen:
+                if tracker.result_seen:
                     break
             if partial:
                 print(partial, flush=True)
@@ -874,18 +938,16 @@ def qemu_test_firmware(
             pass
         proc.stdout.close()
 
-    if not result_seen:
+    if not tracker.result_seen:
         raise ToolError(
             f"QEMU ended without an OSM_QEMU_TEST result marker. Log: {log_path}\n"
             + tail_file(log_path, 30)
         )
-    if not result_ok:
-        raise ToolError(f"QEMU firmware tests failed: {result_line}\nLog: {log_path}")
-    missing = {"PHASE1_PASS", "PHASE2_PASS", "PHASE3_PASS"} - phase_markers
-    if missing:
+    reason = tracker.validation_error()
+    if reason:
         raise ToolError(
-            f"QEMU test passed marker but missing phase evidence: {sorted(missing)}\n"
-            f"Log: {log_path}"
+            f"QEMU firmware tests failed: {reason}\n"
+            f"Result line: {tracker.result_line}\nLog: {log_path}"
         )
     ok(f"QEMU firmware tests passed (reboot persistence + lock/inbox + erase + protocol)")
     detail(f"Log: {log_path}")

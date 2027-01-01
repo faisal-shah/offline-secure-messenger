@@ -5,6 +5,7 @@
 
 void scr_assign_key_create(void);
 void scr_assign_key_refresh(void);
+void scr_assign_key_refresh_if_active(void);
 
 /* Widget accessors for UI-driven testing */
 lv_obj_t *scr_assign_key_get_contact_list(void);

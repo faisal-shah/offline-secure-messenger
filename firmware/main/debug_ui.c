@@ -34,6 +34,7 @@
 #include "fido/fido_ble.h"
 #include "ble_services.h"
 #include "usb_mode.h"
+#include "debug_ui_resp.h"
 #include "transport/transport.h"
 
 #include "esp_lvgl_port.h"
@@ -65,7 +66,7 @@ typedef struct {
 
 static QueueHandle_t s_cmd_queue;
 static SemaphoreHandle_t s_resp_sem;
-static char s_resp_buf[3072];
+static char s_resp_buf[DEBUG_UI_RESP_BUF_SIZE];
 static size_t s_resp_len;
 
 static lv_indev_t *s_synth_indev;
@@ -116,17 +117,11 @@ void debug_ui_busy_hide(void)
 
 static void reply(const char *fmt, ...)
 {
-    if (s_resp_len >= sizeof(s_resp_buf) - 1) return;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(s_resp_buf + s_resp_len,
-                      sizeof(s_resp_buf) - s_resp_len, fmt, ap);
+    debug_ui_resp_vappend(s_resp_buf, sizeof(s_resp_buf), &s_resp_len,
+                          fmt, ap);
     va_end(ap);
-    if (n > 0) {
-        size_t avail = sizeof(s_resp_buf) - 1 - s_resp_len;
-        s_resp_len += ((size_t)n < avail) ? (size_t)n : avail;
-        s_resp_buf[s_resp_len] = '\0';
-    }
 }
 
 static bool fido_hex_decode(const char *src, uint8_t *out, size_t cap,
@@ -1057,12 +1052,7 @@ void debug_ui_poll(void)
     s_resp_buf[0] = '\0';
     s_resp_reboot = handle_command(msg.line);
     if (s_resp_len == 0) reply("CMD:ERR:empty");
-    if (s_resp_buf[s_resp_len - 1] != '\n') {
-        if (s_resp_len + 1 < sizeof(s_resp_buf)) {
-            s_resp_buf[s_resp_len++] = '\n';
-            s_resp_buf[s_resp_len] = '\0';
-        }
-    }
+    debug_ui_resp_finish(s_resp_buf, sizeof(s_resp_buf), &s_resp_len);
     xSemaphoreGive(s_resp_sem);
 }
 
@@ -1081,12 +1071,7 @@ bool debug_ui_handle_cdc_line(const char *line, const char **response,
     bool reboot = handle_command(buf);
     if (reboot_out) *reboot_out = reboot;
     if (s_resp_len == 0) reply("CMD:ERR:empty");
-    if (s_resp_buf[s_resp_len - 1] != '\n') {
-        if (s_resp_len + 1 < sizeof(s_resp_buf)) {
-            s_resp_buf[s_resp_len++] = '\n';
-            s_resp_buf[s_resp_len] = '\0';
-        }
-    }
+    debug_ui_resp_finish(s_resp_buf, sizeof(s_resp_buf), &s_resp_len);
     *response = s_resp_buf;
     *response_len = s_resp_len;
     return true;

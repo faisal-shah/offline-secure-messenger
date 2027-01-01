@@ -191,6 +191,7 @@ static void rename_confirm_cb(lv_event_t *e)
     ui_busy_show("Saving contact...");
     if (!app_rename_contact(rename_contact_id, new_name)) {
         ui_busy_hide();
+        if (g_app.locked) return;
         lv_label_set_text(rename_error_lbl,
                           "Storage error - rename not saved");
         return;
@@ -237,6 +238,7 @@ static void do_delete_contact_async(void *user_data)
     ui_busy_show("Deleting contact...");
     bool deleted = app_delete_contact(id);
     ui_busy_hide();
+    if (g_app.locked) return;
     scr_contacts_refresh();
     ui_status_bar_refresh_all();
     if (!deleted) {

@@ -12,6 +12,7 @@
 #include "data/contacts.h"
 #include "screens/scr_nearby.h"
 #include "screens/scr_contacts.h"
+#include "screens/scr_assign_key.h"
 #include "screens/scr_update.h"
 #include "screens/ui_common.h"
 #include "fw_update.h"
@@ -262,6 +263,7 @@ static void peer_refresh_contacts_ui(void)
 {
     if (g_app.current_screen == SCR_CONTACTS)
         scr_contacts_refresh();
+    scr_assign_key_refresh_if_active();
     ui_status_bar_refresh_all();
 }
 
@@ -412,7 +414,11 @@ static bool peer_undo_commit(const peer_commit_undo_t *undo)
     if (undo->kind == PEER_UNDO_NEW) {
         if (!contacts_delete(undo->contact_id)) return true;
         if (!contacts_save()) {
-            (void)contacts_load();
+            if (!contacts_load()) {
+                app_vault_fail_closed(
+                    "Nearby rollback reload failed; locking fail-closed");
+                return false;
+            }
             peer_refresh_contacts_ui();
             return false;
         }
@@ -980,6 +986,11 @@ bool app_peer_prompt_approve(void)
         if (peer_send_response_status(PEER_STATUS_OK, s_prompt_nonce)) {
             s_prompt_cleanup_failed =
                 !app_nearby_reconcile_contact(saved, s_prompt_key);
+            if (g_app.locked || g_app.storage_corrupt) {
+                app_log("Peer",
+                        "Nearby cleanup failed closed; device locked");
+                return false;
+            }
             peer_prompt_set_result(PEER_STATUS_OK, saved, false);
             char logmsg[96];
             snprintf(logmsg, sizeof(logmsg),
@@ -993,6 +1004,11 @@ bool app_peer_prompt_approve(void)
                                    "Requester disconnected", false);
             app_log("Peer",
                     "Nearby approval aborted: requester disconnected");
+            return false;
+        }
+        if (g_app.locked || g_app.storage_corrupt) {
+            app_log("Peer",
+                    "Nearby rollback failed; device locked fail-closed");
             return false;
         }
         s_prompt_cleanup_failed =

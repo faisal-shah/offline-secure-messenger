@@ -80,12 +80,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--elf", action="store_true", help="also stage osm_firmware.elf")
     args = parser.parse_args(argv)
 
+    firmware_dir = REPO_ROOT / "firmware"
     build_dir = Path(args.build_dir).resolve()
     out = Path(args.out).resolve()
     if not build_dir.is_dir():
         parser.error(f"build directory not found: {build_dir}")
-    for protected in (REPO_ROOT, build_dir):
+    for protected in (REPO_ROOT, firmware_dir, build_dir):
         if out == protected or out in protected.parents:
+            parser.error(f"refusing to stage into protected directory: {out}")
+    if out == firmware_dir or firmware_dir in out.parents:
+        parser.error(f"refusing to stage into firmware source tree: {out}")
+    for name in ("osm", "companion-app", "tools", "tests", "docs", ".github"):
+        protected = REPO_ROOT / name
+        if out == protected or protected in out.parents:
             parser.error(f"refusing to stage into protected directory: {out}")
     if build_dir in out.parents:
         parser.error(f"output directory must be outside the build directory: {out}")

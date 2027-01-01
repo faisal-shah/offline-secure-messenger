@@ -19,9 +19,11 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -33,6 +35,11 @@ from osm_dev.osmfw_header import (  # noqa: E402
     HEADER_SIZE, MAGIC, decode_field, unpack_prefix,
 )
 
+MAX_IMAGE_SIZE = 0x200000  # ES3C35P 2 MB OTA slot
+PROTECTED_SOURCE_DIRS = (
+    "firmware", "osm", "companion-app", "tools", "tests", "docs", ".github",
+)
+
 
 def parse_header(blob: bytes) -> dict:
     if len(blob) < HEADER_SIZE:
@@ -41,8 +48,14 @@ def parse_header(blob: bytes) -> dict:
      build, image_sha512, reserved) = unpack_prefix(blob)
     if magic != MAGIC or ver != 1 or flags != 0 or reserved != b"\x00" * 8:
         raise ValueError("invalid .osmfw header")
+    if image_size == 0:
+        raise ValueError("image size must be nonzero")
+    if image_size > MAX_IMAGE_SIZE:
+        raise ValueError("image exceeds 2 MiB OTA slot size")
     if len(blob) != HEADER_SIZE + image_size:
         raise ValueError("file size does not match header")
+    if hashlib.sha512(blob[HEADER_SIZE:]).digest() != image_sha512:
+        raise ValueError("image SHA-512 mismatch")
     try:
         return {
             "board": decode_field(board, "board"),
@@ -54,6 +67,26 @@ def parse_header(blob: bytes) -> dict:
         }
     except ValueError as exc:
         raise ValueError(str(exc).split(" (", 1)[0]) from exc
+
+
+def validate_out_dir(out_path: Path) -> Path:
+    out = out_path.resolve()
+    if out == Path(out.anchor) or out == Path.home().resolve():
+        raise ValueError(f"refusing to replace protected output directory: {out}")
+    if out == REPO_ROOT or out in REPO_ROOT.parents:
+        raise ValueError(f"refusing to replace protected output directory: {out}")
+    for name in PROTECTED_SOURCE_DIRS:
+        source = REPO_ROOT / name
+        if out == source or source in out.parents:
+            raise ValueError(f"refusing to replace source tree: {out}")
+    return out
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -227,105 +260,125 @@ def build_catalog_from_releases(
     *,
     token: str | None = None,
 ) -> dict:
-    out = out_dir.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    release_root = out / "releases"
-    if release_root.exists():
-        shutil.rmtree(release_root)
-    release_root.mkdir(parents=True, exist_ok=True)
+    out = validate_out_dir(out_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".osm-catalog-",
+                                    dir=str(out.parent)))
+    try:
+        release_root = staging / "releases"
+        release_root.mkdir(parents=True, exist_ok=True)
+        packages: list[dict] = []
+        releases_meta: list[dict] = []
+        cache: dict[str, bytes] = {}
 
-    packages: list[dict] = []
-    releases_meta: list[dict] = []
-    cache: dict[str, bytes] = {}
+        def get_asset(url: str) -> bytes:
+            if url not in cache:
+                cache[url] = fetch_asset(url, token)
+            return cache[url]
 
-    def get_asset(url: str) -> bytes:
-        if url not in cache:
-            cache[url] = fetch_asset(url, token)
-        return cache[url]
+        for release in select_stable_releases(releases):
+            tag = str(release["tag_name"])
+            assets = _asset_map(release)
+            package_assets = [
+                (PACKAGE_NAME_RE.fullmatch(name).group(1), name, asset)
+                for name, asset in assets.items()
+                if PACKAGE_NAME_RE.fullmatch(name)
+            ]
+            if not package_assets:
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
+                raise ValueError(f"unsafe release tag: {tag!r}")
+            if "SHA256SUMS" not in assets:
+                raise ValueError(f"{tag}: missing SHA256SUMS release asset")
+            sums_text = get_asset(
+                _asset_url(assets["SHA256SUMS"], token)).decode("utf-8")
+            sums = parse_sha256sums(sums_text)
+            published_at = (release.get("published_at") or
+                            release.get("created_at") or "")
+            html_url = release.get("html_url") or ""
+            release_added = False
+            for profile, name, asset in sorted(package_assets):
+                blob = get_asset(_asset_url(asset, token))
+                digest = sha256_bytes(blob)
+                if name not in sums:
+                    raise ValueError(
+                        f"{tag}/{name} is missing from release SHA256SUMS"
+                    )
+                if sums[name] != digest:
+                    raise ValueError(
+                        f"{tag}/{name} SHA-256 does not match release SHA256SUMS"
+                    )
+                try:
+                    meta = parse_header(blob)
+                except ValueError as exc:
+                    raise ValueError(f"{tag}/{name}: {exc}") from exc
+                if meta["version"] != tag[1:]:
+                    raise ValueError(
+                        f"{tag}/{name}: header version {meta['version']!r} "
+                        f"does not match release tag {tag}"
+                    )
+                dest_dir = release_root / tag
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest = dest_dir / name
+                dest.write_bytes(blob)
+                rel_file = f"releases/{tag}/{name}"
+                packages.append({
+                    "profile": profile,
+                    "key": profile,
+                    "channel": "stable",
+                    "release": tag,
+                    "released_at": published_at,
+                    "release_url": html_url,
+                    "prerelease": False,
+                    "board": meta["board"],
+                    "version": meta["version"],
+                    "build": meta["build"],
+                    "secure_version": meta["secure_version"],
+                    "image_size": meta["image_size"],
+                    "file": rel_file,
+                    "size": len(blob),
+                    "sha256": digest,
+                })
+                release_added = True
+            if release_added:
+                releases_meta.append({
+                    "tag": tag,
+                    "published_at": published_at,
+                    "url": html_url,
+                    "channel": "stable",
+                })
 
-    for release in select_stable_releases(releases):
-        tag = str(release["tag_name"])
-        assets = _asset_map(release)
-        package_assets = [
-            (PACKAGE_NAME_RE.fullmatch(name).group(1), name, asset)
-            for name, asset in assets.items()
-            if PACKAGE_NAME_RE.fullmatch(name)
-        ]
-        if not package_assets:
-            continue
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
-            raise ValueError(f"unsafe release tag: {tag!r}")
-        if "SHA256SUMS" not in assets:
-            raise ValueError(f"{tag}: missing SHA256SUMS release asset")
-        sums_text = get_asset(
-            _asset_url(assets["SHA256SUMS"], token)).decode("utf-8")
-        sums = parse_sha256sums(sums_text)
-        published_at = release.get("published_at") or release.get("created_at") or ""
-        html_url = release.get("html_url") or ""
-        release_added = False
-        for profile, name, asset in sorted(package_assets):
-            blob = get_asset(_asset_url(asset, token))
-            digest = sha256_bytes(blob)
-            if name not in sums:
-                raise ValueError(
-                    f"{tag}/{name} is missing from release SHA256SUMS"
-                )
-            if sums[name] != digest:
-                raise ValueError(
-                    f"{tag}/{name} SHA-256 does not match release SHA256SUMS"
-                )
-            try:
-                meta = parse_header(blob)
-            except ValueError as exc:
-                raise ValueError(f"{tag}/{name}: {exc}") from exc
-            if meta["version"] != tag[1:]:
-                raise ValueError(
-                    f"{tag}/{name}: header version {meta['version']!r} "
-                    f"does not match release tag {tag}"
-                )
-            dest_dir = release_root / tag
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            dest = dest_dir / name
-            dest.write_bytes(blob)
-            rel_file = f"releases/{tag}/{name}"
-            packages.append({
-                "profile": profile,
-                "key": profile,
-                "channel": "stable",
-                "release": tag,
-                "released_at": published_at,
-                "release_url": html_url,
-                "prerelease": False,
-                "board": meta["board"],
-                "version": meta["version"],
-                "build": meta["build"],
-                "secure_version": meta["secure_version"],
-                "image_size": meta["image_size"],
-                "file": rel_file,
-                "size": len(blob),
-                "sha256": digest,
-            })
-            release_added = True
-        if release_added:
-            releases_meta.append({
-                "tag": tag,
-                "published_at": published_at,
-                "url": html_url,
-                "channel": "stable",
-            })
-
-    packages.sort(key=lambda p: PROFILES.index(p["profile"]))
-    packages.sort(key=lambda p: (p["released_at"], p["release"]), reverse=True)
-    manifest = {
-        "schema": MANIFEST_SCHEMA,
-        "channel": "stable",
-        "releases": releases_meta,
-        "packages": packages,
-    }
-    (out / "manifest.json").write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-    )
-    return manifest
+        packages.sort(key=lambda p: PROFILES.index(p["profile"]))
+        packages.sort(key=lambda p: (p["released_at"], p["release"]),
+                      reverse=True)
+        manifest = {
+            "schema": MANIFEST_SCHEMA,
+            "channel": "stable",
+            "releases": releases_meta,
+            "packages": packages,
+        }
+        (staging / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        )
+        backup = None
+        if out.exists() or out.is_symlink():
+            backup = out.parent / f".{out.name}.backup-{uuid.uuid4().hex}"
+            os.replace(out, backup)
+        try:
+            os.replace(staging, out)
+        except Exception:
+            if backup is not None and not out.exists():
+                os.replace(backup, out)
+                backup = None
+            raise
+        staging = None
+        if backup is not None:
+            _remove_path(backup)
+        return manifest
+    except Exception:
+        if staging is not None:
+            _remove_path(staging)
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -348,9 +401,12 @@ def main(argv: list[str] | None = None) -> int:
         if not args.repository:
             ap.error("--repository or GITHUB_REPOSITORY is required")
         releases = fetch_releases(args.api_url, args.repository, token)
-    manifest = build_catalog_from_releases(
-        releases, args.out_dir, fetch_url, token=token
-    )
+    try:
+        manifest = build_catalog_from_releases(
+            releases, args.out_dir, fetch_url, token=token
+        )
+    except ValueError as exc:
+        ap.error(str(exc))
     print(
         f"Stable firmware catalog: {len(manifest['releases'])} release(s), "
         f"{len(manifest['packages'])} package(s) in {args.out_dir}"

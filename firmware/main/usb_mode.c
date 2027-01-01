@@ -14,6 +14,8 @@
 #endif
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define USB_MODE_NVS_NS "osmusb"
 #define USB_MODE_NVS_KEY "otg_once"
@@ -27,18 +29,40 @@ static bool s_usb_attached;
 static bool s_one_shot;
 static uint32_t s_timeout_s;
 static esp_timer_handle_t s_wd_timer;
-static volatile uint32_t s_last_activity_ms;
+static uint32_t s_last_activity_ms;
+static portMUX_TYPE s_mode_mux = portMUX_INITIALIZER_UNLOCKED;
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_pm_lock;
 static bool s_pm_lock_held;
 #endif
 
+static bool usb_mode_wd_due_locked(uint32_t now_ms)
+{
+    if (!s_one_shot || s_timeout_s == 0) return false;
+    return (uint32_t)(now_ms - s_last_activity_ms) >=
+           s_timeout_s * 1000u;
+}
+
 static void usb_mode_wd_cb(void *arg)
 {
     (void)arg;
-    if (!s_one_shot || s_timeout_s == 0) return;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000LL);
-    if ((uint32_t)(now - s_last_activity_ms) >= s_timeout_s * 1000u) {
+    taskENTER_CRITICAL(&s_mode_mux);
+    bool due = usb_mode_wd_due_locked(now);
+    taskEXIT_CRITICAL(&s_mode_mux);
+    if (!due) return;
+
+    /* Re-check immediately before restarting: usb_mode_disarm() may have
+     * cleared the one-shot state while this callback was scheduled. */
+    taskENTER_CRITICAL(&s_mode_mux);
+    now = (uint32_t)(esp_timer_get_time() / 1000LL);
+    due = usb_mode_wd_due_locked(now);
+    if (due) {
+        s_one_shot = false;
+        s_timeout_s = 0;
+    }
+    taskEXIT_CRITICAL(&s_mode_mux);
+    if (due) {
         /* One-shot NVS flag was already cleared at early boot, so the next
          * boot returns to normal USB-Serial/JTAG mode. */
         esp_restart();
@@ -116,12 +140,16 @@ bool usb_mode_is_attached(void)
 
 void usb_mode_set_attached(bool attached)
 {
+    bool changed = false;
+    taskENTER_CRITICAL(&s_mode_mux);
     if (!s_active) {
         s_usb_attached = false;
-        return;
+    } else if (attached != s_usb_attached) {
+        s_usb_attached = attached;
+        changed = true;
     }
-    if (attached == s_usb_attached) return;
-    s_usb_attached = attached;
+    taskEXIT_CRITICAL(&s_mode_mux);
+    if (!changed) return;
 #if CONFIG_PM_ENABLE
     if (attached) {
         if (s_pm_lock && !s_pm_lock_held) {
@@ -139,12 +167,18 @@ void usb_mode_set_attached(bool attached)
 
 bool usb_mode_is_one_shot(void)
 {
-    return s_active && s_one_shot;
+    taskENTER_CRITICAL(&s_mode_mux);
+    bool one_shot = s_active && s_one_shot;
+    taskEXIT_CRITICAL(&s_mode_mux);
+    return one_shot;
 }
 
 uint32_t usb_mode_timeout_ms(void)
 {
-    return s_one_shot ? s_timeout_s * 1000u : 0u;
+    taskENTER_CRITICAL(&s_mode_mux);
+    uint32_t ms = (s_active && s_one_shot) ? s_timeout_s * 1000u : 0u;
+    taskEXIT_CRITICAL(&s_mode_mux);
+    return ms;
 }
 
 bool usb_mode_arm_one_shot(uint32_t seconds)
@@ -163,15 +197,22 @@ bool usb_mode_arm_one_shot(uint32_t seconds)
 bool usb_mode_disarm(void)
 {
     /* Cancel an active in-run one-shot watchdog as well as any pending NVS
-     * flag; the flag was consumed at boot so NVS erase alone is a no-op. */
+     * flag; the flag was consumed at boot so NVS erase alone is a no-op.
+     * Clear the state under the lock BEFORE stopping/deleting the timer so a
+     * callback already running cannot see the stale one-shot timeout and
+     * reboot the board after a successful cancel. */
+    esp_timer_handle_t timer = NULL;
+    taskENTER_CRITICAL(&s_mode_mux);
     if (s_active && s_one_shot) {
-        if (s_wd_timer) {
-            (void)esp_timer_stop(s_wd_timer);
-            (void)esp_timer_delete(s_wd_timer);
-            s_wd_timer = NULL;
-        }
         s_one_shot = false;
         s_timeout_s = 0;
+        timer = s_wd_timer;
+        s_wd_timer = NULL;
+    }
+    taskEXIT_CRITICAL(&s_mode_mux);
+    if (timer) {
+        (void)esp_timer_stop(timer);
+        (void)esp_timer_delete(timer);
     }
     nvs_handle_t h;
     if (nvs_open(USB_MODE_NVS_NS, NVS_READWRITE, &h) != ESP_OK)
@@ -185,7 +226,10 @@ bool usb_mode_disarm(void)
 
 bool usb_mode_is_armed(void)
 {
-    if (s_active && s_one_shot) return true;
+    taskENTER_CRITICAL(&s_mode_mux);
+    bool active_one_shot = s_active && s_one_shot;
+    taskEXIT_CRITICAL(&s_mode_mux);
+    if (active_one_shot) return true;
     nvs_handle_t h;
     if (nvs_open(USB_MODE_NVS_NS, NVS_READONLY, &h) != ESP_OK)
         return false;
@@ -197,8 +241,10 @@ bool usb_mode_is_armed(void)
 
 void usb_mode_note_activity(void)
 {
-    if (!s_active || !s_one_shot) return;
-    s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000LL);
+    taskENTER_CRITICAL(&s_mode_mux);
+    if (s_active && s_one_shot) s_last_activity_ms = now;
+    taskEXIT_CRITICAL(&s_mode_mux);
 }
 
 bool usb_mode_start_after_app(void)
@@ -217,7 +263,9 @@ bool usb_mode_start_after_app(void)
             usb_mode_restore_usj_phy();
             return false;
         }
+        taskENTER_CRITICAL(&s_mode_mux);
         s_last_activity_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+        taskEXIT_CRITICAL(&s_mode_mux);
     }
 #if CONFIG_PM_ENABLE
     /* Create the USB-OTG no-light-sleep lock before taking over the PHY so a
@@ -264,10 +312,14 @@ bool usb_mode_start_after_app(void)
     }
     if (s_one_shot && s_wd_timer) {
         if (esp_timer_start_periodic(s_wd_timer, USB_MODE_WD_PERIOD_US) != ESP_OK) {
-            if (s_wd_timer) {
-                esp_timer_delete(s_wd_timer);
-                s_wd_timer = NULL;
-            }
+            esp_timer_handle_t timer = NULL;
+            taskENTER_CRITICAL(&s_mode_mux);
+            timer = s_wd_timer;
+            s_wd_timer = NULL;
+            s_one_shot = false;
+            s_timeout_s = 0;
+            taskEXIT_CRITICAL(&s_mode_mux);
+            if (timer) esp_timer_delete(timer);
             esp_restart();
         }
     }

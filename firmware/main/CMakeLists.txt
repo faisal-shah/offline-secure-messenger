@@ -70,7 +70,8 @@ else()
     list(APPEND OSM_BLE_SRCS "ble_services.c" "peer_ble_nimble.c")
 endif()
 if(CONFIG_OSM_DEBUG_UI)
-    list(APPEND OSM_QEMU_SRCS "debug_ui.c" "low_power.c")
+    list(APPEND OSM_QEMU_SRCS "debug_ui.c" "debug_ui_resp.c" "low_power.c"
+         "lp_stats.c")
 endif()
 
 idf_component_register(

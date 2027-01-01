@@ -424,6 +424,24 @@ def test_fw_pack_keygen_and_inspect_safety(tmp_path):
     res = run(["inspect", str(bad), "--dev-key"], check=False)
     assert res.returncode == 1 and "verification failed" in res.stderr
 
+    # pack reports malformed input/output paths cleanly and enforces the
+    # ES3C35P 2 MiB OTA slot limit before signing.
+    res = run(["pack", "--image", str(tmp_path / "missing.bin"),
+               "--output", str(tmp_path / "missing.osmfw"),
+               "--version", "0.2.0", "--dev-key"], check=False)
+    assert res.returncode == 2 and "cannot read image" in res.stderr, res.stderr
+    huge = tmp_path / "huge.bin"
+    huge.write_bytes(b"\xe9" + b"\x00" * 0x200000)
+    res = run(["pack", "--image", str(huge),
+               "--output", str(tmp_path / "huge.osmfw"),
+               "--version", "0.2.0", "--dev-key"], check=False)
+    assert res.returncode == 2 and "OTA slot limit" in res.stderr, res.stderr
+    assert not (tmp_path / "huge.osmfw").exists()
+    nested = tmp_path / "nested" / "dir" / "out.osmfw"
+    run(["pack", "--image", str(img), "--output", str(nested),
+         "--version", "0.2.0", "--dev-key"])
+    assert nested.is_file()
+
 
 def test_pack_firmware_checks_image_and_trust_table(tmp_path):
     script = REPO / "tools" / "ci" / "pack_firmware.py"
@@ -652,6 +670,175 @@ def test_firmware_idf_probe():
     assert probe.get("GDB"), "Xtensa GDB expected in ESP-IDF tools"
 
 
+def test_firmware_idf_probe_caches_failure_as_none(monkeypatch):
+    from osm_dev import firmware
+
+    monkeypatch.setattr(firmware, "_IDF_PROBE_CACHE", None)
+    monkeypatch.setattr(
+        firmware, "find_idf",
+        lambda: firmware.IdfEnv(Path("/fake/idf"), Path("/fake/tools")))
+    calls = []
+    outputs = ["EXPORT=FAIL\n", "GDB=/bin/gdb\nOPENOCD=/bin/openocd\n"]
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=outputs[len(calls) - 1], stderr="")
+
+    monkeypatch.setattr(firmware, "run_command", fake_run)
+    assert firmware.idf_probe() is None
+    assert firmware.idf_probe() is None
+    assert len(calls) == 1
+    assert firmware._IDF_PROBE_CACHE == {}
+    probe = firmware.idf_probe(force=True)
+    assert probe and probe.get("GDB") == "/bin/gdb" and len(calls) == 2
+    assert firmware.idf_probe() is probe and len(calls) == 2
+
+
+def test_qemu_marker_tracker_requires_zero_failures_and_expected_counts():
+    from osm_dev import firmware
+
+    def run(lines):
+        tracker = firmware.QemuTestTracker()
+        for line in lines:
+            if tracker.feed(line):
+                break
+        assert tracker.result_seen
+        return tracker.validation_error()
+
+    good = [
+        "OSM_QEMU_TEST:PHASE1_PASS pass=47 fail=0",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=69 fail=0",
+        "OSM_QEMU_TEST:PHASE3_PASS pass=12 fail=0",
+        "OSM_QEMU_TEST:RESULT:PASS pass=128 fail=0",
+    ]
+    assert run(good) is None
+    # pass=0 is not accepted, even with a PASS token.
+    assert "expected 128" in run([
+        "OSM_QEMU_TEST:PHASE1_PASS pass=0 fail=0",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=0 fail=0",
+        "OSM_QEMU_TEST:PHASE3_PASS pass=0 fail=0",
+        "OSM_QEMU_TEST:RESULT:PASS pass=0 fail=0",
+    ])
+    # Any failure count invalidates a PASS marker.
+    err = run([
+        "OSM_QEMU_TEST:PHASE1_PASS pass=47 fail=0",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=69 fail=0",
+        "OSM_QEMU_TEST:PHASE3_PASS pass=12 fail=0",
+        "OSM_QEMU_TEST:RESULT:PASS pass=128 fail=1",
+    ])
+    assert err and "fail=1" in err, err
+    # Phase failure and missing/mismatched phase counts also fail.
+    err = run([
+        "OSM_QEMU_TEST:PHASE1_PASS pass=47 fail=1",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=69 fail=0",
+        "OSM_QEMU_TEST:PHASE3_PASS pass=12 fail=0",
+        "OSM_QEMU_TEST:RESULT:PASS pass=128 fail=0",
+    ])
+    assert err and "PHASE1_PASS" in err and "fail=1" in err, err
+    err = run([
+        "OSM_QEMU_TEST:PHASE1_PASS pass=47 fail=0",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=69 fail=0",
+        "OSM_QEMU_TEST:RESULT:PASS pass=128 fail=0",
+    ])
+    assert err and "missing phase" in err, err
+    err = run([
+        "OSM_QEMU_TEST:PHASE1_PASS pass=47 fail=0",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=69 fail=0",
+        "OSM_QEMU_TEST:PHASE3_PASS pass=11 fail=0",
+        "OSM_QEMU_TEST:RESULT:PASS pass=128 fail=0",
+    ])
+    assert err and "sum to 127" in err, err
+    # Legacy markers without counts or explicit FAIL are rejected.
+    err = run([
+        "OSM_QEMU_TEST:RESULT:PASS pass=128",
+    ])
+    assert err and "missing pass/fail" in err, err
+    err = run([
+        "OSM_QEMU_TEST:PHASE1_PASS pass=47 fail=0",
+        "OSM_QEMU_TEST:PHASE2_PASS pass=69 fail=0",
+        "OSM_QEMU_TEST:PHASE3_PASS pass=12 fail=0",
+        "OSM_QEMU_TEST:RESULT:FAIL pass=128 fail=2",
+    ])
+    assert err and "RESULT:FAIL" in err, err
+
+
+def test_foreground_cleanup_stops_only_its_own_session(tmp_path, monkeypatch):
+    from osm_dev import session as sess
+
+    old = {
+        "version": 1, "id": "old-session", "created_at": 1,
+        "devices": [{
+            "role": "sim", "name": "Alice", "slug": "alice",
+            "pid": 111, "pgid": 111, "cmdline_hint": "secure_communicator",
+            "log": str(tmp_path / "alice.log"),
+        }],
+        "web": None, "ports": [19200], "web_url": None,
+    }
+    new = {
+        "version": 1, "id": "new-session", "created_at": 2,
+        "devices": [{
+            "role": "sim", "name": "Alice", "slug": "alice",
+            "pid": 222, "pgid": 222, "cmdline_hint": "secure_communicator",
+            "log": str(tmp_path / "alice2.log"),
+        }],
+        "web": None, "ports": [19200], "web_url": None,
+    }
+    (tmp_path / "alice.log").write_text("")
+    session_file = tmp_path / "session.json"
+    session_file.write_text("{}")
+    stopped: list[int] = []
+    monkeypatch.setattr(sess, "session_path", lambda: session_file)
+    monkeypatch.setattr(sess, "load_session", lambda: new)
+    monkeypatch.setattr(sess, "_stop_entries",
+                        lambda entries: stopped.extend(e["pid"] for e in entries))
+    monkeypatch.setattr(sess, "_process_expected", lambda entry: False)
+
+    class DummyThread:
+        def join(self, timeout=None):
+            pass
+
+    monkeypatch.setattr(sess, "_follower_thread",
+                        lambda *a, **k: DummyThread())
+    assert sess.run_foreground(old) == 0
+    # Only the exiting session's process was stopped; the replacement
+    # session and its state file were left untouched.
+    assert stopped == [111], stopped
+    assert session_file.is_file()
+
+    # When the on-disk session is still ours, cleanup removes the file too.
+    monkeypatch.setattr(sess, "load_session", lambda: old)
+    assert sess.stop_session(quiet=True, expected=old) is True
+    assert stopped == [111, 111], stopped
+    assert not session_file.exists()
+
+
+def test_session_rejects_web_port_overlap_and_no_web_conflict(tmp_path, monkeypatch):
+    from osm_dev import session as sess
+
+    with pytest.raises(ToolError, match="cannot be combined with --no-web"):
+        sess.start_session(count=1, no_web=True, web_port=8787, no_build=True)
+
+    state_root = tmp_path / "state"
+    monkeypatch.setattr(sess, "_check_display", lambda headless: None)
+    monkeypatch.setattr(sess, "ensure_sim",
+                        lambda variant, build=True: Path("/bin/true"))
+    monkeypatch.setattr(sess, "load_session", lambda: None)
+    monkeypatch.setattr(sess, "state_root", lambda: state_root)
+    monkeypatch.setattr(sess, "session_path",
+                        lambda: state_root / "session.json")
+    monkeypatch.setattr(sess, "_find_free_port_range",
+                        lambda count, port_base: [19200, 19201])
+
+    def no_spawn(*args, **kwargs):
+        raise AssertionError("spawn must not run after port validation error")
+
+    monkeypatch.setattr(sess.subprocess, "Popen", no_spawn)
+    with pytest.raises(ToolError, match="conflicts with simulator TCP port"):
+        sess.start_session(count=2, port_base=19201, web_port=19201,
+                           no_build=True)
+
+
 def test_session_start_status_logs_and_stop(tmp_path):
     binary = REPO / "osm" / "build" / "secure_communicator"
     if not binary.is_file():
@@ -724,6 +911,25 @@ def test_stage_web_includes_totp_and_vendored_qr_assets(tmp_path, capsys):
         stage_web.main(["--out", str(REPO)])
     assert exc.value.code == 2
     assert "refusing to stage into protected directory" in capsys.readouterr().err
+
+    # Other repository source trees must not be wiped either.
+    fake_repo = tmp_path / "fake_repo"
+    docs_dir = fake_repo / "docs"
+    docs_dir.mkdir(parents=True)
+    marker = docs_dir / "keep.md"
+    marker.write_text("keep\n", encoding="utf-8")
+    old_root = stage_web.REPO_ROOT
+    stage_web.REPO_ROOT = fake_repo
+    try:
+        for target in (docs_dir, fake_repo / "firmware",
+                       fake_repo / "osm" / "src"):
+            with pytest.raises(SystemExit) as exc:
+                stage_web.main(["--source", str(REPO / "companion-app"),
+                                "--out", str(target)])
+            assert exc.value.code == 2
+        assert marker.read_text(encoding="utf-8") == "keep\n"
+    finally:
+        stage_web.REPO_ROOT = old_root
 
 
 def test_stage_firmware_rewrites_and_stages_outputs(tmp_path):
@@ -843,8 +1049,32 @@ def test_stage_firmware_rewrites_and_stages_outputs(tmp_path):
         ])
     assert exc.value.code == 2
 
+    # Never allow --out to point inside the firmware source tree (it would
+    # reset/delete firmware/main or firmware/components before staging).
+    fake_repo = tmp_path / "repo"
+    src_dir = fake_repo / "firmware" / "main"
+    src_dir.mkdir(parents=True)
+    marker = src_dir / "keep.c"
+    marker.write_text("int main(void){return 0;}\n", encoding="utf-8")
+    old_root = sf.REPO_ROOT
+    sf.REPO_ROOT = fake_repo
+    try:
+        for target in (fake_repo / "firmware",
+                       fake_repo / "firmware" / "main",
+                       fake_repo / "firmware" / "components" / "osm_board"):
+            with pytest.raises(SystemExit) as exc:
+                sf.main([
+                    "--profile", "dev", "--build-dir", str(build_dir),
+                    "--out", str(target),
+                ])
+            assert exc.value.code == 2
+        assert marker.read_text(encoding="utf-8") == (
+            "int main(void){return 0;}\n")
+    finally:
+        sf.REPO_ROOT = old_root
 
-def test_static_analysis_command_and_source_selection():
+
+def test_static_analysis_command_and_source_selection(tmp_path):
     import static_analysis as sa
 
     src = REPO / "osm" / "src" / "app.c"
@@ -856,19 +1086,25 @@ def test_static_analysis_command_and_source_selection():
             f"-MF deps.d -MT app.c -include prelude.h {src} -Wall"
         ),
     }
-    cmd = sa.analyzer_command(entry)
+    obj = tmp_path / "app-analyzer.o"
+    cmd = sa.analyzer_command(entry, obj)
     assert cmd[0] == "cc"
     assert "-Iinclude" in cmd and "-DDEBUG=1" in cmd and "-Wall" in cmd
     for removed in (
-        "-o", "-c", "-MD", "-MF", "-MT", "-include",
+        "-MD", "-MF", "-MT", "-include",
         "CMakeFiles/app.dir/app.c.o", "deps.d", "prelude.h",
     ):
         assert removed not in cmd, removed
-    assert cmd[-5:] == [
-        "-fsyntax-only",
+    assert "-fsyntax-only" not in cmd
+    assert cmd.count("-c") == 1 and cmd.count("-o") == 1
+    assert cmd[cmd.index("-o") + 1] == str(obj)
+    assert cmd[-7:] == [
         "-fanalyzer",
         "-Wno-analyzer-too-complex",
         "-fdiagnostics-color=never",
+        "-c",
+        "-o",
+        str(obj),
         str(src.resolve()),
     ]
     assert cmd.count(str(src.resolve())) == 1
@@ -903,6 +1139,38 @@ def test_static_analysis_command_and_source_selection():
     assert not sa.is_first_party(
         REPO / "osm" / "src" / "app.c", "firmware"
     )
+
+
+def test_static_analysis_runs_analyzer_on_faulty_source(tmp_path, monkeypatch):
+    import static_analysis as sa
+
+    faulty = tmp_path / "faulty.c"
+    faulty.write_text(
+        "#include <stdlib.h>\n"
+        "int fault(void) {\n"
+        "    char *p = malloc(8);\n"
+        "    free(p);\n"
+        "    return p[0];\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "compile_commands.json").write_text(
+        json.dumps([{
+            "directory": str(tmp_path),
+            "file": str(faulty),
+            "command": f"cc -c {faulty}",
+        }]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sa, "REPO", tmp_path)
+    monkeypatch.setattr(sa, "is_first_party", lambda src, scope: src == faulty)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["static_analysis.py", "--scope", "simulator",
+         "--build-dir", str(tmp_path)],
+    )
+    assert sa.main() == 1
+    assert not (tmp_path / "faulty.o").exists()
 
 
 def test_usb_mode_validation_helpers(capsys):
@@ -1077,6 +1345,26 @@ def test_release_catalog_paginates_release_pages():
                           "tok") == asset["browser_download_url"]
 
 
+def test_release_catalog_rejects_protected_out_dirs(tmp_path, monkeypatch):
+    import build_release_catalog as brc
+
+    fake_repo = tmp_path / "repo"
+    keep = fake_repo / "firmware" / "main" / "keep.c"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("int main(void){return 0;}\n", encoding="utf-8")
+    releases_file = tmp_path / "releases.json"
+    releases_file.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(brc, "REPO_ROOT", fake_repo)
+    for target in (fake_repo, fake_repo / "firmware",
+                   fake_repo / "firmware" / "main",
+                   fake_repo / "osm" / "src"):
+        with pytest.raises(SystemExit) as exc:
+            brc.main(["--out-dir", str(target),
+                      "--releases-file", str(releases_file)])
+        assert exc.value.code == 2
+        assert keep.read_text(encoding="utf-8") == "int main(void){return 0;}\n"
+
+
 def test_release_catalog_builds_only_stable_releases(tmp_path):
     import hashlib
     import build_release_catalog as brc
@@ -1089,7 +1377,7 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
             "<8sIIII32s32s32s64s8s", header, 0,
             b"OSMFW1\x00\x00", 1, size, 1, 0,
             b"es3c35p", version.encode("ascii"), build.encode("ascii"),
-            b"\x00" * 64, b"\x00" * 8,
+            hashlib.sha512(bytes(image)).digest(), b"\x00" * 8,
         )
         return bytes(header) + bytes(image)
 
@@ -1200,6 +1488,27 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
             [missing_entry], tmp_path / "bad4",
             lambda url, token: assets[url])
 
+    # A refresh that fails during validation must leave the previous catalog
+    # and release files intact (atomic staging, no early deletion).
+    bad_hash_pkg = bytearray(pkg_021_dev)
+    bad_hash_pkg[0x78] ^= 0xFF
+    bad_hash_pkg = bytes(bad_hash_pkg)
+    before_manifest = (out / "manifest.json").read_bytes()
+    bad_refresh = release("v0.2.5", "2026-12-29T00:00:00Z", {
+        "osm_firmware-dev.osmfw": bad_hash_pkg,
+        "SHA256SUMS": sums({"osm_firmware-dev.osmfw": bad_hash_pkg}),
+    })
+    with pytest.raises(ValueError, match="image SHA-512 mismatch"):
+        brc.build_catalog_from_releases(
+            [bad_refresh], out, lambda url, token: {
+                f"https://example.test/v0.2.5/osm_firmware-dev.osmfw": bad_hash_pkg,
+                f"https://example.test/v0.2.5/SHA256SUMS":
+                    sums({"osm_firmware-dev.osmfw": bad_hash_pkg}),
+            }[url])
+    assert (out / "manifest.json").read_bytes() == before_manifest
+    assert (out / "releases" / "v0.2.1" / "osm_firmware-dev.osmfw").read_bytes() == pkg_021_dev
+    assert not list(out.parent.glob(".osm-catalog-*"))
+
     # A refresh with no packages replaces stale output with an empty catalog.
     empty = brc.build_catalog_from_releases([], out, lambda url, token: b"")
     assert empty["releases"] == [] and empty["packages"] == []
@@ -1233,7 +1542,7 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
         "build": "olddev",
         "secure_version": 1,
         "image_size": 1024,
-        "image_sha512": "00" * 64,
+        "image_sha512": hashlib.sha512(pkg_020_dev[256:]).hexdigest(),
     }
     with pytest.raises(ValueError, match="truncated header"):
         brc.parse_header(b"OSMFW1" + b"\x00" * 100)
@@ -1254,6 +1563,10 @@ def test_release_catalog_builds_only_stable_releases(tmp_path):
         (mutate(24, b"\x00" * 32, 32), "invalid board field"),
         (mutate(56, b"\x01" + b"\x00" * 31, 32), "invalid version field"),
         (mutate(88, b"x" * 32, 32), "invalid build field"),
+        (mutate(0x78, b"\xff", 1), "image SHA-512 mismatch"),
+        (mutate(256, b"\xEA", 1), "image SHA-512 mismatch"),
+        (mutate(12, struct.pack("<I", 0), 4), "image size must be nonzero"),
+        (mutate(12, struct.pack("<I", 0x200001), 4), "OTA slot size"),
         (pkg_020_dev[:-1], "file size does not match header"),
         (pkg_020_dev + b"\x00", "file size does not match header"),
     ]
@@ -1349,6 +1662,14 @@ def test_hw_ui_usb_tty_scanning_and_dynamic_candidates(tmp_path):
                                  identity=ident, sysfs_root=root,
                                  tty_glob=tty_glob)
     assert [Path(c).name for c in cands] == ["ttyACM1"], cands
+    # Without a stored identity, an explicit port hint is still pinned to
+    # that port and never falls through to another attached board.
+    cands = hw_ui.candidate_ttys(port_hint=str(devdir / "ttyACM1"),
+                                 sysfs_root=root, tty_glob=tty_glob)
+    assert cands == [str(devdir / "ttyACM1")], cands
+    missing = str(devdir / "ttyACM9")
+    assert hw_ui.candidate_ttys(port_hint=missing, sysfs_root=root,
+                                tty_glob=tty_glob) == [missing]
     # USB mode switches (USJ <-> composite) change PID/serial but keep the
     # physical USB devpath, so that board remains reachable after re-enum.
     switched = {"vid": 0x303A, "pid": 0x1001, "serial": "SER-CHANGED",

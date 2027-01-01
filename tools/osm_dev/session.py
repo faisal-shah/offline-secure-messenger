@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -91,29 +92,56 @@ def _stop_entries(entries: list[dict[str, Any]]) -> None:
         ok(f"Stopped {name}")
 
 
-def stop_session(*, quiet: bool = False) -> bool:
-    session = load_session()
-    if not session:
-        if not quiet:
-            info("No active OSM dev session.")
+def _session_entries(session: dict[str, Any]) -> list[dict[str, Any]]:
+    web = session.get("web")
+    entries: list[dict[str, Any]] = []
+    if isinstance(web, dict):
+        entries.append(web)
+    entries.extend(reversed(session.get("devices", [])))
+    return entries
+
+
+def _same_session(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a.get("id") and b.get("id"):
+        return a.get("id") == b.get("id")
+    return (a.get("created_at") == b.get("created_at") and
+            a.get("ports") == b.get("ports"))
+
+
+def stop_session(*, quiet: bool = False,
+                 expected: dict[str, Any] | None = None) -> bool:
+    on_disk = load_session()
+    if expected is not None:
+        if on_disk is not None and not _same_session(on_disk, expected):
+            # A newer session replaced ours while we were exiting; stop only
+            # the processes belonging to `expected` and leave the new session
+            # (and its state file) untouched.
+            if not quiet:
+                info("Stopping previous OSM dev session…")
+            _stop_entries(_session_entries(expected))
+            return False
+        session = on_disk or expected
+        remove_file = on_disk is not None
+    else:
+        if not on_disk:
+            if not quiet:
+                info("No active OSM dev session.")
+            try:
+                session_path().unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
+        session = on_disk
+        remove_file = True
+    entries = _session_entries(session)
+    if not quiet:
+        info("Stopping OSM dev session…")
+    _stop_entries(entries)
+    if remove_file:
         try:
             session_path().unlink(missing_ok=True)
         except OSError:
             pass
-        return False
-    web = session.get("web")
-    devices = session.get("devices", [])
-    entries: list[dict[str, Any]] = []
-    if isinstance(web, dict):
-        entries.append(web)
-    entries.extend(reversed(devices))
-    if not quiet:
-        info("Stopping OSM dev session…")
-    _stop_entries(entries)
-    try:
-        session_path().unlink(missing_ok=True)
-    except OSError:
-        pass
     if not quiet:
         ok("Session stopped. Device state is preserved (use --reset on ./dev up for clean state).")
     return True
@@ -183,6 +211,8 @@ def start_session(
 ) -> dict[str, Any]:
     if not 1 <= count <= len(DEVICE_NAMES):
         raise ToolError(f"--count must be between 1 and {len(DEVICE_NAMES)}")
+    if no_web and web_port is not None:
+        raise ToolError("--web-port cannot be combined with --no-web")
     _check_display(headless)
 
     existing = load_session()
@@ -211,10 +241,17 @@ def start_session(
     if no_web:
         chosen_web = None
     elif web_port is not None:
+        if web_port in ports:
+            raise ToolError(
+                f"--web-port {web_port} conflicts with simulator TCP port "
+                f"{web_port}; choose another port"
+            )
         verify_port_available(web_port, "web port")
         chosen_web = web_port
     else:
         chosen_web = pick_free_port(WEB_PORT_DEFAULT)
+        while chosen_web in ports:
+            chosen_web = pick_free_port(chosen_web + 1)
 
     web_url = f"http://127.0.0.1:{chosen_web}/" if chosen_web else None
     sessions_entries: list[dict[str, Any]] = []
@@ -315,6 +352,7 @@ def start_session(
 
     session = {
         "version": 1,
+        "id": uuid.uuid4().hex,
         "created_at": time.time(),
         "headless": headless,
         "web": (
@@ -422,7 +460,7 @@ def run_foreground(session: dict[str, Any]) -> int:
         stop.set()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-        stop_session(quiet=True)
+        stop_session(quiet=True, expected=session)
         for thread in threads:
             thread.join(timeout=0.5)
     return 0

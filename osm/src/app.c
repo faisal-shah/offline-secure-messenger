@@ -171,18 +171,26 @@ static void fido_ble_send_frag_cb(void *ctx, const uint8_t *frag, size_t len)
 static void app_fido_ui_show(const char *action, const char *rp,
                              const char *account)
 {
-    /* Keep only one top-layer approval modal: while a host pairing prompt is
-     * open, fail the security-key request instead of stacking over it. */
-    if (scr_hosts_pair_prompt_visible()) {
+    /* Keep only one top-layer approval modal: while a host pairing prompt or
+     * firmware-update prompt is active, fail the security-key request instead
+     * of stacking over it. */
+    if (scr_hosts_pair_prompt_visible() || fw_update_is_active()) {
         (void)fido_user_presence_deny();
         return;
     }
-    /* FIDO user-presence prompts and nearby-contact approval are mutually
-     * exclusive; a security-key prompt takes priority. */
-    if (app_peer_prompt_state() == PEER_PROMPT_PENDING)
+    /* FIDO user-presence prompts and nearby approval are mutually exclusive;
+     * a pending nearby request is denied, and a failure result is dismissed.
+     * A success result carrying the safety code must stay visible until the
+     * user taps OK, so fail the security-key request instead. */
+    if (app_peer_prompt_state() == PEER_PROMPT_PENDING) {
         app_peer_prompt_deny();
-    else if (app_peer_prompt_state() == PEER_PROMPT_RESULT)
+    } else if (app_peer_prompt_state() == PEER_PROMPT_RESULT) {
+        if (app_peer_prompt_status() == PEER_STATUS_OK) {
+            (void)fido_user_presence_deny();
+            return;
+        }
         app_peer_prompt_dismiss();
+    }
     scr_fido_prompt_show(action, rp, account);
     if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
 }
@@ -190,6 +198,11 @@ static void app_fido_ui_show(const char *action, const char *rp,
 static void app_fido_ui_hide(void)
 {
     scr_fido_prompt_hide();
+    if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
+}
+
+static void app_fido_ui_refresh(void)
+{
     if (g_app.current_screen == SCR_FIDO) scr_fido_refresh();
 }
 
@@ -544,11 +557,19 @@ static void outbox_reassign_removed_host(const char *host_id)
             changed = true;
         }
     }
-    if (changed && !app_outbox_save()) {
-        app_log("Outbox", "Could not persist host-removal routing; reloading");
-        outbox_reload_or_fail_closed();
-        scr_outbox_refresh_if_active();
+    if (!changed) return;
+    /* Never reload after a save failure here: the on-disk copy still routes
+     * entries to the now-removed host, so reloading would restore that stale
+     * host id in RAM and strand the entries. Keep the cleared routing and
+     * retry once; app_outbox_flush() also normalizes unknown host ids from a
+     * previous interrupted save once storage recovers. */
+    if (app_outbox_save()) return;
+    app_log("Outbox", "Could not persist host-removal routing; retrying");
+    if (!app_outbox_save()) {
+        g_app.storage_error = true;
+        app_log("Outbox", "Host-removal routing not persisted yet");
     }
+    scr_outbox_refresh_if_active();
 }
 
 static bool send_envelope_to_client(int client_idx, const char *envelope)
@@ -1973,7 +1994,12 @@ void app_process_locked_inbox(void)
         }
     }
     if (keep == 0) {
-        locked_inbox_clear();
+        if (!locked_inbox_clear()) {
+            app_log("Lock", "Locked inbox clear failed; locking fail-closed");
+            app_vault_fail_closed(
+                "Locked inbox clear failed; locking fail-closed");
+            return;
+        }
     } else if (keep < n) {
         for (uint32_t i = keep; i < n; i++)
             memset(&g_app.locked_inbox[i], 0,
@@ -2024,7 +2050,12 @@ lock_result_t app_unlock_device(const char *pin)
     app_start_transport_if_unlocked();
     if (g_app.locked_inbox_corrupt) {
         app_log("Lock", "Locked inbox was corrupt; discarding unreadable queue after unlock");
-        locked_inbox_clear();
+        if (!locked_inbox_clear()) {
+            app_log("Lock", "Corrupt locked inbox clear failed; locking fail-closed");
+            app_vault_fail_closed(
+                "Locked inbox clear failed; locking fail-closed");
+            return LOCK_ERROR;
+        }
     }
     if (!g_app.identity.valid) {
         app_navigate_to(SCR_SETUP);
@@ -2033,6 +2064,7 @@ lock_result_t app_unlock_device(const char *pin)
         return LOCK_OK;
     }
     app_process_locked_inbox();
+    if (g_app.locked) return LOCK_ERROR;
     ensure_pending_kex_queued();
     app_outbox_flush();
     if (g_app.current_screen != SCR_ASSIGN_KEY) {
@@ -2130,6 +2162,33 @@ static void on_ca_ack(int client_idx,
     }
 }
 
+static bool app_has_unsaved_draft(void)
+{
+    if (g_app.current_screen == SCR_CONVERSATION) {
+        lv_obj_t *ta = scr_conversation_get_reply_ta();
+        const char *text = ta ? lv_textarea_get_text(ta) : NULL;
+        if (text && text[0]) return true;
+    }
+    return false;
+}
+
+static void app_show_pending_key_if_idle(void)
+{
+    if (g_app.current_screen == SCR_ASSIGN_KEY) {
+        scr_assign_key_refresh();
+        return;
+    }
+    if (app_peer_ui_busy() || app_has_unsaved_draft()) {
+        /* Keep the pending key queued but never destroy an open modal,
+         * keyboard/edit draft or prompt by navigating out from under it. */
+        ui_status_bar_refresh_all();
+        app_log("CA->OSM", "Pending key queued while UI busy");
+        return;
+    }
+    app_navigate_to(SCR_ASSIGN_KEY);
+    scr_assign_key_refresh();
+}
+
 static bool handle_key_exchange_msg(const char *pubkey_b64)
 {
     /* Device->host envelopes carry a recipient b64url field before the
@@ -2168,12 +2227,7 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
                 return false;
             }
             app_log("CA->OSM", "KEX pubkey already pending, ignoring");
-            if (g_app.current_screen == SCR_ASSIGN_KEY) {
-                scr_assign_key_refresh();
-            } else {
-                app_navigate_to(SCR_ASSIGN_KEY);
-                scr_assign_key_refresh();
-            }
+            app_show_pending_key_if_idle();
             return true;
         }
     }
@@ -2193,13 +2247,9 @@ static bool handle_key_exchange_msg(const char *pubkey_b64)
 
     app_log("CA->OSM", "KEX queued for assignment");
 
-    /* Always navigate to the assign screen so the user sees the key */
-    if (g_app.current_screen == SCR_ASSIGN_KEY) {
-        scr_assign_key_refresh();
-    } else {
-        app_navigate_to(SCR_ASSIGN_KEY);
-        scr_assign_key_refresh();
-    }
+    /* Show the key on the assign screen unless an interactive UI state would
+     * be destroyed by navigating away. */
+    app_show_pending_key_if_idle();
     return true;
 }
 
@@ -2969,7 +3019,8 @@ void app_init(lv_display_t *disp,
     ui_wake_overlay_init();
     ui_home_swipe_set_callback(app_home_swipe_cb);
     ui_home_swipe_set_blocked_cb(app_home_gesture_blocked);
-    fido_set_ui_hooks(app_fido_ui_show, app_fido_ui_hide);
+    fido_set_ui_hooks(app_fido_ui_show, app_fido_ui_hide,
+                      app_fido_ui_refresh);
     fw_update_init();
 
     s_screen_state = HAL_SCREEN_ON;
@@ -3413,12 +3464,20 @@ void app_outbox_flush(void)
     if (g_app.outbox_count == 0) return;
 
     /* Assign the active host to legacy/unrouted entries and persist that
-     * routing before transmitting anything. */
+     * routing before transmitting anything. Entries naming a host that is no
+     * longer paired (e.g. an interrupted unpair persist) are treated as
+     * unrouted so they cannot strand forever. */
     bool changed_host = false;
     for (uint32_t i = 0; i < g_app.outbox_count; i++) {
         outbox_entry_t *e = &g_app.outbox[i];
+        if (e->host_id[0] && !hosts_find_by_id(e->host_id)) {
+            e->host_id[0] = '\0';
+            e->sent = false;
+            changed_host = true;
+        }
         if (e->sent || e->host_id[0]) continue;
         if (!g_app.active_host_id[0]) continue;
+        if (!hosts_find_by_id(g_app.active_host_id)) continue;
         snprintf(e->host_id, sizeof(e->host_id), "%s", g_app.active_host_id);
         changed_host = true;
     }
@@ -3999,8 +4058,14 @@ bool app_rename_contact(uint32_t id, const char *name)
         app_log("Contacts", "Contact rename not persisted");
         if (out_changed) {
             memcpy(g_app.outbox, out_bak, sizeof(g_app.outbox));
-            if (!app_outbox_save())
+            if (!app_outbox_save()) {
                 app_log("Contacts", "Rename outbox rollback not persisted");
+                crypto_wipe(out_bak, sizeof(g_app.outbox));
+                free(out_bak);
+                app_vault_fail_closed(
+                    "Contact rename rollback failed; locking fail-closed");
+                return false;
+            }
         }
         goto rollback;
     }
@@ -4058,6 +4123,15 @@ bool app_delete_contact(uint32_t id)
     }
     if (!outbox_delete_for_recipient(name)) {
         app_log("Contacts", "Contact delete aborted: outbox removal not persisted");
+        if (g_app.locked || g_app.storage_corrupt) {
+            /* Outbox reload already failed closed and wiped vault RAM; never
+             * copy plaintext message/outbox backups back into a locked app. */
+            crypto_wipe(msg_bak, sizeof(g_app.messages));
+            crypto_wipe(out_bak, sizeof(g_app.outbox));
+            free(msg_bak);
+            free(out_bak);
+            return false;
+        }
         memcpy(g_app.outbox, out_bak, sizeof(g_app.outbox));
         g_app.outbox_count = out_count0;
         memcpy(g_app.messages, msg_bak, sizeof(g_app.messages));
@@ -4241,9 +4315,11 @@ bool app_nearby_reconcile_contact(const char *saved_name,
         if (!outbox_delete_keys_for_recipient(saved_name)) {
             app_log("Peer", "Queued key-envelope cleanup not persisted");
             ok = false;
+            if (g_app.locked || g_app.storage_corrupt) return false;
         }
         outbox_changed = g_app.outbox_count != before;
     }
+    if (g_app.locked || g_app.storage_corrupt) return false;
     if (pending_changed) {
         if (g_app.current_screen == SCR_ASSIGN_KEY)
             scr_assign_key_refresh();
@@ -4863,6 +4939,7 @@ static void process_stdin_command(char *cmd)
             bool ok_op = true;
             if (strcmp(opbuf, "write") == 0) op = SEC_TEST_OP_WRITE;
             else if (strcmp(opbuf, "remove") == 0) op = SEC_TEST_OP_REMOVE;
+            else if (strcmp(opbuf, "read") == 0) op = SEC_TEST_OP_READ;
             else if (strcmp(opbuf, "any") == 0) op = SEC_TEST_OP_ANY;
             else ok_op = false;
             if (strcmp(errbuf, "io") == 0) err = LFS_ERR_IO;

@@ -2673,9 +2673,11 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
             }
             st, val, _ = hid.call(0x01, cbor_encode(req), approve=True)
             assert st == 0, hex(st)
+            return parse_auth_data(val[2])["cred_id"]
 
         make_cred("example.com", "Example RP", "alice", b"u1", "Alice A")
-        make_cred("other.example", "Other RP", "bob", b"u2", "Bob B")
+        bob_cid = make_cred("other.example", "Other RP", "bob", b"u2",
+                            "Bob B")
         make_cred("example.com", "Example RP", "carol", b"u3", "Carol C",
                   rk=False)
         o.wait_for(lambda: o.find("fido_cred_row:2", name_only=True),
@@ -2716,6 +2718,28 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         st = ui_fido_state()
         assert st["creds"] == 2 and st["resident"] == 1
         assert o.text("fido_cred_user:1") == "bob - Bob B"
+        assert o.text("fido_cred_user:2") == "carol - Carol C"
+
+        # Open the delete modal for bob, then remove bob from the host via
+        # credential management while the modal is open: the UI refresh must
+        # immediately update counts/list and close the now-stale modal.
+        o.tap_obj_scroll("fido_cred_delete:1")
+        assert o.ui_state()["modals"] == "1"
+        assert "other.example" in (o.text("fido_delete_text") or "")
+        cm_token = pin_token(0x04)
+        cm_params = {2: {"id": bob_cid, "type": "public-key"}}
+        cm_msg = bytes([0x06]) + cbor_encode(cm_params)
+        cm_body = {1: 0x06, 2: cm_params, 3: 2,
+                   4: proto.authenticate(cm_token, cm_msg)}
+        st, _, _ = hid.call(0x0A, cbor_encode(cm_body))
+        assert st == 0, hex(st)
+        o.wait_for(lambda: o.text("fido_counts") ==
+                   "Stored credentials: 1 / 16 (15 free)",
+                   desc="CM delete refreshed UI")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="stale delete modal closed after CM delete")
+        assert o.find("fido_cred_row:1", name_only=True) is None
+        assert o.find("fido_cred_row:2", name_only=True)
         assert o.text("fido_cred_user:2") == "carol - Carol C"
 
         # A blank/short Current field is a local input error, not a wrong PIN
@@ -2788,12 +2812,13 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         unlock_via_ui(o, "123456", open_contacts=False)
         st = ui_fido_state()
         assert st["unlocked"] == 1 and st["pin_set"] == 1
-        assert st["creds"] == 2 and st["pin_retries"] == 8
+        assert st["creds"] == 1 and st["pin_retries"] == 8
         o.tap_obj("home_app_security_key")
         o.wait_for(lambda: o.ui_state().get("screen") == "FIDO",
                    desc="FIDO after unlock")
-        o.wait_for(lambda: o.find("fido_cred_row:1", name_only=True),
+        o.wait_for(lambda: o.find("fido_cred_row:0", name_only=True),
                    desc="rows after unlock")
+        assert o.text("fido_cred_user:0") == "carol - Carol C"
 
         # On-device reset requires confirmation and clears credentials + PIN.
         o.tap_obj_scroll("fido_reset_btn")
@@ -2802,7 +2827,7 @@ def test_ui_security_key_pin_credentials_delete_and_reset():
         assert "Erases all stored FIDO credentials and the FIDO PIN" in warning
         o.tap_obj("fido_reset_cancel_btn")
         o.wait_for(lambda: o.ui_state()["modals"] == "0", desc="reset cancel")
-        assert ui_fido_state()["creds"] == 2
+        assert ui_fido_state()["creds"] == 1
         o.tap_obj_scroll("fido_reset_btn")
         o.tap_obj("fido_reset_confirm_btn")
         o.wait_for(lambda: o.find("fido_empty", name_only=True),
@@ -3037,6 +3062,124 @@ def test_pairing_and_fido_prompts_are_mutually_exclusive():
                 ca3.disconnect()
         finally:
             ca.disconnect()
+
+
+def test_fido_prompt_preserves_nearby_success_code_and_replaces_failure():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import x25519
+
+    def widget_present(sim, name):
+        lines = sim.command("CMD:FIND_NAME:" + name,
+                            ("CMD:RECT:", "CMD:ERR:"))
+        return any(l.startswith("CMD:RECT:") for l in lines)
+
+    def tap_widget(sim, name):
+        lines = sim.command("CMD:FIND_NAME:" + name,
+                            ("CMD:RECT:", "CMD:ERR:"))
+        rect = [l for l in lines if l.startswith("CMD:RECT:")]
+        assert rect, (name, lines)
+        cx, cy = map(int, rect[0].split(":")[2:4])
+        out = sim.command(f"CMD:TAP:{cx}:{cy}", ("CMD:OK:", "CMD:ERR:"))
+        assert not any(l.startswith("CMD:ERR:") for l in out), out
+
+    def peer_state(sim):
+        lines = sim.command("CMD:PEER_STATE",
+                            ("CMD:OK:peer_state:", "CMD:ERR:"))
+        for line in lines:
+            if line.startswith("CMD:OK:peer_state:"):
+                return dict(kv.split("=", 1)
+                            for kv in line.split(":", 3)[3].split(",")
+                            if "=" in kv)
+        raise AssertionError(lines)
+
+    def wait_peer(sim, pred, desc, timeout=4.0):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            last = peer_state(sim)
+            if pred(last):
+                return last
+            time.sleep(0.03)
+        raise AssertionError((desc, last))
+
+    def wait_widget(sim, name, present=True, timeout=3.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if widget_present(sim, name) == present:
+                return
+            time.sleep(0.03)
+        raise AssertionError((name, present, widget_present(sim, name)))
+
+    def peer_pub():
+        return x25519.X25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+    with FidoSim() as sim:
+        host = HidHost(sim)
+        try:
+            ok_pub = base64.b64encode(peer_pub()).decode()
+            lvl = sim.command(
+                f"CMD:PEER_SIM_REQUEST:Peer:OSM-aaaa11112222:{ok_pub}",
+                ("CMD:OK:peer_request", "CMD:ERR:"))
+            assert any(l.startswith("CMD:OK:peer_request") for l in lvl), lvl
+            wait_peer(sim, lambda s: s["prompt"] == "1", "nearby prompt")
+            tap_widget(sim, "peer_prompt_approve_btn")
+            wait_peer(sim, lambda s: s["prompt"] == "2" and
+                      s["prompt_status"] == "0", "nearby success result")
+            assert widget_present(sim, "peer_prompt_title")
+            hint = "\n".join(sim.command("CMD:TEXT:peer_prompt_hint",
+                                         ("CMD:TEXT:", "CMD:ERR:")))
+            assert "Code" in hint, hint
+
+            # A FIDO request while the success code is displayed must be
+            # denied instead of dismissing/covering the safety code.
+            host.send(0x90, bytes([0x01]) + make_credential_req(
+                rp_id="blocked.example", user_id=b"u", user_name="alice"))
+            msg = host.wait(lambda m: m[0] == host.cid and
+                            m[1] in (0x90, 0xBF), timeout=3)
+            assert msg[1] == 0x90 and msg[2] == b"\x27", \
+                (msg[1], msg[2].hex())
+            assert sim.creds() == []
+            assert widget_present(sim, "peer_prompt_title")
+            assert not widget_present(sim, "fido_approve_btn")
+            hint2 = "\n".join(sim.command("CMD:TEXT:peer_prompt_hint",
+                                          ("CMD:TEXT:", "CMD:ERR:")))
+            assert "Code" in hint2 and hint2 == hint, hint2
+
+            # Explicit OK dismisses the success result.
+            tap_widget(sim, "peer_prompt_approve_btn")
+            wait_peer(sim, lambda s: s["prompt"] == "0",
+                      "success result dismissed")
+
+            # A failure result is still replaced by the FIDO approval prompt.
+            bad_pub = base64.b64encode(peer_pub()).decode()
+            lvl = sim.command(
+                f"CMD:PEER_SIM_REQUEST:FailPeer:OSM-bbbb11112222:{bad_pub}",
+                ("CMD:OK:peer_request", "CMD:ERR:"))
+            assert any(l.startswith("CMD:OK:peer_request") for l in lvl), lvl
+            wait_peer(sim, lambda s: s["prompt"] == "1", "second nearby prompt")
+            assert sim.command("CMD:PEER_SIM_REQLINK:0",
+                               ("CMD:OK:", "CMD:ERR:"))
+            tap_widget(sim, "peer_prompt_approve_btn")
+            wait_peer(sim, lambda s: s["prompt"] == "2" and
+                      s["prompt_status"] == "6", "nearby failure result")
+            assert widget_present(sim, "peer_prompt_title")
+
+            host.send(0x90, bytes([0x01]) + make_credential_req(
+                rp_id="afterfail.example", user_id=b"v", user_name="bob"))
+            wait_widget(sim, "fido_approve_btn", present=True)
+            assert not widget_present(sim, "peer_prompt_title")
+            sim.command("CMD:FIDO_UP:deny", ("CMD:OK:fido_up:deny",
+                                             "CMD:ERR:"))
+            host.poll()
+            host.inbox.clear()
+            assert sim.state()["pending"] == 0
+            assert sim.creds() == []
+            lvl = sim.command("CMD:PEER_SIM_REQLINK:1",
+                              ("CMD:OK:", "CMD:ERR:"))
+            assert not any(l.startswith("CMD:ERR:") for l in lvl), lvl
+        finally:
+            pass
 
 
 def test_fido_prompt_held_approve_cannot_authorize_replacement_request():

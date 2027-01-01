@@ -609,6 +609,73 @@ def test_assign_key_rolls_back_when_pending_key_save_fails():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_incoming_pending_key_preserves_open_modal_and_draft():
+    work = tempfile.mkdtemp(prefix="osm_ui_key_busy_")
+    o = ca = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        ca = TcpClient(o.port, "CA")
+        assert ca.connect(pair=True), ca.last_error
+        _, bob_pk = make_peer_keys()
+        assert o.cmd("CMD:ADD_CONTACT:Bob:2:" +
+                     base64.b64encode(bob_pk).decode())[0].startswith("CMD:OK:")
+
+        # An incoming key while the Add Contact modal/keyboard is open must
+        # not navigate away or discard the in-progress name.
+        o.tap_obj("add_contact_btn")
+        o.open_textarea("contact_name_input")
+        o.type_text("KeepDraft")
+        _, key1 = make_peer_keys()
+        key1_b64 = base64.b64encode(key1).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{key1_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 1,
+                   desc="pending key queued while modal open")
+        st = o.state()
+        assert st["screen"] == "CONTACTS", st
+        assert o.ui_state()["modals"] == "1"
+        assert o.text("contact_name_input") == "KeepDraft"
+        o.tap_obj("modal_cancel_btn")
+        o.wait_for(lambda: o.ui_state()["modals"] == "0",
+                   desc="add modal cancelled")
+        assert o.ui_state()["screen"] == "CONTACTS"
+        assert o.find("pending_keys_badge", name_only=True)
+        o.tap_obj("pending_keys_badge")
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   desc="badge opens Assign Key")
+
+        # An incoming key while composing a reply keeps the conversation
+        # draft and keyboard intact; the badge remains the way to open it.
+        o.tap_obj("back_btn")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONTACTS",
+                   desc="back to contacts")
+        o.tap_obj("contact_name:Bob")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONVERSATION",
+                   desc="open conversation")
+        o.open_textarea("reply_input")
+        o.type_text("draft survives")
+        assert o.ui_state()["keyboard"] == "1"
+        _, key2 = make_peer_keys()
+        key2_b64 = base64.b64encode(key2).decode()
+        ca.send_message(CHAR_UUID_RX, f"OSM:KEY:{key2_b64}".encode())
+        o.wait_for(lambda: o.state()["pending"] == 2,
+                   desc="pending key queued while composing")
+        assert o.ui_state()["screen"] == "CONVERSATION"
+        assert o.ui_state()["keyboard"] == "1"
+        assert o.text("reply_input") == "draft survives"
+        assert o.state()["pending_keys"] == [key1_b64, key2_b64]
+
+        o.tap_obj("pending_keys_badge")
+        o.wait_for(lambda: o.ui_state()["screen"] == "ASSIGN_KEY",
+                   desc="badge opens Assign Key from conversation")
+        assert o.state()["pending_keys"] == [key1_b64, key2_b64]
+    finally:
+        if ca:
+            ca.disconnect()
+        if o:
+            o.cleanup()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # Messaging: on-screen keyboard, crypto round-trip, inbox, offline queue+ACK
 # ---------------------------------------------------------------------------
@@ -4243,6 +4310,82 @@ def test_contact_add_rollback_reload_refreshes_visible_list():
                                   name_only=True),
                    desc="restored contact visible in list")
         o.screenshot("contacts_rollback_01_visible")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_send_rollback_save_failure_fails_closed():
+    work = tempfile.mkdtemp(prefix="osm_ui_send_rollback_fail_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        assert o.cmd("CMD:ADD_CONTACT:Bob:2:" +
+                     base64.b64encode(peer_pk).decode())[0].startswith(
+                         "CMD:OK:")
+        o.tap_obj("contact_name:Bob")
+        o.wait_for(lambda: o.ui_state()["screen"] == "CONVERSATION",
+                   desc="open conversation")
+        o.open_textarea("reply_input")
+        o.type_text("ghost message")
+
+        # The outbox write fails and the message-history rollback write also
+        # fails (skip the initial successful history write). The sent bubble
+        # would otherwise reappear after a reboot, so the device must fail
+        # closed into the recovery lock screen.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io:0:100000")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_messages.json:write:io:1:100000")
+        o.tap_obj("send_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="fail-closed lock screen")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert any("locked=1" in l for l in ls), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert any("available=1" in l and "storage=1" in l for l in rec), rec
+        st = o.state()
+        assert st["messages"] == [] and st["contacts"] == [], st
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
+    finally:
+        _cleanup(o)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_contact_rename_outbox_rollback_failure_fails_closed():
+    work = tempfile.mkdtemp(prefix="osm_ui_rename_rollback_fail_")
+    o = None
+    try:
+        o = start_ready("Alice", work_dir=work)
+        _, peer_pk = make_peer_keys()
+        assert o.cmd("CMD:ADD_CONTACT:Bob:2:" +
+                     base64.b64encode(peer_pk).decode())[0].startswith(
+                         "CMD:OK:")
+        assert o.cmd("CMD:SEND:Bob:queued under old name")[0].startswith(
+            "CMD:OK:")
+        assert o.state()["outbox"] == 1
+
+        o.long_press_obj("contact_row:Bob")
+        assert o.ui_state()["modals"] == "1"
+        o.open_textarea("rename_name_input")
+        o.backspace(3)
+        o.type_text("Bobby")
+        # contacts_save fails, then the outbox rollback save fails (skip the
+        # successful rename outbox save). On-disk contact stays Bob while the
+        # outbox rollback could not be persisted, so fail closed.
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_contacts.json:write:io:0:1")
+        assert "CMD:OK:test_fail_storage" in o.cmd(
+            "CMD:TEST_FAIL_STORAGE:data_outbox.json:write:io:1:100000")
+        o.tap_obj("modal_ok_btn")
+        o.wait_for(lambda: o.ui_state().get("screen") == "LOCK",
+                   timeout=5.0, desc="fail-closed lock screen")
+        ls = o.cmd("CMD:LOCK_STATE")
+        assert any("locked=1" in l for l in ls), ls
+        rec = o.cmd("CMD:RECOVERY_STATE")
+        assert any("available=1" in l and "storage=1" in l for l in rec), rec
+        o.cmd("CMD:TEST_FAIL_STORAGE:CLEAR")
     finally:
         _cleanup(o)
         shutil.rmtree(work, ignore_errors=True)

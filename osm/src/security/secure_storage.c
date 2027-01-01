@@ -60,7 +60,7 @@ bool secure_storage_test_fail_add(const char *name, sec_test_op_t op,
         strlen(name) >= SEC_TEST_FAIL_NAME_MAX)
         return false;
     if (op != SEC_TEST_OP_ANY && op != SEC_TEST_OP_WRITE &&
-        op != SEC_TEST_OP_REMOVE)
+        op != SEC_TEST_OP_REMOVE && op != SEC_TEST_OP_READ)
         return false;
     for (int i = 0; i < SEC_TEST_FAIL_RULES; i++) {
         sec_test_fail_rule_t *rule = &s_test_fail[i];
@@ -663,6 +663,7 @@ static secure_storage_reader_t *reader_open_common(bool on_sd, sec_tier_t tier,
 {
     const uint8_t *key = tier_key(tier);
     if (!key || !name || (on_sd && !s_vault_ready)) return NULL;
+    if (test_consume_failure(name, SEC_TEST_OP_READ)) return NULL;
     secure_storage_reader_t *r = calloc(1, sizeof(*r));
     if (!r) return NULL;
     r->on_sd = on_sd;
