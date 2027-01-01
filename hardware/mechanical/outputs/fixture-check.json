@@ -1,0 +1,218 @@
+{
+  "stack": {
+    "critical": [
+      "U10",
+      "U12",
+      "U18",
+      "U19",
+      "U20",
+      "U21",
+      "U22"
+    ],
+    "rear_mm": [
+      [
+        "U10",
+        0.2
+      ],
+      [
+        "U12",
+        0.2
+      ],
+      [
+        "U18",
+        0.2
+      ],
+      [
+        "U19",
+        0.2
+      ],
+      [
+        "U20",
+        0.2
+      ],
+      [
+        "U21",
+        0.2
+      ],
+      [
+        "U22",
+        0.2
+      ],
+      [
+        "L1",
+        0.25
+      ],
+      [
+        "L3",
+        0.25
+      ],
+      [
+        "L4",
+        0.25
+      ],
+      [
+        "L5",
+        0.25
+      ],
+      [
+        "SW3",
+        0.25
+      ],
+      [
+        "SW1",
+        0.35
+      ],
+      [
+        "SW2",
+        0.35
+      ],
+      [
+        "U1",
+        0.4
+      ],
+      [
+        "U4",
+        0.4
+      ],
+      [
+        "C12",
+        0.5
+      ],
+      [
+        "C16",
+        0.5
+      ],
+      [
+        "C68",
+        0.5
+      ],
+      [
+        "C69",
+        0.5
+      ]
+    ]
+  },
+  "pads": [
+    {
+      "contact": 4,
+      "net": "GND",
+      "pcb_x": 45.45,
+      "pcb_y": 20.46,
+      "case_x": 47.6,
+      "case_y": 24.66,
+      "free_projection": 3.45,
+      "stroke": 0.85
+    },
+    {
+      "contact": 3,
+      "net": "USB_DP",
+      "pcb_x": 45.45,
+      "pcb_y": 23.0,
+      "case_x": 47.6,
+      "case_y": 27.2,
+      "free_projection": 3.3,
+      "stroke": 0.7
+    },
+    {
+      "contact": 2,
+      "net": "USB_DM",
+      "pcb_x": 45.45,
+      "pcb_y": 25.54,
+      "case_x": 47.6,
+      "case_y": 29.74,
+      "free_projection": 3.3,
+      "stroke": 0.7
+    },
+    {
+      "contact": 1,
+      "net": "VBUS",
+      "pcb_x": 45.45,
+      "pcb_y": 28.08,
+      "case_x": 47.6,
+      "case_y": 32.28,
+      "free_projection": 3.15,
+      "stroke": 0.55
+    }
+  ],
+  "fixtures": [
+    {
+      "plate": "A-Core",
+      "face": "F",
+      "pcb_x": 1.9,
+      "pcb_y": 18.15,
+      "fixture_x": 47.9,
+      "fixture_y": 18.15,
+      "contact_diameter": 1.7,
+      "nearest_margin": 1.0331
+    },
+    {
+      "plate": "A-Core",
+      "face": "F",
+      "pcb_x": 38.15,
+      "pcb_y": 1.42,
+      "fixture_x": 11.65,
+      "fixture_y": 1.42,
+      "contact_diameter": 1.12,
+      "nearest_margin": 0.3131
+    },
+    {
+      "plate": "A-Core",
+      "face": "F",
+      "pcb_x": 47.6,
+      "pcb_y": 30.85,
+      "fixture_x": 2.2,
+      "fixture_y": 30.85,
+      "contact_diameter": 1.8,
+      "nearest_margin": 1.2411
+    },
+    {
+      "plate": "B-Radio",
+      "face": "B",
+      "pcb_x": 2.1,
+      "pcb_y": 25.9,
+      "fixture_x": 2.1,
+      "fixture_y": 25.9,
+      "contact_diameter": 1.8,
+      "nearest_margin": 1.2
+    },
+    {
+      "plate": "B-Radio",
+      "face": "B",
+      "pcb_x": 18.05,
+      "pcb_y": 3.42,
+      "fixture_x": 18.05,
+      "fixture_y": 3.42,
+      "contact_diameter": 1.6,
+      "nearest_margin": 0.6892
+    },
+    {
+      "plate": "B-Radio",
+      "face": "B",
+      "pcb_x": 47.6,
+      "pcb_y": 17.76,
+      "fixture_x": 47.6,
+      "fixture_y": 17.76,
+      "contact_diameter": 1.8,
+      "nearest_margin": 1.3
+    }
+  ],
+  "A-Core": {
+    "stop_z": 3.6,
+    "screened_package_boxes": 140,
+    "base_clearance_mm": 1.4,
+    "edge_registers": 6
+  },
+  "B-Radio": {
+    "stop_z": 5.1,
+    "screened_package_boxes": 141,
+    "base_clearance_mm": 2.1,
+    "edge_registers": 6
+  },
+  "radio": {
+    "outer_clearance": 0.142,
+    "cartridge_width": 11.6,
+    "antenna_to_frame": 0.42,
+    "corner_math": 0.1421
+  },
+  "scope": "Nominal only. Contact force, tolerances, solder mask buildup, wear, solder joints and signal integrity require samples."
+}

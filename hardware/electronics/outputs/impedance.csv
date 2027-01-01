@@ -1,0 +1,8 @@
+section,dielectric_um,copper_um,width_um,centres_um,er,coating_um,coating_er,centre_ground_um,Zdiff_ohm,effective_er,grid_difference_ohm,boundary_difference_ohm,thin_wide_ohm,thick_narrow_ohm
+DSI carrier,210.4,35,270,600,4.4,10,3.5,0,99.64,3.139,0.605,0.001,93.3,105.04
+DSI neck,210.4,35,100,600,4.4,10,3.5,0,151.06,3.112,1.363,0.001,141.25,159.28
+DSI Core escape,210.4,35,310,1000,4.4,10,3.5,0,101.14,3.268,0.504,0.003,94.01,107.44
+Flex isolated pair,55,12,100,600,3.4,25.5,3.4,0,98.93,2.992,0.371,0.012,88.38,109.52
+Flex with central ground,55,12,100,600,3.4,25.5,3.4,100,98.88,2.991,0.372,0.012,88.34,109.44
+USB coupled section,210.4,35,250,420,4.4,10,3.5,0,89.71,3.082,0.722,0.0,84.17,94.26
+USB Core escape,210.4,35,310,1000,4.4,10,3.5,0,101.14,3.268,0.504,0.003,94.01,107.44

@@ -1,0 +1,16 @@
+* text=auto eol=lf
+*.kicad_pcb text eol=lf
+*.kicad_sch text eol=lf
+*.kicad_mod text eol=lf
+*.kicad_sym text eol=lf
+*.kicad_pro text eol=lf
+*.step binary
+*.stl binary
+*.dxf binary
+*.pdf binary
+*.webp binary
+*.png binary
+*.3mf binary
+*.zip binary
+*.d356 binary
+*.html -diff

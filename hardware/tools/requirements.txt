@@ -1,0 +1,9 @@
+# Python 3.14
+numpy==2.5.0
+scipy==1.18.0
+shapely==2.1.2
+gmsh==4.15.2
+matplotlib==3.11.0
+pillow==12.2.0
+pymupdf==1.28.0
+playwright==1.60.0

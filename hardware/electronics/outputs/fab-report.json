@@ -1,0 +1,46 @@
+[
+  {
+    "archive": "OSM-P63-134-review.zip",
+    "sha256": "70fb791ca2658ee6b1159e48d7e9a0c38fdb24b395234463dc6a199fb306599b",
+    "layers": 4,
+    "area_mm2": 1489.59937,
+    "copper_edge_mm": {
+      "F_Cu.gtl": 0.2505,
+      "In1_Cu.g1": 0.250499,
+      "In2_Cu.g2": 0.250499,
+      "B_Cu.gbl": 0.250499
+    },
+    "land_centres": 574,
+    "conductors_including_NCs": 156,
+    "plated_holes_by_mm": {
+      "0.2": 374
+    },
+    "locators": 4,
+    "paste_windows": 396,
+    "checked_local_omissions": 63,
+    "shorts": 0,
+    "opens": 0,
+    "islands": 0
+  },
+  {
+    "archive": "OSM-P63-F1-review.zip",
+    "sha256": "ed29f0faca7696c98e13da88a8082a070844a817cfbaa2c7f683c19575901ed8",
+    "layers": 2,
+    "area_mm2": 148.8,
+    "copper_edge_mm": {
+      "F_Cu.gtl": 0.16,
+      "B_Cu.gbl": 0.34
+    },
+    "land_centres": 78,
+    "conductors_including_NCs": 33,
+    "plated_holes_by_mm": {
+      "0.2": 10
+    },
+    "locators": 0,
+    "paste_windows": 0,
+    "checked_local_omissions": 0,
+    "shorts": 0,
+    "opens": 0,
+    "islands": 0
+  }
+]

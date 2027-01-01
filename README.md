@@ -179,6 +179,10 @@ hardware. Rebuild it from
 
 ## Target hardware
 
+The [P63 hardware prototype](hardware/) has a 3.25-inch AMOLED, an ESP32-P4,
+a separate BLE radio and a secure element. The folder includes KiCad projects,
+mechanical CAD, print files and test plans. P63 requires a firmware port.
+
 The firmware targets the **LCDwiki ES3C35P** board, sold as the *Hosyond
 ESP32-S3 Touchscreen Module, 3.5" 320x480 IPS LCD ... Capacitive Touch*
 (ASIN `B0H28X8SQ4`). The panel is 320x480 portrait; marketplace titles that

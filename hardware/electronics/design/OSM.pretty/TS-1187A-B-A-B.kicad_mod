@@ -1,0 +1,204 @@
+(footprint "TS-1187A-B-A-B"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "XKB TS-1187A-B-A-B rear actuation, JLC C318884. Contacts 1+2 and 3+4.")
+	(property "Reference" "REF**"
+		(at 0 0 0)
+		(layer "F.SilkS")
+		(hide yes)
+		(uuid "53a4349a-325b-452b-b792-9524b2f7f53e")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Value" "TS-1187A-B-A-B"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "087f3f81-e527-4d20-b1c3-2661d7af3380")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "b2f13380-965e-4feb-8a53-4550438cbe80")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c2ae48e6-a99d-43b4-8381-efecd6d4c22e")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -2.45 -2.68)
+		(end 2.45 -2.68)
+		(stroke
+			(width 0.15)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "f1ae016c-56d0-420b-99fa-a3997c2afd32")
+	)
+	(fp_line
+		(start -2.45 2.68)
+		(end 2.45 2.68)
+		(stroke
+			(width 0.15)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "12692aa8-3499-4246-953c-57b3bace71ab")
+	)
+	(fp_line
+		(start -3.65 -2.7)
+		(end 3.65 -2.7)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "a649893b-5b7c-4bda-a441-ec4907cb8270")
+	)
+	(fp_line
+		(start -3.65 2.7)
+		(end -3.65 -2.7)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "72cfb1ea-0a60-4abb-b9cc-ec59d06692e0")
+	)
+	(fp_line
+		(start 3.65 -2.7)
+		(end 3.65 2.7)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "2cab46de-0f82-4b61-9d4e-5f87628c9ff2")
+	)
+	(fp_line
+		(start 3.65 2.7)
+		(end -3.65 2.7)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "89b6f3e9-945a-402b-99dc-5b6b11d44a5e")
+	)
+	(fp_line
+		(start -2.55 -2.55)
+		(end 2.55 -2.55)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "f5503f91-9bdb-4b0f-85dc-d5bfd8f284a5")
+	)
+	(fp_line
+		(start -2.55 2.55)
+		(end -2.55 -2.55)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "e96e2659-0f6b-4f2a-a1b7-38747fa5c46e")
+	)
+	(fp_line
+		(start 2.55 -2.55)
+		(end 2.55 2.55)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "057cafe7-98c0-4827-963f-a8004b45a309")
+	)
+	(fp_line
+		(start 2.55 2.55)
+		(end -2.55 2.55)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "913edcdc-19b5-4c31-9ae7-5dc32934367a")
+	)
+	(fp_text user "${REFERENCE}"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(uuid "39e738d9-cddb-40d9-9f54-660b8bcfc443")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(pad "1" smd rect
+		(at -3 -1.85)
+		(size 1 0.75)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(thermal_bridge_angle 45)
+		(uuid "238ef7c9-3d96-4496-80a7-ffea70cad63b")
+	)
+	(pad "2" smd rect
+		(at 3 -1.85)
+		(size 1 0.75)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(thermal_bridge_angle 45)
+		(uuid "025b213d-71db-4ed6-a959-a77c1ae294ad")
+	)
+	(pad "3" smd rect
+		(at -3 1.85)
+		(size 1 0.75)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(thermal_bridge_angle 45)
+		(uuid "3698fefc-8340-403f-8324-cdf67f468b0f")
+	)
+	(pad "4" smd rect
+		(at 3 1.85)
+		(size 1 0.75)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(thermal_bridge_angle 45)
+		(uuid "2382db9e-472a-4828-a179-4772bbed982d")
+	)
+	(embedded_fonts no)
+	(model "${KIPRJMOD}/OSM.3dshapes/TS-1187A-B-A-B.step"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)

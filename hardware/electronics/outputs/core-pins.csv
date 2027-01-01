@@ -1,0 +1,77 @@
+Core_pad,Waveshare,net,bank,wake,local_X_mm,local_Y_mm,edge,notes
+1,ESP_EN,CHIP_PU,Dedicated,,0,2,W,"External R1 C1, reset pad"
+2,GPIO0,NC,3V3 LP,,0,3,W,32 kHz crystal on Core
+3,GPIO1,NC,3V3 LP,,0,4,W,32 kHz crystal on Core
+4,GPIO2,TP_IRQ_HOST,3V3 LP,LP2,0,5,W,"Touch gesture only. Check polarity, hold duration and acknowledgement. Disable before removing TP power."
+5,GPIO3,KEY_N,3V3 LP,LP3,0,6,W,"SW3 to ground. External 47k pull-up. Primary wake, no boot strap."
+6,GPIO4,RTC_INT_N,3V3 LP,LP4,0,7,W,PCF8563 INT open drain. 47k pull-up to main rail. Clear alarm flag before rearming.
+7,GPIO5,BT_WAKE_N,3V3 LP,LP5,0,8,W,Active low via Q4 from radio DIO11. Opt in only with radio on. Request held until acknowledged.
+8,GPIO6,HOST_TX,3V3 LP,,0,9,W,TX via U18 to DIO20. Normal polarity.
+9,GPIO7,HOST_RX,3V3 LP,,0,10,W,"RX via U19 from U4 pad 23, DIO4. Use the radio’s internal LF clock."
+10,GPIO8,HAP_EN,3V3 LP,,0,11,W,U7 pin 5. Pulled low at reset.
+11,GPIO9,NC,3V3 LP,,0,12,W,Spare GPIO. No trace on this carrier.
+12,GPIO10,PG_N,3V3 LP,LP10,0,13,W,BQ24072 PGOOD open drain. Wake on valid input. Arm opposite level for removal only when meaningful.
+13,GPIO11,BT_RUN,3V3 LP,,0,14,W,"U16 ON, hold only for deliberate radio standby. SW2 must be on."
+14,GPIO12,TP_RUN,3V3 LP,,0,15,W,"Enables U17 and U22. Retain high for gesture standby, low in button-only sleep."
+15,GPIO13,TP_RST_HOST,3V3 LP,,0,16,W,Hold low at reset. Drive high in gesture mode through U20.
+16,GPIO20,BAT_ADC,3V3,,0,17,W,"ADC1 channel 4. Battery sense, sample after settling."
+17,GPIO21,SCL,3V3,,0,18,W,"RTC, haptics and 3.3 V touch option"
+18,GPIO22,SDA,3V3,,2,20,S,"RTC, haptics and 3.3 V touch option"
+19,GPIO23,ADC_EN,3V3,,3,20,S,"Q6 gate. Normally low, drive high to measure."
+20,GND,GND,Dedicated,,4,20,S,Short return with nearby ground vias
+21,DSI_D1_P,D1_P,Dedicated,,5,20,S,Direct pair. No 0-ohm crossover. Match and reference end to end.
+22,DSI_D1_N,D1_N,Dedicated,,6,20,S,Direct pair. No 0-ohm crossover. Match and reference end to end.
+23,DSI_CLK_N,CLK_N,Dedicated,,7,20,S,Direct pair. No 0-ohm crossover. Match and reference end to end.
+24,DSI_CLK_P,CLK_P,Dedicated,,8,20,S,Direct pair. No 0-ohm crossover. Match and reference end to end.
+25,DSI_D0_P,D0_P,Dedicated,,9,20,S,Direct pair. No 0-ohm crossover. Match and reference end to end.
+26,DSI_D0_N,D0_N,Dedicated,,10,20,S,Direct pair. No 0-ohm crossover. Match and reference end to end.
+27,GND,GND,Dedicated,,11,20,S,Short return with nearby ground vias
+28,CSI_D0_N,NC,Dedicated,,12,20,S,
+29,CSI_D0_P,NC,Dedicated,,13,20,S,
+30,CSI_CLK_P,NC,Dedicated,,14,20,S,
+31,CSI_CLK_N,NC,Dedicated,,15,20,S,
+32,CSI_D1_N,NC,Dedicated,,16,20,S,
+33,CSI_D1_P,NC,Dedicated,,17,20,S,
+34,GND,GND,Dedicated,,18,20,S,Short return with nearby ground vias
+35,USBD_N,NC,Dedicated,,19,20,S,"HS PHY spare, leave isolated"
+36,USBD_P,NC,Dedicated,,20,20,S,"HS PHY spare, leave isolated"
+37,USB1P1_N / GPIO24,FS_DM,3V3,,21,20,S,P4 full-speed D- to rear J4 pads
+38,USB1P1_P / GPIO25,FS_DP,3V3,,22,20,S,P4 full-speed D+ to rear J4 pads
+39,GPIO27,OLED_CTRL,3V3,,24,18,E,TPS65632 CTRL held low at boot
+40,GPIO28,VCI_EN,3V3,,24,17,E,U12 VCI after logic supply
+41,GPIO29,APP_RUN,3V3,,24,16,E,Enables U10, U14 and U15. Low at reset.
+42,GPIO30,SE_SCL,3V3,,24,15,E,Exclusive switched SE bus
+43,GPIO31,SE_SDA,3V3,,24,14,E,Exclusive switched SE bus
+44,GPIO32,USB_500,3V3,,24,13,E,U2 EN1
+45,GPIO33,SUSPEND,3V3,,24,12,E,U2 EN2
+46,GPIO34,NC,3V3,,24,11,E,"JTAG strap, leave floating externally"
+47,GPIO35,BOOT_SVC_N,3V3,,24,10,E,Test pad and R2 to 3V3. Short to ground only during service.
+48,GPIO36,NC,3V3,,24,9,E,Pulled high by R46 on U1. No carrier strap.
+49,GPIO37,UART_TX,3V3,,24,8,E,UART0 strap. No external drive during reset.
+50,GPIO38,UART_RX,3V3,,24,7,E,UART0 strap. No external drive during reset.
+51,ESP_LDO_VO1,NC,Dedicated,,24,6,E,Internal output. Do not force from host.
+52,ESP_LDO_VO2,NC,Dedicated,,24,5,E,Internal output. Do not force from host.
+53,ESP_LDO_VO3,NC,Dedicated,,24,4,E,Internal output. Do not force from host.
+54,ESP_LDO_VO4,NC,Dedicated,,24,3,E,Internal output. Do not force from host.
+55,GND,GND,Dedicated,,24,2,E,Short return with nearby ground vias
+56,GPIO26,OLED_EN,3V3,,22,0,N,TPS65632 EN held low at boot
+57,GPIO39,DISP_RST,"VO4, set 1V8",,21,0,N,Held low until panel is supplied
+58,GPIO40,TE,"VO4, set 1V8",,20,0,N,Panel timing input
+59,GPIO41,SWIRE,"VO4, set 1V8",,19,0,N,"Input, direction to verify"
+60,GPIO42,AVDD_REQ,"VO4, set 1V8",,18,0,N,"Input, direction to verify"
+61,GPIO43,NC,"VO4, set 1V8",,17,0,N,Reserved. Use flex translation for low-voltage touch.
+62,GPIO44,NC,"VO4, set 1V8",,16,0,N,Reserved
+63,GPIO45,FLEX_ID0,"VO4, set 1V8",,15,0,N,"J1.18 internal pull up while reading. F1-B straps low."
+64,GPIO46,FLEX_ID1,"VO4, set 1V8",,14,0,N,"J1.20 internal pull up while reading. F1-B leaves open."
+65,GPIO47,NC,"VO4, set 1V8",,13,0,N,Unused
+66,GPIO48,NC,"VO4, set 1V8",,12,0,N,Unused
+67,GPIO49,NC,3V3,,11,0,N,Spare GPIO. No trace on this carrier.
+68,GPIO50,NC,3V3,,10,0,N,Spare GPIO. No trace on this carrier.
+69,GPIO51,NC,3V3,,9,0,N,Spare GPIO. No trace on this carrier.
+70,GPIO52,NC,3V3,,8,0,N,Spare GPIO. No trace on this carrier.
+71,GPIO53,NC,3V3,,7,0,N,Spare GPIO. No trace on this carrier.
+72,GPIO54,NC,3V3,,6,0,N,Spare GPIO. No trace on this carrier.
+73,GND,GND,Dedicated,,5,0,N,Short return with nearby ground vias
+74,VBAT,3V3,Dedicated,,4,0,N,"Main switched rail, never raw LiPo"
+75,ESP_3V3,3V3,Dedicated,,3,0,N,"Main switched rail, never raw LiPo"
+76,ESP_3V3,3V3,Dedicated,,2,0,N,"Main switched rail, never raw LiPo"

@@ -1,0 +1,19 @@
+group,item,pair_usd,basis
+JLCPCB,Fitted parts,37.2502,268 placements across two assemblies
+JLCPCB,Minimums and attrition,6.8024,Reserve for order minimums and component loss
+JLCPCB,Feeders,33.77,11 Extended at $3.07. 19 Basic and 3 Promotional free if eligible.
+JLCPCB,Setup and stencil,9.71,"One face, one lot"
+JLCPCB,Placement labor,1.2256,766 estimated contacts at $0.0016
+JLCPCB,Inspection and review,16.85,10 X-rays reserved at $1.64 and preview at $0.45
+JLCPCB,Five bare boards,18,"Four layers, 1.00 mm green HASL. Allowance."
+JLCPCB,Carrier freight,24,Domestic shipping estimate
+JLCPCB,Optional wired M1,9.0912,"Two LD0825BC-0169F, four joints, setup and $3.07 contingency. Approval pending."
+Local,Two P4 Cores and delivery,31.98,36097 at $10.99 and $10 parcel
+Local,"Connectors, radios, switches and clocks",19.3982,Local parts $9.3982 plus $10 parcel
+Local,Two XGL4015-152MEC,4.16,"Coilcraft $2.08 per part, extra delivery excluded"
+Panel,Custom F1 lot,60,12.40 x 12.00 mm flex. Quote required.
+Panel,Two displays and parcel,82,Two $30 allowances plus $22 freight. Exact sample unconfirmed.
+Battery,Two protected packs and parcel,62,Two $20 allowances plus $22 freight. Supplier outstanding.
+Case,Cover and bonding allowance,24,"Window, adhesives and insulation. Printing excluded."
+USB,USB donor leads,10,One 5 V donor cable per device
+USB,Four Mill-Max 0955 probes,5.12,One head shared by two devices. Extra delivery and fixture stock excluded.

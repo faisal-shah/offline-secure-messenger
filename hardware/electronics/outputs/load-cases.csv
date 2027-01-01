@@ -1,0 +1,5 @@
+case,host_3V3_mA,VCI_mA,VDDIO_mA,AVDD_mA,ELVDD_mA,ELVSS_mA,bias_eff,main_eff,SYS_V,threeV3_load_mA,SYS_mA,minutes_at_120mAh
+Low-luminance design goal,115,15,10,2.5,15,17,0.8,0.9,3.7,191.458333,189.733483,37.947967
+Full white typical example,190,40,40,10,100,150,0.85,0.88,3.7,611.176471,619.435612,11.623484
+Haptic plus coincident load,540,80,60,30,200,300,0.8,0.85,3.0,1434.166667,1855.980392,transient only
+Coincident load stress case,450,80,60,30,200,300,0.8,0.85,3.0,1344.166667,1739.509804,transient only

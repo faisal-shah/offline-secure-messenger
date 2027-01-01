@@ -1,0 +1,540 @@
+{
+  "stl": {
+    "A-Screen": {
+      "size": [
+        54.1,
+        74.5,
+        3.0
+      ],
+      "volume_mm3": 6011.138058153138,
+      "flip": false,
+      "file": "practice/A-Screen.stl"
+    },
+    "B-Frame": {
+      "size": [
+        54.1,
+        74.5,
+        3.6
+      ],
+      "volume_mm3": 1823.951321370714,
+      "flip": false,
+      "file": "practice/B-Frame.stl"
+    },
+    "C-PCBA": {
+      "size": [
+        49.8,
+        52.33,
+        3.45
+      ],
+      "volume_mm3": 5585.835263869213,
+      "flip": true,
+      "file": "practice/C-PCBA.stl"
+    },
+    "D-Inert-pack": {
+      "size": [
+        48.5,
+        17.0,
+        3.1
+      ],
+      "volume_mm3": 2554.4531521896965,
+      "flip": false,
+      "file": "practice/D-Inert-pack.stl"
+    },
+    "E-Ribbed-back": {
+      "size": [
+        54.1,
+        74.5,
+        3.9
+      ],
+      "volume_mm3": 3898.806465833108,
+      "flip": true,
+      "file": "practice/E-Ribbed-back.stl"
+    },
+    "31-Frame": {
+      "size": [
+        54.1,
+        74.5,
+        3.6
+      ],
+      "volume_mm3": 1786.0274613762576,
+      "flip": false,
+      "file": "case/31-Frame.stl"
+    },
+    "P63-51-Back": {
+      "size": [
+        54.1,
+        74.5,
+        2.75
+      ],
+      "volume_mm3": 3694.0377845638077,
+      "flip": true,
+      "file": "case/P63-51-Back.stl"
+    },
+    "37-Ledge": {
+      "size": [
+        54.1,
+        74.5,
+        1.25
+      ],
+      "volume_mm3": 380.15216656434984,
+      "flip": false,
+      "file": "case/37-Ledge.stl"
+    },
+    "32-Slider-2x": {
+      "size": [
+        5.98,
+        3.91,
+        1.72
+      ],
+      "volume_mm3": 21.291831271387814,
+      "flip": false,
+      "file": "case/32-Slider-2x.stl"
+    },
+    "P63-34-Button": {
+      "size": [
+        3.1,
+        3.1,
+        0.8
+      ],
+      "volume_mm3": 6.038141080199582,
+      "flip": false,
+      "file": "case/P63-34-Button.stl"
+    },
+    "J4-Blank": {
+      "size": [
+        7.26,
+        12.2,
+        6.15
+      ],
+      "volume_mm3": 396.6228383644421,
+      "flip": true,
+      "file": "case/J4-Blank.stl"
+    }
+  },
+  "dxfs": {
+    "11-Window-mm.dxf": {
+      "cut_loops": 1,
+      "mark_only": 1,
+      "mm": true
+    },
+    "37-Ledge-mm.dxf": {
+      "cut_loops": 2,
+      "mark_only": 0,
+      "mm": true
+    },
+    "13-Perimeter-mm.dxf": {
+      "cut_loops": 2,
+      "mark_only": 0,
+      "mm": true
+    },
+    "38-Rear-mm.dxf": {
+      "cut_loops": 2,
+      "mark_only": 0,
+      "mm": true
+    },
+    "13-OCA-mm.dxf": {
+      "cut_loops": 1,
+      "mark_only": 0,
+      "mm": true
+    },
+    "41-Foot-disks-mm.dxf": {
+      "cut_loops": 9,
+      "mark_only": 0,
+      "mm": true
+    },
+    "55-Post-disks-mm.dxf": {
+      "cut_loops": 3,
+      "mark_only": 0,
+      "mm": true
+    }
+  },
+  "fit": [
+    [
+      0,
+      1,
+      0.0,
+      0.0
+    ],
+    [
+      0,
+      1,
+      0.2,
+      0.0
+    ],
+    [
+      0,
+      1,
+      0.55,
+      0.0
+    ],
+    [
+      0,
+      1,
+      1.2,
+      0.0
+    ],
+    [
+      0,
+      1,
+      2.5,
+      0.0
+    ],
+    [
+      0,
+      1,
+      4.0,
+      0.0
+    ],
+    [
+      0,
+      2,
+      0.0,
+      0.0
+    ],
+    [
+      0,
+      2,
+      0.2,
+      0.0
+    ],
+    [
+      0,
+      2,
+      0.55,
+      0.0
+    ],
+    [
+      0,
+      2,
+      1.2,
+      0.0
+    ],
+    [
+      0,
+      2,
+      2.5,
+      0.0
+    ],
+    [
+      0,
+      2,
+      4.0,
+      0.0
+    ],
+    [
+      0,
+      3,
+      0.0,
+      0.0
+    ],
+    [
+      0,
+      3,
+      0.2,
+      0.0
+    ],
+    [
+      0,
+      3,
+      0.55,
+      0.0
+    ],
+    [
+      0,
+      3,
+      1.2,
+      0.0
+    ],
+    [
+      0,
+      3,
+      2.5,
+      0.0
+    ],
+    [
+      0,
+      3,
+      4.0,
+      0.0
+    ],
+    [
+      0,
+      4,
+      0.0,
+      0.0
+    ],
+    [
+      0,
+      4,
+      0.2,
+      0.0
+    ],
+    [
+      0,
+      4,
+      0.55,
+      0.0
+    ],
+    [
+      0,
+      4,
+      1.2,
+      0.0
+    ],
+    [
+      0,
+      4,
+      2.5,
+      0.0
+    ],
+    [
+      0,
+      4,
+      4.0,
+      0.0
+    ],
+    [
+      1,
+      2,
+      0.0,
+      0.0
+    ],
+    [
+      1,
+      2,
+      0.2,
+      0.0
+    ],
+    [
+      1,
+      2,
+      0.55,
+      0.0
+    ],
+    [
+      1,
+      2,
+      1.2,
+      0.0
+    ],
+    [
+      1,
+      2,
+      2.5,
+      0.0
+    ],
+    [
+      1,
+      2,
+      4.0,
+      0.0
+    ],
+    [
+      1,
+      3,
+      0.0,
+      0.0
+    ],
+    [
+      1,
+      3,
+      0.2,
+      0.0
+    ],
+    [
+      1,
+      3,
+      0.55,
+      0.0
+    ],
+    [
+      1,
+      3,
+      1.2,
+      0.0
+    ],
+    [
+      1,
+      3,
+      2.5,
+      0.0
+    ],
+    [
+      1,
+      3,
+      4.0,
+      0.0
+    ],
+    [
+      1,
+      4,
+      0.0,
+      0.0
+    ],
+    [
+      1,
+      4,
+      0.2,
+      0.0
+    ],
+    [
+      1,
+      4,
+      0.55,
+      0.0
+    ],
+    [
+      1,
+      4,
+      1.2,
+      0.0
+    ],
+    [
+      1,
+      4,
+      2.5,
+      0.0
+    ],
+    [
+      1,
+      4,
+      4.0,
+      0.0
+    ],
+    [
+      2,
+      3,
+      0.0,
+      0.0
+    ],
+    [
+      2,
+      3,
+      0.2,
+      0.0
+    ],
+    [
+      2,
+      3,
+      0.55,
+      0.0
+    ],
+    [
+      2,
+      3,
+      1.2,
+      0.0
+    ],
+    [
+      2,
+      3,
+      2.5,
+      0.0
+    ],
+    [
+      2,
+      3,
+      4.0,
+      0.0
+    ],
+    [
+      2,
+      4,
+      0.0,
+      0.0
+    ],
+    [
+      2,
+      4,
+      0.2,
+      0.0
+    ],
+    [
+      2,
+      4,
+      0.55,
+      0.0
+    ],
+    [
+      2,
+      4,
+      1.2,
+      0.0
+    ],
+    [
+      2,
+      4,
+      2.5,
+      0.0
+    ],
+    [
+      2,
+      4,
+      4.0,
+      0.0
+    ],
+    [
+      3,
+      4,
+      0.0,
+      0.0
+    ]
+  ],
+  "contacts": [
+    {
+      "variant": "P63",
+      "name": "4_GND_plunger",
+      "surface": 6.3,
+      "free_projection_mm": 3.45,
+      "stroke_mm": 0.85
+    },
+    {
+      "variant": "P63",
+      "name": "3_USB_DP_plunger",
+      "surface": 6.3,
+      "free_projection_mm": 3.3,
+      "stroke_mm": 0.7
+    },
+    {
+      "variant": "P63",
+      "name": "2_USB_DM_plunger",
+      "surface": 6.3,
+      "free_projection_mm": 3.3,
+      "stroke_mm": 0.7
+    },
+    {
+      "variant": "P63",
+      "name": "1_VBUS_plunger",
+      "surface": 6.3,
+      "free_projection_mm": 3.15,
+      "stroke_mm": 0.55
+    }
+  ],
+  "travel": {
+    "44.65": {
+      "poses": 15,
+      "travel_mm": 1.5,
+      "total_fork_play": 0.4,
+      "opening_half_extra_mm": 0.15
+    },
+    "20.66": {
+      "poses": 15,
+      "travel_mm": 1.5,
+      "total_fork_play": 0.4,
+      "opening_half_extra_mm": 0.15
+    }
+  },
+  "lengths": {
+    "outer_mm": [
+      54.1,
+      74.5
+    ],
+    "window_mm": [
+      53.9,
+      74.3
+    ],
+    "ring_volume_mm3": 380.15216656434984,
+    "ledge_joint_mm2": 173.3442824015538,
+    "back_bond_mm2": 179.61074968444143
+  }
+}

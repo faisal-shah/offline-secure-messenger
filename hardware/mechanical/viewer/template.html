@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OSM P63 · Assembly explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#1b373b;font:14px/1.46 'Segoe UI',system-ui,sans-serif}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:1px solid #cfd9d6;background:#fff;border-radius:8px;padding:.55rem .78rem;transition:background .2s}
+button:hover{background:#deece6}button.on{color:white;background:#163f43;border-color:#163f43}
+h1,h2,h3,p{margin:0}small,.mono,label,dt,.over{font:600 11px/1.5 'Consolas',monospace;letter-spacing:.08em;text-transform:uppercase}
+header,nav,.row,.bar,.tog,.bottom{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{height:68px;background:#0e3036;color:#eff7f4;padding:0 28px}header b{font-size:20px;letter-spacing:-.65px}header small{color:#a5c8c5;margin-left:14px}
+header .em{background:#a9e3ce;color:#173c40;padding:3px 9px;border-radius:5px;margin-right:12px}
+.flag{color:#ffce84}.flag::before{content:"";display:inline-block;width:6px;height:6px;background:#ffbe59;margin-right:9px;border-radius:5px;vertical-align:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 335px;min-height:570px;height:calc(100dvh - 68px)}
+section#stage{min-width:0;position:relative;background:radial-gradient(ellipse at 46% 43%,#fcfcf9 0,#eff2ed 53%,#e0e8e4 100%);overflow:hidden}
+#stage:before{content:"";position:absolute;inset:0;background:radial-gradient(#4670742b .7px,transparent .9px) 0 0 /22px 22px;pointer-events:none}
+nav{position:absolute;top:18px;left:22px;right:22px;flex-wrap:wrap;z-index:2}nav div{display:flex;gap:4px;flex-wrap:wrap}nav button{font-size:13px;font-weight:600}
+#view{position:absolute;inset:60px 0 110px;cursor:grab;touch-action:none}#view:active{cursor:grabbing}#view canvas{display:block}
+#wait{position:absolute;top:43%;left:0;right:0;text-align:center;color:#286159}
+#captions{pointer-events:none;position:absolute;inset:0}
+.cap{position:absolute;transform:translate(-50%,-50%);font:600 11px/1.4 Consolas,monospace;letter-spacing:.03em;white-space:nowrap;color:white;background:#163d41eb;border-radius:4px;padding:4px 7px;box-shadow:0 1px 5px #0c20211c}
+.cap:before{display:inline-block;content:'';width:5px;height:5px;background:#a7e8c4;border-radius:8px;vertical-align:2px;margin-right:6px}
+.bottom{position:absolute;inset:auto 24px 20px;padding:14px 18px;box-shadow:0 4px 18px #153c4011;background:#fffffff1;border:1px solid #d2dfd6;border-radius:16px}
+.bottom .row{justify-content:initial}.bottom div.track{flex:1;min-width:80px}.bottom output{color:#22716c;font-weight:700;font-size:16px}
+.tiny{color:#57706e;font-size:12px}.bottom button{font-size:14px;min-width:42px}
+input[type=range]{width:100%;accent-color:#087765;cursor:ew-resize;display:block;margin:7px 0 1px}
+aside{background:#fcfdfb;border-left:1px solid #cedad4;display:flex;flex-direction:column;min-height:0}
+.summary{padding:23px 22px 17px;border-bottom:1px solid #d6dedb}
+h1{font-size:23px;letter-spacing:-.75px;font-weight:650;line-height:1.2;margin:6px 0 10px}
+p{color:#486463;font-size:13px;margin:5px 0 0}
+.stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:18px}
+.stats div{border-left:2px solid #9acfc2;padding-left:8px}
+.stats b{font-size:17px;white-space:nowrap;display:block}.stats small{font-size:9.5px;color:#496c6d}
+fieldset{margin:0;padding:16px 20px 10px;border:0}
+#query{padding:9px 12px;border:1px solid #cad6d2;border-radius:8px;width:100%;background:white}
+.link{padding:0;background:transparent;border:0;font-size:12px;color:#126c60;font-weight:600}
+#list{overflow:auto;flex:1;min-height:100px;padding:0 16px 18px;scrollbar-width:thin}
+.tog{position:relative;padding:8px 4px;border-bottom:1px solid #dde6e1}
+.tog button{background:none;border:none;line-height:1.35;font-weight:650;padding:4px 5px;text-align:left;flex:1;min-width:0}
+.tog button:hover{color:#137864}.tog span{font-size:12px;color:#67827a}
+button.entry{border:0;border-radius:6px;width:100%;padding:6px 6px 6px 18px;font-size:12px;text-align:left;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:transparent}
+button.entry:hover,button.sel{background:#dceee5}button.entry i{display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:2px}
+#detail{padding:18px 21px;border-top:1px solid #d6e4dd;background:#eff6f1;max-height:39%;overflow:auto}
+#detail h3{margin-bottom:6px}#detail button{font-size:12px;padding:5px 10px}#detail .bar{justify-content:left;margin-top:11px}
+.over{color:#136e5d}a{color:#175e5c;font-weight:600}
+#hint{position:absolute;bottom:117px;left:0;right:0;text-align:center;font:11px Consolas,monospace;color:#5e716d;pointer-events:none}
+#tip{position:absolute;z-index:5;pointer-events:none;max-width:260px;border-radius:6px;background:#122c30e8;color:#fff;padding:6px 10px;font-size:12px}
+input[type=checkbox]{accent-color:#137864;cursor:pointer}
+@media(max-width:1110px){main{grid-template-columns:minmax(0,1fr) 282px}nav button{font-size:12px;padding:6px 9px}nav{left:15px;right:15px;top:12px}#detail{padding:14px}.summary{padding:15px}#view{top:83px}.bottom{inset:auto 12px 15px;padding:12px}.stats b{font-size:15px}}
+@media(max-width:790px){header{padding:0 14px;height:53px}header b{font-size:17px}header small{display:none}main{display:block;height:auto}#stage{height:max(435px,65dvh);min-height:430px}aside{border-left:0;border-top:1px solid #cadad4}.summary{padding:14px 18px}h1{font-size:20px}.stats{margin-top:10px}.bottom button{min-width:0;padding:6px 10px}#hint{bottom:104px;font-size:10px}#detail{order:-1}#list{max-height:410px}nav{gap:7px}.bottom{padding:8px 12px}.bottom .tiny{display:none}.cap{font-size:9px}#view{bottom:88px}#hint{bottom:89px}#tip{display:none}.bottom .row{gap:5px}#labels{display:none}}
+header>a{margin-left:12px}@media(max-width:550px){header b{font-size:0}header b .em{font-size:15px}header .flag{margin-left:6px}}
+</style></head>
+<body>
+<header><div><b><span class="em">P63</span>Offline Secure Messenger</b><small>Assembly explorer &nbsp; · &nbsp; 6.30 mm</small></div><a style="color:#b5efd4;font-size:12px;white-space:nowrap" href="../../index.html">P63 hardware ↗</a></header>
+<main>
+<section id="stage">
+<nav><div id="nav">
+<button data-go="inside">Exploded</button><button data-go="front">Front</button><button data-go="back">Back</button><button data-go="open">Lid off</button><button data-go="link">Flex</button><button data-go="board">PCB</button><button data-go="profile">Edge</button>
+</div><div><button id="labels">Labels</button><button id="reset">Reset view</button></div></nav>
+<div id="view"><div id="wait">Opening the coloured STEP mesh…</div><div id="captions"></div><div id="tip" hidden></div></div>
+<div id="hint">Drag to rotate &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Select a part to inspect</div>
+<div class="bottom"><button id="play" aria-label="Animate assembly">▶</button>
+<div class="track"><div class="bar"><label for="amount">Explode assembly</label><output id="val">70%</output></div>
+<input type="range" id="amount" min="0" max="100" step="1" value="70"></div>
+<div class="row"><button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button></div>
+</div>
+</section>
+<aside>
+<div class="summary"><div class="over">01 &nbsp; / &nbsp; Geometry</div><h1>3.25″ touch AMOLED</h1>
+<p>Ribbed 0.80 mm back, printed frame and ledge, and a recessed rear key.</p>
+<div class="stats"><div><b>54.1</b><small>Width</small></div><div><b>74.5</b><small>Length</small></div><div><b>6.30</b><small>Depth · mm</small></div></div></div>
+<fieldset><div class="bar"><label for="query">02 &nbsp; / &nbsp; Parts</label><button class="link" id="clear">Show all</button></div>
+<input type="search" id="query" placeholder="Find U1, radio, L4, connector…"></fieldset><div id="list"></div>
+<div id="detail" aria-live="polite"></div></aside>
+</main>
+<script type="application/json" id="payload">__PAYLOAD__</script>
+<script>__APP__</script>
+</body></html>

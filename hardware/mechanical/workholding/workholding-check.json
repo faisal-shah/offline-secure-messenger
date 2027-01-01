@@ -1,0 +1,58 @@
+{
+  "A-Core": {
+    "labels": [
+      "01 Bench fixture - F on three tips",
+      "02 Replace with measured 0.30 shim"
+    ],
+    "sha256": "296dddff7d491215a0e00b3c455868b1b98b8179eee57c9efd46a88022ee34ce"
+  },
+  "B-Radio": {
+    "labels": [
+      "01 Bench fixture - B on three tips",
+      "02 Replace with measured 0.30 shim"
+    ],
+    "sha256": "4ad71d1aa7142ac1f7297cd678f62fcd2a208cee84b5e6871aee73b9a61c25a4"
+  },
+  "P63-J4-Seated": {
+    "labels": [
+      "01 Insulating head - 1.30 mm potting bores",
+      "4 GND barrel and solder cup",
+      "4 GND plunger",
+      "3 USB_DP barrel and solder cup",
+      "3 USB_DP plunger",
+      "2 USB_DM barrel and solder cup",
+      "2 USB_DM plunger",
+      "1 VBUS barrel and solder cup",
+      "1 VBUS plunger"
+    ],
+    "sha256": "bcb66e213086c62b6675dd6374cbc5bf352f8898d2e998dcd3be8a0eef8f129c"
+  },
+  "P63-J4-Free": {
+    "labels": [
+      "01 Insulating head - 1.30 mm potting bores",
+      "4 GND barrel and solder cup",
+      "4 GND plunger",
+      "3 USB_DP barrel and solder cup",
+      "3 USB_DP plunger",
+      "2 USB_DM barrel and solder cup",
+      "2 USB_DM plunger",
+      "1 VBUS barrel and solder cup",
+      "1 VBUS plunger"
+    ],
+    "sha256": "66726ec9beed7ff2694cce9be58a45b02e8f8e47fb29ba60b758a2ec288a8716"
+  },
+  "notes": {
+    "scope": "Nominal. Check flatness, pad finish, registration, spring force, insulation and motion on physical samples.",
+    "pilot_depth_mm": 1.45,
+    "projection_mm": [
+      3.45,
+      3.3,
+      3.3,
+      3.15
+    ],
+    "stroke_minimum_full_mm": 1.27,
+    "assumed_set_error_mm": 0.1,
+    "axial_block_before_reversed_ground_mm": 0.6,
+    "radial_margin_at_0_20_offset_mm": 0.1301
+  }
+}
