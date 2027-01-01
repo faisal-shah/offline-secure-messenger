@@ -199,10 +199,10 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s, fuzz 5
   in 15.07 s, FIDO2 38 in 45.06 s); QEMU 128/128 checks across 3 boots
   (956,784 B / `0xe9970`); GCC analyzer 69 simulator + 28 firmware sources,
-  0 findings; dev firmware 1,718,096 B / `0x1a3750`. Hardware validation on
-  the prior 0.7.2 candidate build `c1df4ae` passed USB composite 6/6
-  (95.46 s), features 3/3 (227.90 s) and BLE nearby responder 1/1
-  (88.10 s); 0.7.2 bench reruns are recorded in `docs/HARDENING.md`.
+  0 findings; dev firmware 1,718,096 B / `0x1a3750`. Gated hardware
+  validation on the clean 0.7.2 dev build `31b2c9b` (board F3:BC) passed
+  features 3/3 (233.73 s), BLE nearby responder 1/1 (89.65 s) and USB
+  composite 6/6 (94.76 s), leaving both boards locked with PIN `123456`.
   Earlier hardware validation on a second ES3C35P dev board (OSM-0638, build
   `05a4f55-dirty`, fresh Setup PIN `123456`) passed
   `tests/firmware_nearby_test.py` 1/1 in 91.52 s and

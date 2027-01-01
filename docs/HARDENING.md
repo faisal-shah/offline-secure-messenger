@@ -565,9 +565,15 @@ still need a coulomb-counter or power-profiler measurement.
   39 in 61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s,
   fuzz 5 in 15.07 s, FIDO2 38 in 45.06 s); GCC `-fanalyzer` passed 69
   simulator + 28 firmware sources with 0 findings; QEMU passed 128/128 checks
-  across 3 boots. Hardware validation on the prior 0.7.2 candidate build
-  `c1df4ae` passed USB composite 6/6 (95.46 s), features 3/3 (227.90 s) and
-  nearby responder 1/1 (88.10 s); 0.7.2 bench reruns are listed below.
+  across 3 boots. Gated hardware validation on the clean 0.7.2 dev build
+  `31b2c9b` (1,718,096 B, board F3:BC) passed:
+  `tests/firmware_features_test.py` 3/3 in 233.73 s,
+  `tests/firmware_nearby_test.py` 1/1 in 89.65 s (an initial attempt on
+  06:38 timed out connecting through BlueZ and passed on F3:BC after that
+  board was left locked), and `tests/usb_composite_hardware_test.py` 6/6 in
+  94.76 s (USB OTA 1,718,096 B, `max_frame=1024`, `window=32768`, stream
+  21.15 s, stream+verify/install 22.08 s, 76.0 KB/s). Both boards were left
+  locked with PIN `123456`, no eFuses burned and production never flashed.
 - **Post-hardening validation (0.7.0 dev app 1,704,224 B / `0x1a0120`):**
   - Standard simulator/browser suite passed all 12 groups: tooling 5.8 s,
     node 0.3 s, bridge 2.8 s, builtin 100 in 4.7 s, touch 75 in 216.5 s,

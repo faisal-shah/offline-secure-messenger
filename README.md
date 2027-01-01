@@ -785,9 +785,10 @@ in 30.9 s, webui 28.7 s, authsite 3 in 3.1 s), ASan/UBSan in 364.8 s, GCC
 `-fanalyzer` over 69 simulator + 28 firmware sources with 0 findings, and QEMU
 128/128 across 3 boots (dev app 1,718,096 B / `0x1a3750`; QEMU app 956,784 B
 / `0xe9970`). Hardware validation on the prior 0.7.2 candidate build
-`c1df4ae` passed USB composite 6/6 in 95.46 s, features 3/3 in 227.90 s and
-nearby responder 1/1 in 88.10 s; the 0.7.2 bench reruns are recorded in
-[`docs/HARDENING.md`](docs/HARDENING.md). Recorded 0.6.2 validation results
+`31b2c9b` passed features 3/3 in 233.73 s, BLE nearby responder 1/1 in
+89.65 s and USB composite 6/6 in 94.76 s, leaving both boards locked with PIN
+`123456`; details are recorded in [`docs/HARDENING.md`](docs/HARDENING.md).
+Recorded 0.6.2 validation results
 below are snapshots of the validated working tree for dev build
 `d1701f8-dirty`
 (1,648,592 B) and signed production `0x151000` (1,380,352 B), not current-tree

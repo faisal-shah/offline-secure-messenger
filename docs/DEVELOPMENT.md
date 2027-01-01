@@ -283,9 +283,10 @@ in 61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s, fuzz 5
 in 15.07 s, FIDO2 38 in 45.06 s); GCC `-fanalyzer` passed 69 simulator + 28
 firmware sources with 0 findings; QEMU passed 128/128 checks across 3 boots
 (dev app 1,718,096 B / `0x1a3750`; QEMU app 956,784 B / `0xe9970`, 91,792 B /
-`0x16690` ~8.8% free). Hardware validation on the prior 0.7.2 candidate build
-`c1df4ae` passed USB composite 6/6 in 95.46 s, features 3/3 in 227.90 s and
-nearby responder 1/1 in 88.10 s.
+`0x16690` ~8.8% free). Hardware validation on the clean 0.7.2 dev build
+`31b2c9b` (board F3:BC) passed features 3/3 in 233.73 s, BLE nearby responder
+1/1 in 89.65 s and USB composite 6/6 in 94.76 s, leaving both boards locked
+with PIN `123456`.
 
 Recorded 0.6.2 validation results below are snapshots of the validated
 working tree for dev build `d1701f8-dirty` (1,648,592 B / `0x1927d0`, signed
