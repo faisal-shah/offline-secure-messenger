@@ -57,9 +57,10 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools" / "auth_test_site"))
 
-from osm_dev.hw_ui import FirmwareUi, RemoteDebugUi  # noqa: E402
-from osm_dev.usb_power import find_tty_for_usb, wait_for_tty  # noqa: E402
-from osm_dev.hw_ui import wait_for_console  # noqa: E402
+from osm_dev.hw_ui import (  # noqa: E402
+    FirmwareUi, RemoteDebugUi, scan_osm_ttys, usb_info_for_tty,
+)
+
 from usb_cdc_client import UsbCdcClient  # noqa: E402
 from osm_touch_helpers import CHAR_UUID_RX  # noqa: E402
 from totp_test_helpers import provision_entry, totp_entry  # noqa: E402
@@ -78,6 +79,74 @@ PIN = os.environ.get("OSM_HW_PIN", "123456")
 USB_VID = 0x303A
 USJ_PID = 0x1001
 COMPOSITE_PID = 0x8053
+
+_TARGET_DEVPATH = None
+
+
+def _target_devpath() -> str | None:
+    """Resolve the one board under test by physical USB devpath so mode
+    switches (USJ serial vs composite OSM-... serial) stay on the same board."""
+    global _TARGET_DEVPATH
+    if _TARGET_DEVPATH is not None:
+        return _TARGET_DEVPATH
+    hint = os.environ.get("OSM_USB_PORT") or os.environ.get("OSM_PORT")
+    if hint and os.path.exists(hint):
+        info = usb_info_for_tty(hint)
+        assert info and info["vid"] == USB_VID and info.get("devpath"), (
+            f"{hint} is not an OSM USB board")
+        _TARGET_DEVPATH = info["devpath"]
+        return _TARGET_DEVPATH
+    devpaths = sorted({i["devpath"] for i in scan_osm_ttys()
+                       if i["vid"] == USB_VID and i.get("devpath")})
+    if len(devpaths) > 1:
+        raise RuntimeError(
+            "multiple OSM boards attached; set OSM_USB_PORT to the target "
+            f"debug port (devpaths: {', '.join(devpaths)})")
+    if devpaths:
+        _TARGET_DEVPATH = devpaths[0]
+    return _TARGET_DEVPATH
+
+
+def _tty_for(pid: int, interface: int | None = None) -> str | None:
+    want_devpath = _target_devpath()
+    for info in scan_osm_ttys():
+        if info["vid"] != USB_VID or info["pid"] != pid:
+            continue
+        if want_devpath and info.get("devpath") != want_devpath:
+            continue
+        if interface is not None and info.get("interface") != interface:
+            continue
+        return info["tty"]
+    return None
+
+
+def _wait_tty(pid: int, timeout: float = 25.0,
+              interface: int | None = None) -> str:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        tty = _tty_for(pid, interface)
+        if tty:
+            return tty
+        time.sleep(0.1)
+    raise RuntimeError(f"target OSM board tty pid={pid:04x} not found")
+
+
+def _wait_debug_console(timeout: float = 30.0,
+                        ready_timeout: float = 6.0) -> FirmwareUi:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        tty = _tty_for(USJ_PID)
+        if tty:
+            try:
+                ui = FirmwareUi(tty)
+                ui.wait_ready(ready_timeout)
+                return ui
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+        time.sleep(0.15)
+    raise RuntimeError(f"target USJ debug console not ready: {last!r}")
+
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("OSM_HARDWARE_USB_TEST") != "1",
@@ -116,8 +185,8 @@ def _ensure_host(ca: UsbCdcClient, ui: RemoteDebugUi) -> None:
 
 @pytest.fixture(scope="module")
 def composite():
-    if find_tty_for_usb(USB_VID, COMPOSITE_PID) is None:
-        usj = find_tty_for_usb(USB_VID, USJ_PID)
+    if _tty_for(COMPOSITE_PID) is None:
+        usj = _tty_for(USJ_PID)
         assert usj, "board must be in composite mode or have USJ debug console"
         boot = FirmwareUi(usj)
         try:
@@ -126,9 +195,9 @@ def composite():
             assert resp.startswith("CMD:OK:usb_otg_armed"), resp
         finally:
             boot.close()
-        wait_for_tty(USB_VID, COMPOSITE_PID, timeout=25.0)
+        _wait_tty(COMPOSITE_PID, timeout=25.0)
         time.sleep(0.5)
-    port = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=15.0)
+    port = _wait_tty(COMPOSITE_PID, timeout=15.0)
     ca = UsbCdcClient(port, "USB Composite Hardware")
     assert ca.open(), ca.last_error
     ui = RemoteDebugUi(ca.debug_cmd)
@@ -151,7 +220,7 @@ def composite():
         # Leave the board locked with no test hosts, whether it stayed
         # composite or rebooted to USJ (after the OTA test).
         try:
-            comp = find_tty_for_usb(USB_VID, COMPOSITE_PID)
+            comp = _tty_for(COMPOSITE_PID)
             if comp:
                 if ca.sock is not None and ca.token is not None:
                     try:
@@ -164,7 +233,7 @@ def composite():
                     pass
                 ca.disconnect()
             else:
-                usj = find_tty_for_usb(USB_VID, USJ_PID)
+                usj = _tty_for(USJ_PID)
                 if usj:
                     u = FirmwareUi(usj)
                     try:
@@ -547,7 +616,7 @@ def test_signed_ota_install_reboots_to_inactive_slot(composite):
     ca.disconnect()
 
     # A dev one-shot composite boot returns to USB-Serial/JTAG after reboot.
-    usj = wait_for_tty(USB_VID, USJ_PID, timeout=40.0)
+    usj = _wait_tty(USJ_PID, timeout=40.0)
     time.sleep(0.8)
     boot = FirmwareUi(usj)
     try:
@@ -570,10 +639,10 @@ def test_composite_debug_reset_replies_and_reboots_to_usj():
     re-enumeration, and checks the board returns to USJ with the one-shot NVS
     flag cleared and data/lock state preserved.
     """
-    comp = find_tty_for_usb(USB_VID, COMPOSITE_PID)
+    comp = _tty_for(COMPOSITE_PID)
     before = None
     if comp is None:
-        usj = wait_for_tty(USB_VID, USJ_PID, timeout=40.0)
+        usj = _wait_tty(USJ_PID, timeout=40.0)
         time.sleep(0.6)
         boot = FirmwareUi(usj)
         try:
@@ -583,7 +652,7 @@ def test_composite_debug_reset_replies_and_reboots_to_usj():
             assert resp.startswith("CMD:OK:usb_otg_armed:"), resp
         finally:
             boot.close()
-        comp = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=25.0)
+        comp = _wait_tty(COMPOSITE_PID, timeout=25.0)
         time.sleep(0.5)
 
     ca = UsbCdcClient(comp, "USB Composite Reset Test")
@@ -602,7 +671,7 @@ def test_composite_debug_reset_replies_and_reboots_to_usj():
         except Exception:
             pass
 
-    ui = wait_for_console(timeout=30.0, ready_timeout=6.0)
+    ui = _wait_debug_console(timeout=30.0, ready_timeout=6.0)
     try:
         usb = ui.cmd("CMD:USB_STATE", timeout=5.0)
         assert "active=0" in usb and "one_shot=0" in usb and "armed=0" in usb, usb
@@ -618,9 +687,9 @@ def test_composite_debug_reset_replies_and_reboots_to_usj():
 def test_locked_usb_fido_blocked_and_cdc_frames_discarded():
     """Locked composite USB: no FIDO replies, and CDC binary frames are
     discarded completely without hidden CMD lines executing."""
-    comp = find_tty_for_usb(USB_VID, COMPOSITE_PID)
+    comp = _tty_for(COMPOSITE_PID)
     if comp is None:
-        usj = wait_for_tty(USB_VID, USJ_PID, timeout=40.0)
+        usj = _wait_tty(USJ_PID, timeout=40.0)
         time.sleep(0.5)
         boot = FirmwareUi(usj)
         try:
@@ -629,7 +698,7 @@ def test_locked_usb_fido_blocked_and_cdc_frames_discarded():
             assert resp.startswith("CMD:OK:usb_otg_armed:"), resp
         finally:
             boot.close()
-        comp = wait_for_tty(USB_VID, COMPOSITE_PID, timeout=25.0)
+        comp = _wait_tty(COMPOSITE_PID, timeout=25.0)
         time.sleep(0.5)
 
     ca = UsbCdcClient(comp, "USB Locked Gate Test")
@@ -712,7 +781,7 @@ def test_locked_usb_fido_blocked_and_cdc_frames_discarded():
             ca.disconnect()
         except Exception:
             pass
-    ui2 = wait_for_console(timeout=30.0, ready_timeout=6.0)
+    ui2 = _wait_debug_console(timeout=30.0, ready_timeout=6.0)
     try:
         usb = ui2.cmd("CMD:USB_STATE", timeout=5.0)
         assert "active=0" in usb and "one_shot=0" in usb and "armed=0" in usb, usb
