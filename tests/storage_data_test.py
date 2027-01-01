@@ -757,9 +757,11 @@ def test_near_max_contact_and_message_ids_wrap_without_corruption(tmp_path):
     o = None
     try:
         o = _start_ready(str(work), sd=False)
+        _, peer_pk = make_peer_keys()
+        edge_pub = base64.b64encode(peer_pk).decode("ascii")
         contacts_raw = (
             b'[{"id":4294967294,"name":"Edge","status":2,"unread":0,'
-            b'"pubkey":""}]')
+            b'"pubkey":"' + edge_pub.encode("ascii") + b'"}]')
         messages_raw = (
             b'{"rev":1,"messages":[\n'
             b'  {"id":4294967294,"cid":1,"dir":0,"ts":1,"text":"edge"}\n'

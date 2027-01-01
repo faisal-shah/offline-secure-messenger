@@ -662,6 +662,66 @@ def main():
             page.unroute("**/firmware/manifest.json", serve_manifest)
             print("PASS: stable release catalog lists and selects released versions")
 
+            # Failed pairing decryption must not roll back state mutations
+            # (an inbound device envelope) that happened while the pairing
+            # decrypt promise was pending.
+            before_race = page.locator(".queue-card").count()
+            assert before_race == 2, before_race
+            page.evaluate("""() => {
+              window.__origSubtleDecrypt = SubtleCrypto.prototype.decrypt;
+              let release;
+              window.__decryptGate = new Promise(resolve => { release = resolve; });
+              window.__releaseDecrypt = () => release();
+              window.__decryptReached = false;
+              window.__failDecryptOnce = true;
+              SubtleCrypto.prototype.decrypt = async function(...args) {
+                const out = await window.__origSubtleDecrypt.apply(this, args);
+                window.__decryptReached = true;
+                await window.__decryptGate;
+                if (window.__failDecryptOnce) {
+                  window.__failDecryptOnce = false;
+                  throw new Error('forced pairing decrypt failure');
+                }
+                return out;
+              };
+            }""")
+            page.locator(f".sim-row:has-text(':{port_b}') button").click()
+            sim_b.wait_for(lambda: sim_b.find("pair_approve_btn", name_only=True),
+                           desc="sim B race pair prompt")
+            sim_b.tap_obj("pair_approve_btn")
+            page.wait_for_function("window.__decryptReached === true", timeout=4000)
+            # While pairing decrypt is suspended, device A delivers a new
+            # ciphertext envelope that updates the persisted browser state.
+            sim_a.cmd("CMD:SEND:Bob:race during pairing")
+            page.wait_for_function(
+                f"document.querySelectorAll('.queue-card').length === {before_race + 1}",
+                timeout=4000)
+            page.evaluate("window.__releaseDecrypt()")
+            page.wait_for_selector(".modal-overlay", state="detached", timeout=3000)
+            page.wait_for_function(
+                "document.getElementById('toast').textContent.includes('Could not verify the encrypted pairing response')",
+                timeout=3000)
+            assert_eq(page.locator(".device-item").count(), 1)
+            assert_eq(page.locator(".queue-card").count(), before_race + 1)
+            saved_race = page.evaluate(
+                "JSON.parse(localStorage.getItem('osm.companion.v1'))")
+            assert len(saved_race["devices"]) == 1
+            assert len(saved_race["devices"][0]["fromDevice"]) == before_race + 1
+            # Remove the host record created by the failed local pairing.
+            st_b = sim_b.state()
+            assert len(st_b["hosts"]) == 1, st_b["hosts"]
+            for host in st_b["hosts"]:
+                sim_b.cmd(f"CMD:UNPAIR_HOST:{host['id']}")
+            page.evaluate("""() => {
+              SubtleCrypto.prototype.decrypt = window.__origSubtleDecrypt;
+              delete window.__origSubtleDecrypt;
+              delete window.__releaseDecrypt;
+              delete window.__decryptGate;
+              delete window.__decryptReached;
+              delete window.__failDecryptOnce;
+            }""")
+            print("PASS: failed pairing rollback preserves concurrent inbound state")
+
             # Pair second simulator; queues are independent per device
             page.locator(f".sim-row:has-text(':{port_b}') button").click()
             sim_b.wait_for(lambda: sim_b.find("pair_approve_btn", name_only=True),

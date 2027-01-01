@@ -1266,6 +1266,14 @@ def test_ctap2_rejects_duplicate_cbor_keys_and_invalid_utf8():
         status, _, _ = ctap2_call(host, sim, 0x01, b"\xa1\x01\x61\xff",
                                   action=None)
         assert status == 0x12
+        # Reserved/non-minimal simple value in one-byte encoding (0xf8 0x00)
+        # is rejected as invalid CBOR instead of accepted as OTHER.
+        status, _, _ = ctap2_call(host, sim, 0x01, b"\xa1\x01\xf8\x00",
+                                  action=None)
+        assert status == 0x12, hex(status)
+        status, _, _ = ctap2_call(host, sim, 0x01, b"\xa1\x01\xf8\x1f",
+                                  action=None)
+        assert status == 0x12, hex(status)
         assert sim.state()["pending"] == 0 and sim.creds() == []
 
 

@@ -123,11 +123,31 @@ def _asset_map(release: dict) -> dict[str, dict]:
     return result
 
 
-def _asset_url(asset: dict) -> str:
+def _asset_url(asset: dict, token: str | None = None) -> str:
+    # With a token, use the API asset endpoint (Accept: application/octet-stream)
+    # so private repositories can authenticate the download; public/no-token
+    # builds keep the direct browser_download_url.
+    if token:
+        url = asset.get("url")
+        if isinstance(url, str) and url:
+            return url
     url = asset.get("browser_download_url")
     if isinstance(url, str) and url:
         return url
     return str(asset.get("url") or "")
+
+
+class _AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization when a GitHub API redirect leaves api.github.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            old_host = urllib.parse.urlparse(req.full_url).hostname
+            new_host = urllib.parse.urlparse(newurl).hostname
+            if old_host != new_host:
+                new.remove_header("Authorization")
+        return new
 
 
 def fetch_url(url: str, token: str | None = None) -> bytes:
@@ -135,6 +155,10 @@ def fetch_url(url: str, token: str | None = None) -> bytes:
     if token and urllib.parse.urlparse(url).hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
+    if headers.get("Authorization"):
+        opener = urllib.request.build_opener(_AuthSafeRedirectHandler())
+        with opener.open(req, timeout=60) as resp:
+            return resp.read()
     with urllib.request.urlopen(req, timeout=60) as resp:
         return resp.read()
 
@@ -233,13 +257,14 @@ def build_catalog_from_releases(
             raise ValueError(f"unsafe release tag: {tag!r}")
         if "SHA256SUMS" not in assets:
             raise ValueError(f"{tag}: missing SHA256SUMS release asset")
-        sums_text = get_asset(_asset_url(assets["SHA256SUMS"])).decode("utf-8")
+        sums_text = get_asset(
+            _asset_url(assets["SHA256SUMS"], token)).decode("utf-8")
         sums = parse_sha256sums(sums_text)
         published_at = release.get("published_at") or release.get("created_at") or ""
         html_url = release.get("html_url") or ""
         release_added = False
         for profile, name, asset in sorted(package_assets):
-            blob = get_asset(_asset_url(asset))
+            blob = get_asset(_asset_url(asset, token))
             digest = sha256_bytes(blob)
             if name not in sums:
                 raise ValueError(

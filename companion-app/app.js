@@ -651,7 +651,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
     };
     const finishPair2 = async (msg) => {
       if (settled) return false;
-      const snap = snapshotState();
+      let snap = null;
       try {
         if (!pairKey || msg.hostId !== state.host.id ||
             (mode !== "pair" && existing && msg.deviceId !== existing.id)) {
@@ -669,6 +669,10 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         const m = /^([0-9a-f]{32}):([0-9a-f]{64})$/.exec(payload);
         if (!m) throw new Error("Malformed pairing secrets");
         if (settled) return false;
+        // Snapshot after the async decrypt/verification so concurrent state
+        // mutations (another device's inbound envelope, diagnostics, queue
+        // updates) that happened while awaiting are preserved on rollback.
+        snap = snapshotState();
         let dev = findDevice(msg.deviceId);
         if (!dev) {
           dev = createDeviceRecord(msg.deviceId);
@@ -701,7 +705,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         return true;
       } catch {
         if (!settled) {
-          restoreStateSnapshot(snap);
+          if (snap) restoreStateSnapshot(snap);
           fail("Could not verify the encrypted pairing response.");
         }
         return false;
@@ -709,7 +713,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
     };
     const finishHello2 = async (msg) => {
       if (settled) return false;
-      const snap = snapshotState();
+      let snap = null;
       try {
         if (!existing || msg.deviceId !== existing.id ||
             msg.hostId !== state.host.id) {
@@ -718,6 +722,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         const totpKey = await decryptTotpGrant(
           existing.token, state.host.id, msg.deviceId, msg.grant);
         if (settled) return false;
+        snap = snapshotState();
         const dev = existing;
         dev.name = validDeviceName(msg.deviceName, dev.name || dev.id);
         dev.fw = msg.version || dev.fw || "";
@@ -733,7 +738,7 @@ function performPairing({ link, mode, existing = null, label, btId = null, bridg
         return true;
       } catch {
         if (!settled) {
-          restoreStateSnapshot(snap);
+          if (snap) restoreStateSnapshot(snap);
           fail("Could not verify the OSM device auth response.");
         }
         return false;

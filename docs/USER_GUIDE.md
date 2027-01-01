@@ -542,9 +542,15 @@ through CTAP2 `clientPIN`. The FIDO PIN is at least 4 characters and at most
 63 UTF-8 bytes. After 3 consecutive wrong FIDO PIN attempts host PIN
 operations are blocked until the device is restarted; 8 wrong attempts in
 total block the PIN until **Reset key** (or CTAP2 Reset) with confirmation.
-**Reset key** erases all stored FIDO credentials and the FIDO PIN only; device
-data, contacts, Passwords, Authenticator and the device vault PIN are
-untouched.
+A blank or shorter-than-4-character current PIN field is rejected locally as
+an input error without consuming a retry; malformed host PIN-hash payloads are
+rejected without consuming a retry, while a well-formed wrong PIN still
+decrements retries normally. **Reset key** erases all stored FIDO credentials
+and the FIDO PIN only; device data, contacts, Passwords, Authenticator and the
+device vault PIN are untouched. If a reset cannot persist the credential
+erase, the stored credentials and FIDO PIN/retry state remain intact so the
+reset can be retried. Relying-party IDs in the reserved `u2f:` synthetic
+namespace are refused with an invalid-parameter error.
 
 **Store-format upgrade note:** firmware accepts only the current `OSMFIDO 2`
 credential store with its mandatory counter file. Devices carrying credentials
@@ -562,7 +568,9 @@ credential change cannot redirect the delete. When a host sends CTAP2 MakeCreden
 GetNextAssertion/Reset or U2F register/authenticate requests, an Approve/Cancel
 prompt with RP ID (full value, smaller font for long IDs; bidi/format control
 characters rejected), account and a 30 s countdown appears over the current
-screen. With a FIDO PIN set, if a GetAssertion matches multiple discoverable
+screen. Pairing and FIDO approval prompts never stack: a pairing request is
+refused as busy while a FIDO prompt/request is pending, and a FIDO request is
+denied while the host-pairing prompt is open. With a FIDO PIN set, if a GetAssertion matches multiple discoverable
 credentials for a site, an on-device **Select account** picker lists the
 matching accounts (Cancel returns operation denied; timeout returns the user
 action timeout). Lock and erase cancel a pending request or picker, hide the
@@ -972,7 +980,8 @@ eFuses on a development board.
 | Outbox count does not clear | The target host is offline or not connected. Open **Outbox** to see the target host and `Queued`/`Sent, waiting for ACK` state; reconnect that host or drop the envelope. Selecting another active host only affects new/unassigned envelopes |
 | Key exchange stays pending | Resend the key on the Key Exchange screen; ensure the Companion App queue delivered your `OSM:KEY`, then paste the peer's key and assign it on **Assign Key**. Pending keys re-queue after pairing/reconnect/unlock |
 | Nearby exchange shows no devices / times out / fails | Unlock both devices, keep them within a few metres, close keyboards/modals/pairing or FIDO prompts, and make sure no firmware update is active. Scanning stops after 30 s and the approval prompt after 30 s; tap **Scan again** or retry. A packed connection table (4 BLE connections) or radio unavailable reports `Could not connect`/`Bluetooth unavailable`; disconnect unused hosts. Self/malformed responses, denies, busy rejection, requester disconnect, and storage failures add no contact; clear space/retry. The responder must tap **Approve** on the **Nearby Contact Request** prompt, then both screens should show the same six-digit code; if the codes differ, delete the contact |
-| Wrong PIN / cooldown message | Wait for the displayed live countdown; the warning shows failures remaining before lockout, the countdown is shown immediately at boot while a persisted cooldown is active, and keeping it visible while typing never changes the counter. Cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min; a successful unlock clears the counter |
+| Wrong PIN / cooldown message | Wait for the displayed live countdown; the warning shows failures remaining before lockout, the countdown is shown immediately at boot while a persisted cooldown is active, and keeping it visible while typing never changes the counter. Cycling power does not clear it. Five wrong attempts trigger 30 s, doubling up to 5 min; a successful unlock clears the counter. A blank or partial PIN shows `Enter 6-12 digits` without consuming an attempt |
+| Message says `Could not encrypt message` | The contact has no valid public key (for example a legacy/corrupt record). Re-establish the contact key exchange and assign the peer key; the draft stays in the reply field and nothing is saved or queued |
 | Near-full or full capacity warning | Check **Device & Hosts → Device → CAPACITY** or **Diagnostics → Capacity** for counts and cleanup guidance. Delete contacts/messages/entries, assign or dismiss pending keys, connect a host or drop outbox envelopes, unpair unused hosts, or unlock to process any legacy locked-inbox entries; at full, the add/send action is rejected with guidance |
 | Change PIN fails | Verify the current PIN (wrong current entries count as failed unlocks and obey cooldown); use a 6–12 digit new PIN and confirm it. `Could not change PIN` means the save failed (the old configuration was restored) or an internal KDF error occurred without counting an attempt; `Storage error - try again` means the lock-config write failed and is retried before the next attempt; retry |
 | Unlock shows `Storage error - try again` | The lock-config write recording/clearing failures failed. The device keeps the prior failure/cooldown state and refuses PIN verification until the pending save succeeds; retry when storage is writable. A clean unlock with no failure streak does not rewrite the lock file |

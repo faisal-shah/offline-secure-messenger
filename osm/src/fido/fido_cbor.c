@@ -236,9 +236,12 @@ bool cbor_read_item(cbor_reader_t *r, cbor_item_t *item)
             return true;
         }
         if (ai == 24) {
-            /* simple value; payload byte consumed by read_head */
-            item->type = (value <= 31) ? CBOR_TYPE_OTHER : CBOR_TYPE_INVALID;
-            return item->type != CBOR_TYPE_INVALID;
+            /* One-byte simple value encoding must be >= 32; 0..23 are encoded
+             * inline and 24..31 are reserved. The payload byte was consumed
+             * by read_head. */
+            if (value < 32) return false;
+            item->type = CBOR_TYPE_OTHER;
+            return true;
         }
         /* Unassigned simple values 0..19 not meaningful. */
         return false;

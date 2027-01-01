@@ -210,8 +210,14 @@ counter file with no credentials is the valid empty state; any other header,
 including the old `OSMFIDO 1` prototype store, is rejected without migration
 and requires erasing/re-provisioning internal data); the first credential save
 stages a header-only counter marker before credentials so a failed first save
-does not leave orphan counters; a Reset clears the PIN first and then saves
-the credential store. See `FIDO2_TOKEN_EXPLORATION.md`.
+does not leave orphan counters; a Reset saves the cleared credential store
+before clearing the PIN so a failed credential reset preserves PIN/retries
+and credentials. CTAP2 RP IDs in the synthetic `u2f:` namespace are rejected
+with `INVALID_PARAMETER` before prompting; malformed `pinHashEnc` and blank
+on-device current PIN entries do not consume retries. Host pairing prompts
+and FIDO approval prompts are mutually exclusive (pairing is denied `busy`
+while a FIDO prompt/request is pending; FIDO requests are denied while a
+pairing prompt is open). See `FIDO2_TOKEN_EXPLORATION.md`.
 
 **Change PIN:** `app_change_device_pin()` (unlocked, vault ready, PIN configured)
 calls `lock_change_pin()`, which validates the new 6-12 digit PIN, rejects
@@ -900,7 +906,10 @@ service-worker URLs are relative so GitHub Pages project subpaths work.
 `OsmConnection` processes complete inbound messages strictly in arrival order,
 awaiting each `onEnvelope` acceptance/localStorage save before sending its
 transport ACK; false/throw/disconnect/save failure withholds the ACK and rolls
-back the unsaved update so the device retains/retries the envelope. Web
+back the unsaved update so the device retains/retries the envelope. Pairing
+and HELLO verification roll back only to a snapshot taken after the async
+decrypt/verification completes, so concurrent inbound envelope updates during
+the await survive a failed handshake. Web
 Bluetooth notification routing keeps the first TX listener per device, routes
 to the active link, and closing an old link never clears a newer active link.
 The manifest declares three icon entries (192x192 `any`, 512x512 `any`, 512x512
@@ -943,7 +952,7 @@ flowchart LR
     SOAK["Soak workflow<br/>(every 6 h or manual,<br/>OSM_SOAK_ITERS=120, rotating seed)"] --> FUZZ["python3 dev test fuzz<br/>(tests/fuzz_soak_test.py)"]
 ```
 
-Local `./dev test` wraps the simulator, touch UI (91 tests, including nearby
+Local `./dev test` wraps the simulator, touch UI (92 tests, including nearby
 exchange), PWA/offline-shell browser test and other web UI flows,
 firmware-update, fuzz/soak, ASan/UBSan and ESP32-S3 QEMU suites; CI runs the
 deterministic web/simulator checks and

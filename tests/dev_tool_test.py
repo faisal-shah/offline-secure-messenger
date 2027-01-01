@@ -1064,6 +1064,18 @@ def test_release_catalog_paginates_release_pages():
     assert [r["tag_name"] for r in brc.select_stable_releases(releases)] == [
         "v1.2.3"]
 
+    # Authenticated catalog builds use the API asset endpoint (works for
+    # private repos); public/no-token builds use browser_download_url.
+    asset = {
+        "browser_download_url": "https://github.com/o/r/releases/download/v1/x",
+        "url": "https://api.github.com/repos/o/r/releases/assets/7",
+    }
+    assert brc._asset_url(asset) == asset["browser_download_url"]
+    assert brc._asset_url(asset, None) == asset["browser_download_url"]
+    assert brc._asset_url(asset, "tok") == asset["url"]
+    assert brc._asset_url({"browser_download_url": asset["browser_download_url"]},
+                          "tok") == asset["browser_download_url"]
+
 
 def test_release_catalog_builds_only_stable_releases(tmp_path):
     import hashlib
