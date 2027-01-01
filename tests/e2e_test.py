@@ -1218,6 +1218,49 @@ def test_anonymous_kex_pending_dedup_outbound_metadata_and_persistence(tmp_path)
         osm.stop()
 
 
+def test_lock_notifies_connected_hosts_and_stops_transport(tmp_path):
+    work = make_work(tmp_path, "lock_notice")
+    osm = start_osm(work, "OSM-Lock")
+    ca = TcpClient(osm.port, "CA")
+    try:
+        assert "CMD:OK:keygen" in osm.send_cmd("CMD:KEYGEN")
+        assert ca.connect(), "CA failed to connect"
+        assert "CMD:OK:lock" in osm.send_cmd("CMD:LOCK")
+        msgs = ca.poll_until(
+            lambda received: any(d == b"OSM:LOCKED"
+                                for _, d in received), timeout=2.0)
+        assert any(d == b"OSM:LOCKED" for _, d in msgs), msgs
+        # Locked devices stop the transport: the old socket stops working and
+        # the TCP port stops accepting connections.
+        deadline = time.time() + 2.0
+        closed = False
+        while time.time() < deadline:
+            try:
+                ca.send_message(CHAR_UUID_RX, b"OSM:DIAG_REQ")
+                ca.poll(timeout=0.05)
+            except OSError:
+                closed = True
+                break
+            if not ca.sock:
+                closed = True
+                break
+            # Device may take a poll tick to close; retry briefly.
+            time.sleep(0.05)
+        assert closed or not any(
+            d.startswith(b"OSM:DIAG:")
+            for _, d in ca.poll(timeout=0.05))
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.settimeout(0.3)
+        try:
+            refused = probe.connect_ex(("127.0.0.1", osm.port)) != 0
+        finally:
+            probe.close()
+        assert refused, "locked device unexpectedly accepts TCP connections"
+    finally:
+        ca.disconnect()
+        osm.stop()
+
+
 def test_ciphertext_replay_aliases_and_malformed_message_ack(tmp_path):
     ctx = setup_single_peer(tmp_path, "replay_alias")
     osm, ca = ctx["osm"], ctx["ca"]
