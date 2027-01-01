@@ -492,7 +492,9 @@ uv run --with pynacl --no-project python3 tools/ci/pack_firmware.py --profile pr
   state is cleared at lock, keyboard HID output is refused, and FIDO vault
   operations remain denied while locked. Dev builds
   default to USB-Serial/JTAG and enter USB composite via a one-shot NVS flag
-  with timeout/reset recovery; production defaults to composite. See
+  with timeout/reset recovery (`usb_mode_disarm()` reports failure rather than
+  cancelling if the watchdog callback already committed to `esp_restart()`);
+  production defaults to composite. See
   `docs/USB_OTG_COMPOSITE.md`.
 - **Not implemented / current scope limits:**
   - No signed resource/font packs or asset updates; no WebUSB (Web Serial CDC
@@ -1508,12 +1510,15 @@ specifics:
   rejection checks. RX/stream events validate app-link handle+generation.
   Failed `PAIR_OK2` delivery rolls back the in-memory host record and keeps
   the pair prompt retryable with a red hint.
-- NimBLE callbacks enqueue RX fragments in a 48-entry queue and state
+- NimBLE callbacks enqueue RX fragments in a 128-entry queue and state
   notifications in a separate 16-entry state queue so state events cannot be
   lost behind a write flood; each event carries slot, handle, generation and
-  MTU. A fallback reconcile pass (`s_state_dirty`) runs if the state queue
-  overflows. `transport_poll()` drains state events first, drops RX/stream
-  events not matching the app link, and runs on the LVGL task.
+  MTU. A full data queue makes the GATT write return
+  `BLE_ATT_ERR_INSUFFICIENT_RES` instead of silently dropping a fragment
+  (write-without-response bursts rely on the deeper queue). A fallback
+  reconcile pass (`s_state_dirty`) runs if the state queue overflows.
+  `transport_poll()` drains state events first, drops RX/stream events not
+  matching the app link, and runs on the LVGL task.
 - `transport_send_raw()` revalidates the live slot under lock against the app
   link identity, subscription, notified state and `len + 3 <= mtu` before
   notifying. `transport_set_fast_link(t, client_idx, enable)` applies only to
@@ -1600,7 +1605,11 @@ specifics:
   full queue each poll so multi-report CTAP2 requests are not dropped
   mid-flight. The dev composite CDC debug/OSM mux aborts an incomplete debug
   line when a binary frame start (non-printable) arrives instead of swallowing
-  the binary frame as command text.
+  the binary frame as command text, and ignores bare CR/LF lines at a frame
+  boundary instead of treating them as a binary length header. `ble_services`
+  drops connection-table/FIDO-owner state for failed connects, clears stale
+  subscription flags on handle reuse, and processes GAP events for central-role
+  links.
 - `messages_make_ciphertext()` requires a valid identity, contact, and
   decodable peer public key; missing/corrupt keys return false so the
   conversation shows `Could not encrypt message` and no plaintext placeholder
@@ -1736,7 +1745,8 @@ One executable at repo root drives the full workflow (code in `tools/osm_dev/`):
   secure_version match — exact in production, dev allows descriptor 0),
   `hal_ota_finish()`/`hal_ota_commit()` (`esp_ota_end` image validation then
   `esp_ota_set_boot_partition`; `hal_ota_begin()` pre-erases the image-sized
-  inactive region with block erases).
+  inactive region with block erases and calls `esp_ota_abort()` on the
+  returned handle if `esp_ota_begin()` fails after allocating its ops entry).
 - Protocol: `FW_BEGIN` -> prompt -> `FW_STATUS:preparing` -> `FW_READY:2:<max_frame>:<window>:<size>`
   -> binary `0xFE06` frames `[u32 LE offset][bytes]` within `window` ->
   cumulative `FW_ACK:<processed>` after durable flash/hash (4 KiB/100 ms) ->
@@ -2659,7 +2669,7 @@ Stable widget names include `status_clock_btn`, `status_clock`,
 | Diagnostics | `hal_diag.h` | `hal_diag_posix.c` (`mallinfo2`, LittleFS usage, simulator host) | `firmware/main/hal_diag_esp.c` (reset reason, heap/PSRAM, app image via `esp_image_get_metadata`, tasks via `uxTaskGetSystemState`) |
 | Device root secret | `hal_secret.h` | `hal_secret_posix.c` (`device_root.bin` in cwd) | `firmware/main/hal_secret_esp.c` (eFuse HMAC_UP via `esp_hmac_calculate`; dev fallback random NVS `osmdev/root`; fails closed with `CONFIG_OSM_REQUIRE_EFUSE_ROOT`) |
 | Battery | `hal_battery.h` (shared Li-ion mv↔percent curve) | `hal_battery_posix.c` (`OSM_BATTERY_PERCENT`/`OSM_BATTERY_MV` test override using shared curve; else unavailable) | `firmware/main/hal_battery_esp.c` (ADC1_CH7/GPIO8 oneshot + curve/line calibration, 2:1 divider, shared Li-ion percent curve; QEMU stub unavailable) |
-| microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`, simulated format) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT volume `/sdcard` with LFN heap, no auto-format at boot, 2 KiB persistent DMA bounce buffer, progress-aware `hal_sd_format` using f_fdisk/explicit FAT32 f_mkfs + custom diskio + progress callback yield + remount, `esp_vfs_fat_info` stats; QEMU stub) |
+| microSD | `hal_sd.h` | `hal_sd_posix.c` (`./sdcard`, `OSM_SD_ROOT`, `OSM_SD_DISABLE`, simulated format) | `firmware/main/hal_sd_esp.c` (SDMMC slot 1 4-bit pins, FAT volume `/sdcard` with LFN heap, no auto-format at boot, 2 KiB persistent DMA bounce buffer, progress-aware `hal_sd_format` using f_fdisk/explicit FAT32 f_mkfs + custom diskio + progress callback yield + remount, `esp_vfs_fat_info` stats; mounted-volume diskio wrapper yields/feeds via `hal_cooperate()` on reads/writes so FAT free-cluster scans stay under the Task WDT; QEMU stub) |
 | Display power | `hal_power.h` | `hal_power_posix.c` (state/brightness query, 5–100% active + scaled dim; persisted `screen_dim_ms`/`screen_off_ms` defaults 20 s / 60 s with in-memory env overrides; auto dim/off only when `OSM_SCREEN_POWER=1`; no-op panel) | `firmware/main/hal_power_esp.c` (backlight 5–100% active / scaled dim / 0% off, ST77922 `DISPOFF`+`SLPIN` / `SLPOUT`+`DISPON` with wake delay, ST7123 low-power Smart Wake + INT GPIO47 GPIO light-sleep wake, speaker amp GPIO1 shutdown HIGH, `ESP_PM_NO_LIGHT_SLEEP` lock while lit; persisted timeouts drive dim/off; `CMD:POWER:TIMEOUT` runtime-only override; QEMU stub unsupported) |
 | HID keyboard | `hal_hid.h` | `hal_hid_sim.c` fake sink records exact text (`OSM_SIM_HID=0` starts disconnected; `CMD:HID_STATE`/`CONNECT`/`RESET`) | `firmware/main/hal_hid_esp.c` routes USB composite HID first when ready, else bonded BLE HOGP (`ble_services.c`); yields/feeds via `hal_cooperate()` between keys so long field values stay under the 5 s Task WDT; returns no sink otherwise |
 | OTA/update | `hal_ota.h` | `hal_ota_posix.c` (atomic `fw_slot_image.bin`, slot size env) | `firmware/main/hal_ota_esp.c` (`esp_ota_*` inactive slot, validate, set boot partition, rollback confirmation) |
@@ -2673,8 +2683,12 @@ Stable widget names include `status_clock_btn`, `status_clock`,
   ST7123 uses INT GPIO47 (active-low/falling edge) for event-driven reads and
   low-power Smart Wake while the display is off; INT is armed as an ESP32-S3
   light-sleep GPIO wake source and the touch read path invokes
-  `app_screen_wake()` on a tap gesture. No calibration API/need.
-  `CMD:TOUCH_STATE` reports driver state.
+  `app_screen_wake()` on a tap gesture. Transient I2C read errors are reported
+  as no-touch frames (`ESP_OK` with cleared points) with a rate-limited log
+  instead of reaching LVGL's `ESP_ERROR_CHECK` abort path. No calibration
+  API/need. `CMD:TOUCH_STATE` reports driver state. Debug UI synthetic swipe
+  and long-press loops call `hal_cooperate()` so maximum-length gestures do
+  not trip the 5 s Task WDT.
 - `esp_lvgl_port` owns LVGL task (16 KB stack, core 1); `app_init()` and
   callbacks run under its lock. LVGL tick uses wall-clock `esp_timer_get_time()`
   (`osm_board_display.c`) with the esp_lvgl_port tick timer slowed to 60 s; the

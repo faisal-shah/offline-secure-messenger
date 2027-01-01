@@ -17,6 +17,7 @@
  */
 #include "peer_ble_nimble.h"
 #include "peer.h"
+#include "ble_services.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -712,6 +713,9 @@ static int peer_central_gap_event(struct ble_gap_event *event, void *arg)
 {
     uint32_t attempt = (uint32_t)(uintptr_t)arg;
     if (!event) return 0;
+    /* Central-role links also share the local GATT server (HID/FIDO);
+     * keep their connection/security/subscription table entries in sync. */
+    ble_services_on_gap_event(event);
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT: {
         /* NimBLE's connect-failure events may zero-init the event or leave

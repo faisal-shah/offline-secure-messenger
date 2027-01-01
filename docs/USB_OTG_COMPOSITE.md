@@ -34,7 +34,9 @@ serial `OSM-<12 hex device UID>`, interfaces `OSM CDC Serial`,
   early boot before any USB init. If clearing the flag fails, the device stays
   in USB-Serial/JTAG mode. In one-shot mode an inactivity timer reboots to
   USB-Serial/JTAG if the host shows no USB/CDC/HID activity within the timeout
-  or the board resets for any reason. Production builds set
+  or the board resets for any reason; `CMD:USB_OTG:CANCEL` reports failure if
+  the watchdog callback has already committed to that restart. Production
+  builds set
   `CONFIG_OSM_USB_OTG_DEFAULT_ON=y` and own the PHY on every boot.
 - `firmware/main/main.c`: calls `usb_mode_boot_check()` after NVS init, then
   `usb_mode_start_after_app()` after app/transport init. On success the shared
@@ -52,6 +54,8 @@ serial `OSM-<12 hex device UID>`, interfaces `OSM CDC Serial`,
   restart into USB-Serial/JTAG; a production boot keeps BLE running).
 - `firmware/main/debug_ui.c`: dev-only console commands `CMD:USB_STATE`,
   `CMD:USB_OTG:<30..3600>` (arms one-shot and resets), `CMD:USB_OTG:CANCEL`.
+  The composite CDC debug mux also ignores bare CR/LF lines at a frame
+  boundary so blank lines cannot be misread as binary frame headers.
 - Dev console activation helper:
   `python3 tools/osm_dev/usb_mode.py arm --seconds 300 --yes` (also
   `status`, `cancel`; requires `--yes`).

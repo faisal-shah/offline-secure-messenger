@@ -93,8 +93,9 @@ static DRESULT fmt_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 {
     (void)pdrv;
     if (!s_fmt_card) return RES_NOTRDY;
-    return sdmmc_read_sectors(s_fmt_card, buff, (size_t)sector, count) == ESP_OK
-               ? RES_OK : RES_ERROR;
+    esp_err_t err = sdmmc_read_sectors(s_fmt_card, buff, (size_t)sector, count);
+    hal_cooperate();
+    return err == ESP_OK ? RES_OK : RES_ERROR;
 }
 
 static DRESULT fmt_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
@@ -296,6 +297,69 @@ done:
     return true;
 }
 
+/* Cooperative diskio wrapper for the mounted FAT volume. A stale/missing
+ * FSInfo free count makes FatFs scan the whole FAT in f_getfree() (called by
+ * hal_sd_get_usage on the LVGL/app task); yielding/feeding the watchdog per
+ * sector read keeps large-card scans from tripping the 5 s Task WDT. */
+static DSTATUS mount_init(BYTE pdrv)
+{
+    (void)pdrv;
+    return s_card ? 0 : STA_NOINIT;
+}
+
+static DSTATUS mount_status(BYTE pdrv)
+{
+    (void)pdrv;
+    return s_card ? 0 : STA_NOINIT;
+}
+
+static DRESULT mount_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
+{
+    (void)pdrv;
+    if (!s_card) return RES_NOTRDY;
+    esp_err_t err = sdmmc_read_sectors(s_card, buff, (size_t)sector, count);
+    hal_cooperate();
+    return err == ESP_OK ? RES_OK : RES_ERROR;
+}
+
+static DRESULT mount_write(BYTE pdrv, const BYTE *buff, LBA_t sector,
+                           UINT count)
+{
+    (void)pdrv;
+    if (!s_card) return RES_NOTRDY;
+    esp_err_t err = sdmmc_write_sectors(s_card, buff, (size_t)sector, count);
+    hal_cooperate();
+    return err == ESP_OK ? RES_OK : RES_ERROR;
+}
+
+static DRESULT mount_ioctl(BYTE pdrv, BYTE cmd, void *buff)
+{
+    (void)pdrv;
+    if (!s_card) return RES_NOTRDY;
+    switch (cmd) {
+    case CTRL_SYNC:
+        return RES_OK;
+    case GET_SECTOR_COUNT:
+        *(DWORD *)buff = s_card->csd.capacity;
+        return RES_OK;
+    case GET_SECTOR_SIZE:
+        *(WORD *)buff = s_card->csd.sector_size;
+        return RES_OK;
+    case GET_BLOCK_SIZE:
+        return RES_ERROR;
+    default:
+        return RES_PARERR;
+    }
+}
+
+static const ff_diskio_impl_t s_mount_driver = {
+    .init = mount_init,
+    .status = mount_status,
+    .read = mount_read,
+    .write = mount_write,
+    .ioctl = mount_ioctl,
+};
+
 bool hal_sd_mount(void)
 {
     if (s_mounted) return true;
@@ -319,6 +383,15 @@ bool hal_sd_mount(void)
     }
     if (s_card && host.dma_aligned_buffer)
         s_card->host.dma_aligned_buffer = host.dma_aligned_buffer;
+    BYTE pdrv = ff_diskio_get_pdrv_card(s_card);
+    if (pdrv == FF_DRV_NOT_USED) {
+        hal_log("SD", "microSD diskio drive lookup failed");
+        (void)esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
+        s_card = NULL;
+        s_mounted = false;
+        return false;
+    }
+    ff_diskio_register(pdrv, &s_mount_driver);
     s_mounted = true;
     hal_log("SD", "microSD mounted");
     return true;

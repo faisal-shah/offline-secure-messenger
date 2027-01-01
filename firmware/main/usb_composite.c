@@ -461,6 +461,13 @@ static void usb_osm_feed(transport_t *t, int slot,
     size_t pos = 0;
     while (pos < got && s_osm_connected) {
 #if CONFIG_OSM_DEBUG_UI
+        /* Empty CR/LF lines between debug commands are framing noise, not
+         * the first byte of a binary frame length header. */
+        if (s_osm_rx_len == 0 && s_dbg_len == 0 && !s_dbg_overflow &&
+            (buf[pos] == '\r' || buf[pos] == '\n')) {
+            pos++;
+            continue;
+        }
         /* At a frame boundary, printable ASCII starts a debug line;
          * valid binary protocol frames always start with length 0x00. */
         if (s_osm_rx_len == 0 &&

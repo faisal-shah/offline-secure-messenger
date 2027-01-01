@@ -102,6 +102,11 @@ bool hal_ota_begin(size_t image_size, char *err, size_t err_len)
     esp_err_t rc = esp_ota_begin(part, image_size, &handle);
     hal_cooperate_force();
     if (rc != ESP_OK) {
+        /* IDF assigns *out_handle after inserting the OTA ops entry, before
+         * erasing the partition; a failed erase leaves that entry behind
+         * unless we abort the returned handle. */
+        if (handle != 0)
+            (void)esp_ota_abort(handle);
         fmt_err(err, err_len, "OTA begin failed", (int)rc);
         return false;
     }

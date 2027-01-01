@@ -13,6 +13,7 @@
 #include "osm_board_pins.h"
 
 #include "driver/gpio.h"
+#include "esp_err.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_touch_st7123.h"
 #include "esp_lvgl_port.h"
@@ -120,6 +121,20 @@ static void touch_clear_report(void)
     if (s_tp) touch_cache_clear();
 }
 
+static void touch_log_read_error(esp_err_t err)
+{
+    static int64_t last_log_us;
+    int64_t now = esp_timer_get_time();
+    if (now - last_log_us >= 5000000) {
+        last_log_us = now;
+        ESP_LOGW(TAG, "touch I2C read failed (%s); continuing without touch",
+                 esp_err_to_name(err));
+    }
+}
+
+/* LVGL's port calls esp_lcd_touch_read_data() under ESP_ERROR_CHECK, so a
+ * transient I2C failure must be reported as "no touch this frame" rather
+ * than propagated (which would abort and reset the MCU). */
 static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
 {
     if (s_low_power) {
@@ -131,7 +146,11 @@ static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
         size_t len = touch_report_len();
         if (len > sizeof(buf)) len = sizeof(buf);
         esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, buf, len);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) {
+            touch_log_read_error(err);
+            touch_cache_clear();
+            return ESP_OK;
+        }
 
         portENTER_CRITICAL(&tp->data.lock);
         tp->data.points = 0;
@@ -143,7 +162,10 @@ static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
         if (gesture != 0 && gesture != 0xFF && s_wake_cb) s_wake_cb();
         return ESP_OK;
     }
-    if (!s_orig_read_data) return ESP_ERR_INVALID_STATE;
+    if (!s_orig_read_data) {
+        touch_cache_clear();
+        return ESP_OK;
+    }
 
     /* The ST7123 only populates coordinates when With Coord is set for a new
      * report. LVGL event mode resumes its read timer while pressed for long
@@ -152,10 +174,18 @@ static esp_err_t touch_read_data_wrapped(esp_lcd_touch_handle_t tp)
      * release, which would turn one held key into repeated clicks. */
     uint8_t adv = 0;
     esp_err_t err = touch_read_reg(TOUCH_REPORT_REG, &adv, 1);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        touch_log_read_error(err);
+        touch_cache_clear();
+        return ESP_OK;
+    }
     if (adv & TOUCH_WITH_COORD_BIT) {
         err = s_orig_read_data(tp);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) {
+            touch_log_read_error(err);
+            touch_cache_clear();
+            return ESP_OK;
+        }
         touch_cache_store(tp);
         return ESP_OK;
     }

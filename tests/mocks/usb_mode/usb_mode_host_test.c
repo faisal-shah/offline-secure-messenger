@@ -22,6 +22,8 @@ static struct mock_esp_timer g_timer;
 static int64_t g_now_ms = 5000;
 static int g_restarts;
 static bool g_fire_on_stop;
+static bool g_disarm_on_restart;
+static bool g_disarm_on_restart_result;
 static bool g_nvs_present;
 static uint32_t g_nvs_value;
 static int g_phy_takeovers;
@@ -39,6 +41,12 @@ void esp_log_level_set(const char *tag, int level)
 
 void esp_restart(void)
 {
+    if (g_disarm_on_restart) {
+        g_disarm_on_restart = false;
+        /* Simulate a concurrent CANCEL arriving after the watchdog committed
+         * to restart but before esp_restart() actually resets the chip. */
+        g_disarm_on_restart_result = usb_mode_disarm();
+    }
     g_restarts++;
 }
 
@@ -177,11 +185,16 @@ int main(void)
     assert(g_restarts == restarts_before);
     assert(usb_mode_is_one_shot());
     g_now_ms += 1;
+    g_disarm_on_restart = true;
+    g_disarm_on_restart_result = true;
     g_timer.callback(g_timer.arg);
     assert(g_restarts == restarts_before + 1);
+    /* Disarm must fail once the watchdog committed to restart. */
+    assert(!g_disarm_on_restart_result);
     assert(!usb_mode_is_one_shot());
     g_timer.callback(g_timer.arg);
     assert(g_restarts == restarts_before + 1);
+    assert(!usb_mode_disarm());
     assert(g_phy_takeovers == 501);
 
     printf("USB_MODE_TESTS_PASSED\n");

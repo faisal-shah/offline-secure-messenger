@@ -67,6 +67,10 @@ static const ble_uuid128_t s_info_uuid = BLE_UUID128_INIT(
 #define BLE_REQUIRED_MTU (TRANSPORT_MTU + 3)
 /* Largest ATT write payload at our preferred 247-byte MTU. */
 #define BLE_WRITE_MAX 244
+/* Deep RX queue absorbs bursty write-without-response traffic while the app
+ * task is busy with a bounded storage/crypto operation; full-queue writes are
+ * reported as ATT insufficient-resource errors instead of silently dropped. */
+#define BLE_EVT_QUEUE_LEN 128
 
 #define BLE_EVT_CONNECT    1
 #define BLE_EVT_DISCONNECT 2
@@ -145,13 +149,13 @@ static void queue_state_evt(const ble_session_evt_t *evt)
         __atomic_store_n(&s_state_dirty, true, __ATOMIC_RELEASE);
 }
 
-static void queue_data_evt(uint8_t type, int slot, uint16_t conn_handle,
+static bool queue_data_evt(uint8_t type, int slot, uint16_t conn_handle,
                            uint32_t generation,
                            const uint8_t *data, size_t len)
 {
     if (!s_evt_q || slot < 0 || slot >= TRANSPORT_BLE_MAX_CLIENTS ||
         !data || len == 0 || len > BLE_WRITE_MAX)
-        return;
+        return false;
     ble_evt_t evt;
     memset(&evt, 0, sizeof(evt));
     evt.type = type;
@@ -160,7 +164,7 @@ static void queue_data_evt(uint8_t type, int slot, uint16_t conn_handle,
     evt.generation = generation;
     evt.len = (uint16_t)len;
     memcpy(evt.data, data, len);
-    (void)xQueueSend(s_evt_q, &evt, 0);
+    return xQueueSend(s_evt_q, &evt, 0) == pdTRUE;
 }
 
 static void request_conn_params(int slot)
@@ -614,8 +618,9 @@ static int gatt_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                                   NULL);
         taskEXIT_CRITICAL(&s_slot_mux);
         if (!ok || slot_handle != conn_handle) return BLE_ATT_ERR_UNLIKELY;
-        queue_data_evt(is_fw ? BLE_EVT_STREAM : BLE_EVT_RX, slot, conn_handle,
-                       generation, payload, len);
+        if (!queue_data_evt(is_fw ? BLE_EVT_STREAM : BLE_EVT_RX, slot,
+                            conn_handle, generation, payload, len))
+            return BLE_ATT_ERR_INSUFFICIENT_RES;
         return 0;
     }
 
@@ -786,7 +791,7 @@ void transport_init(transport_t *t, uint16_t port)
     for (int i = 0; i < TRANSPORT_MAX_CLIENTS; i++)
         t->clients[i].state = CLIENT_DISCONNECTED;
     usb_osm_init(t, TRANSPORT_USB_CLIENT_IDX);
-    if (!s_evt_q) s_evt_q = xQueueCreate(48, sizeof(ble_evt_t));
+    if (!s_evt_q) s_evt_q = xQueueCreate(BLE_EVT_QUEUE_LEN, sizeof(ble_evt_t));
     if (!s_state_q) s_state_q = xQueueCreate(16, sizeof(ble_session_evt_t));
     __atomic_store_n(&s_state_dirty, false, __ATOMIC_RELEASE);
 }

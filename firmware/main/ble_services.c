@@ -84,6 +84,7 @@ static const uint8_t s_fido_cp_len_value[2] = {
 
 typedef struct {
     bool used;
+    bool link_confirmed;
     uint16_t conn_handle;
     uint32_t generation;
     bool encrypted;
@@ -631,34 +632,66 @@ void ble_services_on_reset(void)
     reset_state(true);
 }
 
+static void conn_remove(uint16_t handle)
+{
+    taskENTER_CRITICAL(&s_svc_mux);
+    for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
+        if (s_conns[i].used && s_conns[i].conn_handle == handle) {
+            uint32_t gen = s_conns[i].generation;
+            memset(&s_conns[i], 0, sizeof(s_conns[i]));
+            if (s_fido_owner_handle == handle &&
+                s_fido_owner_gen == gen) {
+                s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
+                s_fido_owner_gen = 0;
+                s_fido_owner_busy = false;
+                s_fido_link_lost = true;
+            }
+        }
+    }
+    taskEXIT_CRITICAL(&s_svc_mux);
+}
+
 void ble_services_on_gap_event(const struct ble_gap_event *event)
 {
     if (!event) return;
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT: {
-        if (event->connect.status != 0) break;
         uint16_t handle = event->connect.conn_handle;
+        if (event->connect.status != 0) {
+            /* Early cached-handle GATT events can allocate a slot before the
+             * CONNECT event; if the link failed (and no live connection owns
+             * that handle), drop the stale slot and FIDO owner state. */
+            if (handle != BLE_HS_CONN_HANDLE_NONE) {
+                struct ble_gap_conn_desc desc;
+                if (ble_gap_conn_find(handle, &desc) != 0)
+                    conn_remove(handle);
+            }
+            break;
+        }
         int i = conn_ensure(handle);
-        if (i >= 0) conn_refresh_security(i);
+        if (i >= 0) {
+            taskENTER_CRITICAL(&s_svc_mux);
+            svc_conn_t *c = &s_conns[i];
+            if (c->used && c->conn_handle == handle) {
+                if (c->link_confirmed) {
+                    /* Handle reused without a recorded disconnect: clear
+                     * stale per-link subscription/security flags. */
+                    c->boot_in_sub = false;
+                    c->report_in_sub = false;
+                    c->fido_status_sub = false;
+                    c->encrypted = false;
+                    c->bonded = false;
+                }
+                c->link_confirmed = true;
+            }
+            taskEXIT_CRITICAL(&s_svc_mux);
+            conn_refresh_security(i);
+        }
         break;
     }
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t handle = event->disconnect.conn.conn_handle;
-        taskENTER_CRITICAL(&s_svc_mux);
-        for (int i = 0; i < BLE_SVC_MAX_CONNS; i++) {
-            if (s_conns[i].used && s_conns[i].conn_handle == handle) {
-                uint32_t gen = s_conns[i].generation;
-                memset(&s_conns[i], 0, sizeof(s_conns[i]));
-                if (s_fido_owner_handle == handle &&
-                    s_fido_owner_gen == gen) {
-                    s_fido_owner_handle = BLE_HS_CONN_HANDLE_NONE;
-                    s_fido_owner_gen = 0;
-                    s_fido_owner_busy = false;
-                    s_fido_link_lost = true;
-                }
-            }
-        }
-        taskEXIT_CRITICAL(&s_svc_mux);
+        conn_remove(handle);
         break;
     }
     case BLE_GAP_EVENT_ENC_CHANGE: {

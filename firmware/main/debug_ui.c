@@ -23,6 +23,7 @@
 #include "screens/ui_common.h"
 #include "security/lock.h"
 #include "hal/hal_time.h"
+#include "hal/hal_coop.h"
 #include "hal/hal_sd.h"
 #include "low_power.h"
 #include "fw_update.h"
@@ -333,6 +334,7 @@ static void synth_swipe(int x1, int y1, int x2, int y2, int steps,
         s_synth_point.y = (int16_t)(y1 + (y2 - y1) * i / steps);
         lv_indev_read(s_synth_indev);
         hal_delay_ms((uint32_t)step_ms);
+        hal_cooperate();
     }
     s_synth_pressed = false;
     lv_indev_read(s_synth_indev);
@@ -350,6 +352,7 @@ static void synth_longpress(int x, int y, int hold_ms)
     uint32_t start = hal_get_ms();
     while (hal_get_ms() - start < (uint32_t)hold_ms) {
         hal_delay_ms(20);
+        hal_cooperate();
         lv_indev_read(s_synth_indev);
     }
     s_synth_pressed = false;

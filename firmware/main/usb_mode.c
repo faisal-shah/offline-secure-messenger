@@ -27,6 +27,7 @@
 static bool s_active;
 static bool s_usb_attached;
 static bool s_one_shot;
+static bool s_wd_restarting;
 static uint32_t s_timeout_s;
 static esp_timer_handle_t s_wd_timer;
 static uint32_t s_last_activity_ms;
@@ -60,6 +61,7 @@ static void usb_mode_wd_cb(void *arg)
     if (due) {
         s_one_shot = false;
         s_timeout_s = 0;
+        s_wd_restarting = true;
     }
     taskEXIT_CRITICAL(&s_mode_mux);
     if (due) {
@@ -94,6 +96,7 @@ bool usb_mode_boot_check(void)
     s_active = false;
     s_usb_attached = false;
     s_one_shot = false;
+    s_wd_restarting = false;
     s_timeout_s = 0;
 
     nvs_handle_t h;
@@ -203,6 +206,12 @@ bool usb_mode_disarm(void)
      * reboot the board after a successful cancel. */
     esp_timer_handle_t timer = NULL;
     taskENTER_CRITICAL(&s_mode_mux);
+    if (s_wd_restarting) {
+        /* The watchdog callback already committed to esp_restart() after
+         * releasing the lock; cancellation can no longer succeed. */
+        taskEXIT_CRITICAL(&s_mode_mux);
+        return false;
+    }
     if (s_active && s_one_shot) {
         s_one_shot = false;
         s_timeout_s = 0;
