@@ -387,10 +387,10 @@ set `storage_error` (and `storage_full` for `LFS_ERR_NOSPC`).
   ESP-IDF Xtensa GCC 14.2. Allocator-failure injection and stack-depth
   stress remain unenabled.
 - **Storage capacity/wear:** the 16 MB ES3C35P layout has two 2 MB OTA slots.
-  Current working-tree dev app is 1,700,752 B (`0x19f390`, `0x60c70` B =
-  396,400 B / ~18.9% free in each slot); the current QEMU profile app is
-  943,408 B (`0xe6530`, 105,168 B / `0x19ad0`, ~10.0% free in its 1 MB factory
-  slot). The 0.6.2 release snapshot dev image was 1,648,592 B (`0x1927d0`),
+  Current 0.7.2 dev app is 1,718,096 B (`0x1a3750`, 379,056 B / `0x5c8b0`,
+  ~18.1% free in each slot); the current QEMU profile app is 956,784 B
+  (`0xe9970`, 91,792 B / `0x16690`, ~8.8% free in its 1 MB factory slot).
+  The 0.6.2 release snapshot dev image was 1,648,592 B (`0x1927d0`),
   leaving `0x6d830` B (448,560 B / ~21.4%) free in each slot; the current
   locally built signed Secure Boot production image is 1,445,888 B
   (`0x161000`; 1,441,792 B / `0x160000` unsigned + 4 KiB signature), leaving
@@ -555,6 +555,19 @@ still need a coulomb-counter or power-profiler measurement.
     TOTP persistence and PIN cooldown persistence. Board A ended locked with
     PIN `123456`, no hosts/contacts/TOTP entries, `fw_slot=ota_1` (same 0.7.0
     dev image installed by the OTA cuts).
+- **0.7.2 validation (dev app 1,718,096 B / `0x1a3750`, QEMU 956,784 B /
+  `0xe9970`):** `./dev test standard --no-build` passed all 12 groups (tooling
+  36 in 6.7 s, Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33
+  screenshots in 4.4 s, touch 100 in 240.2 s, storage 39 in 47.1 s,
+  firmware_update 17 in 24.8 s, fuzz 5 in 14.5 s, FIDO2 38 in 38.2 s, E2E 25
+  in 30.9 s, webui 28.7 s, authsite 3 in 3.1 s); `./dev test asan --no-build`
+  passed in 364.8 s (builtin 100, touch/Home/Nearby 73 in 193.07 s, storage
+  39 in 61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s,
+  fuzz 5 in 15.07 s, FIDO2 38 in 45.06 s); GCC `-fanalyzer` passed 69
+  simulator + 28 firmware sources with 0 findings; QEMU passed 128/128 checks
+  across 3 boots. Hardware validation on the prior 0.7.2 candidate build
+  `c1df4ae` passed USB composite 6/6 (95.46 s), features 3/3 (227.90 s) and
+  nearby responder 1/1 (88.10 s); 0.7.2 bench reruns are listed below.
 - **Post-hardening validation (0.7.0 dev app 1,704,224 B / `0x1a0120`):**
   - Standard simulator/browser suite passed all 12 groups: tooling 5.8 s,
     node 0.3 s, bridge 2.8 s, builtin 100 in 4.7 s, touch 75 in 216.5 s,
@@ -734,8 +747,8 @@ still need a coulomb-counter or power-profiler measurement.
     62%/3898 mV over ~68 s), and the 30 h UART suite measured brightness
     currents and 24.1 h locked/no-BLE drain (see §5.1); charger
     status/current and charge characterization remain unavailable.
-- **Direct nearby BLE exchange and hardware verification validation (current
-  tree):** simulator/UI coverage in `tests/ui_nearby_test.py` passed 11/11 in
+- **Direct nearby BLE exchange and hardware verification validation (earlier
+  0.7.0 tree):** simulator/UI coverage in `tests/ui_nearby_test.py` passed 11/11 in
   21.55 s within the **73-test** touch suite (`73 passed in 207.14 s`,
   `touch passed` in 207.4 s), and 11/11 under the ASan/UBSan build (23.80 s);
   the sanitizer build is clean. The remaining standard groups passed on the
@@ -829,7 +842,7 @@ still need a coulomb-counter or power-profiler measurement.
     BLE `running=0`, `crash_count=0`, `safe_mode=0`, and USJ console
     responsive. This is still not equivalent to sudden VBUS loss during
     flash writes.
-  - Final current-tree bench state after the final flash/smoke: USJ mode
+  - Earlier benchmark state after the 0.6.2 flash/smoke: USJ mode
     (`CMD:USB_STATE` active=0, one_shot=0, armed=0), locked on `LOCK`
     (`LOCK_STATE` locked=1, pin=1, corrupt=0, inbox=0, failed=0, cooldown=0,
     hosts=0, contacts=0, messages=0, `sd=0`, `transport=0`; BLE

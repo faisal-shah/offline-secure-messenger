@@ -777,8 +777,19 @@ Web Serial shutdown barriers), the `fido2` suite contains 38 tests, and `webui` 
 the PWA offline-shell browser test
 (`companion-app/tests/pwa_test.py` as `pwa-webui`) covering manifest link and
 icon purposes, stalled-request cache fallback, offline reload, cache versioning
-and blocked-service-worker tolerance. Recorded 0.6.2 validation results below
-are snapshots of the validated working tree for dev build `d1701f8-dirty`
+and blocked-service-worker tolerance. 0.7.2 validation passed: `standard` all
+12 groups (tooling 36 in 6.7 s, Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin
+100 + 33 screenshots in 4.4 s, touch 100 in 240.2 s, storage 39 in 47.1 s,
+firmware_update 17 in 24.8 s, fuzz 5 in 14.5 s, FIDO2 38 in 38.2 s, E2E 25
+in 30.9 s, webui 28.7 s, authsite 3 in 3.1 s), ASan/UBSan in 364.8 s, GCC
+`-fanalyzer` over 69 simulator + 28 firmware sources with 0 findings, and QEMU
+128/128 across 3 boots (dev app 1,718,096 B / `0x1a3750`; QEMU app 956,784 B
+/ `0xe9970`). Hardware validation on the prior 0.7.2 candidate build
+`c1df4ae` passed USB composite 6/6 in 95.46 s, features 3/3 in 227.90 s and
+nearby responder 1/1 in 88.10 s; the 0.7.2 bench reruns are recorded in
+[`docs/HARDENING.md`](docs/HARDENING.md). Recorded 0.6.2 validation results
+below are snapshots of the validated working tree for dev build
+`d1701f8-dirty`
 (1,648,592 B) and signed production `0x151000` (1,380,352 B), not current-tree
 measurements. The 0.6.2 validation passed: standard
 all 12 groups (tooling 25, Node 47, bridge 7, builtin 100 + 33 screenshots,
@@ -800,7 +811,7 @@ transfers 277.7 s / 279.9 s, ~5.9 KB/s). Final bench state: locked on
 `UTC-06:00` (local CST), battery 94% / 4.15 V, `crash_count=0`, `safe_mode=0`,
 reset reason USB; full matrix in `docs/HARDENING.md`.
 
-Working-tree validation on the locked-state build (`d1701f8-dirty`, 1,653,616 B,
+Earlier validation on the locked-state build (`d1701f8-dirty`, 1,653,616 B,
 no eFuses burned, production never flashed): `./dev test standard --no-build`
 passed all 12 groups (tooling 25 in 16.0 s, Node 47 in 0.6 s, bridge 7 in
 2.6 s, builtin 100 + 33 screenshots in 4.9 s, touch 62 in 188.0 s, storage 20

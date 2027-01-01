@@ -273,6 +273,20 @@ Groups: `quick` (tooling/node/bridge/builtin/fido2), `ui` (builtin/touch/webui),
 `standard` (tooling/node/bridge/builtin/touch/storage/firmware_update/fuzz/
 fido2/e2e/webui/authsite), `all` (standard + asan + qemu).
 
+0.7.2 validation: `./dev test standard --no-build` passed all 12 groups
+(tooling 36 in 6.7 s, Node 51 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33
+screenshots in 4.4 s, touch 100 in 240.2 s, storage 39 in 47.1 s,
+firmware_update 17 in 24.8 s, fuzz 5 in 14.5 s, FIDO2 38 in 38.2 s, E2E 25 in
+30.9 s, webui 28.7 s, authsite 3 in 3.1 s); `./dev test asan --no-build`
+passed in 364.8 s (builtin 100, touch/Home/Nearby 73 in 193.07 s, storage 39
+in 61.35 s, 4 critical E2E in 17.66 s, firmware_update 17 in 26.80 s, fuzz 5
+in 15.07 s, FIDO2 38 in 45.06 s); GCC `-fanalyzer` passed 69 simulator + 28
+firmware sources with 0 findings; QEMU passed 128/128 checks across 3 boots
+(dev app 1,718,096 B / `0x1a3750`; QEMU app 956,784 B / `0xe9970`, 91,792 B /
+`0x16690` ~8.8% free). Hardware validation on the prior 0.7.2 candidate build
+`c1df4ae` passed USB composite 6/6 in 95.46 s, features 3/3 in 227.90 s and
+nearby responder 1/1 in 88.10 s.
+
 Recorded 0.6.2 validation results below are snapshots of the validated
 working tree for dev build `d1701f8-dirty` (1,648,592 B / `0x1927d0`, signed
 production 1,380,352 B / `0x151000`), not current-tree measurements.
@@ -288,11 +302,11 @@ in 26.61 s, fuzz 5 in 15.60 s, FIDO2 29 in 38.13 s). Extended 120-iteration
 fuzz soak (`OSM_SOAK_ITERS=120`, 5 passed each): seed `0x5eed` 17.27 s normal
 and 18.08 s under ASan/UBSan; seed `0xC0FFEE` 17.31 s normal. GCC `-fanalyzer`
 static analysis: 66 first-party simulator + 25 firmware sources, 0 findings.
-QEMU (current working tree): 128/128 checks across 3 boots in 121.1 s
+QEMU (earlier 0.7.1-era working tree): 128/128 checks across 3 boots in 121.1 s
 (`RESULT:PASS pass=128 fail=0`; 47+69+12), app 934,176 B (`0xe4120`,
 114,400 B / `0x1bee0`, ~10.9% free in its 1 MB factory slot); the historical
 0.6.2 release snapshot was 125/125 in 74.5 s with app 934,240 B (`0xe4160`).
-Current working tree with the direct nearby BLE exchange feature and bug-hunt
+Earlier validation with the direct nearby BLE exchange feature and bug-hunt
 fixes (dev firmware 1,700,752 B / `0x19f390`, QEMU 943,408 B / `0xe6530`):
 `./dev test standard --no-build` passed all 12 groups (tooling 25 in 5.7 s,
 Node 47 in 0.4 s, bridge 7 in 2.8 s, builtin 100 + 33 screenshots in 4.4 s,
