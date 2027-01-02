@@ -35,7 +35,7 @@ practitioners. The
 **[appendix (PDF, 6 pages)](docs/OSM-Brief-Appendix.pdf)** compares the
 development platform with the planned prototype, lists demonstrated and
 theoretical attacks on the planned design (in use from a distance, locked,
-powered off, and through the supply chain), and states what the hardware has to get right. Both share the drawings in
+powered off, and through the supply chain), states what the hardware has to get right, and links earlier projects. Both share the drawings in
 [`docs/brief-board.js`](docs/brief-board.js). The P63 pictures come from the 3D
 assembly viewer. Rebuild everything with:
 

@@ -13,8 +13,8 @@ const THREAD = [
  },
  {
   "to": "Bob",
-  "text": "Library at 5.",
-  "env": "OSM:MSG:Qm9i:UOHM3E5kfhQ3GWuDBlGv+KryccwtsCrrJEhsVtURJwOZfdQCtXGEt2mZC0rnSZrjNAydN0o="
+  "text": "Let's meet secretly at the library.",
+  "env": "OSM:MSG:Qm9i:ar9hAvqh0NRc11WLe0eX8wx1nT5c2+f48/s9ILdRYazK1p51HDzU+iC0h2RGT/Kdhxo03Hqnu80JT4DHHb8S6B14Usus6HomUEbb"
  },
  {
   "to": "Ana",
@@ -29,6 +29,12 @@ const T = (x,y,s,size,cls="",extra="") => `<text x="${x}" y="${y}" font-size="${
 const R = (x,y,w,h,fill,rx=0,extra="") => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" ${extra}/>`;
 const P = (d,stroke=INK,w=4,extra="") => `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${w}" ${extra}/>`;
 const MA='text-anchor="middle"', fill=c=>`style="fill:${c}"`;
+/* The message shown inside the chips, broken to fit a narrow box. */
+const SECRET = ["Let's meet","secretly at","the library."];
+if (SECRET.join(" ")!==THREAD[2].text) throw new Error("SECRET and the conversation disagree");
+const secret = (x,y,size,lead,cls="",extra="") => SECRET.map((l,i)=>T(x,y+i*lead,l,size,cls,extra)).join("");
+/* Bluetooth rune, h tall, centred on x,y. */
+const bt = (x,y,h,w,stroke=INK) => P(`M${x-h*.27} ${y-h*.25} L${x+h*.27} ${y+h*.25} L${x} ${y+h/2} V${y-h/2} L${x+h*.27} ${y-h*.25} L${x-h*.27} ${y+h*.25}`,stroke,w,'stroke-linejoin="round" stroke-linecap="round"');
 
 
 /* The planned board, drawn unlocked or locked with its top edge at BY. */
@@ -54,7 +60,7 @@ function board(x,locked){
     const ax=px(190), ay=py(470), as=230;
     for(let i=0;i<11;i++){const q=18+i*18.6; o+=R(ax+q,ay-15,8,15,line)+R(ax+q,ay+as,8,15,line)+R(ax-15,ay+q,15,8,line)+R(ax+as,ay+q,15,8,line);}
     o+=R(ax,ay,as,as,g(HOT),6,`stroke="${line}" stroke-width="5"`)+T(ax+20,ay+46,"Application",31,"b")+T(ax+20,ay+82,"processor",31,"b");
-    if(!locked) o+=T(ax+20,ay+148,msg.text,30);
+    if(!locked) o+=secret(ax+20,ay+130,30,34);
     // display connector and ribbon leaving the board
     o+=R(px(BW-66),py(486),30,160,g(HOT),4,`stroke="${line}" stroke-width="4"`);
     o+=T(px(BW-36),py(458),"Touchscreen",31,"b",'text-anchor="end"');

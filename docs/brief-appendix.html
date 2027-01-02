@@ -35,7 +35,7 @@ th { border-top: 0; font: 700 12.5pt/1.2 "IBM Plex Sans Condensed"; }
 td:first-child { font-weight: 600; width: 1.15in; }
 td:nth-child(2) { width: 3in; }
 .pic td { border: 0; padding: .02in 0 .16in; }
-.pic svg { width: 2.5in; }
+.pic svg { width: 2.08in; }
 .sc { display: grid; grid-template-columns: 1fr 1fr; gap: .13in .4in; margin-top: .13in; }
 .sc > div { border-top: 1.4pt solid var(--ink); padding-top: .07in; }
 .sc svg { width: 93%; margin: .08in 0 .06in; }
@@ -55,12 +55,13 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; margin-left: .05em; }
 
 <section class="page">
   <h1>Appendix: what runs today and what’s next</h1>
-  <table style="margin-top:.22in">
+  <table style="margin-top:.16in">
     <tr><th></th><th>Development platform, now</th><th>Prototype, built like early production</th></tr>
     <tr class="pic"><td></td><td><svg id="now" viewBox="0 326 650 974" role="img" aria-label="Today one chip holds the radio, the application and the keys."></svg></td><td><svg id="next" viewBox="0 326 650 974" role="img" aria-label="The prototype separates radio, application processor and secure element."></svg></td></tr>
     <tr><td>Board</td><td>Off-the-shelf ESP32-S3 touchscreen board</td><td>A custom board, designed but not built yet: ESP32&#8209;P4X, SE050E2 secure element, CC2340R5 radio</td></tr>
     <tr><td>If Bluetooth is hacked</td><td>The attacker is in the same memory as your messages and keys</td><td>The attacker is stuck in a separate chip that has no message cleartext or keys</td></tr>
     <tr><td>Where keys are stored</td><td>In ordinary flash memory, where they can be copied</td><td>In the secure element, a chip built to resist physical attack</td></tr>
+    <tr><td>Forward secrecy</td><td>None. A stolen key also decrypts old messages</td><td>Every message gets its own key, erased after use (Double Ratchet)</td></tr>
     <tr><td>Wrong PINs</td><td>The software makes you wait, up to 5 minutes. It doesn’t erase anything, so that development stays practical</td><td>The secure element counts them and permanently locks the keys after too many. The processor then tells it to delete them</td></tr>
     <tr><td>Stolen while locked</td><td>A thief can copy the memory and guess the PIN on a faster computer</td><td>A thief gets only ciphertext</td></tr>
     <tr><td>Startup checks</td><td>Secure boot and flash encryption are off</td><td>Both are on, and you can use your own signing keys</td></tr>
@@ -108,7 +109,7 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; margin-left: .05em; }
     <div><h3>1. Counterfeit or modified chip</h3><p class="who">The attacker needs to get hold of the device.</p><svg id="s1" viewBox="0 0 700 300" role="img" aria-label="An attacker guesses every PIN on a device whose processor or secure element is fake."></svg><p>A counterfeit secure element could allow brute-force PIN guessing. A fake Trezor wallet had a swapped processor with its firmware checks removed.<sup data-r="tre"></sup></p></div>
     <div><h3>2. Hardware keylogging</h3><p class="who">The attacker needs to get hold of the device.</p><svg id="s2" viewBox="0 0 700 300" role="img" aria-label="Hidden memory in the touchscreen, processor or secure element is read out from a stolen device."></svg><p>Hidden memory logs your PIN, messages or keys for a thief to read out later. Soviet bugs hidden in US embassy typewriters logged keystrokes.<sup data-r="gun"></sup></p></div>
     <div><h3>3. Hidden RF transmitter</h3><p class="who">The attacker needs to be nearby.</p><svg id="s3" viewBox="0 0 700 300" role="img" aria-label="A hidden transmitter in the touchscreen, processor or secure element sends cleartext to a receiver nearby."></svg><p>A tiny transmitter inside the part exfiltrates what it sees. The NSA’s COTTONMOUTH implant hid one inside a USB plug.<sup data-r="cot"></sup></p></div>
-    <div><h3>4. Covert channel in the ciphertext</h3><p class="who">The attacker can be anywhere.</p><svg id="s4" viewBox="0 0 700 300" role="img" aria-label="Ciphertext leaves through the normal radio with the letters of Library at 5 hidden in it. The attacker picks them out and reassembles the message."></svg><p>The processor could hide anything in there, as Dark Skippy does with wallet seeds.<sup data-r="dark"></sup> The secure element could generate weak keys, by design<sup data-r="dual"></sup> or by mistake.<sup data-r="roca"></sup></p></div>
+    <div><h3>4. Covert channel in the ciphertext</h3><p class="who">The attacker can be anywhere.</p><svg id="s4" viewBox="0 0 700 300" role="img" aria-label="Ciphertext leaves through the normal radio with the letters of meet library hidden in it. The attacker picks them out and reassembles the message."></svg><p>The processor could hide anything in there, as Dark Skippy does with wallet seeds.<sup data-r="dark"></sup> The secure element could generate weak keys, by design<sup data-r="dual"></sup> or by mistake.<sup data-r="roca"></sup></p></div>
   </div>
   <div class="so">
     <h3>What can catch them, and what can’t</h3>
@@ -125,9 +126,17 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; margin-left: .05em; }
 <section class="page">
   <h1>What the hardware has to get right</h1>
   <p class="sub">Firmware can be fixed after devices ship. These things can’t, so they have to be right from the start.</p>
-  <div class="split">
+  <div class="split" style="margin-top:.1in">
     <div><svg id="b4" viewBox="0 326 650 974" role="img" aria-label="The planned board with a number on the part each requirement applies to."></svg></div>
     <div class="atk" id="a4"></div>
+  </div>
+  <div class="so" style="margin-top:0;padding-top:.06in">
+    <h3>Earlier projects that keep messages on separate hardware</h3>
+    <table class="fix" style="margin-top:.05in">
+      <tr><td><a href="https://github.com/maqp/tfc">Tinfoil Chat</a></td><td>Three computers per person, wired so data flows only one way between them.</td></tr>
+      <tr><td><a href="https://qryptr.com">qryptr</a></td><td>A handheld with no radio. Messages move to and from the phone as QR codes.</td></tr>
+      <tr><td><a href="https://betrusted.io">Precursor</a></td><td>A handheld with an open processor design that owners can inspect.</td></tr>
+    </table>
   </div>
 </section>
 
@@ -223,7 +232,7 @@ document.getElementById("b4").innerHTML=board(0,false)+marks(NEEDS);
   for(let i=0;i<4;i++) o+=P(`M${84+i*34} ${y(660)} V${y(730)}`,HOT,5);
   o+=R(64,y(64),346,596,HOT,8,`stroke="${INK}" stroke-width="5"`);
   o+=P(`M110 ${y(160)} V${y(94)} H146 V${y(140)} H182 V${y(94)} H218 V${y(140)} H254 V${y(94)} H290 V${y(140)} H326 V${y(94)} H384`,INK,7);
-  o+=T(94,y(232),"ESP32-S3",36,"b")+["Radio","Application","Keys"].map((t,i)=>T(94,y(300+i*48),t,31)).join("")+T(94,y(500),THREAD[2].text,30);
+  o+=T(94,y(232),"ESP32-S3",36,"b")+["Radio","Application","Keys"].map((t,i)=>T(94,y(300+i*48),t,31)).join("")+secret(94,y(490),30,38);
   o+=R(BW-66,y(486),30,160,HOT,4,`stroke="${INK}" stroke-width="4"`)+T(BW-36,y(458),"Touchscreen",31,"b",'text-anchor="end"');
   for(let i=0;i<4;i++) o+=R(68+i*34,y(726),13,14,INK)+R(68+i*34,y(872),13,14,INK);
   o+=R(52,y(740),166,132,HOT,5,`stroke="${INK}" stroke-width="5"`)+T(68,y(782),"Flash",31,"b")+T(68,y(824),"Keys",31);
@@ -242,12 +251,12 @@ document.getElementById("b4").innerHTML=board(0,false)+marks(NEEDS);
   const arrow=(x1,x2,y)=>P(`M${x1} ${y} H${x2} M${x2+(x1<x2?-13:13)} ${y-10} L${x2} ${y} L${x2+(x1<x2?-13:13)} ${y+10}`,INK,4.5);
   const waves=(x,y)=>[14,27,40].map(r=>P(`M${x+r*.7} ${y-r*.7} A${r} ${r} 0 0 1 ${x+r*.7} ${y+r*.7}`,HOT,5)).join("")+`<circle cx="${x}" cy="${y}" r="5" fill="${HOT}"/>`;
   const put=(id,s)=>document.getElementById(id).innerHTML=s;
-  const all=["cpu","se","screen"], say=THREAD[2].text;
+  const all=["cpu","se","screen"];
   put("s1",dev(["cpu","se"])+["000000","000001","000002","…"].map((s,i)=>T(560,72+i*36,s,27,"m")).join("")+R(552,196,118,40,HOT,4)+T(560,225,"482913",27,"m")+arrow(540,486,150));
-  put("s2",dev(all)+tag(28,66,"482913",136)+tag(28,108,"Library",136)+tag(28,150,"at 5.",136)+tag(284,102,"key",58)+tag(286,243,"key",58)+arrow(486,540,150)+R(552,92,140,116,HOT,6)+["482913","Library","at 5."].map((s,i)=>T(566,126+i*33,s,24,"m")).join(""));
-  put("s3",dev(all)+waves(80,160)+waves(302,114)+waves(306,242)+[30,52,74].map(r=>P(`M${506+r*.7} ${150-r*.7} A${r} ${r} 0 0 1 ${506+r*.7} ${150+r*.7}`,HOT,5)).join("")+P("M640 236 V120 M640 150 L612 110 M640 150 L668 110 M612 236 H668",INK,6)+R(554,250,146,36,HOT,4)+T(627,275,say,22,"",MA));
-  /* toy covert channel: the message's letters replace characters of the nonce (the first 24 bytes, 32 base64 characters) */
-  const ct=[...THREAD[2].env.split(":")[3].slice(0,40)], word="Library at 5", at=[2,5,8,11,13,17,20,24,27,30];
+  put("s2",dev(all)+["482913",...SECRET].map((l,i)=>tag(20,66+i*42,l,152)).join("")+tag(284,102,"key",58)+tag(286,243,"key",58)+arrow(486,540,150)+R(552,76,148,148,HOT,6)+["482913",...SECRET].map((s,i)=>T(563,110+i*32,s,18,"m")).join(""));
+  put("s3",dev(all)+waves(80,160)+waves(302,114)+waves(306,242)+[30,52,74].map(r=>P(`M${506+r*.7} ${150-r*.7} A${r} ${r} 0 0 1 ${506+r*.7} ${150+r*.7}`,HOT,5)).join("")+P("M640 236 V120 M640 150 L612 110 M640 150 L668 110 M612 236 H668",INK,6)+R(508,244,214,58,HOT,4)+T(615,268,"Let's meet secretly",21,"",MA)+T(615,292,"at the library.",21,"",MA));
+  /* toy covert channel: the message's letters replace characters of the base64 ciphertext */
+  const ct=[...THREAD[2].env.split(":")[3].slice(0,40)], word="meet library", at=[2,5,8,11,13,17,20,24,27,30,33];
   [...word.replace(/ /g,"")].forEach((ch,i)=>ct[at[i]]=ch);
   const c=ct.map((ch,i)=>{const x=534+(i%10)*16.5, y=42+Math.floor(i/10)*38; return (at.includes(i)?R(x-1.5,y-24,18,32,HOT,2):"")+T(x,y,ch,25,"m",at.includes(i)?'font-weight="600"':"");}).join("");
   put("s4",dev(["cpu","se"])+arrow(460,522,84)+c+P("M616 176 V218 M606 205 L616 218 L626 205",INK,4.5)+R(534,230,164,44,HOT,4)+T(616,260,word,26,"b",MA));
