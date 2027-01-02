@@ -137,8 +137,8 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
     if(d.hot) o+=T(sx+38,cy+53,draft.text,30)+R(sx+44+draft.text.length*14.6,cy+24,4,38,HOT);
     else { const n=36; for(let k=0,j=0;k<draft.env.length;k+=n,j++) o+=T(sx+40,cy+50+j*32,draft.env.slice(k,k+n),22,"m"); }
     // keyboard
-    const kc=d.hot?INK:"#cdd2d6", ky=r=>sy+d.key+r*(d.kh+d.kv);
-    keys.forEach((r,ri)=>{const x0=mid-(r.length*d.kw+(r.length-1)*d.kg)/2; [...r].forEach((c,ci)=>{const kx=x0+ci*(d.kw+d.kg); o+=R(kx,ky(ri),d.kw,d.kh,kc,7)+(d.hot?T(kx+d.kw/2,ky(ri)+31,c,25,"",MA+" "+fill(W)):"");});});
+    const kc=d.hot?INK:W, ky=r=>sy+d.key+r*(d.kh+d.kv);
+    keys.forEach((r,ri)=>{const x0=mid-(r.length*d.kw+(r.length-1)*d.kg)/2; [...r].forEach((c,ci)=>{const kx=x0+ci*(d.kw+d.kg); o+=R(kx,ky(ri),d.kw,d.kh,kc,7)+T(kx+d.kw/2,ky(ri)+d.kh*.67,c,d.hot?25:29,"",MA+" "+fill(d.hot?W:INK));});});
     return o+R(mid-d.w*.22,ky(3),d.w*.44,d.kh-6,kc,7);
   };
   const chip=(d,s,w)=>R(d.x+d.w/2-w/2,d.y-82,w,62,INK,31)+T(d.x+d.w/2,d.y-39,s,38,"c",MA+" "+fill(W));
