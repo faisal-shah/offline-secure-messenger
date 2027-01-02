@@ -1,9 +1,9 @@
 group,item,pair_usd,basis
-JLCPCB,Fitted parts,37.258,268 placements across two assemblies
-JLCPCB,Minimums and attrition,6.8024,Reserve for order minimums and component loss
-JLCPCB,Feeders,33.77,11 Extended at $3.07. 19 Basic and 3 Promotional free if eligible.
+JLCPCB,Fitted parts,37.746,276 placements across two assemblies
+JLCPCB,Minimums and attrition,7.5384,Reserve for order minimums and component loss
+JLCPCB,Feeders,36.84,12 Extended at $3.07. 20 Basic and 3 Promotional free if eligible.
 JLCPCB,Setup and stencil,9.71,"One face, one lot"
-JLCPCB,Placement labor,1.2256,766 estimated contacts at $0.0016
+JLCPCB,Placement labor,1.2768,798 estimated contacts at $0.0016
 JLCPCB,Inspection and review,16.85,10 X-rays reserved at $1.64 and preview at $0.45
 JLCPCB,Five bare boards,18,"Four layers, 1.00 mm green HASL. Allowance."
 JLCPCB,Carrier freight,24,Domestic shipping estimate

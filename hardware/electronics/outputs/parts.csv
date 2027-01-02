@@ -40,9 +40,9 @@ C76,10u,C96446,CL10A106MA8NRNC,Basic,Capacitor_SMD:C_0603_1608Metric,Top,Input b
 C78,2.2u,C23630,CL10A225KO8NNNC,Basic,Capacitor_SMD:C_0603_1608Metric,Top,U12 output
 C79,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,Local 100 nF input bypass U14
 C80,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,Local 100 nF input bypass U15
-C81,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,Local 100 nF input bypass U16
+C81,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U16 local output
 C82,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,Local 100 nF input bypass U17
-C83,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U16 local output. C31 stays after SW2
+C83,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,Local 100 nF input bypass U16
 C84,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U14 local output
 C85,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U18 local A bypass
 C86,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U18 local B bypass
@@ -55,6 +55,7 @@ C91,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U21 loc
 C92,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U21 local B bypass
 C93,2.2u,C23630,CL10A225KO8NNNC,Basic,Capacitor_SMD:C_0603_1608Metric,Top,2.2 uF U22 input
 C94,2.2u,C23630,CL10A225KO8NNNC,Basic,Capacitor_SMD:C_0603_1608Metric,Top,2.2 uF U22 output
+C95,100n,C1525,CL05B104KO5NNNC,Basic,Capacitor_SMD:C_0402_1005Metric,Top,U23 local supply bypass
 D2,POWER,C2286,KT-0603R,Basic,LED_SMD:LED_0603_1608Metric,Top,On when APP_RUN enables AUX_3V3. Off during button or gesture sleep.
 D3,CHARGE,C2286,KT-0603R,Basic,LED_SMD:LED_0603_1608Metric,Top,Charger active low. Dark also when no power.
 D4,H5VUD5BB,C20615820,H5VUD5BB,Promotional,Diode_SMD:D_SOD-523,Top,0.3 pF bidirectional TVS on USB_DM
@@ -73,8 +74,8 @@ M1,LD0825BC-0169F,,,Local,OSM:Haptic2,Local,Two ungrounded leads. Bond the Z-axi
 Q4,HL2302,C28646268,HL2302,Promotional,Package_TO_SOT_SMD:SOT-23,Top,"Radio gate only, active high request produces active low wake"
 Q6,HL2302,C28646268,HL2302,Promotional,Package_TO_SOT_SMD:SOT-23,Top,Gate the battery measurement only for a sample
 R1,10k,C25744,0402WGF1002TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Enable delay
-R16,22R,C23345,0603WAF220JT5E,Basic,Resistor_SMD:R_0603_1608Metric,Top,USB series damping at U1
-R17,22R,C23345,0603WAF220JT5E,Basic,Resistor_SMD:R_0603_1608Metric,Top,USB series damping at U1
+R16,22R,C25092,0402WGF220JTCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,USB series damping between U23 and U1
+R17,22R,C25092,0402WGF220JTCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,USB series damping between U23 and U1
 R18,4.7k,C25900,0402WGF4701TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,"Charge limit, use common 4.7k and 3.3k codes"
 R19,100R,C25076,0402WGF1000TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Protect power switch on changeover
 R2,10k,C25744,0402WGF1002TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,BOOT_SVC_N pull-up
@@ -90,8 +91,8 @@ R28,47k,C25792,0402WGF4702TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,"Input-va
 R29,47k,C25792,0402WGF4702TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Hold reset low during rail rise
 R3,4.7k,C25900,0402WGF4701TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Pull-up to TP_3V3
 R30,1M,C26083,0402WGF1004TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,"1 MΩ, minimize steady bias. Check leakage and start-up."
-R31,22R,C23345,0603WAF220JT5E,Basic,Resistor_SMD:R_0603_1608Metric,Top,Series feed from BT_SRC to radio switch
-R32,100R,C25076,0402WGF1000TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Discharge switched radio supply
+R31,22R,C23345,0603WAF220JT5E,Basic,Resistor_SMD:R_0603_1608Metric,Top,Series feed from 3V3 to the lockdown switch
+R32,100R,C25076,0402WGF1000TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Discharges the link supply in lockdown
 R33,1M,C26083,0402WGF1004TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,"1 MΩ, minimize steady bias. Check leakage and start-up."
 R34,47k,C25792,0402WGF4702TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Local UART idle
 R35,47k,C25792,0402WGF4702TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,RX idle with switched side off
@@ -124,16 +125,18 @@ R67,0R,C17168,0402WGF0000TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,3.3 V touc
 R70,0R,,,DNP,Resistor_SMD:R_0603_1608Metric,DNP,Leave open. Touch IRQ and reset use the R67 strap.
 R73,0R,C17168,0402WGF0000TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,Panel feed. Never populate R74 with R73.
 R74,0R,,,DNP,Resistor_SMD:R_0603_1608Metric,DNP,Leave open. R73 selects the panel feed.
-SW1,POWER,C109335,SSSS811101,Extended,OSM:SSSS811101,Local,Power off hard-grounds U3 EN. Charger remains alive.
-SW2,RADIO,C109335,SSSS811101,Extended,OSM:SSSS811101,Local,Independent radio supply with discharge in off position
-SW3,LOCK / WAKE,C318884,TS-1187A-B-A-B,Basic,OSM:TS-1187A-B-A-B,Top,Active-low KEY_N wake input
+R75,47k,C25792,0402WGF4702TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,USB data off at reset
+R76,1M,C26083,0402WGF1004TCE,Basic,Resistor_SMD:R_0402_1005Metric,Top,SW2 position sense. 1 MΩ limits current into the unpowered link rail.
+SW1,POWER,C109335,SSSS811101,Extended,OSM:SSSS811101,Local,Off grounds U3 EN. The charger path and the U5 clock stay powered.
+SW2,LOCKDOWN,C109335,SSSS811101,Extended,OSM:SSSS811101,Local,One contact feeds U16 and U23. Lockdown cuts radio power and opens USB data.
+SW3,WAKE / ACTION,C318884,TS-1187A-B-A-B,Basic,OSM:TS-1187A-B-A-B,Top,Active-low KEY_N. Wakes the device. Firmware assigns other actions.
 U1,P4-Core 36097,,,Local,OSM:Core76,Local,"Recessed ESP32-P4 Core 36097, 32 MB flash and 32 MB PSRAM"
 U10,TPS7A2018PDBVR,C963430,TPS7A2018PDBVR,Extended,OSM:P63_SOT-23-5,Top,OLED logic only. Off for both sleep modes. VO4 remains separate.
 U11,TPS65632RTER,C2659312,TPS65632RTER,Extended,OSM:RTE16,Top,AVDD 7.7 V. CTRL must program code 27 before panel use. Default is outside the panel operating range.
 U12,TPS7A2030PDBVR,C963429,TPS7A2030PDBVR,Extended,Package_TO_SOT_SMD:SOT-23-5,Top,3.0 V VCI. Internal enable pull-down. GPIO28 after VDDIO.
 U14,TPS22919,C2149796,TPS22919DCKR,Extended,OSM:P63_SOT-363_SC-70-6,Top,Secure element on its own branch. QOD to OUT.
 U15,TPS22919,C2149796,TPS22919DCKR,Extended,Package_TO_SOT_SMD:SOT-363_SC-70-6,Top,"Switched auxiliary 3.3 V, D2 and optional panel rail"
-U16,TPS22919,C2149796,TPS22919DCKR,Extended,OSM:P63_SOT-363_SC-70-6,Top,Precedes R31 and SW2. Cannot bypass the off detent. QOD to OUT.
+U16,TPS22919,C2149796,TPS22919DCKR,Extended,OSM:P63_SOT-363_SC-70-6,Top,Radio supply switch after SW2. Cannot bypass lockdown. QOD to OUT.
 U17,TPS22919,C2149796,TPS22919DCKR,Extended,Package_TO_SOT_SMD:SOT-363_SC-70-6,Top,"Touch analog, switched pull-ups and TSP reference option. QOD to OUT."
 U18,74LVC1T45,C7843,SN74LVC1T45DBVR,Extended,Package_TO_SOT_SMD:SOT-23-6,Top,1T45 HOST_TX to BT_RX. Pin 5 strapped to 3V3.
 U19,74LVC1T45,C7843,SN74LVC1T45DBVR,Extended,Package_TO_SOT_SMD:SOT-23-6,Top,1T45 BT_TX to HOST_RX. Pin 5 strapped to GND.
@@ -141,6 +144,7 @@ U2,BQ24072RGTR,C140288,BQ24072RGTR,Extended,OSM:RGT16,Top,USB100 at reset. Regul
 U20,74LVC1T45,C7843,SN74LVC1T45DBVR,Extended,OSM:P63_SOT-23-6,Top,1T45 TP_RST_HOST to TP_RST. Pin 5 strapped to 3V3.
 U21,74LVC1T45,C7843,SN74LVC1T45DBVR,Extended,Package_TO_SOT_SMD:SOT-23-6,Top,1T45 TP_INT to TP_IRQ_HOST. Pin 5 strapped to GND.
 U22,TPS7A2018PDBVR,C963430,TPS7A2018PDBVR,Extended,Package_TO_SOT_SMD:SOT-23-5,Top,"Separate touch logic supply, can stay on with panel VDDIO off"
+U23,TS3USB221A,C128396,TS3USB221ARSER,Extended,OSM:RSE10,Top,USB data switch. Supply from SW2 COM. OE# held high by R75. Unpowered or OE# high opens D+ and D-.
 U3,TPS63021DSJT,C2070616,TPS63021DSJT,Extended,OSM:DSJ14,Top,Fixed 3.3 V synchronous buck-boost. True load disconnect via RUN.
 U4,RF-BM-2340A1,C49256870,RF-BM-2340A1,Extended,OSM:RF-BM-2340A1,Local,"Inset RF-BM-2340A1. DIO4 TX and DIO20 RX, internal LF oscillator"
 U5,"PCF8563TS/5,118",C27397,"PCF8563TS/5,118",Extended,Package_SO:TSSOP-8_3x3mm_P0.65mm,Local,"SYS-powered RTC, INT routed to LP4"

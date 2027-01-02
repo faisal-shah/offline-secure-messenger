@@ -18,7 +18,7 @@ import re
 CLI = os.environ.get("KICAD_CLI", "kicad-cli")
 SCH = Path("design/OSM.kicad_sch")
 PCB = Path("design/OSM.kicad_pcb")
-ZIP = "OSM-P63-134-review.zip"
+ZIP = "OSM-P63-138-review.zip"
 LAYERS = "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,F.Paste,Edge.Cuts"
 BOM = Path("SMT/BOM.csv")
 CPL = Path("SMT/CPL.csv")
@@ -52,7 +52,7 @@ def check_assembly(out, position_file):
     """Reconcile each fitted reference, including the locally installed parts."""
     positions = read(position_file)
     pos = {row["Ref"]: row for row in positions}
-    assert len(pos) == len(positions) == 139
+    assert len(pos) == len(positions) == 143
     assert set(pos) == {ref for ref,c in p.items() if c["c"]}
     assert HAND == {ref for ref,c in p.items() if c["op"] == "Local"}
     top = set(pos) - HAND
@@ -66,7 +66,7 @@ def check_assembly(out, position_file):
                 and row["Package"] == part["fp"].split(":")[1]), ref
     bom = read(out / BOM)
     cpl = read(out / CPL)
-    assert len(bom) == 33 and len(cpl) == len(top) == 134
+    assert len(bom) == 35 and len(cpl) == len(top) == 138
     assert set(r["Designator"] for r in cpl) == top
     marked = set()
     for row in bom:
@@ -83,7 +83,7 @@ def check_assembly(out, position_file):
             for c,n in [("Mid X","PosX"),("Mid Y","PosY")])
         assert float(row["Rotation"]) == float(pos[ref]["Rot"]) % 360
     assert set(r["Reference"] for r in read(out/"local.csv")) == HAND
-    print("134 top placements, 33 order codes, eight local assembly operations including M1")
+    print("138 top placements, 35 order codes, eight local assembly operations including M1")
 
 
 def package(out,temp,db,layers,archive,flex=False):

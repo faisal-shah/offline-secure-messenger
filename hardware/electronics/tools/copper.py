@@ -21,7 +21,7 @@ from shapely.ops import polygonize
 if not __debug__:
     raise SystemExit("Run with assertions enabled")
 out = Path(__file__).resolve().parents[1] / "outputs"
-archive = out / "OSM-P63-134-review.zip"
+archive = out / "OSM-P63-138-review.zip"
 arc = 40                         # segments per quadrant
 grid = .000001                   # 1 nm grid, mm
 guard = .0005                    # tessellation comparison tolerance in mm
@@ -210,9 +210,9 @@ def read_references(path, holes,pegs,flex):
             assert components[ref]["pins"][pin]==_net
             lands[pt]=ref+"."+pin,_net
             matrix[ref,pin].append(pt)
-    assert len(lands)==(78 if flex else 574)
+    assert len(lands)==(78 if flex else 590)
     plated = {p:d for p,d,_ in holes}
-    assert len(plated)==(10 if flex else 374)
+    assert len(plated)==(10 if flex else 404)
     labels, nc, seen, done = {}, {}, set(), set()
     rows=path.read_text(encoding="ascii").splitlines()
     assert rows[-1].strip()=="999" and "UNITS CUST 0" in rows[2]
@@ -324,7 +324,7 @@ def audit(flex):
     global origin,layers
     origin=(120,80) if flex else (100,70)
     layers=('F_Cu.gtl','B_Cu.gbl') if flex else ('F_Cu.gtl','In1_Cu.g1','In2_Cu.g2','B_Cu.gbl')
-    src=out/('OSM-P63-F1-review.zip' if flex else 'OSM-P63-134-review.zip')
+    src=out/('OSM-P63-F1-review.zip' if flex else 'OSM-P63-138-review.zip')
     ip=out/('F1.d356' if flex else 'OSM.d356')
     with ZipFile(src) as job:
         assert job.testzip() is None
@@ -373,7 +373,7 @@ def audit(flex):
                            if name.split('.')[0] in (HAND|{'J4'})-{'U1'})
             assert all(sum(1 for x in src_paste if x.covers(pt))==1 for pt in mask_local)
             kept=[x for x in src_paste if not any(x.covers(pt) for pt in mask_local)]
-            assert len(kept)==len(paste)==396 and all(a.equals(b) for a,b in zip(kept,paste))
+            assert len(kept)==len(paste)==412 and all(a.equals(b) for a,b in zip(kept,paste))
             assert pastes.difference(opening.buffer(.002)).area<.0002
             import circuit
             for pt,(name,net) in lands.items():

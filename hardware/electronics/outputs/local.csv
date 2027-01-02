@@ -2,8 +2,8 @@ Reference,Part,LCSC option,x mm,y mm,Rotation,Notes
 J1,FH26W-39S-0.3SHW(60),C92280,24.9,30.1517,90,Coded custom lead. A18 and A20 are local ID contacts. Never use a stock lead.
 L1,1.5uH,,40.65,43.87,180,"XGL4015-152MEC, 1.5 uH, 1.50 mm maximum. Local paste and reflow before modules"
 M1,LD0825BC-0169F,C5632412,8.3,30.45,0,Two ungrounded leads. Bond the Z-axis LRA to the lid.
-SW1,POWER,C109335,44.65,1.93,180,Power off hard-grounds U3 EN. Charger remains alive.
-SW2,RADIO,C109335,20.66,1.83,180,Independent radio supply with discharge in off position
+SW1,POWER,C109335,44.65,1.93,180,Off grounds U3 EN. The charger path and the U5 clock stay powered.
+SW2,LOCKDOWN,C109335,20.66,1.83,180,One contact feeds U16 and U23. Lockdown cuts radio power and opens USB data.
 U1,P4-Core 36097,,32.4,14.6,0,"Recessed ESP32-P4 Core 36097, 32 MB flash and 32 MB PSRAM"
 U4,RF-BM-2340A1,C49256870,7.05,5.72,0,"Inset RF-BM-2340A1. DIO4 TX and DIO20 RX, internal LF oscillator"
 U5,"PCF8563TS/5,118",C27397,32.24,2.56,0,"SYS-powered RTC, INT routed to LP4"

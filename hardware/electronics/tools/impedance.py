@@ -65,8 +65,7 @@ def study():
            ('DSI Core escape',210.4,35,310,1000,4.40,10,3.5,0),
            ('Flex isolated pair',55,12,100,600,3.4,25.5,3.4,0),
            ('Flex with central ground',55,12,100,600,3.4,25.5,3.4,100),
-           ('USB coupled section',210.4,35,250,420,4.40,10,3.5,0),
-           ('USB Core escape',210.4,35,310,1000,4.40,10,3.5,0)]
+           ('USB at U23',210.4,35,200,500,4.40,10,3.5,0)]
     rows=[]
     for label,h,t,w,p,er,cover,ec,guard in cases:
         def z(hh=h,ww=w,n=18,ext=25):

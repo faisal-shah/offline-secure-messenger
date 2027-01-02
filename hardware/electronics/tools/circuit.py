@@ -29,7 +29,7 @@ for line in Path(__file__).with_name('locations.txt').read_text().splitlines():
         ref, x, y, a = line.split()
         assert 'x' not in p[ref]
         p[ref].update(x=float(x), y=float(y), a=int(a))
-assert len(p) == 148 and all('x' in item and item['pins'] for item in p.values())
+assert len(p) == 152 and all('x' in item and item['pins'] for item in p.values())
 
 panel = []
 for i, row in enumerate(read(OUT / 'F1-map.csv'), 1):

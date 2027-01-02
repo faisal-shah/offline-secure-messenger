@@ -1,6 +1,10 @@
 # Offline Secure Messenger · P63 hardware
 
-P63 is a **54.10 × 74.50 × 6.30 mm** pocket messenger with a 3.25″ touch AMOLED. An ESP32-P4 Core runs the application, a CC2340R5 module handles Bluetooth LE, and an SE050E2 has a dedicated I²C bus. Two slide switches control main power and the radio independently.
+P63 is a **54.10 × 74.50 × 6.30 mm** pocket messenger with a 3.25″ touch AMOLED. An ESP32-P4 Core runs the application, a CC2340R5 module handles Bluetooth LE, and an SE050E2 has a dedicated I²C bus. It has three physical controls:
+
+- **Wake button (SW3).** Wakes the device. Firmware assigns its other actions.
+- **Power switch (SW1).** Turns off the main regulator. Only the battery charger and the clock stay powered.
+- **Lockdown switch (SW2).** Removes power from the Bluetooth radio and disconnects the USB data lines in one movement. Firmware cannot override it. Local use and charging continue.
 
 <p align="center">
   <img src="mechanical/preview/P63front.webp" height="310" alt="Front with illustrative keyboard">
@@ -21,14 +25,14 @@ Open [index.html](index.html) locally after downloading or cloning the repositor
 | Edit the mechanics | [Full colored STEP in ZIP](mechanical/outputs/OSM-P63-STEP.zip) · [Parametric CAD](mechanical/tools/) · [Case STEP, STL and DXF](mechanical/case/) · [Jigs](mechanical/workholding/) |
 | Review the electronics | [Circuit and sourcing guide](electronics/README.md) · [Schematic PDF](electronics/outputs/P63-schematic.pdf) · [Board layers](electronics/outputs/P63-layers.pdf) · [P4 pinout](electronics/outputs/core-pins.csv) |
 | Edit in KiCad 10 | [Carrier project](electronics/design/OSM.kicad_pro) · [Schematic](electronics/design/OSM.kicad_sch) · [Routed PCB](electronics/design/OSM.kicad_pcb) · [Custom F1-B flex](electronics/flex/P63-F1.kicad_pro) |
-| Review manufacturing | [Rigid Gerbers](electronics/outputs/OSM-P63-134-review.zip) · [F1 Gerbers](electronics/outputs/OSM-P63-F1-review.zip) · [Top BOM](electronics/outputs/SMT/BOM.csv) · [CPL](electronics/outputs/SMT/CPL.csv) · [Local operations](electronics/outputs/local.csv) |
+| Review manufacturing | [Rigid Gerbers](electronics/outputs/OSM-P63-138-review.zip) · [F1 Gerbers](electronics/outputs/OSM-P63-F1-review.zip) · [Top BOM](electronics/outputs/SMT/BOM.csv) · [CPL](electronics/outputs/SMT/CPL.csv) · [Local operations](electronics/outputs/local.csv) |
 | Check deflection | [FEM methods and data](analysis/README.md) · [Bench log](mechanical/outputs/bench.csv) · [Results at 1 N](analysis/results/nominal.csv) |
 | Verify and rebuild | [Toolchain and commands](tools/README.md) · [Offline verifier](tools/verify.py) |
 
 ## Build scope
 
-The carrier is a four-layer 49.80 × 49.80 × 1.00 mm board with 134 top-side SMT placements. Seven board parts and one wired haptic actuator need local operations unless the assembler accepts the actuator leads separately. F1-B is a second, custom polyimide fabrication job. Power and USB device data use a removable keyed four-probe head. The battery is a protected, three-lead 1S pack. Its 48.50 × 17.00 × 3.00 mm envelope includes protection, insulation and growth.
+The carrier is a four-layer 49.80 × 49.80 × 1.00 mm board with 138 top-side SMT placements. Seven board parts and one wired haptic actuator need local operations unless the assembler accepts the actuator leads separately. F1-B is a second, custom polyimide fabrication job. Power and USB device data use a removable keyed four-probe head. The battery is a protected, three-lead 1S pack. Its 48.50 × 17.00 × 3.00 mm envelope includes protection, insulation and growth.
 
-The [two-device planning estimate](electronics/outputs/pair-cost.csv) is **$455.37** with one shared probe head and a conditional allowance for the actuator. The estimate excludes printing, jig stock, labor, tax, import charges, some freight and any respin. Supplier acceptance and pricing are unconfirmed.
+The [two-device planning estimate](electronics/outputs/pair-cost.csv) is **$459.71** with one shared probe head and a conditional allowance for the actuator. The estimate excludes printing, jig stock, labor, tax, import charges, some freight and any respin. Supplier acceptance and pricing are unconfirmed.
 
 The entire design lives under `hardware/`. Open both KiCad projects with their adjacent libraries in place. The STEP archive uses ordinary ZIP compression and contains the complete assembly. No external design repository, Git LFS, submodule checkout or firmware build is needed for hardware review.

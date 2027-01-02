@@ -9,9 +9,9 @@ Core_pad,Waveshare,net,bank,wake,local_X_mm,local_Y_mm,edge,notes
 8,GPIO6,HOST_TX,3V3 LP,,0,9,W,TX via U18 to DIO20. Normal polarity.
 9,GPIO7,HOST_RX,3V3 LP,,0,10,W,"RX via U19 from U4 pad 23, DIO4. Use the radio’s internal LF clock."
 10,GPIO8,HAP_EN,3V3 LP,,0,11,W,U7 pin 5. Pulled low at reset.
-11,GPIO9,NC,3V3 LP,,0,12,W,Spare GPIO. No trace on this carrier.
+11,GPIO9,USB_OE_N,3V3 LP,,0,12,W,Low connects USB data through U23. R75 holds it high at reset. Hold the level in sleep.
 12,GPIO10,PG_N,3V3 LP,LP10,0,13,W,BQ24072 PGOOD open drain. Wake on valid input. Arm opposite level for removal only when meaningful.
-13,GPIO11,BT_RUN,3V3 LP,,0,14,W,"U16 ON, hold only for deliberate radio standby. SW2 must be on."
+13,GPIO11,BT_RUN,3V3 LP,,0,14,W,"U16 ON, hold only for deliberate radio standby. SW2 in lockdown overrides it."
 14,GPIO12,TP_RUN,3V3 LP,,0,15,W,"Enables U17 and U22. Retain high for gesture standby, low in button-only sleep."
 15,GPIO13,TP_RST_HOST,3V3 LP,,0,16,W,Hold low at reset. Drive high in gesture mode through U20.
 16,GPIO20,BAT_ADC,3V3,,0,17,W,"ADC1 channel 4. Battery sense, sample after settling."
@@ -35,11 +35,11 @@ Core_pad,Waveshare,net,bank,wake,local_X_mm,local_Y_mm,edge,notes
 34,GND,GND,Dedicated,,18,20,S,Short return with nearby ground vias
 35,USBD_N,NC,Dedicated,,19,20,S,"HS PHY spare, leave isolated"
 36,USBD_P,NC,Dedicated,,20,20,S,"HS PHY spare, leave isolated"
-37,USB1P1_N / GPIO24,FS_DM,3V3,,21,20,S,P4 full-speed D- to rear J4 pads
-38,USB1P1_P / GPIO25,FS_DP,3V3,,22,20,S,P4 full-speed D+ to rear J4 pads
+37,USB1P1_N / GPIO24,FS_DM,3V3,,21,20,S,P4 full-speed D- to rear J4 pads through U23
+38,USB1P1_P / GPIO25,FS_DP,3V3,,22,20,S,P4 full-speed D+ to rear J4 pads through U23
 39,GPIO27,OLED_CTRL,3V3,,24,18,E,TPS65632 CTRL held low at boot
 40,GPIO28,VCI_EN,3V3,,24,17,E,U12 VCI after logic supply
-41,GPIO29,APP_RUN,3V3,,24,16,E,Enables U10, U14 and U15. Low at reset.
+41,GPIO29,APP_RUN,3V3,,24,16,E,"Enables U10, U14 and U15. Low at reset."
 42,GPIO30,SE_SCL,3V3,,24,15,E,Exclusive switched SE bus
 43,GPIO31,SE_SDA,3V3,,24,14,E,Exclusive switched SE bus
 44,GPIO32,USB_500,3V3,,24,13,E,U2 EN1
@@ -61,15 +61,15 @@ Core_pad,Waveshare,net,bank,wake,local_X_mm,local_Y_mm,edge,notes
 60,GPIO42,AVDD_REQ,"VO4, set 1V8",,18,0,N,"Input, direction to verify"
 61,GPIO43,NC,"VO4, set 1V8",,17,0,N,Reserved. Use flex translation for low-voltage touch.
 62,GPIO44,NC,"VO4, set 1V8",,16,0,N,Reserved
-63,GPIO45,FLEX_ID0,"VO4, set 1V8",,15,0,N,"J1.18 internal pull up while reading. F1-B straps low."
-64,GPIO46,FLEX_ID1,"VO4, set 1V8",,14,0,N,"J1.20 internal pull up while reading. F1-B leaves open."
+63,GPIO45,FLEX_ID0,"VO4, set 1V8",,15,0,N,J1.18 internal pull up while reading. F1-B straps low.
+64,GPIO46,FLEX_ID1,"VO4, set 1V8",,14,0,N,J1.20 internal pull up while reading. F1-B leaves open.
 65,GPIO47,NC,"VO4, set 1V8",,13,0,N,Unused
 66,GPIO48,NC,"VO4, set 1V8",,12,0,N,Unused
 67,GPIO49,NC,3V3,,11,0,N,Spare GPIO. No trace on this carrier.
 68,GPIO50,NC,3V3,,10,0,N,Spare GPIO. No trace on this carrier.
 69,GPIO51,NC,3V3,,9,0,N,Spare GPIO. No trace on this carrier.
 70,GPIO52,NC,3V3,,8,0,N,Spare GPIO. No trace on this carrier.
-71,GPIO53,NC,3V3,,7,0,N,Spare GPIO. No trace on this carrier.
+71,GPIO53,LINK_ON,3V3,,7,0,N,Reads SW2 through R76. High is normal. Low is lockdown. Keep as input with pulls off.
 72,GPIO54,NC,3V3,,6,0,N,Spare GPIO. No trace on this carrier.
 73,GND,GND,Dedicated,,5,0,N,Short return with nearby ground vias
 74,VBAT,3V3,Dedicated,,4,0,N,"Main switched rail, never raw LiPo"
