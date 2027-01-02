@@ -21,7 +21,7 @@ h3 { font: 700 15pt/1.25 "IBM Plex Sans Condensed"; }
 .atk p { font-size: 10.4pt; line-height: 1.35; }
 .roomy .atk > div { padding: .13in 0 .14in; } .roomy .atk > div:first-child { padding-top: 0; } .roomy .atk p { font-size: 11.5pt; line-height: 1.4; }
 .roomy .split { grid-template-columns: 2.95in 1fr; }
-.tight .split { grid-template-columns: 2.5in 1fr; gap: .25in; margin-top: .12in; } .tight .atk > div { padding: .082in 0 .086in; } .tight .atk > div:first-child { padding-top: 0; } .tight .atk p { font-size: 10.4pt; line-height: 1.34; } .tight .side .key span { font-size: 8.9pt; }
+.tight .split { grid-template-columns: 2.55in 1fr; gap: .25in; margin-top: .12in; } .tight .atk > div { padding: .082in 0 .086in; } .tight .atk > div:first-child { padding-top: 0; } .tight .atk p { font-size: 10.4pt; line-height: 1.34; }
 .n { flex: none; width: .21in; height: .21in; border-radius: 50%; border: 1.3pt solid var(--ink); background: #fff; color: var(--ink); font: 600 8.8pt/.172in "IBM Plex Sans"; text-align: center; }
 .n.k { background: var(--ink); color: #fff; }
 .n.q { background: var(--ink); color: #fff; border-radius: .05in; }
@@ -29,14 +29,14 @@ h3 { font: 700 15pt/1.25 "IBM Plex Sans Condensed"; }
 table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; vertical-align: top; }
 .cmp { table-layout: fixed; width: calc(100% + .2in); margin: .13in -.1in 0; border-collapse: separate; border-spacing: .1in 0; font-size: 10.2pt; line-height: 1.3; }
-.cmp td { padding: .047in .15in .052in; }
+.cmp td { padding: .07in .15in .075in; }
 .cmp tr + tr + tr td { border-top: .7pt solid var(--rule); }
 .cmp td:first-child { font-weight: 600; width: 1.2in; padding-left: 0; padding-right: 0; }
 .cmp td:nth-child(2), .cmp td:nth-child(3) { background: var(--card); }
 .cmp tr:first-child td:nth-child(n+2) { border-radius: .14in .14in 0 0; padding: .14in .15in .13in; }
 .cmp tr:last-child td:nth-child(n+2) { border-radius: 0 0 .14in .14in; padding-bottom: .11in; }
 .cmp .chip { margin: 0 auto .13in; }
-.cmp svg { width: 2.16in; margin: 0 auto; }
+.cmp svg { width: 2.62in; margin: 0 auto; }
 .sc { display: grid; grid-template-columns: 1fr 1fr; gap: .14in .2in; margin-top: .12in; }
 .sc > div { padding: .09in .17in .09in; }
 .sc svg { width: 93%; margin: .08in 0 .07in; }
@@ -58,11 +58,10 @@ sup { margin-left: .05em; }
 
 <section class="page" data-doc="OSM appendix, page">
   <h1>Appendix: what runs today and what’s next</h1>
-  <div class="key" style="margin:.14in auto 0;position:relative;left:.65in"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
   <table class="cmp">
     <tr><td></td>
-      <td><h3 class="chip">Development board today</h3><svg id="now" viewBox="-3 327 656 966" role="img" aria-label="Today one chip holds the radio, the application and the keys."></svg></td>
-      <td><h3 class="chip">Planned prototype</h3><svg id="next" viewBox="-3 327 656 966" role="img" aria-label="The prototype separates radio, application processor and secure element."></svg></td></tr>
+      <td><h3 class="chip">Development board today</h3><svg id="now" viewBox="-3 -3 546 676" role="img" aria-label="Today the radio and the application processor are parts of one chip, the ESP32-S3, and share its memory. Flash, touchscreen and USB connect to it. There is no secure element."></svg></td>
+      <td><h3 class="chip">Planned prototype</h3><svg id="next" viewBox="-3 -3 546 676" role="img" aria-label="In the prototype the radio, application processor and secure element are three separate chips. The application processor connects to each of them, and to the flash, touchscreen and USB."></svg></td></tr>
     <tr><td>Board</td><td>Off-the-shelf, with an ESP32-S3 and a touchscreen</td><td>Custom, designed but not built yet: ESP32&#8209;P4X, SE050E2, CC2340R5</td></tr>
     <tr><td>If Bluetooth is hacked</td><td>The attacker is in the same memory as your messages and keys</td><td>The attacker is stuck in a separate chip that has no message cleartext or keys</td></tr>
     <tr><td>Where keys are stored</td><td>In ordinary flash memory, where they can be copied</td><td>In the secure element, a chip built to resist physical attack</td></tr>
@@ -146,9 +145,8 @@ sup { margin-left: .05em; }
   <p class="sub">Firmware can be fixed after devices ship. These things can’t, so they have to be right from the start.</p>
   <div class="split">
     <div class="side card">
-      <h3 class="chip">Planned board</h3>
-      <svg id="b4" viewBox="-3 327 656 966" role="img" aria-label="The planned board with a number on the part each requirement applies to."></svg>
-      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
+      <h3 class="chip">Planned prototype</h3>
+      <svg id="b4" viewBox="-3 -3 546 676" role="img" aria-label="The planned board with a number on the part each requirement applies to."></svg>
     </div>
     <div class="atk" id="a4"></div>
   </div>
@@ -227,15 +225,38 @@ const OFF = [
   ["t",[325,1236],"The attacker waits.","Keys in the secure element don’t expire, so a seized device can sit on a shelf until better tools exist."],
 ];
 const NEEDS = [
-  ["k",[458,1012],"The secure element counts PIN tries and locks the keys by itself.",`The lock is permanent. It records each try before checking it, responds only to the processor it was paired with, and can never return to factory mode. Germany’s BSI certified the chip’s hardware to EAL6+. Its lab tried attacks of “high” potential and none succeeded.${N("bsi")} That doesn’t cover the NXP software that counts the PIN tries, which still has to be tested.`],
-  ["k",[390,1002],"The key is split between two chips.","Unlocking needs the secure element, a second secret burned into the application processor, and your PIN. Breaking the secure element alone isn’t enough."],
-  ["k",[190,770],"A bug in the application processor can only do limited damage.","It needs memory protection between tasks, detection of power glitches, and a debug port that can be shut off permanently."],
-  ["k",[374,760],"Secure boot uses RSA-3072 and the owner’s keys.",`On the ESP32-P4X, ECDSA secure boot can be bypassed and has no software fix.${N("ar06")} No bypass of its RSA version has been published that we know of, but fault injection has defeated secure boot on other ESP32 chips.${N("c3")}<sup>,</sup>${N("rae")} That’s why it isn’t the last defense: even modified firmware can’t unlock the keys without the PIN.`],
-  ["k",[84,520],"The radio is isolated.","It connects only to the application processor, over one UART. It can’t reach the flash, screen or secure element, and locking the device cuts its power."],
-  ["k",[374,640],"Radio and processor are shielded from each other.","How much signal still leaks between them has to be measured on the first boards."],
-  ["k",[530,880],"The display cable is short and shielded.","Everything you read travels through it, and an antenna nearby could pick it up."],
-  ["k",[325,1236],"Locking disconnects USB data.","A locked device can charge from a cable, but nothing at the other end can talk to it."],
+  ["k",[510,500],"The secure element counts PIN tries and locks the keys by itself.",`The lock is permanent. It records each try before checking it, responds only to the processor it was paired with, and can never return to factory mode. Germany’s BSI certified the chip’s hardware to EAL6+. Its lab tried attacks of “high” potential and none succeeded.${N("bsi")} That doesn’t cover the NXP software that counts the PIN tries, which still has to be tested.`],
+  ["k",[316,456],"The key is split between two chips.","Unlocking needs the secure element, a second secret burned into the application processor, and your PIN. Breaking the secure element alone isn’t enough."],
+  ["k",[32,410],"A bug in the application processor can only do limited damage.","It needs memory protection between tasks, detection of power glitches, and a debug port that can be shut off permanently."],
+  ["k",[245,410],"Secure boot uses RSA-3072 and the owner’s keys.",`On the ESP32-P4X, ECDSA secure boot can be bypassed and has no software fix.${N("ar06")} No bypass of its RSA version has been published that we know of, but fault injection has defeated secure boot on other ESP32 chips.${N("c3")}<sup>,</sup>${N("rae")} That’s why it isn’t the last defense: even modified firmware can’t unlock the keys without the PIN.`],
+  ["k",[32,150],"The radio is isolated.","It connects only to the application processor, over one UART. It can’t reach the flash, screen or secure element, and locking the device cuts its power."],
+  ["k",[110,200],"Radio and processor are shielded from each other.","How much signal still leaks between them has to be measured on the first boards."],
+  ["k",[297,324],"The display cable is short and shielded.","Everything you read travels through it, and an antenna nearby could pick it up."],
+  ["k",[286,70],"Locking disconnects USB data.","A locked device can charge from a cable, but nothing at the other end can talk to it."],
 ];
+/* The parts and how they are wired, with no colour code because it doesn't show a lock state.
+   Every part keeps its place so that the two boards can be compared. */
+function architecture(planned,labels=true){
+  const CHIP=css("--on"), line=d=>P(d,INK,5), bus=(x,y,s,at="")=>labels?T(x,y,s,23,"b",at):"";
+  const box=(x,y,w,h,lines,pins=true)=>{
+    let o=""; if(pins) for(const [n,at] of [[w,1],[h,0]]) for(let q=20;q<n-20;q+=22) o+=at?R(x+q,y-9,9,9,INK)+R(x+q,y+h,9,9,INK):R(x-9,y+q,9,9,INK)+R(x+w,y+q,9,9,INK);
+    o+=R(x,y,w,h,pins?CHIP:W,7,`stroke="${INK}" stroke-width="${pins?5:3}"`);
+    const top=y+h/2-lines.length*16+25;
+    return o+lines.map(([t,strong],i)=>T(x+w/2,top+i*32,t,strong?28:25,strong?"b":"",MA)).join("");};
+  let o=R(0,0,540,670,W,34,`stroke="${INK}" stroke-width="5"`);
+  // wiring from the application processor
+  o+=line("M245 322 H350")+line("M120 410 V500")+(planned?line("M110 150 V244")+line("M222 244 V70 H350")+line("M200 410 V456 H432 V500"):line("M245 70 H350"));
+  o+=bus(297,308,planned?"DSI":"QSPI",MA)+bus(297,350,"I²C",MA)+bus(134,464,"QSPI")+(planned?bus(124,206,"UART")+bus(300,444,"I²C",MA):"");
+  o+=box(350,36,160,70,[["USB",1]])+box(350,244,160,166,[["Touch-",1],["screen",1],[planned?"3.25 inch":"3.5 inch"]]);
+  o+=box(30,500,180,134,[["Flash",1],[planned?"32 MB":"16 MB"]]);
+  if(planned) o+=box(30,36,164,114,[["Radio",1],["CC2340R5"]])+box(30,244,215,166,[["Application",1],["processor",1],["ESP32-P4X"]])+box(350,500,160,134,[["Secure",1],["element",1],["SE050E2"]]);
+  else {
+    o+=box(30,36,215,374,[])+T(137,76,"ESP32-S3",25,"",MA)+box(46,94,183,62,[["Radio",1]],false)+box(46,300,183,94,[["Application",1],["processor",1]],false);
+    o+=line("M137 156 V192 M137 264 V300")+bus(137,222,"shared",MA)+bus(137,250,"memory",MA);
+    o+=R(350,500,160,134,"none",7,`stroke="${MID}" stroke-width="3" stroke-dasharray="9 8"`)+["No secure","element"].map((t,i)=>T(430,561+i*32,t,25,"",MA+" "+fill(MID))).join("");
+  }
+  return o;
+}
 const list=(id,rows,cls)=>document.getElementById(id).innerHTML=rows.map((r,i)=>`<div><span class="n ${cls||(r[0]==="k"?"k":"")}">${i+1}</span><p><b>${r[2]}</b> ${r[3]}</p></div>`).join("");
 /* round markers are attacks, filled when shown to work; square markers are requirements */
 const marks=(rows,square)=>rows.map((r,i)=>{const [x,y]=r[1], k=r[0]==="k", at=`fill="${k?INK:W}" stroke="${k?W:INK}" stroke-width="5"`; return (square?`<rect x="${x-26}" y="${y-26}" width="52" height="52" rx="12" ${at}/>`:`<circle cx="${x}" cy="${y}" r="28" ${at}/>`)+T(x,y+12,i+1,35,"b",MA+(k?" "+fill(W):""));}).join("");
@@ -243,24 +264,10 @@ list("a1",REMOTE); list("a2",LOCKED); list("a3",OFF); list("a4",NEEDS,"q");
 document.getElementById("b1").innerHTML=phone()+waves()+T(BW/2,158,"Phone",34,"b",MA)+board(false)+marks(REMOTE);
 document.getElementById("b2").innerHTML=board(true)+marks(LOCKED);
 document.getElementById("b3").innerHTML=board(true)+marks(OFF);
-document.getElementById("b4").innerHTML=board(false)+marks(NEEDS,true);
+document.getElementById("b4").innerHTML=architecture(true,false)+marks(NEEDS,true);
 
-/* today's single-chip board beside the planned one: the radio is part of the chip that holds everything */
-(() => {
-  const y=v=>BY+v, w=fill(W);
-  let o=R(0,BY,BW,BH,W,40,`stroke="${INK}" stroke-width="5"`);
-  for(const [a,b] of [[38,38],[BW-38,38],[38,BH-38],[BW-38,BH-38]]) o+=`<circle cx="${a}" cy="${y(b)}" r="13" fill="${W}" stroke="${INK}" stroke-width="4"/>`;
-  for(let i=0;i<7;i++) o+=P(`M410 ${y(510+i*18)} H${BW-60}`,SECRET,5);
-  for(let i=0;i<4;i++) o+=P(`M${84+i*34} ${y(660)} V${y(730)}`,SECRET,5);
-  o+=R(64,y(64),346,596,SECRET,8,`stroke="${INK}" stroke-width="5"`)+T(94,y(112),"ESP32-S3",36,"b",w);
-  o+=R(92,y(136),290,130,BAD,6,`stroke="${INK}" stroke-width="4"`)+P(`M116 ${y(216)} V${y(160)} H146 V${y(200)} H176 V${y(160)} H206 V${y(200)} H236 V${y(160)} H266 V${y(200)} H296 V${y(160)} H356`,INK,6)+T(140,y(250),"Radio",31,"b");
-  o+=T(94,y(330),"Application",31,"b",w)+T(94,y(374),"Keys",31,"b",w)+secret(94,y(448),30,38,"",w);
-  o+=R(BW-66,y(486),30,160,SECRET,4,`stroke="${INK}" stroke-width="4"`)+T(BW-36,y(458),"Touchscreen",31,"b",'text-anchor="end"');
-  for(let i=0;i<4;i++) o+=R(68+i*34,y(726),13,14,INK)+R(68+i*34,y(872),13,14,INK);
-  o+=R(52,y(740),166,132,SECRET,5,`stroke="${INK}" stroke-width="5"`)+T(68,y(782),"Flash",31,"b",w)+T(68,y(824),"Keys",31,"",w);
-  document.getElementById("now").innerHTML=o;
-  document.getElementById("next").innerHTML=board(false);
-})();
+document.getElementById("now").innerHTML=architecture(false);
+document.getElementById("next").innerHTML=architecture(true);
 /* supply chain: the same five parts four times; red = could be the altered part */
 (() => {
   const PARTS={screen:[16,20,160,260,"Touchscreen"],cpu:[200,20,152,128,"Application","processor"],se:[200,176,152,104,"Secure","element"],radio:[376,20,82,128,"Radio"],flash:[376,176,82,104,"Flash"]};
