@@ -78,7 +78,7 @@ check=json.loads((here.parent/'mechanical/outputs/P63-check.json').read_text())
 boxes=check['envelopes_mm']
 i0=list(boxes).index('PCB - P63 four layers')+2
 intervals={}
-for key,(x,y,z,a,b,c) in list(boxes.items())[i0:i0+141]:
+for key,(x,y,z,a,b,c) in list(boxes.items())[i0:i0+145]:
     if c<4.15:continue
     ref=key.split()[0]
     intervals[ref]=(x,y,a,b,round(5.50-c,4))

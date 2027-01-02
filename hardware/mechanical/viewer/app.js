@@ -2,10 +2,10 @@ import * as T from 'three'
 const $=id=>document.getElementById(id), host=$('view')
 const {parts,b64}=JSON.parse($('payload').textContent)
 const groups={'10':'Display & factory tail','20':'Main board','30':'Frame & controls','40':'Haptics & supports','50':'Rear cover','60':'F1 jumper','70':'Cell & wiring'}
-const headings={'10':'Front lens and display','20':'134 SMT + 7 local','30':'Frame and controls','40':'Actuator and mounting','50':'Ribbed back','60':'39-way panel link','70':'Protected cell target'}
+const headings={'10':'Front lens and display','20':'138 SMT + 7 local','30':'Frame and controls','40':'Actuator and mounting','50':'Ribbed back','60':'39-way panel link','70':'Protected cell target'}
 const notes={
  '10':'The cover includes a 0.40 mm cover and 0.05 mm optical bond. The keyboard is illustrative. The glass, folded tail and panel socket are separate objects.',
- '20':'134 factory placements, 7 locally fitted parts, the carrier and its exposed lands. Inspect the traces in KiCad. The display socket model includes the seated slot.',
+ '20':'138 factory placements, 7 locally fitted parts, the carrier and its exposed lands. Inspect the traces in KiCad. The display socket model includes the seated slot.',
  '30':'The rear cover guides the four probes over J4. The individual key and slider envelopes represent their resting positions. Check travel on samples.',
  '40':'The lid carries M1. Its 8.40 mm envelope fits the 9.80 mm opening on the left. Red and blue go to the floating driver pads. Verify the actual boot and wire paths before bonding.',
  '50':'A ribbed 0.80 mm insulating back with light windows and a guide for the removable pogo head. The four copper targets are 2.60 mm below the surface.',
@@ -102,7 +102,7 @@ const captionSets={
  link:[['J1','J1 · board',27,-29.5,5],['1B','Panel',25,-41,3]],
  inside:[['11','Lens',1.3,-57,0],['15','Factory flex',16,-58,1.6],['31','Frame',16,2,3],['U1','P4',29,-16,3.9],['61','F1',25,-36,3],['71','Cell',32,-59,4.5],['51','Rear',43,-5,6.3],['51','Probe guide',47,-24,4.75],['48','Haptic motor',8.3,-22.5,4.3]],
  board:[['U4','U4 · BLE',10,-6,5.10],['U1','U1 · P4',28,-16.35,5.10],['U6','U6 · SE050',34.6,-28,5],['J1','J1 · DSI',25,-31,4],['U11','U11',6,-38,4],['U2','U2',46,-41,4],['PCB','M1 well',8.30,-22.5,3.70],['Pads','J4 · USB',45.45,-24,3.70],['L1','L1',40.65,-44,5.25]],
- back:[['51','Rear USB',45.45,-24,6.3],['51','Power',43,-1,6.3],['51','Radio',20,-1,6.3],['51','Lock',18,-9.2,6.3],['51','LEDs',47,-45,6.3]],
+ back:[['51','Rear USB',45.45,-24,6.3],['51','Power',43,-1,6.3],['51','Lockdown',20,-1,6.3],['51','Wake',18,-9.2,6.3],['51','LEDs',47,-45,6.3]],
  profile:[['51','6.30 mm',41,-59,6.30]],front:[]}
 function caption(){
  const el=$('captions');el.innerHTML=''
@@ -134,8 +134,8 @@ function resize(){
 function detail(){
  const el=$('detail')
  if(!selected){
-    const titles={open:'Under the cover',link:'F1-B · 12.40 mm',inside:'Assembly · '+parts.length+' named parts',board:'PCB · 49.8 × 49.8 × 1.0 mm',front:'Soft keyboard · 4.83 mm pitch',back:'Separate slide switches',profile:'6.30 mm target'}
-    const blurbs={open:'Four exposed lands accept the keyed pogo fixture. The pack sits beyond the edge of the PCB.',link:'The contacts face the glass at both ends. The middle 5.10 mm crosses the height change. Rotate to see the short offset between the sockets.',inside:'This local model uses the coloured STEP assembly. Selecting a part reveals its size, function and source code where available.',board:notes['20'],front:notes['10'],back:'The removable probe head enters the four rear bores. The offset pair keys the guide. The slides disconnect main power and radio power separately. The clock and charger remain live.',profile:notes['40']}
+    const titles={open:'Under the cover',link:'F1-B · 12.40 mm',inside:'Assembly · '+parts.length+' named parts',board:'PCB · 49.8 × 49.8 × 1.0 mm',front:'Soft keyboard · 4.83 mm pitch',back:'Power, lockdown and wake',profile:'6.30 mm target'}
+    const blurbs={open:'Four exposed lands accept the keyed pogo fixture. The pack sits beyond the edge of the PCB.',link:'The contacts face the glass at both ends. The middle 5.10 mm crosses the height change. Rotate to see the short offset between the sockets.',inside:'This local model uses the coloured STEP assembly. Selecting a part reveals its size, function and source code where available.',board:notes['20'],front:notes['10'],back:'The removable probe head enters the four rear bores. The offset pair keys the guide. One slide turns off main power. The charger and clock stay powered. The other is lockdown, which cuts radio power and USB data.',profile:notes['40']}
     {
       blurbs.link=notes['60']
       blurbs.inside='P63 nominal STEP model. Select any part to see its role and size. The switch travel, wire paths and pack need physical checks.'

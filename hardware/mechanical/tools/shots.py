@@ -23,7 +23,7 @@ def capture():
     with sync_playwright() as run:
         browser=launch(run)
         errors=[]
-        for code,leaves in [('P63',196)]:
+        for code,leaves in [('P63',200)]:
             page=browser.new_page(viewport=dict(width=1670,height=1250),offline=True,reduced_motion='reduce')
             page.on('pageerror',lambda e:errors.append(str(e)))
             page.goto((here/'outputs'/f'OSM-{code}.html').as_uri())

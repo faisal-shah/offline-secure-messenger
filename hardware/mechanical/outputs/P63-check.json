@@ -10,16 +10,16 @@
   ],
   "groups": {
     "10 Front window and Startek": 13,
-    "20 P63 PCBA - 134 factory plus 7 local": 143,
+    "20 P63 PCBA - 138 factory plus 7 local": 147,
     "30 Frame and controls": 8,
     "40 Bearings and haptics": 15,
     "50 Rear panel": 6,
     "60 Custom F1-B": 5,
     "70 Battery and leads": 6
   },
-  "leaves": 196,
-  "possible_pairs": 19110,
-  "solid_tests": 410,
+  "leaves": 200,
+  "possible_pairs": 19900,
+  "solid_tests": 419,
   "scope": "Nominal static envelopes. PCBA-to-substrate and pad contact pairs omitted. Check samples, switch travel, leads and latches separately.",
   "overlap_mm3": [],
   "jumper": {
@@ -601,6 +601,14 @@
       6.3,
       4.55
     ],
+    "C95 - 100n": [
+      38.28,
+      24.05,
+      3.75,
+      39.28,
+      24.55,
+      4.25
+    ],
     "D2 - POWER": [
       47.08,
       43.62,
@@ -706,20 +714,20 @@
       4.1
     ],
     "R16 - 22R": [
-      39.28,
-      26.04,
+      39.0,
+      25.38,
       3.75,
-      40.88,
-      26.84,
-      4.2
+      39.5,
+      26.38,
+      4.1
     ],
     "R17 - 22R": [
-      39.28,
-      24.4,
+      38.05,
+      25.38,
       3.75,
-      40.88,
-      25.2,
-      4.2
+      38.55,
+      26.38,
+      4.1
     ],
     "R18 - 4.7k": [
       44.3,
@@ -874,19 +882,19 @@
       4.1
     ],
     "R35 - 47k": [
-      33.3,
-      23.89,
+      16.7,
+      20.8,
       3.75,
-      34.3,
-      24.39,
+      17.2,
+      21.8,
       4.1
     ],
     "R36 - 47k": [
-      34.95,
-      24.1,
+      15.75,
+      20.8,
       3.75,
-      35.45,
-      25.1,
+      16.25,
+      21.8,
       4.1
     ],
     "R37 - 47k": [
@@ -922,10 +930,10 @@
       4.1
     ],
     "R40 - 4.7k": [
-      37.25,
+      37.1,
       25.66,
       3.75,
-      37.75,
+      37.6,
       26.66,
       4.1
     ],
@@ -1097,6 +1105,22 @@
       35.34,
       4.1
     ],
+    "R75 - 47k": [
+      30.9,
+      24.45,
+      3.75,
+      31.9,
+      24.95,
+      4.1
+    ],
+    "R76 - 1M": [
+      26.7,
+      4.45,
+      3.75,
+      27.7,
+      4.95,
+      4.1
+    ],
     "SW1 - POWER": [
       40.835,
       -0.87,
@@ -1105,7 +1129,7 @@
       4.12,
       5.15
     ],
-    "SW2 - RADIO": [
+    "SW2 - LOCKDOWN": [
       16.845,
       -0.97,
       3.25,
@@ -1113,7 +1137,7 @@
       4.02,
       5.15
     ],
-    "SW3 - LOCK / WAKE": [
+    "SW3 - WAKE / ACTION": [
       15.57,
       5.85,
       3.75,
@@ -1233,6 +1257,14 @@
       10.17,
       5.3
     ],
+    "U23 - TS3USB221A": [
+      40.17,
+      24.5,
+      3.75,
+      41.67,
+      26.5,
+      4.35
+    ],
     "U3 - TPS63021DSJT": [
       38.18,
       35.95,
@@ -1297,7 +1329,7 @@
       -0.18,
       5.2
     ],
-    "33 Radio fork": [
+    "33 Lockdown fork": [
       18.42,
       -4.09,
       3.48,
@@ -1602,10 +1634,10 @@
       4.46
     ]
   },
-  "sha256": "b21d87cc83a1df3ea67c6f04845543e7663873ac34823ae2d04f94412f00c503",
-  "board_sha256": "d235c1bfb1b48c5d5f5cad955af8dd0e095822e1d0d9d07b8b24ab35f2757cdd",
+  "sha256": "4480c31f187236f2a319e29330b64ee4a0d5cbdf769f32358e4c6bbf0cc19f8d",
+  "board_sha256": "d10977e3cd3ffea7d38d003c033770422c4931886551872b9bd5e4c654984db3",
   "flex_sha256": "84d9050fd4cde933870458b0e09ebd1e1fa5d6af7a9e32be32198f3d9b67a81e",
   "valid_reimport": true,
-  "board_components": 141,
-  "triangles": 385104
+  "board_components": 145,
+  "triangles": 394506
 }

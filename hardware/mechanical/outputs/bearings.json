@@ -1,5 +1,5 @@
 {
-  "fab_sha256": "70fb791ca2658ee6b1159e48d7e9a0c38fdb24b395234463dc6a199fb306599b",
+  "fab_sha256": "8fbe3ac405cc01e17f0223f5040a2e536be0a0e06b27d37b51634ac770d24a35",
   "contacts": [
     {
       "side": "B",
@@ -10,7 +10,7 @@
       "edge": 1.1,
       "mask_opening": 1.956,
       "ink": 1.6337,
-      "drill": 0.8236,
+      "drill": 0.8925,
       "part": 2.406
     },
     {
@@ -46,7 +46,7 @@
       "edge": 1.3,
       "mask_opening": 1.2,
       "ink": 1.5492,
-      "drill": 1.1204,
+      "drill": 0.2416,
       "part": 2.1001
     },
     {
@@ -58,7 +58,7 @@
       "edge": 0.9,
       "mask_opening": 1.9412,
       "ink": 0.8861,
-      "drill": 1.0095,
+      "drill": 0.2647,
       "part": 2.5001
     },
     {
@@ -70,7 +70,7 @@
       "edge": 1.9,
       "mask_opening": 6.6414,
       "ink": 2.3646,
-      "drill": 1.7862,
+      "drill": 1.2195,
       "part": 6.7162
     },
     {
@@ -118,7 +118,7 @@
       "edge": 0.3753,
       "mask_opening": 1.495,
       "ink": 1.5067,
-      "drill": 0.4024,
+      "drill": 0.2509,
       "part": 1.0763
     },
     {

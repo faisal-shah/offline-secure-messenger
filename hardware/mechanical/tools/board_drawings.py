@@ -118,16 +118,16 @@ def carrier():
         ('J4 pads','X45.45, 4 at pitch 2.54. Continuous right edge.'),
         ('F1 throat','X17.10 to 32.70, root Y33.85'),
         ('F1 extension','X13.36 to 38.10, root Y40.10'),
-        ('Plated vias','374 holes. Minimum drill 0.20, minimum pad 0.40.'),
+        ('Plated vias','404 holes. Minimum drill 0.20, minimum pad 0.40.'),
         ('Alignment','4 unplated switch locating holes. Check actual bosses.'),
-        ('Stencil','396 paste windows. Use matched P63 archive only.')],.26,7.3,10.2)
+        ('Stencil','412 paste windows. Use matched P63 archive only.')],.26,7.3,10.2)
     band(246,119,160,'Local parts   /   rear coordinates   /   verify on a coupon')
     rows(246,135,160,[('U1 face B','X32.40 Y14.60. Seat underside at Z1.80. Top Z5.10.'),
        ('U4 face F','X7.05 Y5.72. Seat at Z2.80. Form short links.'),
        ('L1 local','X40.65 Y43.87. XGL4015-152MEC, pads at 2.37 pitch.'),
        ('Contact Y','20.46 GND   /   23.00 D+   /   25.54 D-   /   28.08 VBUS'),
        ('J1 and U5','Seat J1 at X24.90 Y30.152. RTC at X32.24 Y2.56.'),
-       ('SW1 and SW2','Power X44.65 Y1.93. Radio X20.66 Y1.83.'),
+       ('SW1 and SW2','Power X44.65 Y1.93. Lockdown X20.66 Y1.83.'),
        ('M1 wire lands','Red X9.55, blue X7.05. Both Y30.45. Floating pair.'),
        ('Battery','X0.65 to 49.15, Y50.80 to 67.80. 3.00 maximum.')],.26,7.3,10.2)
     band(246,196,160,'Acceptance checks')

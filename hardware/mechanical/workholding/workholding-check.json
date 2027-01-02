@@ -4,14 +4,14 @@
       "01 Bench fixture - F on three tips",
       "02 Replace with measured 0.30 shim"
     ],
-    "sha256": "296dddff7d491215a0e00b3c455868b1b98b8179eee57c9efd46a88022ee34ce"
+    "sha256": "5464cbb3560891b557de3d59838568acc8280d0457fe6528b4779f44917461b5"
   },
   "B-Radio": {
     "labels": [
       "01 Bench fixture - B on three tips",
       "02 Replace with measured 0.30 shim"
     ],
-    "sha256": "4ad71d1aa7142ac1f7297cd678f62fcd2a208cee84b5e6871aee73b9a61c25a4"
+    "sha256": "ccaa981be89da76a81ca89ed6fb92e67c6f7cf670c4ab45f7bb65b9f95a09ccc"
   },
   "P63-J4-Seated": {
     "labels": [
@@ -25,7 +25,7 @@
       "1 VBUS barrel and solder cup",
       "1 VBUS plunger"
     ],
-    "sha256": "bcb66e213086c62b6675dd6374cbc5bf352f8898d2e998dcd3be8a0eef8f129c"
+    "sha256": "b75ab912d1bf8af82d5294373a027eef2c67cc48bc10d2aa1c2540e9dfd07523"
   },
   "P63-J4-Free": {
     "labels": [
@@ -39,7 +39,7 @@
       "1 VBUS barrel and solder cup",
       "1 VBUS plunger"
     ],
-    "sha256": "66726ec9beed7ff2694cce9be58a45b02e8f8e47fb29ba60b758a2ec288a8716"
+    "sha256": "fd1dc3c9291a2041f5dfe01a83f8a21a83c35a8d6da8853d8439875188792582"
   },
   "notes": {
     "scope": "Nominal. Check flatness, pad finish, registration, spring force, insulation and motion on physical samples.",

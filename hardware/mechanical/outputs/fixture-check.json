@@ -143,7 +143,7 @@
       "fixture_x": 47.9,
       "fixture_y": 18.15,
       "contact_diameter": 1.7,
-      "nearest_margin": 1.0331
+      "nearest_margin": 1.0406
     },
     {
       "plate": "A-Core",
@@ -163,7 +163,7 @@
       "fixture_x": 2.2,
       "fixture_y": 30.85,
       "contact_diameter": 1.8,
-      "nearest_margin": 1.2411
+      "nearest_margin": 1.3
     },
     {
       "plate": "B-Radio",
@@ -183,7 +183,7 @@
       "fixture_x": 18.05,
       "fixture_y": 3.42,
       "contact_diameter": 1.6,
-      "nearest_margin": 0.6892
+      "nearest_margin": 0.3955
     },
     {
       "plate": "B-Radio",
@@ -193,18 +193,18 @@
       "fixture_x": 47.6,
       "fixture_y": 17.76,
       "contact_diameter": 1.8,
-      "nearest_margin": 1.3
+      "nearest_margin": 0.4579
     }
   ],
   "A-Core": {
     "stop_z": 3.6,
-    "screened_package_boxes": 140,
+    "screened_package_boxes": 144,
     "base_clearance_mm": 1.4,
     "edge_registers": 6
   },
   "B-Radio": {
     "stop_z": 5.1,
-    "screened_package_boxes": 141,
+    "screened_package_boxes": 145,
     "base_clearance_mm": 2.1,
     "edge_registers": 6
   },

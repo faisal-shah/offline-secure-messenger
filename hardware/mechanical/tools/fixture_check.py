@@ -21,8 +21,8 @@ def run():
     assert proof['board_sha256']==hashlib.sha256((root.parent/'electronics/design/OSM.kicad_pcb').read_bytes()).hexdigest()
     bounds=proof['envelopes_mm']
     idx=list(bounds).index("PCB - P63 four layers")+2
-    bodies={k.split()[0]:bounds[k] for k in list(bounds)[idx:idx+141]}
-    assert len(bodies)==141 and 'J4' not in bodies
+    bodies={k.split()[0]:bounds[k] for k in list(bounds)[idx:idx+145]}
+    assert len(bodies)==145 and 'J4' not in bodies
     assert bodies['U4']==[1.25,-2.53,2.80,12.85,13.97,5.10],bodies['U4']
     assert abs(bodies['U1'][2]-1.80)<.001 and bodies['U1'][5]==5.10
     assert bodies['L1'][5]==5.25

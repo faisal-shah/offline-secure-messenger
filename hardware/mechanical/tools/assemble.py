@@ -99,7 +99,7 @@ def jumper():
 def pcba():
     raw=import_step(cache/'PCBA.step')
     refs={(round(v['x'],4),round(-v['y'],4)):r for r,v in p.items() if v['c'] or r in ('U1','L1')}
-    assert len(refs)==141
+    assert len(refs)==145
     colors={'C':'#c69c70','R':'#262b32','U':'#29313b','L':'#4d555a','Q':charcoal,
             'D':'#3e464c','J':'#f6edd2','S':'#adbcbc','Y':'#b5c5c9'}
     tint={'SW1':sand,'SW2':blue,'SW3':'#ccc8bc','U4':'#367970',
@@ -122,14 +122,14 @@ def pcba():
             seat=bx(X-6.06,start-.055,z1-.071,X+6.06,32.80,z1+.142)
             o=Part([bit for solid in o.solids() for bit in solid.cut(seat).solids()])
         items[ref]=part(o,ref+' - '+p[ref]['value'],tint.get(ref,colors[ref[0]]))
-    assert not refs and len(items)==143
+    assert not refs and len(items)==147
     for k,z in [('U1',1.65),('U4',2.65),('L1',3.60)]:
         assert abs(bounds(items[k])[2]-z)<.002,(k,bounds(items[k]))
     assert abs(bounds(items['U1'])[5]-4.95)<.002
     assert abs(bounds(items['U4'])[5]-4.95)<.002
     assert abs(bounds(items['U4'])[1]+2.53)<.002
     assert abs(bounds(items['L1'])[5]-5.10)<.002
-    return group('20 P63 PCBA - 134 factory plus 7 local',[items[k] for k in sorted(items)])
+    return group('20 P63 PCBA - 138 factory plus 7 local',[items[k] for k in sorted(items)])
 
 def fold(x,a):
     def point(r,t):return x,-(67.870415+r*sin(t)),glass-.32-r*cos(t)
@@ -193,7 +193,7 @@ def frame_group():
     return group('30 Frame and controls',[
         part(p_frame(),'31 Load frame 3.60',green),
         part(slider(44.65,.75),'32 Master fork',sand),
-        part(slider(20.66,.75),'33 Radio fork',blue),
+        part(slider(20.66,.75),'33 Lockdown fork',blue),
         part(disk_at(18.12,9.2,5.15,5.15+tk,1.55),'34 SW3 recessed disk',sand),
         part(disk_at(18.12,9.2,5.10,5.15,.85),'35 SW3 dot 0.05',beige),
         part(glass_bond(1.55,1.65),'36 Ledge joint 0.10',beige),
@@ -279,7 +279,7 @@ def make():
     assert report['bounds_mm']==[-2.15,-4.2,0.,51.95,70.3,6.3]
     print('Pair tests',report['solid_tests'],'intersections',report['overlap_mm3'],flush=True)
     assert not report['overlap_mm3']
-    assert len(report['envelopes_mm'])==report['leaves']==196
+    assert len(report['envelopes_mm'])==report['leaves']==200
     for k in ('z1','z2'):
         report['jumper'][k]+=.15
     assert export_step(model,step)

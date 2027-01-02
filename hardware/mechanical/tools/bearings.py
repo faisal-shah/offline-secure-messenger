@@ -16,7 +16,7 @@ def inspect():
     source=json.loads((reports/'P63-check.json').read_text())
     e=source['envelopes_mm']
     idx=list(e).index('PCB - P63 four layers')+2
-    bodies={k.split()[0]:e[k] for k in list(e)[idx:idx+141]}
+    bodies={k.split()[0]:e[k] for k in list(e)[idx:idx+145]}
     rows=[]
     with ZipFile(archive) as z:
         get=lambda n:z.read('OSM-'+n).decode()
