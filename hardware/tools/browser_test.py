@@ -46,14 +46,14 @@ def main():
         assert p.locator('#aShim').text_content()=='0.35 mm'
         setval('stroke',95)
         assert p.locator('#pads').text_content().count('Open')==4
-        for source,count in [('pins',76),('flex',39),('smts',33),('checks',len(p.evaluate('data.checks'))),('parts',148)]:
+        for source,count in [('pins',76),('flex',39),('smts',35),('checks',len(p.evaluate('data.checks'))),('parts',152)]:
             p.select_option('#dataset',value=source)
             assert p.locator('#lookup tbody tr').count()==count
         p.fill('#query','C5190917')
         assert p.locator('#lookup tbody tr').count()==1
-        assert '$455.37' in p.locator('#total').text_content()
+        assert '$459.71' in p.locator('#total').text_content()
         p.goto((root/'mechanical/outputs/OSM-P63.html').as_uri())
-        p.wait_for_selector('#view[data-leaves="196"]',timeout=45000)
+        p.wait_for_selector('#view[data-leaves="200"]',timeout=45000)
         for view in ('front','profile','back','board','open','link','inside'):
             p.locator('[data-go="'+view+'"]').first.evaluate('e=>e.click()')
         setval('amount',21)
@@ -62,7 +62,7 @@ def main():
         assert p.locator('#list .entry').count()>=1
         browser.close()
     assert not issues and not requests,(issues,requests)
-    print('Passed offline review, four viewport widths, all six load patches, data browser and 196-part viewer')
+    print('Passed offline review, four viewport widths, all six load patches, data browser and 200-part viewer')
 
 if __name__=='__main__':
     main()

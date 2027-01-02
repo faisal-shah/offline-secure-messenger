@@ -45,29 +45,29 @@ def electronics():
         assert 'Found 0 DRC violations' in report and 'Found 0 unconnected pads' in report
     assert 'ERC messages: 0  Errors 0  Warnings 0' in read(E / 'ERC.txt')
     fab = data(E / 'fab-report.json')
-    assert [(p['layers'], p['land_centres']) for p in fab] == [(4, 574), (2, 78)]
+    assert [(p['layers'], p['land_centres']) for p in fab] == [(4, 590), (2, 78)]
     for p in fab:
         path = E / p['archive']
         assert digest(path) == p['sha256'] and archive(path), path
         assert p['opens'] == p['shorts'] == p['islands'] == 0
-    assert fab[0]['paste_windows'] == 396
+    assert fab[0]['paste_windows'] == 412
     contact = data(M / 'bearings.json')
     assert contact['fab_sha256'] == fab[0]['sha256'] and len(contact['contacts']) == 12
     parts = rows(E / 'parts.csv')
-    assert Counter(r['Operation'] for r in parts) == dict(Top=134, Local=8, DNP=2, Pads=4)
+    assert Counter(r['Operation'] for r in parts) == dict(Top=138, Local=8, DNP=2, Pads=4)
     top = {r['Ref']: r['LCSC'] for r in parts if r['Operation'] == 'Top'}
     bom, cpl = rows(E / 'SMT/BOM.csv'), rows(E / 'SMT/CPL.csv')
     ordered = [(ref.strip(), r['LCSC Part #']) for r in bom for ref in r['Designator'].split(',')]
-    assert len(bom) == 33 and len(ordered) == len(cpl) == len(top) == 134
+    assert len(bom) == 35 and len(ordered) == len(cpl) == len(top) == 138
     assert dict(ordered) == top and {r['Designator'] for r in cpl if r['Layer'] == 'Top'} == set(top)
-    print('Board and flex reports, plots and 134 factory placements verified.')
+    print('Board and flex reports, plots and 138 factory placements verified.')
 
 
 def mechanical():
     model = data(M / 'P63-check.json')
     assert model['revision'] == 'P63' and model['valid_reimport']
     assert model['bounds_mm'] == [-2.15, -4.2, 0, 51.95, 70.3, 6.3]
-    assert model['leaves'] == sum(model['groups'].values()) == 196 and model['board_components'] == 141
+    assert model['leaves'] == sum(model['groups'].values()) == 200 and model['board_components'] == 145
     assert model['solid_tests'] >= 400 and not model['overlap_mm3']
     for field, path in [('board', 'design/OSM.kicad_pcb'), ('flex', 'flex/P63-F1.kicad_pcb')]:
         assert digest(E.parent / path) == model[field + '_sha256'], path
@@ -75,7 +75,7 @@ def mechanical():
         assert hashlib.file_digest(fp, 'sha256').hexdigest() == model['sha256']
     viewer = read(M / 'OSM-P63.html')
     payload = json.loads(re.search(r'id="payload">(.*?)</script>', viewer, re.S).group(1))
-    assert len(payload['parts']) == 196 and all(p['color'] for p in payload['parts'])
+    assert len(payload['parts']) == 200 and all(p['color'] for p in payload['parts'])
     assert {p['title'] for p in payload['parts']} == set(model['envelopes_mm'])
     report = data(M / 'fabrication.json')
     assert len(report['fit']) == 55 and all(r[-1] == 0 for r in report['fit'])
@@ -91,7 +91,7 @@ def mechanical():
         with ZipFile(M.parent / name) as z:
             plate = ET.fromstring(z.read('3D/3dmodel.model'))
             assert len(plate.findall('.//{*}item')) == count, name
-    print('196-part STEP and viewer, fit results, 11 meshes and both 3MF plates verified.')
+    print('200-part STEP and viewer, fit results, 11 meshes and both 3MF plates verified.')
 
 
 def analysis():

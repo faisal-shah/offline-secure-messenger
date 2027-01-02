@@ -62,7 +62,7 @@ def main():
               cost=costs,smts=tab(eo/'SMT/cost.csv'),parts=tab(eo/'parts.csv'),
               pins=tab(eo/'core-pins.csv'),flex=tab(eo/'F1-map.csv'),
               checks=tab(eo/'bench-log.csv'),pads=tab(mo/'P63-pads.csv'))
-    assert abs(sum(float(i['pair_usd']) for i in costs)-455.3654)<.001
+    assert abs(sum(float(i['pair_usd']) for i in costs)-459.7106)<.001
     photos={k:data_uri(mech/'preview'/f'P63{k}.webp') for k in
             ('front','back','inside','open','board','link','stack','profile')}
     data['photos']=photos

@@ -8,7 +8,7 @@ The checked-in STEP, browser pages, drawings, 3MF plates, Gerbers and analysis f
 
 ## Environment for regeneration
 
-- KiCad 10.0.8 with symbols, footprints and 3D libraries. Make `kicad-cli` available on PATH or set `KICAD_CLI`. The KiCad projects use the standard KiCad 10 environment variables and relative project paths. Supply the standard footprint, symbol and 3D directories if your installation uses custom paths.
+- KiCad 10.0.9 with symbols, footprints and 3D libraries. Make `kicad-cli` available on PATH or set `KICAD_CLI`. The KiCad projects use the standard KiCad 10 environment variables and relative project paths. Supply the standard footprint, symbol and 3D directories if your installation uses custom paths.
 - Two Python environments. The drawing, test and numerical tools use Python 3.14. The CAD environment uses Python 3.13 and build123d 0.13. See [general packages](requirements.txt) and [CAD packages](requirements-cad.txt). Use the pinned Open Cascade wheels together.
 - [Elmer 26.1](https://www.csc.fi/web/elmer) with `ElmerGrid`, `ElmerSolver`, Smitc and UMFPACK on PATH. Local Chrome for headless Playwright. Node.js and npm for the standalone 3D viewer. Its [locked dependencies](../mechanical/viewer/package-lock.json) include Three.js and esbuild.
 - Use a working copy. Rebuilding writes new generated files. The folder names `build/`, `electronics/build/` and `node_modules/` are ignored. Native boards are read as inputs. Rerun the full build after a physical change. A STEP includes supplier envelopes and panel and wiring assumptions alongside the KiCad board geometry.

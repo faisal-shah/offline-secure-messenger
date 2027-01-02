@@ -8,7 +8,7 @@
 <section class="hero split">
 <div class="intro"><div class="eyebrow">Offline Secure Messenger · first prototype</div>
 <h1>P63</h1>
-<p class="lede">A pocket messenger with a 3.25″ touch AMOLED, two physical power switches and a ribbed, printed back.</p>
+<p class="lede">A pocket messenger with a 3.25″ touch AMOLED, a wake button, a power switch, a lockdown switch and a ribbed, printed back.</p>
 <div class="metrics"><div><b>54.10</b>width · mm</div><div><b>74.50</b>height · mm</div><div><b>6.30</b>depth · mm</div></div>
 <p><a class="action" href="mechanical/outputs/OSM-P63.html">Explore the 3D assembly ↗</a> <a class="action alt" href="mechanical/practice/P63-dry.3mf">Practice print</a></p>
 <p class="callout"><b>Fit prototype · fabrication on hold</b><br>Dry-fit inert parts first. The panel interface, protected pack, assembly process and electrical limits need physical validation. The ESP32-S3 firmware requires a port to P63.</p>
@@ -19,12 +19,12 @@
 <p class="lead">The four-layer carrier is 49.8 mm square and 1.00 mm thick. Cutouts accept the Core shield, the radio, the haptic motor and the display cable. The protected cell occupies a separate bay.</p>
 <div class="cols">
 <article><h3>Application</h3><p><strong>U1 · Waveshare 36097</strong><br>ESP32-P4 Core with 32 MB flash and 32 MB PSRAM. Local storage is on U1. Use J2 for serial service, enable and boot.</p><p><b>U6 · SE050E2</b><br>Dedicated I²C bus and switched rail. Security depends on provisioning and verified firmware.</p></article>
-<article><h3>Radio and power</h3><p><b>U4 · RF-BM-2340A1</b><br>CC2340R5 on the UART. SW2 cuts radio power. Use J6 for radio programming.</p><p><b>U2 · BQ24072</b><br>Protected single cell with a 10 kΩ NTC. SW1 disables the main regulator. The clock and charger can remain live.</p></article>
-<article><h3>Display and feedback</h3><p><b>Startek KD033XGOIN02</b><br>768 × 1024, two-lane MIPI DSI. F1-B has two 39-contact ends with local identification straps.</p><p><b>U7 · DRV2605L</b><br>Floating output to the wired lid actuator M1. D2 shows awake state and D3 charging. SW3 is the wake key.</p></article>
+<article><h3>Radio, USB and power</h3><p><b>U4 · RF-BM-2340A1</b><br>CC2340R5 on the UART. Use J6 for radio programming.</p><p><b>SW2 · Lockdown</b><br>One contact removes radio power and disconnects the USB data lines. Firmware cannot override it. Charging and local use continue.</p><p><b>U2 · BQ24072</b><br>Protected single cell with a 10 kΩ NTC. SW1 disables the main regulator. The charger path and the clock stay powered.</p></article>
+<article><h3>Display and feedback</h3><p><b>Startek KD033XGOIN02</b><br>768 × 1024, two-lane MIPI DSI. F1-B has two 39-contact ends with local identification straps.</p><p><b>U7 · DRV2605L</b><br>Floating output to the wired lid actuator M1. D2 shows awake state and D3 charging. SW3 is the wake and action key.</p></article>
 </div>
 <div class="row"><a href="electronics/outputs/P63-schematic.pdf">A1 schematic ↗</a><a href="electronics/outputs/P63-layers.pdf">Carrier layers ↗</a><a href="mechanical/outputs/P63-board-and-fixtures.pdf">PCB, flex and tooling dimensions ↗</a></div>
 <h3>Find a connection or part</h3>
-<div class="row filter"><select aria-label="Data table" id="dataset"><option value="parts">All 148 references</option><option value="pins">Core pinout</option><option value="flex">F1 cable map</option><option value="smts">Factory cost by order code</option><option value="checks">Acceptance log</option></select>
+<div class="row filter"><select aria-label="Data table" id="dataset"><option value="parts">All 152 references</option><option value="pins">Core pinout</option><option value="flex">F1 cable map</option><option value="smts">Factory cost by order code</option><option value="checks">Acceptance log</option></select>
 <input type="search" id="query" placeholder="Filter by name, pin, tier or code" aria-label="Filter table"><output id="hits"></output></div><div id="lookup" class="scroll"></div>
 <p class="muted">The F1-B tips face the glass. A18 is grounded and A20 open. Verify P11, P28, both socket latches, the controller I/O voltage and all bias trajectories before connecting a real panel. U11’s default negative output is outside the intended range.</p>
 </section>
@@ -37,7 +37,7 @@
 <figure>@@PLAN_F@@<figcaption>Three rear posts on face F</figcaption></figure>
 <div><h3>Build in two passes</h3><ol>
 <li><a href="mechanical/practice/P63-dry.3mf">Print the five-piece dry fit.</a> Check flatness, the two module openings, the motor recess and the cell boundary.</li>
-<li><a href="mechanical/case/P63-working-parts.3mf">Print the functional case.</a> The two sliding forks load from the open rear. The separate lock key sits over SW3.</li>
+<li><a href="mechanical/case/P63-working-parts.3mf">Print the functional case.</a> The two sliding forks load from the open rear. The separate wake key sits over SW3.</li>
 <li>Use the carrier corner as the datum. Add 2.15 in X and 4.20 in Y to measure from the upper left of the case in the rear view. All dimensions are in mm.</li></ol>
 <a href="mechanical/outputs/P63-print-and-cut.zip">Get the complete print and cut kit ↓</a></div></div></section>
 <section id="seats"><div class="eyebrow">03 / Assembly tools</div><h2>Set each module independently</h2>
@@ -73,7 +73,7 @@
 <section id="cost"><div class="eyebrow">05 / Procurement</div><h2>Two complete devices</h2>
 <p class="lead">Planning estimate in USD for five bare boards, two populated top faces, two displays, two packs and one shared USB head. Vendor acceptance and availability are open.</p>
 <div class="split"><div class="card"><div id="total"></div><div id="groups"></div></div>
-<div><h3>134 SMT placements per board</h3><p>33 part numbers. The estimate charges 11 Extended feeders at $3.07 each. The 19 Basic and 3 Promotional codes carry no loading charge under the assumed Economic service.</p>
+<div><h3>138 SMT placements per board</h3><p>35 part numbers. The estimate charges 12 Extended feeders at $3.07 each. The 20 Basic and 3 Promotional codes carry no loading charge under the assumed Economic service.</p>
 <p>Install J1, L1, SW1, SW2, U1, U4 and U5 locally. Secure M1 to the lid. Request wire attachment separately or terminate it locally. The $9.09 reserve assumes the factory accepts the manual operation.</p>
 <p class="muted">Printing, tool stock, labor, some freight, taxes, import fees and respins are excluded. The panel, protected cell and custom flex figures are allowances.</p>
 <a href="electronics/outputs/pair-cost.csv">Download estimate ↗</a></div></div><details><summary>View all cost lines</summary><div id="breakdown" class="scroll"></div></details>
@@ -81,7 +81,7 @@
 <section id="files"><div class="eyebrow">06 / Engineering files</div><h2>Source and verification</h2>
 <div class="cols"><article><h3>Electronics</h3>
 <a href="electronics/design/OSM.kicad_pro">KiCad 10 carrier</a><a href="electronics/flex/P63-F1.kicad_pro">KiCad 10 flex</a>
-<a href="electronics/outputs/OSM-P63-134-review.zip">Rigid Gerbers</a><a href="electronics/outputs/OSM-P63-F1-review.zip">F1 Gerbers</a>
+<a href="electronics/outputs/OSM-P63-138-review.zip">Rigid Gerbers</a><a href="electronics/outputs/OSM-P63-F1-review.zip">F1 Gerbers</a>
 <a href="electronics/outputs/SMT/BOM.csv">Factory BOM</a><a href="electronics/outputs/SMT/CPL.csv">Factory CPL</a><a href="electronics/outputs/local.csv">Hand operations</a></article>
 <article><h3>Physical design</h3><a href="mechanical/outputs/OSM-P63-STEP.zip">Full STEP assembly</a><a href="mechanical/outputs/OSM-P63.html">Exploded 3D viewer</a><a href="mechanical/outputs/P63-print-and-cut.zip">Print and cut kit</a>
 <a href="mechanical/outputs/Case-drawings.pdf">A4 assembly drawings</a><a href="mechanical/outputs/P63-board-and-fixtures.pdf">A3 board drawings</a><a href="mechanical/README.md">Assembly instructions</a></article>

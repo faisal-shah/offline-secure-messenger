@@ -20,13 +20,13 @@ function tabs(id,options,act){
   items[0].click()
 }
 const captions={
- inside:'196 labeled parts from the re-imported STEP assembly. Open the 3D viewer to select components and adjust the spacing.',
+ inside:'200 labeled parts from the re-imported STEP assembly. Open the 3D viewer to select components and adjust the spacing.',
  front:'Active area 49.31 × 65.74 mm. The keyboard is illustrative. The edge profile shows the nominal assembled depth.',
  back:'Four USB pads behind the keyed probe guide. SW3 and the two LED windows are on this face.',
  open:'The battery and PCB occupy separate bays. The motor sits in the circular PCB opening and bonds to the lid.',
  board:'The shield of U1 is recessed into the carrier. U4 reaches the frame at the top edge.',
  link:'F1-B has a 5.10 mm free web. It changes height by 1.85 mm between J1 and the rear panel socket.',
- stack:'The stepped rib occupies the space above F1. The two independent slide switches are at the top.'
+ stack:'The stepped rib occupies the space above F1. The power and lockdown switches are at the top.'
 }
 tabs('viewtabs',{inside:'Exploded',front:'Front',back:'Rear',open:'Interior',board:'PCBA',link:'Cable',stack:'Stack'}, id=>{
   const shots=(id==='front'?[id,'profile']:[id]).map(key=>{
