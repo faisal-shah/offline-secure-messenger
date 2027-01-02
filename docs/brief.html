@@ -69,7 +69,7 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
     <div style="background:#ffd75e">
       <h3 class="chip">Unlocked and in use</h3>
       <svg id="unlocked" viewBox="-3 78 656 1215" role="img" aria-label="The device's circuit board while unlocked. Cleartext and keys exist in the application processor, touchscreen and secure element. The phone and radio chip hold ciphertext."></svg>
-      <p>The Bluetooth radio is a separate chip, assumed to be compromised. It sees messages only as ciphertext. Its only interface to the application processor is a UART.</p>
+      <p>The Bluetooth radio is a separate chip, assumed to be compromised. It sees messages only as ciphertext. Its only interface to the application processor is a UART. The flash isn’t trusted either, so it stores messages only as ciphertext.</p>
     </div>
     <div style="background:#8fc1f2">
       <h3 class="chip">Locked or switched off</h3>

@@ -66,7 +66,7 @@ function board(x,locked){
     o+=T(px(BW-36),py(458),"Touchscreen",31,"b",'text-anchor="end"');
     // flash
     for(let i=0;i<4;i++) o+=R(px(68+i*34),py(726),13,14,line)+R(px(68+i*34),py(872),13,14,line);
-    o+=R(px(52),py(740),166,132,g(W),5,`stroke="${line}" stroke-width="5"`)+T(px(68),py(782),"Flash",31,"b");
+    o+=R(px(52),py(740),166,132,GREY,5,`stroke="${line}" stroke-width="5"`)+T(px(68),py(782),"Flash",31,"b");
     for(let i=0;i<2;i++) o+=T(px(68),py(820+i*30),ct.slice(40+i*9,49+i*9),24,"m");
     // secure element
     const sx=px(476), sy=py(724), ss=74;
