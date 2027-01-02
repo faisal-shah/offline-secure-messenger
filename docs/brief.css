@@ -1,8 +1,9 @@
 /* Shared by brief.html and brief-appendix.html.
    Blue always means message cleartext or keys. Red always means an attacker may control it.
+   The appendix's attack pages use green, amber and red for its verdicts: blocked, harder, still possible.
    No other hue is used. Panels go from light to dark: unlocked, locked, switched off. */
 @page { size: 8.5in 11in; margin: 0; }
-:root { --ink:#15181b; --mid:#555c63; --rule:#bfc4c9; --card:#eef0f2; --secret:#1d4fd7; --secret-tint:#dbe5ff; --bad:#ff6158; --bad-tint:#ffdcd9; --on:#e3e7ea; --locked:#4b545d; --off:#23282d; }
+:root { --ink:#15181b; --mid:#555c63; --rule:#bfc4c9; --card:#eef0f2; --secret:#1d4fd7; --secret-tint:#dbe5ff; --bad:#ff6158; --bad-tint:#ffdcd9; --blocked:#0d6539; --harder:#ffc247; --on:#e3e7ea; --locked:#4b545d; --off:#23282d; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { font-family: "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; counter-reset: page; }

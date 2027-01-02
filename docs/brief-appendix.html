@@ -10,22 +10,26 @@ body { font-size: 11pt; line-height: 1.4; }
 h1 { font: 700 27pt/1.1 "IBM Plex Sans Condensed"; letter-spacing: -.008em; }
 h3 { font: 700 15pt/1.25 "IBM Plex Sans Condensed"; }
 .sub { font-size: 11.5pt; margin-top: .07in; }
-.split { display: grid; grid-template-columns: 2.72in 1fr; gap: .27in; margin-top: .15in; }
+.split { display: grid; grid-template-columns: 2.35in 1fr; gap: .25in; margin-top: .13in; }
 .side { align-self: start; padding: .17in .17in .18in; display: flex; flex-direction: column; align-items: center; gap: .16in; }
 .side .key { width: 100%; gap: .06in; }
 .side .key span { font-size: 9.6pt; padding: .04in .05in; }
-.marks { width: 100%; display: grid; gap: .07in; font-size: 10pt; line-height: 1.3; }
-.marks > div { display: flex; gap: .09in; align-items: center; }
+.v { display: block; width: max-content; border-radius: 99px; padding: .025in .15in .03in; font-weight: 600; font-size: 11pt; line-height: 1.25; }
+.v.b, .n.b { background: var(--blocked); color: #fff; } .v.h, .n.h { background: var(--harder); color: var(--ink); } .v.o, .n.o { background: var(--bad); color: var(--ink); }
+.state { display: grid; grid-template-columns: 2.15in 1fr; align-items: center; gap: .15in; margin-top: .11in; padding: .12in .2in; }
+.state .chip { width: auto; text-align: center; padding-left: 0; padding-right: 0; } .state svg { height: 1.72in; width: 100%; }
+.count { display: grid; gap: .05in; margin-top: .1in; } .count .v { width: 100%; text-align: center; font-size: 10pt; }
+.verdicts { font-size: 9.7pt; line-height: 1.28; }
+.verdicts .g, .verdicts .a { display: grid; grid-template-columns: .2in 3.15in 1fr; column-gap: .12in; }
+.verdicts .g { align-items: center; margin-top: .09in; } .verdicts .g > span { white-space: nowrap; grid-column: 1 / 3; display: flex; align-items: center; gap: .1in; }
+.verdicts .a { padding: .045in 0 .05in; } .verdicts .a + .a { border-top: .7pt solid var(--rule); }
+.roomy .verdicts { font-size: 10.6pt; line-height: 1.33; } .roomy .verdicts .a { padding: .065in 0 .075in; } .roomy .verdicts .g { margin-top: .11in; }
 .atk > div { display: grid; grid-template-columns: .31in 1fr; padding: .08in 0 .085in; border-top: .7pt solid var(--rule); }
 .atk > div:first-child { border-top: 0; padding-top: 0; }
 .atk p { font-size: 10.4pt; line-height: 1.35; }
-.roomy .atk > div { padding: .13in 0 .14in; } .roomy .atk > div:first-child { padding-top: 0; } .roomy .atk p { font-size: 11.5pt; line-height: 1.4; }
-.roomy .split { grid-template-columns: 2.95in 1fr; }
 .tight .split { grid-template-columns: 2.55in 1fr; gap: .25in; margin-top: .12in; } .tight .atk > div { padding: .082in 0 .086in; } .tight .atk > div:first-child { padding-top: 0; } .tight .atk p { font-size: 10.4pt; line-height: 1.34; }
 .n { flex: none; width: .21in; height: .21in; border-radius: 50%; border: 1.3pt solid var(--ink); background: #fff; color: var(--ink); font: 600 8.8pt/.172in "IBM Plex Sans"; text-align: center; }
-.n.k { background: var(--ink); color: #fff; }
 .n.q { background: var(--ink); color: #fff; border-radius: .05in; }
-.locked .n.k, .off .n.k { border-color: #fff; }
 table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; vertical-align: top; }
 .cmp { table-layout: fixed; width: calc(100% + .2in); margin: .13in -.1in 0; border-collapse: separate; border-spacing: .1in 0; font-size: 10.2pt; line-height: 1.3; }
@@ -50,6 +54,7 @@ td, th { text-align: left; vertical-align: top; }
 .so { margin-top: .13in; }
 sup { margin-left: .05em; }
 .refs { margin-top: auto; border-top: .7pt solid var(--ink); padding-top: .06in; columns: 2; column-gap: .3in; font-size: 7.6pt; line-height: 1.3; }
+.state ~ .refs { columns: 3; column-gap: .22in; } .roomy .state ~ .refs { columns: 2; }
 .refs p { break-inside: avoid; padding-left: .17in; text-indent: -.17in; }
 .refs span { display: inline-block; width: .17in; text-indent: 0; font-weight: 600; }
 </style>
@@ -67,55 +72,33 @@ sup { margin-left: .05em; }
     <tr><td>If Bluetooth is hacked</td><td>The attacker is in the same memory as your messages and keys</td><td>The attacker is stuck in a separate chip that has no message cleartext or keys</td></tr>
     <tr><td>Bluetooth when locked</td><td>The firmware turns it off</td><td>The radio loses power. A switch on the case can also cut it at any time</td></tr>
     <tr><td>Leaks through the radio</td><td>Radio and encryption share a chip, so the radio could broadcast traces of the keys</td><td>They are on separate, shielded chips. What still leaks has to be measured</td></tr>
-    <tr><td>What protects the keys</td><td>A secret burned into a processor that isn’t built to resist physical attack</td><td>A secret in the processor, plus a secure element built to resist physical attack</td></tr>
-    <tr><td>If that secret is extracted</td><td>A thief can guess the PIN on a fast computer, with no limit</td><td>Every guess still has to go through the secure element</td></tr>
+    <tr><td>What protects the keys</td><td>Only the processor, which isn’t built to resist a physical attack</td><td>The processor, plus a secure element that is built to resist one</td></tr>
+    <tr><td>If a lab attack breaks the processor</td><td>No PIN limit is left. A computer can try every six-digit PIN</td><td>Every try still has to go through the secure element</td></tr>
     <tr><td>Power glitch attacks</td><td>The processor can’t detect them. One has recovered AES keys from this chip<sup data-r="glitch"></sup></td><td>The processor has a glitch detector<sup data-r="glitch"></sup></td></tr>
     <tr><td>Wrong PINs</td><td>The firmware counts them. Restoring an old copy of the flash could undo that</td><td>The secure element counts them, and locks the keys for good after too many</td></tr>
   </table>
-  <p style="margin-top:.13in;font-size:10.6pt"><b>Both would have</b> forward secrecy, secure boot, flash encryption and the option to use your own signing keys. Neither has had an outside security review.</p>
+  <p style="margin-top:.13in;font-size:10.6pt"><b>Both would have</b> forward secrecy, secure boot, encrypted flash, a permanently disabled debug port and the option to use your own signing keys. Neither has had an outside security review.</p>
 </section>
 
 <section class="page" data-doc="OSM appendix, page">
   <h1>Attacks from a distance, while you’re using it</h1>
-  <p class="sub">The attacker never touches the device and can’t see the screen.</p>
-  <div class="split">
-    <div class="side on">
-      <h3 class="chip">Unlocked and in use</h3>
-      <svg id="b1" viewBox="-3 78 656 1215" role="img" aria-label="The unlocked board with attack numbers placed on the parts they target."></svg>
-      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
-      <div class="marks"><div><span class="n k"></span>Shown to work on similar parts</div><div><span class="n"></span>Possible in theory</div></div>
-      <p style="width:100%;font-size:10pt;line-height:1.35">None of these attacks has been tried against OSM.</p>
-    </div>
-    <div class="atk" id="a1"></div>
-  </div>
+  <p class="sub">The verdicts are for the planned prototype and come from its design. Nothing has been tested yet.</p>
+  <div class="state on"><div><h3 class="chip">Unlocked and in use</h3><div class="count" id="c1"></div></div><svg id="b1" viewBox="-3 -3 906 380" role="img" aria-label="The prototype and a nearby phone, with each attack number on the part it targets."></svg></div>
+  <div class="verdicts" id="a1"></div>
 </section>
 
 <section class="page" data-doc="OSM appendix, page">
   <h1>Attacks on a stolen device that is locked</h1>
-  <p class="sub">It is switched on, but the thief doesn’t know the PIN.</p>
-  <div class="split">
-    <div class="side locked">
-      <h3 class="chip">Locked</h3>
-      <svg id="b2" viewBox="-3 327 656 966" role="img" aria-label="The locked board with attack numbers placed on the parts they target."></svg>
-      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
-      <div class="marks"><div><span class="n k"></span>Shown to work on similar parts</div><div><span class="n"></span>Possible in theory</div></div>
-    </div>
-    <div class="atk" id="a2"></div>
-  </div>
+  <p class="sub">The planned prototype is switched on, but the thief doesn’t know the PIN.</p>
+  <div class="state locked"><div><h3 class="chip">Locked</h3><div class="count" id="c2"></div></div><svg id="b2" viewBox="147 -3 756 380" role="img" aria-label="The locked prototype, with each attack number on the part it targets."></svg></div>
+  <div class="verdicts" id="a2"></div>
 </section>
 
 <section class="page roomy" data-doc="OSM appendix, page">
   <h1>Attacks on a stolen device that is switched off</h1>
-  <p class="sub">A thief can simply switch it on, so the attacks on the previous page apply too, except number 7. The ones below work even without power.</p>
-  <div class="split">
-    <div class="side off">
-      <h3 class="chip">Switched off</h3>
-      <svg id="b3" viewBox="-3 327 656 966" role="img" aria-label="The powered-off board with attack numbers placed on the parts they target."></svg>
-      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
-      <div class="marks"><div><span class="n k"></span>Shown to work on similar parts</div><div><span class="n"></span>Possible in theory</div></div>
-    </div>
-    <div class="atk" id="a3"></div>
-  </div>
+  <p class="sub">A thief can switch it on, so the previous page applies too. These attacks work even without power.</p>
+  <div class="state off"><div><h3 class="chip">Switched off</h3><div class="count" id="c3"></div></div><svg id="b3" viewBox="147 -3 756 380" role="img" aria-label="The switched-off prototype, with each attack number on the part it targets."></svg></div>
+  <div class="verdicts" id="a3"></div>
 </section>
 
 <section class="page" data-doc="OSM appendix, page">
@@ -162,7 +145,6 @@ sup { margin-left: .05em; }
 
 <script src="brief-board.js"></script>
 <script>
-/* k = demonstrated in public, t = theoretical; p = marker position on the board */
 /* references: who did it, |linked title|, year. Each page lists the ones it uses in its footer. */
 const REFS = {
   glitch: ["Espressif, |security advisory AR2026-005|, 2026","https://documentation.espressif.com/AR2026-005_Security_Advisory_Concerning_AES_Key_Recovery_Using_Voltage_Fault_Injection_on%20ESP32-S3_EN.html"],
@@ -171,13 +153,19 @@ const REFS = {
   gle: ["Zhuoran Liu et al., |Screen Gleaning|, 2021","https://arxiv.org/abs/2011.09877"],
   scr: ["Giovanni Camurati et al., EURECOM, |Screaming Channels|, 2018","https://www.s3.eurecom.fr/docs/ccs18_camurati.pdf"],
   tan: ["Ledger Donjon, |laser attack on Tangem wallet cards|, 2026","https://donjon.ledger.com/blog/bypassing-tangem-card-security-with-laser-attack/"],
-  tro: ["Ledger Donjon, |laser fault injection on the TROPIC01|, 2026","https://donjon.ledger.com/blog/tropic01-laser-fault-injection/"],
   st: ["NXP, |security target for the N7121 chip|, 2022","https://www.commoncriteriaportal.org/files/epfiles/1136V3b_pdf.pdf"],
   euc: ["Thomas Roche, NinjaLab, |EUCLEAK|, 2024","https://ninjalab.io/eucleak/"],
   one: ["Unciphered, |CVE-2023-25758|, 2023","https://nvd.nist.gov/vuln/detail/CVE-2023-25758"],
   iph: ["Sergei Skorobogatov, |iPhone 5c NAND mirroring|, 2016","https://arxiv.org/abs/1609.04327"],
   ipb: ["MDSec, |iOS screen lock brute force|, 2015","https://web.archive.org/web/20261026080003/https://www.mdsec.co.uk/2015/03/apple-ios-hardware-assisted-screenlock-bruteforce/"],
   abd: ["Yomna Abdelrahman et al., |Stay Cool! Understanding Thermal Attacks|, 2017","https://www.medien.ifi.lmu.de/pubdb/publications/pub/abdelrahman2017chi/abdelrahman2017chi.pdf"],
+  kra: ["Kraken Security Labs, |Trezor voltage glitching|, 2020","https://blog.kraken.com/product/security/kraken-identifies-critical-flaw-in-trezor-hardware-wallets"],
+  ug: ["NXP, |AN13483: SE050E user guidelines|, section 7.2.2.1, 2022","https://web.archive.org/web/20240527030123/https://www.mouser.com/pdfDocs/AN13483.pdf"],
+  apdu: ["NXP, |AN12413: SE050 commands|, section 4.7.3.1, 2021","https://web.archive.org/web/20261117141639/https://www.nxp.com/docs/en/application-note/AN12413.pdf"],
+  tit: ["Victor Lomne and Thomas Roche, NinjaLab, |A Side Journey to Titan|, 2021","https://ninjalab.io/a-side-journey-to-titan/"],
+  cold: ["Coinkite, |Coldcard anti-phishing words|","https://coldcard.com/anti-phishing-words"],
+  sig: ["Signal, |PQXDH|, 2023","https://signal.org/blog/pqxdh/"],
+  p4x: ["Espressif, |ESP32-P4 chip revision v3.x user guide|, section 1.14","https://documentation.espressif.com/esp32-p4-chip-revision-v3.x_user_guide_en.pdf"],
   c3: ["Kévin Courdesses, |Espressif advisory AR2023-007|, 2024","https://documentation.espressif.com/AR2023-007%20Security%20Advisory%20Concerning%20Bypassing%20Secure%20Boot%20and%20Flash%20Encryption%20using%20CPA%20and%20FI%20attack%20on%20ESP32-C3%20and%20ESP32-C6%20EN.html"],
   tar: ["Christopher Tarnovsky, |reported in The Register|, 2010","https://www.theregister.com/2010/02/17/infineon_tpm_crack/"],
   cou: ["Franck Courbon, Sergei Skorobogatov, Christopher Woods, |SEM readout|, 2016","https://www.cl.cam.ac.uk/~sps32/cardis2016_sem.pdf"],
@@ -191,42 +179,45 @@ const REFS = {
   dark: ["Lloyd Fournier, Nick Farrow and Robin Linus, |Dark Skippy|, 2024","https://darkskippy.com/"],
   dual: ["Dan Shumow and Niels Ferguson, |explained by Bruce Schneier|, 2007","https://www.schneier.com/essays/archives/2007/11/did_nsa_put_a_secret.html"],
   roca: ["Matus Nemec et al., |ROCA|, 2017","https://crocs.fi.muni.cz/public/papers/rsa_ccs17"],
-  cert: ["NXP, |AN12436: SE050 configurations|, 2024","https://www.nxp.com/docs/en/application-note/AN12436.pdf"],
+  cert: ["NXP, |AN12436: SE050 configurations|, 2024","https://web.archive.org/web/20261201121919/https://www.nxp.com/docs/en/application-note/AN12436.pdf"],
   iris: ["bunnie Huang, |IRIS: infrared inspection of silicon|, 2023","https://arxiv.org/abs/2303.07406"],
   bec: ["Georg Becker et al., |Stealthy Dopant-Level Hardware Trojans|, 2013","https://link.springer.com/chapter/10.1007/978-3-642-40349-1_12"],
 };
 const N = k => `<sup data-r="${k}"></sup>`;
+/* Each attack: verdict for the planned prototype (b = blocked, h = harder, o = still possible),
+   marker position, name, the attack and where it has worked, and the prototype's answer. */
 const REMOTE = [
-  ["k",[330,290],"Remote code execution on the radio chip.",`The BleedingBit attack only needed to be in Bluetooth range.${N("bleed")} On OSM they would see ciphertext, contact labels and passwords typed over Bluetooth, and could then try attack 6.`],
-  ["k",[500,147],"Man-in-the-middle attack on key exchange.","A hacked phone swaps the keys you trade through it. Trading them in person prevents this."],
-  ["k",[585,735],"Acoustic side channel.",`Typing recorded up to half a meter away revealed about half the text.${N("zar")} OSM’s PIN pad shuffles its digits to prevent this, but the message keyboard doesn’t.`],
-  ["k",[530,880],"TEMPEST attack on the display cable.",`Researchers read close to 90% of the digits on a phone’s screen with a probe less than 1 cm away.${N("gle")} Shielding and a short cable make this harder.`],
-  ["k",[374,640],"Side-channel leakage through the radio.",`In a lab, a chip that combined processor and radio broadcast traces of its encryption, which revealed a full AES key from 10 m away.${N("scr")} OSM uses separate chips, but what still leaks has to be measured.`],
-  ["t",[190,770],"Malformed input exploits the application processor.","A hacked radio could send it over the UART, or it could be ordinary text you paste in. It would need an exploitable bug in the code that handles that data. None is known. If there is one, the attacker can read everything that is unlocked."],
-  ["t",[392,1002],"Malicious update signed with a stolen firmware key.","You would still have to approve the update on the device. If you use your own signing keys, there is no vendor key to steal."],
-  ["t",[84,520],"Side-channel attack from a hacked radio chip.","The radio sits centimeters from the application processor and might pick up signals that reveal what the processor is doing."],
-  ["t",[150,147],"Harvest now, decrypt later.","Someone saves your ciphertext today and decrypts it with a future quantum computer, which could break X25519, the key exchange OSM uses now. Switching to a post-quantum one is a software change."],
+  ["b",[190,40],"Remote code execution on the radio chip",`Malformed packets have taken over radio chips from nearby.${N("bleed")}`,"The radio sees messages only as ciphertext and can’t reach the flash, screen or secure element. Passwords typed over Bluetooth do pass through it, so type them over USB."],
+  ["b",[190,150],"Side-channel leakage through the radio",`One chip broadcast traces of its AES key, readable 10&nbsp;m away.${N("scr")}`,"That chip combined a radio and a processor. In OSM they are separate chips, and the radio never handles message keys."],
+  ["b",[55,78],"Man-in-the-middle attack on key exchange","A hacked phone swaps the keys you send through it.","Trade keys in person, device to device, and compare a code on both screens. A swapped key changes the code. Each device commits to its key first, so the code can’t be forged."],
+  ["b",[430,100],"Malicious update signed with a stolen key","An attacker steals the key that signs firmware.","No update installs until you approve it on the device. If you use your own signing keys, there is no vendor key to steal."],
+  ["h",[385,120],"Malformed input exploits the processor","A hacked radio sends it, or you paste it in.","Nothing on the radio’s UART can load code, and the code that reads it is small and tested with malformed data. A missed bug would expose everything that is unlocked."],
+  ["o",[430,188],"Side-channel attack from a hacked radio","Centimeters away, it might pick up signals from the processor.","Both are shielded. What still leaks has to be measured."],
+  ["o",[684,165],"TEMPEST attack on the display cable",`A phone’s screen was read from less than 1&nbsp;cm away.${N("gle")}`,"OSM’s cable carries the same kind of signal. How far away it can be read has to be measured."],
+  ["o",[886,108],"Acoustic side channel",`Microphones half a meter away recovered PINs and text typed on touchscreens.${N("zar")}`,"OSM shuffles the PIN digits, but not the message keyboard. A hacked phone could listen, so keep it away while you type."],
+  ["o",[55,250],"Harvest now, decrypt later","Ciphertext saved today is decrypted by a future quantum computer.",`Such a computer could break X25519, which OSM uses. Adding a post-quantum key exchange, as Signal did in 2023,${N("sig")} takes only a firmware update.`],
 ];
 const LOCKED = [
-  ["k",[458,1012],"Laser fault injection on the secure element.",`One laser pulse let researchers set their own password on a wallet card. Its secure element was certified to EAL6+, like the hardware in OSM’s.${N("tan")} On another chip, a laser let them run their own code and get around the PIN limit.${N("tro")} Both attacks need a lab and an opened chip. OSM’s chip has a shield and light sensors to resist this.${N("st")}`],
-  ["k",[566,1012],"Electromagnetic side-channel attack on the secure element.",`A few minutes of measurement revealed an ECDSA signing key from Infineon chips.${N("euc")} It works by watching the chip sign something, which OSM doesn’t need its chip to do.`],
-  ["k",[350,1112],"Man-in-the-middle attack on the secure element’s bus.",`Researchers convinced a OneKey wallet’s secure element that it was still in the factory, and it released its secret.${N("one")} Factory mode has to be shut off permanently.`],
-  ["k",[62,1040],"PIN counter rollback (NAND mirroring).",`Restoring a saved copy of an iPhone 5c’s memory gave fresh PIN tries.${N("iph")} OSM’s count is kept inside the secure element, so there is no outside copy to restore.`],
-  ["k",[592,1091],"Power-cut attack on the PIN counter.",`A device called IP Box cut an iPhone’s power before it recorded a wrong PIN, which allowed unlimited guesses.${N("ipb")} To prevent it, the secure element has to record each try before it checks the PIN.`],
-  ["k",[585,735],"Thermal or smudge attack on the PIN.",`A heat camera recovered at least 72% of PINs within 30 seconds of entry.${N("abd")} OSM shuffles the digits every time, so finger positions reveal nothing.`],
-  ["t",[190,770],"Key remanence in RAM.","Locking is supposed to erase every key from memory. If a bug leaves a copy behind, an attacker could read it for as long as the power stays on."],
-  ["t",[390,1002],"Evil maid attack with a swapped application processor.","Someone swaps it and gives the device back. The replacement records your PIN the next time you unlock it. Don’t unlock a device that has been out of your hands."],
+  ["b",[430,100],"Voltage glitching the processor",`A Trezor wallet’s memory was copied in 15 minutes.${N("kra")}`,"While OSM is locked, only the secure element can release the keys, and it still limits PIN tries."],
+  ["b",[190,230],"PIN counter rollback (NAND mirroring)",`Restoring an iPhone 5c’s memory gave fresh tries.${N("iph")}`,"The count is kept inside the secure element, so there is no outside copy to restore."],
+  ["b",[724,250],"Power-cut attack on the PIN counter",`Cutting an iPhone’s power allowed unlimited tries.${N("ipb")}`,`OSM’s secure element deducts a try and saves the new count before it checks the PIN.${N("ug")} A power cut still uses up a try.`],
+  ["b",[660,301],"Man-in-the-middle attack on the chip bus",`A OneKey wallet’s secure element was tricked into factory mode and released its secret.${N("one")}`,`OSM’s secure element accepts only encrypted commands from the processor it was paired with. No command reads out a private key,${N("apdu")} and a factory reset deletes keys.`],
+  ["b",[724,352],"Electromagnetic side-channel attack",`Measuring chips while they sign has revealed keys in older NXP${N("tit")} and Infineon chips.${N("euc")}`,"OSM’s secure element won’t use its keys until it gets the PIN, so there is nothing to measure."],
+  ["b",[886,108],"Thermal or smudge attack on the PIN",`A heat camera recovered at least 72% of PINs.${N("abd")}`,"OSM shuffles the digits every time, so finger positions reveal nothing."],
+  ["h",[886,352],"Laser fault injection on the secure element",`One laser pulse reset the password on a wallet card with an EAL6+ chip.${N("tan")}`,`OSM’s chip has a shield and light sensors.${N("st")} Getting past its PIN check isn’t enough, because the keys also depend on the PIN and on a secret inside the processor.`],
+  ["h",[640,100],"Key remanence in RAM","A key left in memory could be read while the power is on.","Locking overwrites every key, and the debug port is permanently disabled. An attacker would need a bug that leaves a key behind and a way into the chip."],
+  ["o",[535,274],"Evil maid attack with a swapped processor","Someone replaces the processor, gives the device back and records your PIN.",`Don’t unlock a device that has been out of your hands. Showing two secret words before you finish typing the PIN, as Coldcard wallets do,${N("cold")} would expose a simple swap.`],
 ];
 const OFF = [
-  ["k",[62,1040],"Chip-off extraction of the flash.",`The attacker gets ciphertext. Breaking the application processor’s own flash encryption, as researchers did on the ESP32-C3 and C6,${N("c3")} would expose the firmware, but the messages have a second layer of encryption that stays in place.`],
-  ["k",[458,1012],"Microprobing the secure element.",`With acid, an electron microscope and months of work, a researcher opened an Infineon security chip and said it gave him the keys inside.${N("tar")}`],
-  ["k",[566,1012],"Reading stored bits with a scanning electron microscope (SEM).",`Researchers read a chip’s entire memory in minutes, without ever facing a PIN check.${N("cou")} These were older chips with larger features (0.35 and 0.21 μm).`],
-  ["t",[592,1091],"SEM readout of a current secure element.","Newer chips have smaller memory cells, scrambled layouts and encrypted memory. That makes the attack much harder, but not impossible."],
-  ["t",[390,1002],"Evil maid attack with a hardware implant.","Someone hides extra hardware inside and gives the device back. As with a swapped processor, it can record your PIN, so don’t unlock a device that has been out of your hands."],
-  ["t",[325,1236],"The attacker waits.","Keys in the secure element don’t expire, so a seized device can sit on a shelf until better tools exist."],
+  ["b",[190,230],"Chip-off extraction of the flash",`Researchers got past the flash encryption on the ESP32-C3 and C6.${N("c3")}`,`Messages have a second layer of encryption, and its key isn’t in the flash. OSM’s processor also adds a countermeasure that the C3 and C6 don’t have.${N("p4x")}`],
+  ["h",[430,100],"Replacing the firmware",`Electromagnetic pulses and power glitches have bypassed secure boot on other ESP32 chips.${N("rae")}<sup>,</sup>${N("c3")}`,`OSM’s processor can detect power glitches.${N("glitch")} Modified firmware still can’t unlock the keys without your PIN. The attacker would have to give the device back and wait for you to enter it.`],
+  ["h",[724,352],"Microprobing the secure element",`After months of work with acid and an electron microscope, a researcher reported getting the keys out of an Infineon security chip.${N("tar")}`,`OSM’s chip has a shield over its circuits and encrypts its memory.${N("st")} What it stores is also useless without your PIN and the secret inside the processor.`],
+  ["h",[886,352],"Reading memory with an electron microscope",`Researchers read a chip’s entire memory in minutes, without facing a PIN check. Its features were 210 nm or larger.${N("cou")}`,`OSM’s chip has 40 nm features and encrypts what it stores.${N("st")} Here too, the attacker would also need your PIN and the processor’s secret.`],
+  ["o",[535,274],"Evil maid attack with a hardware implant","Someone hides extra hardware inside and gives the device back. It records your PIN.","Secure boot can’t detect this. Don’t unlock a device that has been out of your hands."],
+  ["o",[440,346],"The attacker waits","Keys in the secure element don’t expire, so a seized device can sit on a shelf until better tools exist.","Deleting messages you no longer need limits what a future attack could reveal."],
 ];
 const NEEDS = [
-  ["k",[510,500],"The secure element counts PIN tries and locks the keys by itself.",`The lock is permanent. It records each try before checking it, responds only to the processor it was paired with, and can never return to factory mode. Germany’s BSI certified the chip’s hardware to EAL6+. Its lab tried attacks of “high” potential and none succeeded.${N("bsi")} That doesn’t cover the NXP software that counts the PIN tries, which still has to be tested.`],
+  ["k",[510,500],"The secure element counts PIN tries and locks the keys by itself.",`The lock is permanent. It records each try before checking it,${N("ug")} responds only to the processor it was paired with, and can never return to factory mode. Germany’s BSI certified the chip’s hardware to EAL6+. Its lab tried attacks of “high” potential and none succeeded.${N("bsi")} That doesn’t cover the NXP software that counts the PIN tries, which still has to be tested.`],
   ["k",[316,456],"The key is split between two chips.","Unlocking needs the secure element, a second secret burned into the application processor, and your PIN. Breaking the secure element alone isn’t enough."],
   ["k",[32,410],"A bug in the application processor can only do limited damage.","It needs memory protection between tasks, detection of power glitches, and a debug port that can be shut off permanently."],
   ["k",[245,410],"Secure boot uses RSA-3072 and the owner’s keys.",`On the ESP32-P4X, ECDSA secure boot can be bypassed and has no software fix.${N("ar06")} No bypass of its RSA version has been published that we know of, but fault injection has defeated secure boot on other ESP32 chips.${N("c3")}<sup>,</sup>${N("rae")} That’s why it isn’t the last defense: even modified firmware can’t unlock the keys without the PIN.`],
@@ -237,13 +228,22 @@ const NEEDS = [
 ];
 /* The parts and how they are wired, with no colour code because it doesn't show a lock state.
    Every part keeps its place so that the two boards can be compared. */
-function architecture(planned,labels=true){
-  const CHIP=css("--on"), line=d=>P(d,INK,5), bus=(x,y,s,at="")=>labels?T(x,y,s,23,"b",at):"";
-  const box=(x,y,w,h,lines,pins=true)=>{
+const box=(x,y,w,h,lines,pins=true)=>{
     let o=""; if(pins) for(const [n,at] of [[w,1],[h,0]]) for(let q=20;q<n-20;q+=22) o+=at?R(x+q,y-9,9,9,INK)+R(x+q,y+h,9,9,INK):R(x-9,y+q,9,9,INK)+R(x+w,y+q,9,9,INK);
-    o+=R(x,y,w,h,pins?CHIP:W,7,`stroke="${INK}" stroke-width="${pins?5:3}"`);
+    o+=R(x,y,w,h,pins?css("--on"):W,7,`stroke="${INK}" stroke-width="${pins?5:3}"`);
     const top=y+h/2-lines.length*16+25;
     return o+lines.map(([t,strong],i)=>T(x+w/2,top+i*32,t,strong?28:25,strong?"b":"",MA)).join("");};
+const line=d=>P(d,INK,5);
+/* the planned board on its side, with a phone next to it while the radio is in use */
+function wideBoard(phone){
+  let o=R(150,0,750,374,W,30,`stroke="${INK}" stroke-width="5"`);
+  if(phone) o+=R(0,34,110,260,W,20,`stroke="${INK}" stroke-width="5"`)+T(55,173,"Phone",28,"b",MA)+[12,24,36].map(r=>P(`M${110+r*.5} ${95-r*.8} A${r} ${r} 0 0 1 ${110+r*.5} ${95+r*.8}`,INK,4)).join("");
+  o+=line("M340 95 H385 V150 H430 M340 285 H385 V225 H430 M600 100 V48 H728 M640 165 H728 M600 274 V301 H728");
+  return o+box(190,40,150,110,[["Radio",1],["CC2340R5"]])+box(190,230,150,110,[["Flash",1],["32 MB"]])+box(430,100,210,174,[["Application",1],["processor",1],["ESP32-P4X"]])
+    +box(728,20,156,56,[["USB",1]])+box(728,106,156,116,[["Touch-",1],["screen",1],["3.25 inch"]])+box(728,248,156,106,[["Secure",1],["element",1],["SE050E2"]]);
+}
+function architecture(planned,labels=true){
+  const bus=(x,y,s,at="")=>labels?T(x,y,s,23,"b",at):"";
   let o=R(0,0,540,670,W,34,`stroke="${INK}" stroke-width="5"`);
   // wiring from the application processor
   o+=line("M245 322 H350")+line("M120 410 V500")+(planned?line("M110 150 V244")+line("M222 244 V70 H350")+line("M200 410 V456 H432 V500"):line("M245 70 H350"));
@@ -258,13 +258,17 @@ function architecture(planned,labels=true){
   }
   return o;
 }
+const VERDICT={b:["Blocked","The design stops it."],h:["Harder","It takes a lab or an undiscovered bug."],o:["Still possible","The design doesn’t prevent it."]};
+const verdictList=(id,rows)=>document.getElementById(id).innerHTML=rows.map((r,i)=>(i&&rows[i-1][0]===r[0]?"":`<p class="g"><span><span class="v ${r[0]}">${VERDICT[r[0]][0]}</span>${VERDICT[r[0]][1]}</span>${i?"":"<b>How the planned prototype handles it</b>"}</p>`)+`<div class="a"><span class="n ${r[0]}">${i+1}</span><p><b>${r[2]}</b><br>${r[3]}</p><p>${r[4]}</p></div>`).join("");
+const verdictCount=(id,rows)=>document.getElementById(id).innerHTML=Object.entries(VERDICT).map(([k,[name]])=>`<span class="v ${k}">${rows.filter(r=>r[0]===k).length} ${name.toLowerCase()}</span>`).join("");
+const verdictMarks=rows=>rows.map(([v,[x,y]],i)=>`<circle cx="${x}" cy="${y}" r="22" fill="${css({b:"--blocked",h:"--harder",o:"--bad"}[v])}" stroke="${W}" stroke-width="4"/><circle cx="${x}" cy="${y}" r="24" fill="none" stroke="${INK}" stroke-width="1.6"/>`+T(x,y+9,i+1,26,"b",MA+(v==="b"?" "+fill(W):""))).join("");
 const list=(id,rows,cls)=>document.getElementById(id).innerHTML=rows.map((r,i)=>`<div><span class="n ${cls||(r[0]==="k"?"k":"")}">${i+1}</span><p><b>${r[2]}</b> ${r[3]}</p></div>`).join("");
-/* round markers are attacks, filled when shown to work; square markers are requirements */
+/* square markers are requirements */
 const marks=(rows,square)=>rows.map((r,i)=>{const [x,y]=r[1], k=r[0]==="k", at=`fill="${k?INK:W}" stroke="${k?W:INK}" stroke-width="5"`; return (square?`<rect x="${x-26}" y="${y-26}" width="52" height="52" rx="12" ${at}/>`:`<circle cx="${x}" cy="${y}" r="28" ${at}/>`)+T(x,y+12,i+1,35,"b",MA+(k?" "+fill(W):""));}).join("");
-list("a1",REMOTE); list("a2",LOCKED); list("a3",OFF); list("a4",NEEDS,"q");
-document.getElementById("b1").innerHTML=phone()+waves()+T(BW/2,158,"Phone",34,"b",MA)+board(false)+marks(REMOTE);
-document.getElementById("b2").innerHTML=board(true)+marks(LOCKED);
-document.getElementById("b3").innerHTML=board(true)+marks(OFF);
+[REMOTE,LOCKED,OFF].forEach((rows,i)=>{ verdictList("a"+(i+1),rows); verdictCount("c"+(i+1),rows); }); list("a4",NEEDS,"q");
+document.getElementById("b1").innerHTML=wideBoard(true)+verdictMarks(REMOTE);
+document.getElementById("b2").innerHTML=wideBoard(false)+verdictMarks(LOCKED);
+document.getElementById("b3").innerHTML=wideBoard(false)+verdictMarks(OFF);
 document.getElementById("b4").innerHTML=architecture(true,false)+marks(NEEDS,true);
 
 document.getElementById("now").innerHTML=architecture(false);

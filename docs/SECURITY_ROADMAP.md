@@ -525,9 +525,10 @@ confirmed on an SE050E2 before the firmware relies on them.
 
 | Topic | What the chip does | What OSM has to do |
 |---|---|---|
-| PIN limit | A `UserID` object holds 4–16 bytes and a limit of 1–255 tries. The default is unlimited.† The counter is written before each check.† At the limit the chip locks the object and does not erase the keys† | Set a non-zero limit at creation. After a lockout, order deletion of the key objects |
+| PIN limit | A `UserID` object holds 4–16 bytes and a limit of 1–255 tries. The default is unlimited.† With a non-zero limit, the chip writes the decremented counter to flash before each check (AN13483, section 7.2.2.1), so cutting power does not save a try. At the limit the chip locks the object and does not erase the keys† | Set a non-zero limit at creation. After a lockout, order deletion of the key objects |
 | PIN object identity | Keys are bound to the PIN object's identifier. If that object is deleted, a new one with a known PIN can take its identifier and open the keys† | Allow deletion only from a session opened with the correct PIN. Never list an identifier in a key policy that does not exist yet |
 | PIN change | A `UserID` value cannot be updated† | Gate a random AES authentication key behind the PIN and bind the long-term keys to that AES key. To change the PIN, store the AES key under a new PIN object, then delete the old one. Make each step safe against power loss |
+| Strength of the PIN gate | NXP states that `UserID` sessions are for grouping objects and are not an authentication function (AN13483, section 7.2.2) | Use one only inside mandatory Platform SCP. Derive the storage key from the PIN, a secret in the application processor and a secret in this chip, so that bypassing the PIN check alone unlocks nothing |
 | Bus protection | `UserID` sessions send the PIN in the clear. The default Platform SCP03 keys are published by NXP | Set unique SCP03 keys on every unit and make Platform SCP mandatory. Limit retries: 60 failed SCP03 handshakes can block the chip permanently† |
 | Messages | X25519 is supported. XSalsa20-Poly1305 is not. AES-GCM is | With the current cipher, each message's shared secret leaves the chip while OSM is unlocked. Moving to AES-GCM could keep it inside |
 | Logins | P-256 signing and HMAC-SHA1/256 are supported | FIDO private keys and TOTP secrets can be used inside the chip and never released |
@@ -538,7 +539,9 @@ confirmed on an SE050E2 before the firmware relies on them.
 
 Sources: NXP [AN12436](https://www.nxp.com/docs/en/application-note/AN12436.pdf)
 (configurations), [AN13014](https://www.nxp.com/docs/en/application-note/AN13014.pdf)
-(SE050 to SE050E changes), [AN12413](https://www.nxp.com/docs/en/application-note/AN12413.pdf)
+(SE050 to SE050E changes),
+[AN13483](https://web.archive.org/web/20240527030123/https://www.mouser.com/pdfDocs/AN13483.pdf)
+(SE050E user guidelines), [AN12413](https://www.nxp.com/docs/en/application-note/AN12413.pdf)
 (applet 3.x commands), AN12514 (applet 3.x user guidelines), the
 [SE050 data sheet](https://www.nxp.com/docs/en/data-sheet/SE050-DATASHEET.pdf)
 and the [FIPS 140-2 security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp3840.pdf).
@@ -550,7 +553,31 @@ Bench tests before the first board order:
 3. After a lockout, try to delete, overwrite and recreate the PIN object and to
    read or use the keys. Everything except deleting the keys must fail.
 
-### 5.6 Secure boot on the ESP32-P4X
+### 5.6 Protocol and UI requirements the appendix relies on
+
+The [brief's appendix](OSM-Brief-Appendix.pdf) marks some attacks as blocked on
+the planned prototype. These items must be in the firmware for that to hold:
+
+1. **Commit to keys before showing the safety code.** The nearby exchange derives
+   its six-digit code from a hash of the two public keys. Someone relaying the
+   Bluetooth traffic can generate keys until both screens show the same code. In
+   five runs this took 150,000 to 1.8 million keys, about a minute or less on one
+   CPU core. Each device must first send a hash of its key and a random nonce,
+   reveal them only after receiving the other device's hash, and include both
+   nonces in the code. An attacker then gets one guess in a million per exchange.
+2. **Keep Platform SCP mandatory** with keys unique to each device, and delete the
+   secure element's key objects after a lockout.
+3. **Give the radio's UART no way to load code**, and disable the processor's ROM
+   download mode and debug port with eFuses.
+4. **Erase every key on lock** and test that none remains in internal or external
+   memory.
+
+Under consideration: show two secret words, derived from the first digits of the
+PIN and a per-device secret, before the rest of the PIN is typed. Coldcard wallets
+do this. It exposes a swapped processor unless the swapped device relays to the
+original one.
+
+### 5.7 Secure boot on the ESP32-P4X
 
 Use the RSA-3072 scheme of Secure Boot v2. The ROM accepts some invalid ECDSA
 signatures on every ESP32-P4 up to chip revision v3.2, and there is no software
