@@ -573,10 +573,12 @@ for that to hold:
 4. **Erase every key on lock** and test that none remains in internal or external
    memory.
 5. **Provide three physical controls.** One momentary button wakes and locks the
-   device and is otherwise multi-purpose. One switch turns the device off. One
-   lockdown switch removes the radio's power and disconnects the USB data lines,
-   and firmware cannot override it. Locking also does both. Charging and local use
-   keep working in lockdown.
+   device and is otherwise multi-purpose. One switch turns the device off, leaving
+   only the charger and the clock powered. One lockdown switch removes the radio's
+   power and disconnects the USB data lines, and firmware cannot override it.
+   Firmware must also do both on every lock (GPIO11 low, GPIO9 high). Charging and
+   local use keep working in lockdown. The [circuit](../hardware/electronics/README.md#physical-controls)
+   is designed and has not been tested on a built board.
 
 Under consideration: show two secret words, derived from the first digits of the
 PIN and a per-device secret, before the rest of the PIN is typed. Coldcard wallets
