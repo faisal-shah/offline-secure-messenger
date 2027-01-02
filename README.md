@@ -33,9 +33,11 @@ and web-app captures with annotated architecture slides and voice-over.
 introduces the concept and the P63 hardware design to security
 practitioners. The
 **[appendix (PDF, 6 pages)](docs/OSM-Brief-Appendix.pdf)** compares the
-development platform with the planned prototype, lists demonstrated and
+planned prototype with the development board as if that board were a finished
+product with all its security features on. It lists demonstrated and
 theoretical attacks on the planned design (in use from a distance, locked,
-powered off, and through the supply chain), states what the hardware has to get right, and links earlier projects. Both share the drawings in
+powered off, and through the supply chain), states what the hardware has to
+get right, and links earlier projects. Both share the drawings in
 [`docs/brief-board.js`](docs/brief-board.js) and the colors in
 [`docs/brief.css`](docs/brief.css): red is what an attacker may control, blue is
 message cleartext and keys. The P63 pictures come from the 3D
