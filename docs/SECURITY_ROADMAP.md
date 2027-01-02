@@ -594,6 +594,61 @@ July 2026). RSA secure boot is not affected. Fault injection has bypassed secure
 boot on the ESP32 and on the ESP32-C3 and C6, so the locked-device guarantee
 must hold even if an attacker can run modified firmware.
 
+### 5.8 Recovery without opening the case
+
+This is the planned recovery design for the P63 board. It is not implemented. It
+needs no hardware beyond the button (GPIO3), the power switch and the USB data
+switch (GPIO9) already on the board.
+
+```mermaid
+stateDiagram-v2
+    state "Bootloader" as Boot
+    state "Normal firmware, USB data off when locked" as App
+    state "Recovery firmware, USB data off" as Rec
+    state "USB data on, signed firmware only" as Load
+    [*] --> Boot: power switch on, or reset
+    Boot --> App: button not held
+    Boot --> Rec: button held 5 s, or no valid firmware
+    App --> Boot: watchdog, or button held 10 s
+    Rec --> Load: correct PIN, data kept
+    Rec --> Load: no PIN, all keys and data erased first
+    Load --> Boot: signature checked and installed
+```
+
+- **Entering recovery.** Turn the device on while holding the button. The
+  bootloader reads GPIO3 and starts a small recovery firmware from its own flash
+  partition. It also does this when no installed firmware passes its signature
+  check. ESP-IDF supports the needed
+  [custom bootloader code](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-guides/bootloader.html#custom-bootloader).
+  Its built-in factory and test partitions cannot be used, because they are
+  incompatible with anti-rollback.
+- **Frozen firmware.** The main loop feeds the processor's hardware watchdog only
+  while the button is released, so a freeze or a 10-second hold resets the device.
+  InfiniTime uses the same method on the PineTime. Faulty firmware could still
+  feed the watchdog. The power switch does not depend on firmware and always
+  forces a restart.
+- **Who may install.** Recovery accepts only firmware signed with the device's
+  keys and not older than the anti-rollback version. With the correct PIN, checked
+  by the secure element, data is kept. Without it, recovery first deletes the
+  secure element's keys and erases the data. A thief therefore cannot quietly
+  replace the firmware and return the device. Unsigned firmware is never accepted,
+  even after an erase.
+- **USB data.** It stays off until the PIN is accepted or the erase has finished.
+  The lockdown switch still wins, so recovery must ask the user to release it.
+- **Broken bootloader.** On chip revision v3, which the ESP32-P4X uses, the ROM can
+  load a [second copy of the bootloader](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-guides/bootloader.html#recovery-bootloader)
+  when the first fails to load. Program that copy and its eFuse address during
+  assembly. Updates must never replace both copies, or the recovery firmware and
+  the normal firmware, in one step.
+- **What remains.** If both bootloader copies or the recovery firmware are
+  damaged along with the normal firmware, the device cannot be recovered, because
+  section 5.6 disables the ROM's download mode. A blank board is programmed once
+  through the internal J2 pads before that mode is disabled.
+
+Before relying on this, test every path on a built board, including power loss
+during each step, and confirm that the secure element allows key deletion without
+the PIN.
+
 ## 6. Staged roadmap
 
 Stages are gated; do not advance on a proposal without exit evidence. Costs are
