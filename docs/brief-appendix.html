@@ -3,136 +3,158 @@
 <head>
 <meta charset="utf-8">
 <title>Offline Secure Messenger: appendix</title>
+<link rel="stylesheet" href="brief.css">
 <style>
-@page { size: 8.5in 11in; margin: 0; }
-:root { --ink:#15181b; --mid:#5d646b; --rule:#c9cdd1; --grey:#cfd1d3; --hot:#ff6a1a; }
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { font: 400 11pt/1.4 "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; }
-.page { width: 8.5in; height: 11in; padding: .55in .6in .5in; overflow: hidden; break-after: page; display: flex; flex-direction: column; }
-.page:last-of-type { break-after: auto; }
+body { font-size: 11pt; line-height: 1.4; }
+.page { padding: .55in .6in .5in; }
 h1 { font: 700 27pt/1.1 "IBM Plex Sans Condensed"; letter-spacing: -.008em; }
 h3 { font: 700 15pt/1.25 "IBM Plex Sans Condensed"; }
 .sub { font-size: 11.5pt; margin-top: .07in; }
-svg { display: block; width: 100%; height: auto; overflow: visible; }
-svg text { font-family: "IBM Plex Sans"; fill: var(--ink); }
-svg .m { font-family: "IBM Plex Mono"; }
-svg .c { font-family: "IBM Plex Sans Condensed"; font-weight: 700; }
-svg .b { font-weight: 600; }
-a { color: inherit; text-decoration-thickness: .5pt; text-underline-offset: 2pt; }
-.split { display: grid; grid-template-columns: 2.55in 1fr; gap: .32in; margin-top: .2in; }
-.atk > div { display: grid; grid-template-columns: .3in 1fr; padding: .08in 0 .085in; border-top: .7pt solid var(--rule); }
-.atk b { font-weight: 600; }
-.atk p { font-size: 10.5pt; line-height: 1.36; }
-.n { width: .2in; height: .2in; border-radius: 50%; border: 1.2pt solid var(--ink); font: 600 8.5pt/.168in "IBM Plex Sans"; text-align: center; margin-top: .005in; }
+.split { display: grid; grid-template-columns: 2.72in 1fr; gap: .27in; margin-top: .15in; }
+.side { align-self: start; padding: .17in .17in .18in; display: flex; flex-direction: column; align-items: center; gap: .16in; }
+.side .key { width: 100%; gap: .06in; }
+.side .key span { font-size: 9.6pt; padding: .04in .05in; }
+.marks { width: 100%; display: grid; gap: .07in; font-size: 10pt; line-height: 1.3; }
+.marks > div { display: flex; gap: .09in; align-items: center; }
+.atk > div { display: grid; grid-template-columns: .31in 1fr; padding: .08in 0 .085in; border-top: .7pt solid var(--rule); }
+.atk > div:first-child { border-top: 0; padding-top: 0; }
+.atk p { font-size: 10.4pt; line-height: 1.35; }
+.roomy .atk > div { padding: .13in 0 .14in; } .roomy .atk > div:first-child { padding-top: 0; } .roomy .atk p { font-size: 11.5pt; line-height: 1.4; }
+.roomy .split { grid-template-columns: 2.95in 1fr; }
+.tight .split { grid-template-columns: 2.5in 1fr; gap: .25in; margin-top: .12in; } .tight .atk > div { padding: .082in 0 .086in; } .tight .atk > div:first-child { padding-top: 0; } .tight .atk p { font-size: 10.4pt; line-height: 1.34; } .tight .side .key span { font-size: 8.9pt; }
+.n { flex: none; width: .21in; height: .21in; border-radius: 50%; border: 1.3pt solid var(--ink); background: #fff; color: var(--ink); font: 600 8.8pt/.172in "IBM Plex Sans"; text-align: center; }
 .n.k { background: var(--ink); color: #fff; }
-.key { display: flex; gap: .09in; align-items: center; font-size: 10pt; margin-top: .08in; }
-.key .n { margin: 0; flex: none; }
-.so { margin-top: auto; border-top: 1.4pt solid var(--ink); padding-top: .13in; }
+.n.q { background: var(--ink); color: #fff; border-radius: .05in; }
+.locked .n.k, .off .n.k { border-color: #fff; }
 table { width: 100%; border-collapse: collapse; }
-td, th { text-align: left; vertical-align: top; padding: .07in .18in .07in 0; border-top: .7pt solid var(--rule); font-size: 10.4pt; line-height: 1.33; }
-th { border-top: 0; font: 700 12.5pt/1.2 "IBM Plex Sans Condensed"; }
-td:first-child { font-weight: 600; width: 1.15in; }
-td:nth-child(2) { width: 3in; }
-.pic td { border: 0; padding: .02in 0 .16in; }
-.pic svg { width: 2.08in; }
-.sc { display: grid; grid-template-columns: 1fr 1fr; gap: .13in .4in; margin-top: .13in; }
-.sc > div { border-top: 1.4pt solid var(--ink); padding-top: .07in; }
-.sc svg { width: 93%; margin: .08in 0 .06in; }
-.sc p { font-size: 10.4pt; line-height: 1.35; }
-.sc .who { font-weight: 600; }
-.fix td { padding: .045in 0; }
-.fix td:first-child { width: 1.05in; }
-.fix td:nth-child(2) { width: auto; }
-sup { font-size: .68em; line-height: 0; font-weight: 600; margin-left: .05em; }
-.refs { margin-top: auto; border-top: .7pt solid var(--ink); padding-top: .06in; columns: 2; column-gap: .3in; font-size: 7.4pt; line-height: 1.3; }
+td, th { text-align: left; vertical-align: top; }
+.cmp { table-layout: fixed; width: calc(100% + .2in); margin: .13in -.1in 0; border-collapse: separate; border-spacing: .1in 0; font-size: 10.2pt; line-height: 1.3; }
+.cmp td { padding: .047in .15in .052in; }
+.cmp tr + tr + tr td { border-top: .7pt solid var(--rule); }
+.cmp td:first-child { font-weight: 600; width: 1.2in; padding-left: 0; padding-right: 0; }
+.cmp td:nth-child(2), .cmp td:nth-child(3) { background: var(--card); }
+.cmp tr:first-child td:nth-child(n+2) { border-radius: .14in .14in 0 0; padding: .14in .15in .13in; }
+.cmp tr:last-child td:nth-child(n+2) { border-radius: 0 0 .14in .14in; padding-bottom: .11in; }
+.cmp .chip { margin: 0 auto .13in; }
+.cmp svg { width: 2.16in; margin: 0 auto; }
+.sc { display: grid; grid-template-columns: 1fr 1fr; gap: .14in .2in; margin-top: .12in; }
+.sc > div { padding: .09in .17in .09in; }
+.sc svg { width: 93%; margin: .08in 0 .07in; }
+.sc p { font-size: 10pt; line-height: 1.32; }
+.sc .who { font-weight: 600; font-size: 10.4pt; }
+.fix { margin-top: .05in; font-size: 10.2pt; line-height: 1.3; }
+.fix td, .fix th { padding: .04in .15in .045in 0; }
+.fix tr + tr td { border-top: .7pt solid var(--rule); }
+.fix th { font: 700 12pt/1.2 "IBM Plex Sans Condensed"; }
+.fix td:first-child { font-weight: 600; width: 1.1in; }
+.so { margin-top: .13in; }
+sup { margin-left: .05em; }
+.refs { margin-top: auto; border-top: .7pt solid var(--ink); padding-top: .06in; columns: 2; column-gap: .3in; font-size: 7.6pt; line-height: 1.3; }
 .refs p { break-inside: avoid; padding-left: .17in; text-indent: -.17in; }
 .refs span { display: inline-block; width: .17in; text-indent: 0; font-weight: 600; }
-.page:has(.refs) .so { margin-top: .12in; }
 </style>
 </head>
 <body>
 
-<section class="page">
+<section class="page" data-doc="OSM appendix, page">
   <h1>Appendix: what runs today and what’s next</h1>
-  <table style="margin-top:.16in">
-    <tr><th></th><th>Development platform, now</th><th>Prototype, built like early production</th></tr>
-    <tr class="pic"><td></td><td><svg id="now" viewBox="0 326 650 974" role="img" aria-label="Today one chip holds the radio, the application and the keys."></svg></td><td><svg id="next" viewBox="0 326 650 974" role="img" aria-label="The prototype separates radio, application processor and secure element."></svg></td></tr>
-    <tr><td>Board</td><td>Off-the-shelf ESP32-S3 touchscreen board</td><td>A custom board, designed but not built yet: ESP32&#8209;P4X, SE050E2 secure element, CC2340R5 radio</td></tr>
+  <div class="key" style="margin:.14in auto 0;position:relative;left:.65in"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
+  <table class="cmp">
+    <tr><td></td>
+      <td><h3 class="chip">Development board today</h3><svg id="now" viewBox="-3 327 656 966" role="img" aria-label="Today one chip holds the radio, the application and the keys."></svg></td>
+      <td><h3 class="chip">Planned prototype</h3><svg id="next" viewBox="-3 327 656 966" role="img" aria-label="The prototype separates radio, application processor and secure element."></svg></td></tr>
+    <tr><td>Board</td><td>Off-the-shelf, with an ESP32-S3 and a touchscreen</td><td>Custom, designed but not built yet: ESP32&#8209;P4X, SE050E2, CC2340R5</td></tr>
     <tr><td>If Bluetooth is hacked</td><td>The attacker is in the same memory as your messages and keys</td><td>The attacker is stuck in a separate chip that has no message cleartext or keys</td></tr>
     <tr><td>Where keys are stored</td><td>In ordinary flash memory, where they can be copied</td><td>In the secure element, a chip built to resist physical attack</td></tr>
     <tr><td>Forward secrecy</td><td>None. A stolen key also decrypts old messages</td><td>Every message gets its own key, erased after use (Double Ratchet)</td></tr>
-    <tr><td>Wrong PINs</td><td>The software makes you wait, up to 5 minutes. It doesn’t erase anything, so that development stays practical</td><td>The secure element counts them and permanently locks the keys after too many. The processor then tells it to delete them</td></tr>
+    <tr><td>Wrong PINs</td><td>The software makes you wait, up to 5 minutes, but erases nothing</td><td>After too many, the secure element locks the keys for good. They are then deleted</td></tr>
     <tr><td>Stolen while locked</td><td>A thief can copy the memory and guess the PIN on a faster computer</td><td>A thief gets only ciphertext</td></tr>
     <tr><td>Startup checks</td><td>Secure boot and flash encryption are off</td><td>Both are on, and you can use your own signing keys</td></tr>
     <tr><td>Link to phone</td><td>Bluetooth and USB</td><td>Bluetooth and USB. USB data is disconnected while locked</td></tr>
-    <tr><td>Software</td><td>Messaging, key exchange, PIN lock and signed updates work, with automated tests</td><td>Starts from the same code, which outside experts and testers will help rework</td></tr>
+    <tr><td>Software</td><td>Messaging, logins and signed updates work, with automated tests</td><td>Starts from the same code, which outside experts and testers will help rework</td></tr>
     <tr><td>Outside review</td><td>None yet</td><td>Needed before anyone relies on it</td></tr>
   </table>
 </section>
 
-<section class="page">
+<section class="page" data-doc="OSM appendix, page">
   <h1>Attacks from a distance, while you’re using it</h1>
   <p class="sub">The attacker never touches the device and can’t see the screen.</p>
   <div class="split">
-    <div>
-      <svg id="b1" viewBox="0 60 650 1240" role="img" aria-label="The unlocked board with attack numbers placed on the parts they target."></svg>
-      <div style="margin-top:.2in"><div class="key"><span class="n k"></span>shown to work on similar parts</div><div class="key"><span class="n"></span>possible in theory</div></div>
-      <p style="margin-top:.16in;font-size:9.5pt">None of these has been tried against OSM.</p>
+    <div class="side on">
+      <h3 class="chip">Unlocked and in use</h3>
+      <svg id="b1" viewBox="-3 78 656 1215" role="img" aria-label="The unlocked board with attack numbers placed on the parts they target."></svg>
+      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
+      <div class="marks"><div><span class="n k"></span>Shown to work on similar parts</div><div><span class="n"></span>Possible in theory</div></div>
+      <p style="width:100%;font-size:10pt;line-height:1.35">None of these attacks has been tried against OSM.</p>
     </div>
     <div class="atk" id="a1"></div>
   </div>
 </section>
 
-<section class="page">
+<section class="page" data-doc="OSM appendix, page">
   <h1>Attacks on a stolen device that is locked</h1>
   <p class="sub">It is switched on, but the thief doesn’t know the PIN.</p>
   <div class="split">
-    <div><svg id="b2" viewBox="0 326 650 974" role="img" aria-label="The locked board with attack numbers placed on the parts they target."></svg></div>
+    <div class="side locked">
+      <h3 class="chip">Locked</h3>
+      <svg id="b2" viewBox="-3 327 656 966" role="img" aria-label="The locked board with attack numbers placed on the parts they target."></svg>
+      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
+      <div class="marks"><div><span class="n k"></span>Shown to work on similar parts</div><div><span class="n"></span>Possible in theory</div></div>
+    </div>
     <div class="atk" id="a2"></div>
   </div>
 </section>
 
-<section class="page">
+<section class="page roomy" data-doc="OSM appendix, page">
   <h1>Attacks on a stolen device that is switched off</h1>
   <p class="sub">A thief can simply switch it on, so the attacks on the previous page apply too, except number 7. The ones below work even without power.</p>
   <div class="split">
-    <div><svg id="b3" viewBox="0 326 650 974" role="img" aria-label="The powered-off board with attack numbers placed on the parts they target."></svg></div>
+    <div class="side off">
+      <h3 class="chip">Switched off</h3>
+      <svg id="b3" viewBox="-3 327 656 966" role="img" aria-label="The powered-off board with attack numbers placed on the parts they target."></svg>
+      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
+      <div class="marks"><div><span class="n k"></span>Shown to work on similar parts</div><div><span class="n"></span>Possible in theory</div></div>
+    </div>
     <div class="atk" id="a3"></div>
   </div>
 </section>
 
-<section class="page">
+<section class="page" data-doc="OSM appendix, page">
   <h1>Supply chain attacks that pass inspection</h1>
-  <p class="sub">Hardware can be altered in the factory or in shipping.<sup data-r="nsa"></sup> Assume the board’s traces, parts and markings all pass inspection. Black marks the parts where each attack could still hide.</p>
+  <p class="sub">Hardware can be altered in the factory or in shipping.<sup data-r="nsa"></sup> Assume the board’s traces, parts and markings all pass inspection. Red marks the parts where each attack could still hide.</p>
   <div class="sc">
-    <div><h3>1. Counterfeit or modified chip</h3><p class="who">The attacker needs to get hold of the device.</p><svg id="s1" viewBox="0 0 700 300" role="img" aria-label="An attacker guesses every PIN on a device whose processor or secure element is fake."></svg><p>A counterfeit secure element could allow brute-force PIN guessing. A fake Trezor wallet had a swapped processor with its firmware checks removed.<sup data-r="tre"></sup></p></div>
-    <div><h3>2. Hardware keylogging</h3><p class="who">The attacker needs to get hold of the device.</p><svg id="s2" viewBox="0 0 700 300" role="img" aria-label="Hidden memory in the touchscreen, processor or secure element is read out from a stolen device."></svg><p>Hidden memory logs your PIN, messages or keys for a thief to read out later. Soviet bugs hidden in US embassy typewriters logged keystrokes.<sup data-r="gun"></sup></p></div>
-    <div><h3>3. Hidden RF transmitter</h3><p class="who">The attacker needs to be nearby.</p><svg id="s3" viewBox="0 0 700 300" role="img" aria-label="A hidden transmitter in the touchscreen, processor or secure element sends cleartext to a receiver nearby."></svg><p>A tiny transmitter inside the part exfiltrates what it sees. The NSA’s COTTONMOUTH implant hid one inside a USB plug.<sup data-r="cot"></sup></p></div>
-    <div><h3>4. Covert channel in the ciphertext</h3><p class="who">The attacker can be anywhere.</p><svg id="s4" viewBox="0 0 700 300" role="img" aria-label="Ciphertext leaves through the normal radio with the letters of meet library hidden in it. The attacker picks them out and reassembles the message."></svg><p>The processor could hide anything in there, as Dark Skippy does with wallet seeds.<sup data-r="dark"></sup> The secure element could generate weak keys, by design<sup data-r="dual"></sup> or by mistake.<sup data-r="roca"></sup></p></div>
+    <div class="card"><h3>1. Counterfeit or modified chip</h3><p class="who">The attacker needs to get hold of the device.</p><svg id="s1" viewBox="0 0 700 300" role="img" aria-label="An attacker guesses every PIN on a device whose processor or secure element is fake."></svg><p>A counterfeit secure element could allow brute-force PIN guessing. A fake Trezor wallet had a swapped processor with its firmware checks removed.<sup data-r="tre"></sup></p></div>
+    <div class="card"><h3>2. Hardware keylogging</h3><p class="who">The attacker needs to get hold of the device.</p><svg id="s2" viewBox="0 0 700 300" role="img" aria-label="Hidden memory in the touchscreen, processor or secure element is read out from a stolen device."></svg><p>Hidden memory logs your PIN, messages or keys for a thief to read out later. Soviet bugs hidden in US embassy typewriters logged keystrokes.<sup data-r="gun"></sup></p></div>
+    <div class="card"><h3>3. Hidden RF transmitter</h3><p class="who">The attacker needs to be nearby.</p><svg id="s3" viewBox="0 0 700 300" role="img" aria-label="A hidden transmitter in the touchscreen, processor or secure element sends cleartext to a receiver nearby."></svg><p>A tiny transmitter inside the part exfiltrates what it sees. The NSA’s COTTONMOUTH implant hid one inside a USB plug.<sup data-r="cot"></sup></p></div>
+    <div class="card"><h3>4. Covert channel in the ciphertext</h3><p class="who">The attacker can be anywhere.</p><svg id="s4" viewBox="0 0 700 300" role="img" aria-label="Ciphertext leaves through the normal radio with the letters of meet library hidden in it. The attacker picks them out and reassembles the message."></svg><p>The processor could hide your message in the ciphertext, much as Dark Skippy hides wallet seeds in signatures.<sup data-r="dark"></sup> The secure element could generate weak keys, by design<sup data-r="dual"></sup> or by mistake.<sup data-r="roca"></sup></p></div>
   </div>
   <div class="so">
     <h3>What can catch them, and what can’t</h3>
-    <table class="fix" style="margin-top:.05in">
-      <tr><td>Certificate</td><td>NXP signs one for every SE050E2.<sup data-r="cert"></sup> It exposes a counterfeit, but not a modified genuine chip.</td></tr>
-      <tr><td>X-ray</td><td>It can show an extra chip inside a part, but not a change within a chip.</td></tr>
-      <tr><td>Radio scan</td><td>It can find a hidden transmitter, unless the transmitter is silent during the scan.</td></tr>
-      <tr><td>Infrared</td><td>It can show added circuits,<sup data-r="iris"></sup> but these chips have to be decapped, so it only works on samples.</td></tr>
+    <table class="fix">
+      <tr><th></th><th style="width:3.05in">What it catches</th><th>What it misses</th></tr>
+      <tr><td>Certificate</td><td>A counterfeit, which lacks NXP’s signature<sup data-r="cert"></sup></td><td>A genuine chip that was modified</td></tr>
+      <tr><td>X-ray</td><td>An extra chip inside a part</td><td>A change within a chip</td></tr>
+      <tr><td>Radio scan</td><td>A hidden transmitter</td><td>One that is silent during the scan</td></tr>
+      <tr><td>Infrared</td><td>Added circuits in a decapped sample<sup data-r="iris"></sup></td><td>The device you use, which can’t be decapped</td></tr>
     </table>
-    <p style="margin-top:.07in;font-size:10.4pt;line-height:1.33">None of these detects a covert channel, and some changes to a chip show up in no image.<sup data-r="bec"></sup> Combining entropy from both chips would stop one backdoored chip from generating weak keys.</p>
+    <p style="margin-top:.05in;font-size:10.2pt;line-height:1.3">None of these detects a covert channel, and some changes to a chip show up in no image.<sup data-r="bec"></sup> Combining entropy from both chips would stop one backdoored chip from generating weak keys.</p>
   </div>
 </section>
 
-<section class="page">
+<section class="page tight" data-doc="OSM appendix, page">
   <h1>What the hardware has to get right</h1>
   <p class="sub">Firmware can be fixed after devices ship. These things can’t, so they have to be right from the start.</p>
-  <div class="split" style="margin-top:.1in">
-    <div><svg id="b4" viewBox="0 326 650 974" role="img" aria-label="The planned board with a number on the part each requirement applies to."></svg></div>
+  <div class="split">
+    <div class="side card">
+      <h3 class="chip">Planned board</h3>
+      <svg id="b4" viewBox="-3 327 656 966" role="img" aria-label="The planned board with a number on the part each requirement applies to."></svg>
+      <div class="key"><span class="s">Holds message cleartext or keys</span><span class="a">Assume an attacker controls it</span></div>
+    </div>
     <div class="atk" id="a4"></div>
   </div>
-  <div class="so" style="margin-top:0;padding-top:.06in">
+  <div class="so" style="margin-top:.1in">
     <h3>Earlier projects that keep messages on separate hardware</h3>
-    <table class="fix" style="margin-top:.05in">
+    <table class="fix">
       <tr><td><a href="https://github.com/maqp/tfc">Tinfoil Chat</a></td><td>Three computers per person, wired so data flows only one way between them.</td></tr>
       <tr><td><a href="https://qryptr.com">qryptr</a></td><td>A handheld with no radio. Messages move to and from the phone as QR codes.</td></tr>
       <tr><td><a href="https://betrusted.io">Precursor</a></td><td>A handheld with an open processor design that owners can inspect.</td></tr>
@@ -214,52 +236,52 @@ const NEEDS = [
   ["k",[530,880],"The display cable is short and shielded.","Everything you read travels through it, and an antenna nearby could pick it up."],
   ["k",[325,1236],"Locking disconnects USB data.","A locked device can charge from a cable, but nothing at the other end can talk to it."],
 ];
-const list=(id,rows)=>document.getElementById(id).innerHTML=rows.map((r,i)=>`<div><span class="n ${r[0]==="k"?"k":""}">${i+1}</span><p><b>${r[2]}</b> ${r[3]}</p></div>`).join("");
-const marks=rows=>rows.map((r,i)=>`<circle cx="${r[1][0]}" cy="${r[1][1]}" r="27" fill="${r[0]==="k"?INK:W}" stroke="${r[0]==="k"?W:INK}" stroke-width="5"/>`+T(r[1][0],r[1][1]+12,i+1,34,"b",MA+(r[0]==="k"?" "+fill(W):""))).join("");
-const phone=x=>`<path d="M${x+60} 78 H${x+BW-60} V176 A40 40 0 0 1 ${x+BW-100} 216 H${x+100} A40 40 0 0 1 ${x+60} 176 Z" fill="${GREY}" stroke="${INK}" stroke-width="5"/>`+R(x+54,70,BW-108,12,W)+T(x+BW/2,158,"Phone",34,"b",MA)+[26,48,70].map(r=>P(`M${x+229-r} ${BY-14} A${r} ${r} 0 0 1 ${x+229+r} ${BY-14}`,INK,5)).join("");
-list("a1",REMOTE); list("a2",LOCKED); list("a3",OFF); list("a4",NEEDS);
-document.getElementById("b1").innerHTML=phone(0)+board(0,false)+marks(REMOTE);
-document.getElementById("b2").innerHTML=board(0,true)+marks(LOCKED);
-document.getElementById("b3").innerHTML=board(0,true)+marks(OFF);
-document.getElementById("b4").innerHTML=board(0,false)+marks(NEEDS);
+const list=(id,rows,cls)=>document.getElementById(id).innerHTML=rows.map((r,i)=>`<div><span class="n ${cls||(r[0]==="k"?"k":"")}">${i+1}</span><p><b>${r[2]}</b> ${r[3]}</p></div>`).join("");
+/* round markers are attacks, filled when shown to work; square markers are requirements */
+const marks=(rows,square)=>rows.map((r,i)=>{const [x,y]=r[1], k=r[0]==="k", at=`fill="${k?INK:W}" stroke="${k?W:INK}" stroke-width="5"`; return (square?`<rect x="${x-26}" y="${y-26}" width="52" height="52" rx="12" ${at}/>`:`<circle cx="${x}" cy="${y}" r="28" ${at}/>`)+T(x,y+12,i+1,35,"b",MA+(k?" "+fill(W):""));}).join("");
+list("a1",REMOTE); list("a2",LOCKED); list("a3",OFF); list("a4",NEEDS,"q");
+document.getElementById("b1").innerHTML=phone()+waves()+T(BW/2,158,"Phone",34,"b",MA)+board(false)+marks(REMOTE);
+document.getElementById("b2").innerHTML=board(true)+marks(LOCKED);
+document.getElementById("b3").innerHTML=board(true)+marks(OFF);
+document.getElementById("b4").innerHTML=board(false)+marks(NEEDS,true);
 
-/* today's single-chip board beside the planned one */
+/* today's single-chip board beside the planned one: the radio is part of the chip that holds everything */
 (() => {
-  const y=v=>BY+v;
+  const y=v=>BY+v, w=fill(W);
   let o=R(0,BY,BW,BH,W,40,`stroke="${INK}" stroke-width="5"`);
   for(const [a,b] of [[38,38],[BW-38,38],[38,BH-38],[BW-38,BH-38]]) o+=`<circle cx="${a}" cy="${y(b)}" r="13" fill="${W}" stroke="${INK}" stroke-width="4"/>`;
-  for(let i=0;i<7;i++) o+=P(`M410 ${y(510+i*18)} H${BW-60}`,HOT,5);
-  for(let i=0;i<4;i++) o+=P(`M${84+i*34} ${y(660)} V${y(730)}`,HOT,5);
-  o+=R(64,y(64),346,596,HOT,8,`stroke="${INK}" stroke-width="5"`);
-  o+=P(`M110 ${y(160)} V${y(94)} H146 V${y(140)} H182 V${y(94)} H218 V${y(140)} H254 V${y(94)} H290 V${y(140)} H326 V${y(94)} H384`,INK,7);
-  o+=T(94,y(232),"ESP32-S3",36,"b")+["Radio","Application","Keys"].map((t,i)=>T(94,y(300+i*48),t,31)).join("")+secret(94,y(490),30,38);
-  o+=R(BW-66,y(486),30,160,HOT,4,`stroke="${INK}" stroke-width="4"`)+T(BW-36,y(458),"Touchscreen",31,"b",'text-anchor="end"');
+  for(let i=0;i<7;i++) o+=P(`M410 ${y(510+i*18)} H${BW-60}`,SECRET,5);
+  for(let i=0;i<4;i++) o+=P(`M${84+i*34} ${y(660)} V${y(730)}`,SECRET,5);
+  o+=R(64,y(64),346,596,SECRET,8,`stroke="${INK}" stroke-width="5"`)+T(94,y(112),"ESP32-S3",36,"b",w);
+  o+=R(92,y(136),290,130,BAD,6,`stroke="${INK}" stroke-width="4"`)+P(`M116 ${y(216)} V${y(160)} H146 V${y(200)} H176 V${y(160)} H206 V${y(200)} H236 V${y(160)} H266 V${y(200)} H296 V${y(160)} H356`,INK,6)+T(140,y(250),"Radio",31,"b");
+  o+=T(94,y(330),"Application",31,"b",w)+T(94,y(374),"Keys",31,"b",w)+secret(94,y(448),30,38,"",w);
+  o+=R(BW-66,y(486),30,160,SECRET,4,`stroke="${INK}" stroke-width="4"`)+T(BW-36,y(458),"Touchscreen",31,"b",'text-anchor="end"');
   for(let i=0;i<4;i++) o+=R(68+i*34,y(726),13,14,INK)+R(68+i*34,y(872),13,14,INK);
-  o+=R(52,y(740),166,132,HOT,5,`stroke="${INK}" stroke-width="5"`)+T(68,y(782),"Flash",31,"b")+T(68,y(824),"Keys",31);
+  o+=R(52,y(740),166,132,SECRET,5,`stroke="${INK}" stroke-width="5"`)+T(68,y(782),"Flash",31,"b",w)+T(68,y(824),"Keys",31,"",w);
   document.getElementById("now").innerHTML=o;
-  document.getElementById("next").innerHTML=board(0,false);
+  document.getElementById("next").innerHTML=board(false);
 })();
-/* supply chain: the same five parts four times; black = could be the altered part */
+/* supply chain: the same five parts four times; red = could be the altered part */
 (() => {
   const PARTS={screen:[16,20,160,260,"Touchscreen"],cpu:[200,20,152,128,"Application","processor"],se:[200,176,152,104,"Secure","element"],radio:[376,20,82,128,"Radio"],flash:[376,176,82,104,"Flash"]};
   const dev=bad=>{
-    let o=R(0,2,474,296,GREY,22,`stroke="${INK}" stroke-width="4"`)+P("M176 84 H200 M276 148 V176 M352 72 H376 M352 130 H364 V228 H376","#8d949a",5);
+    let o=R(0,2,474,296,W,22,`stroke="${INK}" stroke-width="4"`)+P("M176 84 H200 M276 148 V176 M352 72 H376 M352 130 H364 V228 H376",INK,4);
     for(const [k,[x,y,w,h,...l]] of Object.entries(PARTS)){const b=bad.includes(k);
-      o+=R(x,y,w,h,b?INK:W,6,`stroke="${b?INK:"#8d949a"}" stroke-width="3"`)+l.map((s,i)=>T(x+11,y+31+i*26,s,23,"b",fill(b?W:MID))).join("");}
+      o+=R(x,y,w,h,b?BAD:W,6,`stroke="${INK}" stroke-width="3.5"`)+l.map((t,i)=>T(x+11,y+31+i*26,t,23,"b")).join("");}
     return o;};
-  const tag=(x,y,s,w)=>R(x,y,w,32,HOT,4)+T(x+w/2,y+23,s,20,"m",MA);
+  const tag=(x,y,s,w)=>R(x,y,w,33,SECRET,4)+T(x+w/2,y+24,s,21,"m",MA+" "+fill(W));
   const arrow=(x1,x2,y)=>P(`M${x1} ${y} H${x2} M${x2+(x1<x2?-13:13)} ${y-10} L${x2} ${y} L${x2+(x1<x2?-13:13)} ${y+10}`,INK,4.5);
-  const waves=(x,y)=>[14,27,40].map(r=>P(`M${x+r*.7} ${y-r*.7} A${r} ${r} 0 0 1 ${x+r*.7} ${y+r*.7}`,HOT,5)).join("")+`<circle cx="${x}" cy="${y}" r="5" fill="${HOT}"/>`;
+  const emit=(x,y)=>[14,27,40].map(r=>P(`M${x+r*.7} ${y-r*.7} A${r} ${r} 0 0 1 ${x+r*.7} ${y+r*.7}`,INK,5.5)).join("")+`<circle cx="${x}" cy="${y}" r="5.5" fill="${INK}"/>`;
   const put=(id,s)=>document.getElementById(id).innerHTML=s;
   const all=["cpu","se","screen"];
-  put("s1",dev(["cpu","se"])+["000000","000001","000002","…"].map((s,i)=>T(560,72+i*36,s,27,"m")).join("")+R(552,196,118,40,HOT,4)+T(560,225,"482913",27,"m")+arrow(540,486,150));
-  put("s2",dev(all)+["482913",...SECRET].map((l,i)=>tag(20,66+i*42,l,152)).join("")+tag(284,102,"key",58)+tag(286,243,"key",58)+arrow(486,540,150)+R(552,76,148,148,HOT,6)+["482913",...SECRET].map((s,i)=>T(563,110+i*32,s,18,"m")).join(""));
-  put("s3",dev(all)+waves(80,160)+waves(302,114)+waves(306,242)+[30,52,74].map(r=>P(`M${506+r*.7} ${150-r*.7} A${r} ${r} 0 0 1 ${506+r*.7} ${150+r*.7}`,HOT,5)).join("")+P("M640 236 V120 M640 150 L612 110 M640 150 L668 110 M612 236 H668",INK,6)+R(508,244,214,58,HOT,4)+T(615,268,"Let's meet secretly",21,"",MA)+T(615,292,"at the library.",21,"",MA));
+  put("s1",dev(["cpu","se"])+["000000","000001","000002","…"].map((s,i)=>T(560,72+i*36,s,27,"m")).join("")+R(552,196,118,40,SECRET,4)+T(560,225,"482913",27,"m",fill(W))+arrow(540,486,150));
+  put("s2",dev(all)+["482913",...WORDS].map((l,i)=>tag(20,66+i*42,l,152)).join("")+tag(284,102,"key",58)+tag(286,243,"key",58)+arrow(486,522,150)+R(532,70,182,160,SECRET,6)+["482913",...WORDS].map((s,i)=>T(544,108+i*35,s,22,"m",fill(W))).join(""));
+  put("s3",dev(all)+emit(80,160)+emit(312,112)+emit(312,246)+[30,52,74].map(r=>P(`M${506+r*.7} ${150-r*.7} A${r} ${r} 0 0 1 ${506+r*.7} ${150+r*.7}`,INK,5)).join("")+P("M640 236 V120 M640 150 L612 110 M640 150 L668 110 M612 236 H668",INK,6)+R(508,244,214,58,SECRET,4)+T(615,268,"Let's meet secretly",21,"",MA+" "+fill(W))+T(615,292,"at the library.",21,"",MA+" "+fill(W)));
   /* toy covert channel: the message's letters replace characters of the base64 ciphertext */
   const ct=[...THREAD[2].env.split(":")[3].slice(0,40)], word="meet library", at=[2,5,8,11,13,17,20,24,27,30,33];
   [...word.replace(/ /g,"")].forEach((ch,i)=>ct[at[i]]=ch);
-  const c=ct.map((ch,i)=>{const x=534+(i%10)*16.5, y=42+Math.floor(i/10)*38; return (at.includes(i)?R(x-1.5,y-24,18,32,HOT,2):"")+T(x,y,ch,25,"m",at.includes(i)?'font-weight="600"':"");}).join("");
-  put("s4",dev(["cpu","se"])+arrow(460,522,84)+c+P("M616 176 V218 M606 205 L616 218 L626 205",INK,4.5)+R(534,230,164,44,HOT,4)+T(616,260,word,26,"b",MA));
+  const c=ct.map((ch,i)=>{const x=534+(i%10)*16.5, y=42+Math.floor(i/10)*38; return (at.includes(i)?R(x-1.5,y-24,18,32,SECRET,2):"")+T(x,y,ch,25,"m",at.includes(i)?'font-weight="600" '+fill(W):"");}).join("");
+  put("s4",dev(["cpu","se"])+arrow(460,522,84)+c+P("M616 176 V218 M606 205 L616 218 L626 205",INK,4.5)+R(534,230,164,44,SECRET,4)+T(616,260,word,26,"b",MA+" "+fill(W)));
 })();
 
 /* number the references in reading order and list them at the foot of their page */

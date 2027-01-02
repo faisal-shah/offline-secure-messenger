@@ -1,0 +1,28 @@
+/* Shared by brief.html and brief-appendix.html.
+   Blue always means message cleartext or keys. Red always means an attacker may control it.
+   No other hue is used. Panels go from light to dark: unlocked, locked, switched off. */
+@page { size: 8.5in 11in; margin: 0; }
+:root { --ink:#15181b; --mid:#555c63; --rule:#bfc4c9; --card:#eef0f2; --secret:#1d4fd7; --secret-tint:#dbe5ff; --bad:#ff6158; --bad-tint:#ffdcd9; --on:#e3e7ea; --locked:#4b545d; --off:#23282d; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; counter-reset: page; }
+.page { position: relative; width: 8.5in; height: 11in; overflow: hidden; break-after: page; display: flex; flex-direction: column; counter-increment: page; }
+.page:last-of-type { break-after: auto; }
+.page::after { content: attr(data-doc) " " counter(page); position: absolute; right: .6in; bottom: .27in; font-size: 8pt; color: var(--mid); }
+p { text-wrap: pretty; }
+b { font-weight: 600; }
+a { color: inherit; text-decoration-thickness: .6pt; text-underline-offset: 2pt; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font-family: "IBM Plex Sans"; fill: var(--ink); }
+svg .m { font-family: "IBM Plex Mono"; }
+svg .c { font-family: "IBM Plex Sans Condensed"; font-weight: 700; }
+svg .b { font-weight: 600; }
+sup { font-size: .68em; line-height: 0; font-weight: 600; }
+.chip { font: 700 15pt/1.25 "IBM Plex Sans Condensed"; color: #fff; background: var(--ink); border-radius: 99px; padding: .04in .2in .055in; width: max-content; }
+.key { display: grid; gap: .07in; justify-items: stretch; width: max-content; }
+.key span { border-radius: 99px; padding: .05in .2in; font-weight: 600; font-size: 11.5pt; line-height: 1.25; text-align: center; }
+.key .s { background: var(--secret); color: #fff; }
+.key .a { background: var(--bad); color: var(--ink); }
+.on { background: var(--on); } .locked { background: var(--locked); color: #fff; } .off { background: var(--off); color: #fff; }
+.locked .chip, .off .chip { background: #fff; color: var(--ink); } .card { background: var(--card); }
+.on, .locked, .off, .card { border-radius: .14in; }
