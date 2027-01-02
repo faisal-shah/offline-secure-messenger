@@ -22,7 +22,11 @@ svg .c { font-family: "IBM Plex Sans Condensed"; font-weight: 700; }
 svg .b { font-weight: 600; }
 a { color: inherit; text-decoration-thickness: .6pt; text-underline-offset: 2pt; }
 .two { display: grid; grid-template-columns: 1fr 1fr; }
-.by { font-size: 10pt; color: var(--mid); margin-top: .06in; }
+.quote { position: relative; padding-left: .74in; }
+.quote::before { content: "“"; position: absolute; left: -.05in; top: -.08in; font: 700 104pt/1 "IBM Plex Sans Condensed"; color: var(--hot); }
+.quote i { font-style: normal; color: var(--hot); }
+.quote p { font: 700 17pt/1.2 "IBM Plex Sans Condensed"; }
+.quote .by { font: 400 10pt/1.35 "IBM Plex Sans"; color: var(--mid); margin-top: .08in; }
 .limits h4 { font: 700 13pt/1.2 "IBM Plex Sans Condensed"; padding-bottom: .05in; }
 .limits b { font-weight: 600; }
 .limits p { padding: .05in 0; border-top: .7pt solid var(--rule); font-size: 10.8pt; line-height: 1.27; }
@@ -40,11 +44,11 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
 
 <section class="page">
   <h1>Assume the phone is compromised.<br>Then use it anyway.</h1>
-  <svg id="hero" viewBox="0 0 1460 1332" style="margin-top:.24in" role="img" aria-label="The same conversation on two screens. The phone shows only ciphertext. The handheld beside it shows the words."></svg>
-  <div style="display:grid;grid-template-columns:3.5in 3.25in;justify-content:space-between;margin-top:auto">
-    <div>
-      <p>“They’re looking at your screen, and if you can see it, they can see it. So why do you care that you’re scrambling it when you send it?”</p>
-      <p class="by"><a href="https://www.youtube.com/watch?v=sRqkUKovHFA&amp;t=6596s">Thomas Massie, as a congressman, talking about Signal</a></p>
+  <svg id="hero" viewBox="0 0 1460 1281" style="margin-top:.24in" role="img" aria-label="The same conversation on two screens. The phone shows only ciphertext. The handheld beside it shows the words."></svg>
+  <div style="display:grid;grid-template-columns:3.95in 3.05in;justify-content:space-between;margin-top:auto">
+    <div class="quote">
+      <p>They’re looking at your screen, and if you can see it, they can see it. So why do you care that you’re scrambling it when you send it?<i>”</i></p>
+      <p class="by"><a href="https://www.youtube.com/watch?v=sRqkUKovHFA&amp;t=6596s">Thomas Massie, as a congressman,<br>talking about Signal</a></p>
     </div>
     <p>Offline Secure Messenger (OSM) is a separate pocket device with its own screen and keyboard. You read and write on it, and it encrypts every message before your phone sees it. The phone just passes the ciphertext along, in any messaging app.</p>
   </div>
@@ -111,7 +115,7 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
 (() => {
   const FULL=1460/1.1, B=22, keys=["qwertyuiop","asdfghjkl","zxcvbnm"];
   /* y positions are measured from the top of each screen */
-  const PHONE={hot:false,x:0,y:84,w:600,h:1126,name:58,rule:84,rows:[100,284,468],rowH:164,comp:656,compH:150,key:830,kw:46,kg:7.6,kh:54,kv:9,out:64,inn:44};
+  const PHONE={hot:false,x:0,y:84,w:600,h:1080,name:58,rule:84,rows:[92,262,432],rowH:164,comp:612,compH:150,key:784,kw:46,kg:7.6,kh:54,kv:9,out:64,inn:44};
   const OSM={hot:true,w:486,h:822,name:48,rule:68,rows:[80,196,312],rowH:112,comp:436,compH:84,key:540,kw:37,kg:6,kh:46,kv:8,out:30,inn:12};
   OSM.x=FULL-OSM.w; OSM.y=PHONE.y+PHONE.comp+PHONE.compH/2-OSM.comp-OSM.compH/2;
   const split=t=>{const q=t.search(/[.?] /), k=q>t.length*0.4&&q<t.length*0.7?q+1:t.lastIndexOf(" ",Math.ceil(t.length*0.62)); return [t.slice(0,k),t.slice(k+1)];};
