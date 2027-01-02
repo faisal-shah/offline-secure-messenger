@@ -609,7 +609,7 @@ stateDiagram-v2
     [*] --> Boot: power switch on, or reset
     Boot --> App: button not held
     Boot --> Rec: button held 5 s, or no valid firmware
-    App --> Boot: watchdog, or button held 10 s
+    App --> Boot: power switch off and on, or watchdog reset
     Rec --> Load: correct PIN, data kept
     Rec --> Load: no PIN, all keys and data erased first
     Load --> Boot: signature checked and installed
@@ -622,11 +622,10 @@ stateDiagram-v2
   [custom bootloader code](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-guides/bootloader.html#custom-bootloader).
   Its built-in factory and test partitions cannot be used, because they are
   incompatible with anti-rollback.
-- **Frozen firmware.** The main loop feeds the processor's hardware watchdog only
-  while the button is released, so a freeze or a 10-second hold resets the device.
-  InfiniTime uses the same method on the PineTime. Faulty firmware could still
-  feed the watchdog. The power switch does not depend on firmware and always
-  forces a restart.
+- **Frozen firmware.** Turn the power switch off and on. It cuts the processor's
+  supply, so it works whatever the firmware is doing, and holding the button while
+  switching on enters recovery. The normal firmware needs no button handling for
+  this. Its watchdogs still restart it after a freeze without user action.
 - **Who may install.** Recovery accepts only firmware signed with the device's
   keys and not older than the anti-rollback version. With the correct PIN, checked
   by the secure element, data is kept. Without it, recovery first deletes the
