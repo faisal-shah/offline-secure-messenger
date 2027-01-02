@@ -22,7 +22,7 @@ const THREAD = [
   "env": "OSM:MSG:QW5h:AK7UG1VH/cV6G0fpq/SXzPZqwNzpe+a5ux/USU8epA0aPlWYN/cOmw2ev7LLck8LezhDM1Qh"
  }
 ];
-const INK="#15181b", MID="#5d646b", RULE="#c9cdd1", GREY="#dfe2e4", HOT="#ff6a1a", W="#fff";
+const INK="#15181b", MID="#5d646b", RULE="#c9cdd1", GREY="#cfd1d3", HOT="#ff6a1a", W="#fff";
 for (const m of THREAD) if (atob(m.env.split(":")[3]).length !== 40 + m.text.length) throw new Error("envelope and message disagree: " + m.text);
 const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;");
 const T = (x,y,s,size,cls="",extra="") => `<text x="${x}" y="${y}" font-size="${size}" class="${cls}" ${extra}>${esc(s)}</text>`;
@@ -41,7 +41,7 @@ const bt = (x,y,h,w,stroke=INK) => P(`M${x-h*.27} ${y-h*.25} L${x+h*.27} ${y+h*.
 const BW=650, BY=330, BH=960;
 function board(x,locked){
     const msg=THREAD[2], ct=msg.env.split(":")[3];
-    const g=c=>locked?GREY:c, line=locked?"#8d949a":INK, wire=locked?"#a9b0b5":INK, hotw=locked?"#a9b0b5":HOT;
+    const g=c=>locked?GREY:c, line=locked?"#71777c":INK, wire=locked?"#8b9196":INK, hotw=locked?"#8b9196":HOT;
     let o=R(x,BY,BW,BH,locked?GREY:W,40,`stroke="${INK}" stroke-width="5"`);
     for(const [a,b] of [[38,38],[BW-38,38],[38,BH-38],[BW-38,BH-38]]) o+=`<circle cx="${x+a}" cy="${BY+b}" r="13" fill="${locked?GREY:W}" stroke="${line}" stroke-width="4"/>`;
     const px=v=>x+v, py=v=>BY+v;

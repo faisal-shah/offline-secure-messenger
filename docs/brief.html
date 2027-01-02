@@ -5,7 +5,7 @@
 <title>Offline Secure Messenger: brief</title>
 <style>
 @page { size: 8.5in 11in; margin: 0; }
-:root { --ink:#15181b; --mid:#5d646b; --rule:#c9cdd1; --grey:#dfe2e4; --hot:#ff6a1a; }
+:root { --ink:#15181b; --mid:#5d646b; --rule:#c9cdd1; --grey:#cfd1d3; --hot:#ff6a1a; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { font: 400 12.5pt/1.42 "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; }
@@ -39,7 +39,7 @@ th { text-align: left; font: 700 12pt/1.2 "IBM Plex Sans Condensed"; padding: 0 
 sup { font-size: .68em; line-height: 0; font-weight: 600; }
 .key { display: flex; justify-content: center; gap: .5in; margin-top: .2in; font-size: 11.5pt; }
 .key span { display: flex; align-items: center; gap: .1in; }
-.key i { width: .2in; height: .2in; }
+.key i { width: .22in; height: .22in; border: 1.4pt solid var(--ink); }
 .panels { display: grid; grid-template-columns: 1fr 1fr; gap: .3in; margin-top: .2in; }
 .panels > div { border-radius: .16in; padding: .2in .2in .18in; display: flex; flex-direction: column; align-items: center; }
 .panels svg { width: 2.9in; margin: .22in 0 .15in; }
@@ -66,12 +66,12 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
   <h2 style="font-size:22.8pt">Your phone only gets ciphertext.<br>Ideally, a stolen, locked device gives up nothing more.</h2>
   <div class="key"><span><i style="background:var(--hot)"></i>Holds message cleartext or keys</span><span><i style="background:var(--grey)"></i>Assume an attacker controls it</span></div>
   <div class="panels">
-    <div style="background:#fff3cf">
+    <div style="background:#ffd75e">
       <h3 class="chip">Unlocked and in use</h3>
       <svg id="unlocked" viewBox="-3 78 656 1215" role="img" aria-label="The device's circuit board while unlocked. Cleartext and keys exist in the application processor, touchscreen and secure element. The phone and radio chip hold ciphertext."></svg>
       <p>The Bluetooth radio is a separate chip, assumed to be compromised. It sees messages only as ciphertext. Its only interface to the application processor is a UART.</p>
     </div>
-    <div style="background:#dcebf9">
+    <div style="background:#8fc1f2">
       <h3 class="chip">Locked or switched off</h3>
       <svg id="locked" viewBox="-3 78 656 1215" role="img" aria-label="The same board while locked. Bluetooth is off and every part is assumed compromised except the small secure element, which holds the keys."></svg>
       <p>Once locked, the keys exist only in the secure element, a chip built to resist physical attack.<sup>1</sup> It counts wrong PINs itself and permanently locks the keys after too many. With a limit of five, a thief has a 1&nbsp;in&nbsp;200,000 chance of guessing a random six-digit PIN.</p>
@@ -138,7 +138,7 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
   const device=d=>{
     const sx=d.x+B, sy=d.y+B, sw=d.w-2*B, sh=d.h-2*B, mid=d.x+d.w/2;
     let o=R(d.x,d.y,d.w,d.h,INK,d.out)+R(sx,sy,sw,sh,d.hot?W:GREY,d.inn);
-    o+=T(mid,sy+d.name,"Ana",d.hot?31:34,"b",MA)+P(`M${sx} ${sy+d.rule} H${sx+sw}`,d.hot?RULE:"#c3c8cc",2);
+    o+=T(mid,sy+d.name,"Ana",d.hot?31:34,"b",MA)+P(`M${sx} ${sy+d.rule} H${sx+sw}`,d.hot?RULE:"#aeb3b7",2);
     THREAD.slice(0,3).forEach((m,i)=>{
       const mine=m.to==="Ana", y=sy+d.rows[i];
       const box=(w,h,c,rx)=>{const bx=mine?sx+sw-18-w:sx+18, by=y+(d.rowH-h)/2; return [bx,by,R(bx,by,w,h,c,rx)];};
@@ -153,7 +153,7 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
     });
     // compose field
     const draft=THREAD[3], cy=sy+d.comp;
-    o+=R(sx+18,cy,sw-36,d.compH,W,d.hot?14:28,`stroke="${d.hot?INK:"#aab0b5"}" stroke-width="2.5"`);
+    o+=R(sx+18,cy,sw-36,d.compH,W,d.hot?14:28,`stroke="${d.hot?INK:"#8b9196"}" stroke-width="2.5"`);
     if(d.hot) o+=T(sx+38,cy+53,draft.text,30)+R(sx+44+draft.text.length*14.6,cy+24,4,38,HOT);
     else { const n=36; for(let k=0,j=0;k<draft.env.length;k+=n,j++) o+=T(sx+40,cy+50+j*32,draft.env.slice(k,k+n),22,"m"); }
     // keyboard
@@ -172,7 +172,7 @@ sup { font-size: .68em; line-height: 0; font-weight: 600; }
 
 /* ---- Page 2: the board, unlocked and locked ---- */
 for (const locked of [false,true]) {
-  const ct=THREAD[2].env.split(":")[3], c=locked?MID:INK;
+  const ct=THREAD[2].env.split(":")[3], c=INK;
   // phone edge above the board
   let o=`<path d="M60 78 H${BW-60} V176 A40 40 0 0 1 ${BW-100} 216 H100 A40 40 0 0 1 60 176 Z" fill="${GREY}"/>`+P(`M60 78 V176 A40 40 0 0 0 100 216 H${BW-100} A40 40 0 0 0 ${BW-60} 176 V78`,INK,5);
   o+=T(96,130,"Phone",31,"b")+T(96,172,ct.slice(0,30),24,"m");
