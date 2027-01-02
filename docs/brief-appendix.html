@@ -70,7 +70,7 @@ sup { margin-left: .05em; }
       <td><h3 class="chip">Planned prototype</h3><svg id="next" viewBox="-3 -3 546 676" role="img" aria-label="In the prototype the radio, application processor and secure element are three separate chips. The application processor connects to each of them, and to the flash, touchscreen and USB."></svg></td></tr>
     <tr><td>Hardware</td><td>Off-the-shelf ESP32-S3 touchscreen board. Works today</td><td>Custom board with three separate chips. Designed, not built yet</td></tr>
     <tr><td>If Bluetooth is hacked</td><td>The attacker is in the same memory as your messages and keys</td><td>The attacker is stuck in a separate chip that has no message cleartext or keys</td></tr>
-    <tr><td>Bluetooth when locked</td><td>The firmware turns it off</td><td>The radio loses power. A switch on the case can also cut it at any time</td></tr>
+    <tr><td>Cutting off Bluetooth and USB data</td><td>Only the firmware can do it</td><td>Locking does it, and so does a lockdown switch that the firmware can’t override</td></tr>
     <tr><td>Leaks through the radio</td><td>Radio and encryption share a chip, so the radio could broadcast traces of the keys</td><td>They are on separate, shielded chips. What still leaks has to be measured</td></tr>
     <tr><td>What protects the keys</td><td>Only the processor, which isn’t built to resist a physical attack</td><td>The processor, plus a secure element that is built to resist one</td></tr>
     <tr><td>If a lab attack breaks the processor</td><td>No PIN limit is left. A computer can try every six-digit PIN</td><td>Every try still has to go through the secure element</td></tr>
@@ -170,6 +170,7 @@ const REFS = {
   tar: ["Christopher Tarnovsky, |reported in The Register|, 2010","https://www.theregister.com/2010/02/17/infineon_tpm_crack/"],
   cou: ["Franck Courbon, Sergei Skorobogatov, Christopher Woods, |SEM readout|, 2016","https://www.cl.cam.ac.uk/~sps32/cardis2016_sem.pdf"],
   bsi: ["BSI, |certification report for the N7121 chip|, 2026","https://commoncriteriaportal.org/nfs/ccpfiles/files/epfiles/1136V5a_pdf.pdf"],
+  fips: ["NIST, |certificate 3840 for the SE050|, 2021","https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/3840"],
   ar06: ["Espressif, |security advisory AR2026-006|, 2026","https://documentation.espressif.com/AR2026-006_Security_Advisory_Concerning_ECDSA_Secure_Boot_Issue_in_ESP32-H2_ESP32-C5_ESP32-C61_ESP32-P4_EN.html"],
   rae: ["Raelize, |Bypassing Encrypted Secure Boot|, 2020","https://raelize.com/blog/espressif-esp32-bypassing-encrypted-secure-boot-cve-2020-13629/"],
   nsa: ["Glenn Greenwald, using Edward Snowden’s leaks, |The Register|, 2014","https://www.theregister.com/2014/05/13/greenwald_alleges_nsa_tampers_with_routers_to_plant_backdoors/"],
@@ -217,14 +218,14 @@ const OFF = [
   ["o",[440,346],"The attacker waits","Keys in the secure element don’t expire, so a seized device can sit on a shelf until better tools exist.","Deleting messages you no longer need limits what a future attack could reveal."],
 ];
 const NEEDS = [
-  ["k",[510,500],"The secure element counts PIN tries and locks the keys by itself.",`The lock is permanent. It records each try before checking it,${N("ug")} responds only to the processor it was paired with, and can never return to factory mode. Germany’s BSI certified the chip’s hardware to EAL6+. Its lab tried attacks of “high” potential and none succeeded.${N("bsi")} That doesn’t cover the NXP software that counts the PIN tries, which still has to be tested.`],
+  ["k",[510,500],"The secure element counts PIN tries and locks the keys by itself.",`The lock is permanent. It records each try before checking it,${N("ug")} responds only to the processor it was paired with, and can never return to factory mode. The SE050 family is certified to Common Criteria EAL6+${N("bsi")} and FIPS 140-2 level 3.${N("fips")}`],
   ["k",[316,456],"The key is split between two chips.","Unlocking needs the secure element, a second secret burned into the application processor, and your PIN. Breaking the secure element alone isn’t enough."],
   ["k",[32,410],"A bug in the application processor can only do limited damage.","It needs memory protection between tasks, detection of power glitches, and a debug port that can be shut off permanently."],
   ["k",[245,410],"Secure boot uses RSA-3072 and the owner’s keys.",`On the ESP32-P4X, ECDSA secure boot can be bypassed and has no software fix.${N("ar06")} No bypass of its RSA version has been published that we know of, but fault injection has defeated secure boot on other ESP32 chips.${N("c3")}<sup>,</sup>${N("rae")} That’s why it isn’t the last defense: even modified firmware can’t unlock the keys without the PIN.`],
   ["k",[32,150],"The radio is isolated.","It connects only to the application processor, over one UART. It can’t reach the flash, screen or secure element, and locking the device cuts its power."],
   ["k",[110,200],"Radio and processor are shielded from each other.","How much signal still leaks between them has to be measured on the first boards."],
   ["k",[297,324],"The display cable is short and shielded.","Everything you read travels through it, and an antenna nearby could pick it up."],
-  ["k",[286,70],"Locking disconnects USB data.","A locked device can charge from a cable, but nothing at the other end can talk to it."],
+  ["k",[286,70],"A lockdown switch cuts off the outside world.","It cuts the radio’s power and the USB data lines, and firmware can’t override it. Locking does the same. OSM can still charge. A second switch turns the device off."],
 ];
 /* The parts and how they are wired, with no colour code because it doesn't show a lock state.
    Every part keeps its place so that the two boards can be compared. */

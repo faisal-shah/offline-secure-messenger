@@ -535,7 +535,7 @@ confirmed on an SE050E2 before the firmware relies on them.
 | Proof of origin | Each chip ships with its own attestation key, which the customer cannot erase, and a certificate for it that chains to NXP (AN12436, table 8). The certificate can be erased | Check the certificate and a fresh signature during assembly, before changing any keys. This catches a counterfeit, not a genuine chip that was altered |
 | Tamper protection | The chip hardware (NXP N7121) has an active shield, light, voltage, temperature and frequency sensors, and encrypted memories ([security target](https://www.commoncriteriaportal.org/files/epfiles/1136V3b_pdf.pdf), 2022). The sensors can react only while the chip is powered | Treat this as raising the cost of an attack, not preventing it. In 2026 a [laser through the back of an opened EAL6+ chip](https://donjon.ledger.com/blog/bypassing-tangem-card-security-with-laser-attack/) from another maker bypassed a wallet card's password check |
 | Applet fixes | NXP offers field updates of the applet on the SE051, not the SE050E | Treat an applet flaw as permanent |
-| Certification | Common Criteria EAL6+ covers the hardware and operating system. It does not cover the IoT applet, which counts the PIN tries | Ask NXP which certificate covers the SE050E platform build, and test the PIN limit independently |
+| Certification | Common Criteria EAL6+ covers the hardware and operating system. FIPS 140-2 level 3 covered the IoT applet, which counts the PIN tries, at version 3.6.0 in the SE050F ([certificate 3840](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/3840)) and 6.0.0 in the SE051 ([certificate 4009](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4009)). Both are now on NIST's historical list | The SE050E runs applet 7.2. No public FIPS certificate was found for that version |
 
 Sources: NXP [AN12436](https://www.nxp.com/docs/en/application-note/AN12436.pdf)
 (configurations), [AN13014](https://www.nxp.com/docs/en/application-note/AN13014.pdf)
@@ -556,7 +556,8 @@ Bench tests before the first board order:
 ### 5.6 Protocol and UI requirements the appendix relies on
 
 The [brief's appendix](OSM-Brief-Appendix.pdf) marks some attacks as blocked on
-the planned prototype. These items must be in the firmware for that to hold:
+the planned prototype. These items must be in the firmware and hardware
+for that to hold:
 
 1. **Commit to keys before showing the safety code.** The nearby exchange derives
    its six-digit code from a hash of the two public keys. Someone relaying the
@@ -571,6 +572,11 @@ the planned prototype. These items must be in the firmware for that to hold:
    download mode and debug port with eFuses.
 4. **Erase every key on lock** and test that none remains in internal or external
    memory.
+5. **Provide three physical controls.** One momentary button wakes and locks the
+   device and is otherwise multi-purpose. One switch turns the device off. One
+   lockdown switch removes the radio's power and disconnects the USB data lines,
+   and firmware cannot override it. Locking also does both. Charging and local use
+   keep working in lockdown.
 
 Under consideration: show two secret words, derived from the first digits of the
 PIN and a per-device secret, before the rest of the PIN is typed. Coldcard wallets
